@@ -59,6 +59,8 @@ scroll bar shows all the time, beside the content, not only under the pointer; B
 
    ![The Disk page: partitions by hand (sample disks)](../assets/screenshots/installer-disk-manual.png)
 
+   ![The question before two disks are changed: the system on one, /home on the other](../assets/screenshots/installer-disk-two-ask.png)
+
    ![The Disk page's question before the disk work starts](../assets/screenshots/installer-disk-erase.png)
 
 7. **Your account**: your name, the account name made from it, the computer's name and the password (a sample name here).
@@ -151,7 +153,7 @@ integration file and
 Paths are absolute, without `..`.
 
 Its code is `packages/install-system` (see its README); `cargo test` there runs the install on a made-up computer in the test itself, with random
-plans (a refused plan runs nothing; no plan ever names another disk to a disk tool).
+plans on one disk and on two (a refused plan runs nothing; no plan ever names a disk to a disk tool that it does not name itself).
 
 ## The pages
 
@@ -184,7 +186,7 @@ partition Windows makes) is left out, a bigger one is "unknown data". A disk wit
 How to install is chosen for the person only on an empty disk (Erase). When the disk holds anything (Windows, BitLocker,
 another system, data), no way to install is chosen, the page says what the disk holds, and Next waits ("Choose how: erase the
 disk, or choose partitions"; on a disk with Windows "Choose how: beside Windows, erase the disk, or choose partitions").
-Choosing another disk starts over.
+Choosing another disk starts over; partitions by hand can go on more than one ("Partitions on more than one disk", below).
 
 **Install beside Windows** (YGG-66) is the first way to install when the chosen disk holds Windows: a GPT
 disk with an EFI partition and an NTFS partition that is not only Windows' recovery partition, or a BitLocker one (what lsblk
@@ -302,6 +304,35 @@ lists it first, and the Done page says that Windows checks its disk. `--demo dis
 `windows_is_shrunk_among_the_partitions_chosen_by_hand` (with the install program's own checks of the plan),
 `a_shrink_by_hand_keeps_its_limits_and_its_undoing_leaves_no_overlap`, and the way there by keyboard in
 `the_keyboard_is_not_lost_with_what_goes_away`.
+
+**Partitions on more than one disk** (YGG-310). With more than one disk in the computer, Choose partitions shows a choice of
+the disks above the partitions, "Partitions on", each with what it is used for so far ("Sample SSD 512GB, 477 GB · /boot/efi, /");
+what was chosen on one stays while another is shown. So the system can go on one disk and /home on another, or the EFI partition on another
+disk than /. A disk too small for the system can hold the rest. A mount point has one partition on all disks, the one chosen last (swap may have several). A disk with nothing chosen on
+it is left alone, and neither the question nor the Summary names it.
+
+- *The EFI partition* may be on any of the disks; the firmware's boot entry names the one it is on. On systemd-boot a boot partition (/boot)
+  has to be on the same disk as the EFI partition, where systemd-boot looks for it.
+- *What is said before anything is changed.* The question behind Next names every disk that is changed or used, by its model, size and
+  device, with what is done on each under it, and says that the system needs all it has partitions on to start; a disk that can be unplugged (USB,
+  or removable) is named, in amber on the page. The Summary, which comes after the disk work has begun, lists the same under "Changes to the disks".
+- *Encryption* is for / alone, as with one disk: when /home, /var, /srv or swap has a partition of its own, the page says in
+  amber which are not encrypted, and so does the Summary's "Encryption".
+- *Erase the disk* is always the one disk chosen at the top. "New partition table" is for the disk shown.
+- *When it fails.* Step 1 looks at every disk before the first is changed (below), so a disk that is missing, read-only or in use, a partition
+  that cannot be used as it is (an encrypted one, or one with Windows' file system as /home) and an old partition table that cannot take
+  the change stop the install with nothing changed. When a disk fails after that, while it is partitioned, encrypted, formatted or mounted, the
+  install ends, and the reason names it and says whether the others were already changed; nothing is undone. Back then reads the disks again and the partitions are chosen anew.
+- *Look again* keeps the choices on the disks that are as they were. What was chosen on a disk that was taken out, or that is another one now under the
+  same name, is gone, and the page says so. With Erase or Install beside Windows, another disk under the chosen one's name starts over as one just
+  clicked does. It waits while step 1 runs.
+- *Without one of its disks* the installed system does not start as usual: its emergency screen says so (the OS's own words, Labyrinth's names a disk taken out).
+
+`--demo disk-two`, `disk-two-ask` and `summary-two` show the pages. Tests: `partitions_chosen_on_two_disks_are_installed_and_told` (with the
+install program's own checks of the plan), `what_is_not_encrypted_is_said`, `a_disk_that_can_be_unplugged_is_named`,
+`the_partitions_are_chosen_anew_after_a_failure_that_may_have_changed_them`, `erasing_stays_with_the_chosen_disk`,
+`choices_do_not_move_to_another_disk_of_the_same_name`, `a_way_to_install_does_not_move_to_another_disk_of_the_same_name`, and in `partitions.rs` from
+`a_layout_goes_across_two_disks` on.
 
 **BitLocker.** When any disk has a BitLocker partition (lsblk's file system `BitLocker`: Windows' BitLocker, and the Device
 Encryption of Windows Home), the Disk page says in amber, on a panel of its own, to save Windows' recovery key somewhere other
@@ -555,7 +586,7 @@ stopping note shows, a close meanwhile is held back too, and the window closes o
 **A failure, and a power loss.** Step 1 only checks; the disk is first changed in step 2. The failure page says which it was:
 a stop in step 2 may have come before or after the first change, so it says "The disk may already have been erased when this
 stopped ..." (the whole disk was to be erased) or "The disk may already have been changed ..." (beside Windows, or partitions
-chosen by hand); from step 3 on, "The disk was already erased when this stopped: what was on it is gone ..." or "The disk had
+chosen by hand; "The disks ..." for several); from step 3 on, "The disk was already erased when this stopped: what was on it is gone ..." or "The disk had
 already been changed when this stopped ..."; each offers Back to try again; a stop in step 1 says "Nothing on the disk was
 changed". A power loss or a pulled USB stick in steps 2 to 7 leaves the same:
 a disk half written, with no working new system (partition changes already made stay made, and Windows' partition, if it was shrunk,
@@ -792,7 +823,8 @@ yet.
   the Welcome page, where Next waits. As root (`pkexec COMMAND --preflight`) with the plan or a two-part plan's first line on
   standard input it runs step 1's checks: UEFI, the image to copy, the check of the medium (waiting for it to finish, `ERROR` when
   the image is damaged), the disk (it exists, is big enough, nothing of it mounted for an erase), Windows' partition to be shrunk
-  read again, and a manual layout that fits in the room; `DONE`, or `ERROR why` (exit code 1). The Disk page's Next runs it on the
+  read again, a manual layout that fits in the room (on each of its disks), and that nothing holds a disk or partition it is to
+  change or mount; `DONE`, or `ERROR why` (exit code 1). The Disk page's Next runs it on the
   plan the confirmation would send ("Checking the computer…" beside Next, or "Checking the computer: " and the check's latest
   `INFO` line once it wrote one; Back waits meanwhile); a refusal is said on the Disk page ("The install cannot start: ...", gone
   when another disk is chosen or Next is clicked again) and the question before the disk work does not open; a pass opens it,
@@ -855,7 +887,7 @@ yet.
   `/etc/passwd` names, never an assumed `/home/<login>`; with no line for the account there, or a link anywhere on the way to
   its settings folder, nothing is written (`WARN`, the layout left as it is) and the install goes on.
 
-  With partitions chosen by hand, `"mode": "manual"` and, on the chosen disk only:
+  With partitions chosen by hand, `"mode": "manual"` and, on the chosen disk:
 
   ```json
   {"new_table": false, "delete": [4],
@@ -870,6 +902,26 @@ yet.
   18 MB free on its FAT (or, when that cannot be read, at least 260 MB big); formatted or new, at least 260 MB.
   `new_table` is true or false (or left out); partition numbers are numbers, not true or false; the ids of new partitions are
   text.
+  Partitions on further disks (YGG-310): `"disk"` is then the disk of /, the only one that has to be `min_size_gb` big, and
+  `"more_disks"` lists the others with what is changed on each, `use` staying one list for all:
+
+  ```json
+  {"disk": "/dev/nvme0n1", "more_disks": [{"disk": "/dev/sda", "new_table": true, "delete": [],
+    "create": [{"id": "d2-p1", "start": 1048576, "size": 512108789760, "kind": "linux"}]}]}
+  ```
+
+  The ids of new partitions are told apart over all disks. Refused: a disk named twice, `more_disks` with `"mode": "erase"`, a boot
+  partition on another disk than the EFI partition, and a used partition that is on none of the disks named. Windows' partition is shrunk on
+  every disk that asks for it before any table is written, and the disk of / comes first.
+
+  On any disk, step 1 also refuses a kept partition that cannot be used as it is (`"format": null`): only btrfs, ext2 to ext4, XFS, F2FS and JFS
+  can be /home or /var, and NTFS besides for the other mount points (FAT and exFAT refuse the owners of the files the install puts there).
+  Of an old (MBR) partition table it refuses what cannot be done there: a deletion that would remove or renumber other partitions (from 5 on
+  their numbers are their order), the EFI partition or /boot for systemd-boot (bootctl takes them on GPT only), the extended partition itself for
+  anything, and new partitions that sfdisk would not make: beyond four primary ones (the extended one counts), up to 2^32 sectors or past it,
+  over the end of the extended partition, or without 1 MiB before each logical one. Where the extended partition ends only root sees, so the
+  page leaves that to step 1, whose words then give the size that fits
+  (`what_an_old_partition_table_does_not_allow`, `new_partitions_beside_and_in_an_extended_one`).
   Encryption applies to / only. An EFI partition that is kept (Windows' own, for one) gets the OS's boot loader beside what is
   on it, and its firmware fallback file is left alone; when it holds Windows' boot manager, the boot menu gets an entry for
   Windows ("Windows in the boot menu", below).
@@ -959,11 +1011,11 @@ yet.
 Modes: `erase` (the whole disk) and `manual` (partitions chosen by hand, Calamares-style; the window's Install beside Windows
 is a manual plan too). A manual plan may shrink Windows' NTFS partition first, `"shrink": {"part": "/dev/nvme0n1p3", "size":
 644245094400}` (bytes; its end on a MiB boundary; not with `"new_table": true`), the new partitions then going into the room
-made ("Windows' partition shrunk", below). Not supported: partitions on more than one disk in one install.
+made ("Windows' partition shrunk", below). A manual plan may use several disks (`more_disks`, above); `erase` is one disk.
 
 ## How the program installs
 
-`yggdrasil-install-system` checks the computer (UEFI, the disk not in use, at least `min_size_gb`) and, at the end of that first
+`yggdrasil-install-system` checks the computer (UEFI, every disk of the plan there and not in use, the one of / at least `min_size_gb`) and, at the end of that first
 step, says Secure Boot's state in plain words (`INFO Secure Boot is on`, `is off`, `is in setup mode (no keys enrolled, so
 nothing is checked at start-up)`, `this computer's firmware has no Secure Boot`, or that it could not be read), from the
 firmware's variables `SecureBoot-8be4df61-93ca-11d2-aa0d-00e098032b8c` and `SetupMode-8be4df61-...` under

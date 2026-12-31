@@ -3,7 +3,7 @@
 
 mod fake;
 
-use fake::{first_part, manual_plan, plain, plan, plan_with, sd_beside_windows, Disk, Live, ACCOUNT_PW, DISK_PW};
+use fake::{first_part, manual_plan, plain, plan, plan_with, sd_beside_windows, two_disks, Disk, Live, ACCOUNT_PW, DISK_PW, GB};
 
 const DISK_TOOLS: [&str; 11] =
     ["wipefs", "sfdisk", "blkdiscard", "mkfs.btrfs", "mkfs.ext4", "mkfs.xfs", "mkfs.vfat", "mkswap", "cryptsetup", "mount", "ntfsresize"];
@@ -2508,6 +2508,525 @@ fn a_boot_entry_that_cannot_be_written_stops_the_install() {
     assert_eq!(live.run(&mut f, &[], &plan().dumps()), 1);
     assert_eq!(f.out.last().unwrap(), "ERROR efibootmgr -q -c failed: failed (made up)");
     assert!(f.calls.iter().any(|(a, _)| a[..2] == ["umount", "-R"]), "unmounted");
+}
+
+// ------------------------------------------------ a manual layout across two disks (YGG-310)
+
+/// The disk tools' calls that change a disk, in their order, each as its words.
+fn changes_made(f: &fake::Fake) -> Vec<String> {
+    let calls = f.calls.iter().map(|(a, _)| a).filter(|a| DISK_TOOLS.contains(&a[0].as_str()));
+    let looks = |a: &Vec<String>| a[0] == "mount" || ["-J", "--info", "--no-action", "close"].contains(&a[1].as_str());
+    calls.filter(|a| !looks(a)).map(|a| a.join(" ")).collect()
+}
+
+/// A computer with /dev/vdz and /dev/vdy (`second`), and the live USB.
+fn with_second(second: Disk) -> (Live, fake::Fake) {
+    let live = Live::new();
+    let mut f = live.fake();
+    f.disks = vec![Disk::empty("/dev/vdz", 500 * GB), second, Disk::empty("/dev/sdy", 16 * GB)];
+    (live, f)
+}
+
+/// The system on one disk and /home on another: each gets its own partition table and partitions, /home is mounted from the
+/// other disk (and @home is not made), and the firmware's entry names the disk of the EFI partition. A two-part plan does the same.
+#[test]
+fn the_system_on_one_disk_and_home_on_another() {
+    let (live, mut f) = with_second(Disk::empty("/dev/vdy", 300 * GB));
+    assert_eq!(live.run(&mut f, &[], &two_disks(&[])), 0, "{:?}", f.out);
+    assert!(f.out.contains(&"INFO installing onto the partitions chosen on /dev/vdz and /dev/vdy".to_string()), "{:?}", f.out);
+    let made: Vec<String> = changes_made(&f).into_iter().filter(|c| c.starts_with("wipefs") || c.starts_with("sfdisk")).collect();
+    assert_eq!(
+        made,
+        [
+            "wipefs -a /dev/vdz",
+            "sfdisk --wipe always /dev/vdz",
+            "sfdisk --append /dev/vdz",
+            "sfdisk --append /dev/vdz",
+            "wipefs -a /dev/vdy",
+            "sfdisk --wipe always /dev/vdy",
+            "sfdisk --append /dev/vdy",
+        ]
+    );
+    assert_eq!(f.disks[1].parts.iter().map(|q| (q.n, q.start, q.sectors)).collect::<Vec<_>>(), [(1, 2048, 100 * GB / 512)]);
+    let fstab = live.read("etc/fstab");
+    assert!(fstab.contains("\nUUID=UUID-OF-_dev_vdy1 /home ext4 noatime 0 2\n"), "{fstab}");
+    assert!(fstab.contains("UUID=UUID-OF-_dev_vdz2 / btrfs ") && !fstab.contains("@home"), "{fstab}");
+    assert_eq!(f.nvram_writes()[0].0[4..11], ["efibootmgr", "-q", "-c", "-d", "/dev/vdz", "-p", "1"]);
+    let (live, mut parted) = with_second(Disk::empty("/dev/vdy", 300 * GB));
+    let whole = two_disks(&[]);
+    let lines = format!("{}\n{whole}\n", first_part(&whole));
+    assert_eq!(live.run(&mut parted, &[], &lines), 0, "{:?}", parted.out);
+    assert_eq!(changes_made(&parted), changes_made(&f));
+}
+
+/// /home kept on the other disk, which holds other things too: nothing on that disk is written, its partition is mounted as it is.
+#[test]
+fn a_home_kept_on_another_disk_changes_nothing_there() {
+    let mut other = Disk::windows("/dev/vdy");
+    other.parts[1].fstype = "ext4".into();
+    let (live, mut f) = with_second(other);
+    let p = two_disks(&[
+        ("more_disks", r#"[{"disk": "/dev/vdy"}]"#),
+        (
+            "use",
+            r#"[{"part": "new:e", "mount": "/boot/efi", "format": "vfat"}, {"part": "new:r", "mount": "/", "format": "btrfs"},
+                {"part": "/dev/vdy2", "mount": "/home", "format": null}]"#,
+        ),
+    ]);
+    assert_eq!(live.run(&mut f, &[], &p), 0, "{:?}", f.out);
+    assert!(changes_made(&f).iter().all(|c| !c.contains("/dev/vdy")), "{:?}", changes_made(&f));
+    assert!(live.read("etc/fstab").contains("\nUUID=UUID-OF-_dev_vdy2 /home ext4 noatime 0 2\n"));
+}
+
+/// The EFI partition may be on another disk than /: kept (Windows' own) or made there. The firmware's entry names its disk and its
+/// number there, and an existing one that is formatted gets its type there.
+#[test]
+fn the_efi_partition_on_another_disk_than_the_system() {
+    let create = r#"[{"id": "r", "start": 1048576, "size": 107374182400, "kind": "linux"}]"#;
+    let more = r#"[{"disk": "/dev/vdy"}]"#;
+    for (format, typed) in [("null", vec![]), (r#""vfat""#, vec!["sfdisk --part-type /dev/vdy 1 uefi"])] {
+        let (live, mut f) = with_second(Disk::windows("/dev/vdy"));
+        let using = format!(
+            r#"[{{"part": "/dev/vdy1", "mount": "/boot/efi", "format": {format}}}, {{"part": "new:r", "mount": "/", "format": "btrfs"}}]"#
+        );
+        let p = two_disks(&[("create", create), ("more_disks", more), ("use", &using)]);
+        assert_eq!(live.run(&mut f, &[], &p), 0, "{:?}", f.out);
+        assert_eq!(f.nvram_writes()[0].0[4..11], ["efibootmgr", "-q", "-c", "-d", "/dev/vdy", "-p", "1"]);
+        let table: Vec<String> = changes_made(&f).into_iter().filter(|c| c.starts_with("sfdisk") && c.contains("/dev/vdy")).collect();
+        assert_eq!(table, typed);
+    }
+}
+
+/// A plan with several disks that is not described properly, or that erases, is refused before anything runs.
+#[test]
+fn plans_with_more_disks_that_are_refused() {
+    let twice =
+        r#"[{"disk": "/dev/vdy", "create": [{"id": "h", "start": 1048576, "size": 107374182400, "kind": "linux"}]}, {"disk": "/dev/vdy"}]"#;
+    for (changes, said) in [
+        (vec![("mode", r#""erase""#)], "the whole disk is erased on one disk only: choose partitions by hand to use more than one"),
+        (vec![("more_disks", r#""/dev/vdy""#)], "the other disks are not described properly"),
+        (vec![("more_disks", "{}")], "the other disks are not described properly"),
+        (vec![("more_disks", r#"[{"disk": "vdy"}]"#)], "the other disks are not described properly"),
+        (vec![("more_disks", r#"[{"disk": "/dev/vdz"}]"#)], "a disk is chosen twice"),
+        (vec![("more_disks", twice)], "a disk is chosen twice"),
+        (vec![("more_disks", r#"[{"disk": "/dev/vdy", "new_table": "false"}]"#)], "a new partition table is chosen with true or false"),
+        (
+            // the id of one on the first disk
+            vec![(
+                "more_disks",
+                r#"[{"disk": "/dev/vdy", "create": [{"id": "r", "start": 1048576, "size": 107374182400, "kind": "linux"}]}]"#,
+            )],
+            "a new partition has no proper id",
+        ),
+        (vec![("more_disks", r#"[{"disk": "/dev/vdy", "delete": [0]}]"#)], "a partition to delete is not a number"),
+        (vec![("more_disks", r#"[{"disk": "/dev/vdy", "shrink": 1}]"#)], "the partition to shrink is not described properly"),
+    ] {
+        let (live, mut f) = with_second(Disk::empty("/dev/vdy", 300 * GB));
+        assert_eq!(live.run(&mut f, &[], &two_disks(&changes)), 2, "{changes:?}: {:?}", f.out);
+        assert_eq!(f.out, [format!("ERROR {said}")]);
+        assert!(f.calls.is_empty(), "{:?}", f.calls);
+    }
+}
+
+/// What is wrong with the second disk is found in step 1, before the first one is changed: it is not there, it is the live USB,
+/// something on it is in use or holds it, or the layout does not fit there. Only the disk of / needs the space of an install.
+#[test]
+fn the_second_disk_is_checked_before_the_first_is_changed() {
+    let used = |change: fn(&mut fake::Fake)| {
+        let (live, mut f) = with_second(Disk::windows("/dev/vdy"));
+        change(&mut f);
+        (live, f)
+    };
+    let to = |more: &str| two_disks(&[("more_disks", more)]);
+    let sdy = to(r#"[{"disk": "/dev/sdy", "create": [{"id": "h", "start": 1048576, "size": 1073741824, "kind": "linux"}]}]"#);
+    let big = to(
+        r#"[{"disk": "/dev/vdy", "new_table": true, "create": [{"id": "h", "start": 1048576, "size": 1073741824000, "kind": "linux"}]}]"#,
+    );
+    let nine =
+        to(r#"[{"disk": "/dev/vdy", "delete": [9], "create": [{"id": "h", "start": 322122547200, "size": 1073741824, "kind": "linux"}]}]"#);
+    for ((live, mut f), plan, said) in [
+        (
+            used(|f| drop(f.disks.remove(1))),
+            two_disks(&[]),
+            "/dev/vdy cannot be installed onto (not there, not a disk, read-only, or the Example USB itself)",
+        ),
+        (
+            used(|f| f.live = Some(("/dev/sdy1".into(), "sdy".into()))),
+            sdy,
+            "/dev/sdy cannot be installed onto (not there, not a disk, read-only, or the Example USB itself)",
+        ),
+        (used(|f| f.disks[1].parts[2].mounted = true), two_disks(&[]), "/dev/vdy3 is in use (mounted)"),
+        (
+            used(|f| f.held.push("/dev/vdy".into())),
+            two_disks(&[]),
+            "/dev/vdy is in use (something on it is open: an encrypted partition, an LVM or a RAID, say); nothing was changed",
+        ),
+        (used(|_| {}), big, "a new partition does not fit in the free space on /dev/vdy"),
+        (used(|_| {}), nine, "there is no partition 9 to delete on /dev/vdy"),
+    ] {
+        for args in [&["--preflight"][..], &[]] {
+            f.out.clear();
+            assert_eq!(live.run(&mut f, args, &plan), 1, "{said}: {:?}", f.out);
+            assert_eq!(f.out.last().unwrap(), &format!("ERROR {said}"));
+            assert!(changes_made(&f).is_empty(), "{said}: {:?}", changes_made(&f));
+        }
+    }
+    let (live, mut f) = with_second(Disk::empty("/dev/vdy", 2 * GB));
+    let small =
+        to(r#"[{"disk": "/dev/vdy", "new_table": true, "create": [{"id": "h", "start": 1048576, "size": 1073741824, "kind": "linux"}]}]"#);
+    assert_eq!(live.run(&mut f, &[], &small), 0, "{:?}", f.out);
+}
+
+/// A disk that fails in step 2 ends the install there: the message names it, and the disks that had been changed by then.
+#[test]
+fn a_disk_that_fails_after_another_was_changed_is_named() {
+    for (disk, said) in [
+        ("/dev/vdy", "wipefs -a /dev/vdy failed: failed (made up) (on /dev/vdy; /dev/vdz had already been changed)"),
+        ("/dev/vdz", "wipefs -a /dev/vdz failed: failed (made up) (on /dev/vdz; nothing on the other disk was changed)"),
+    ] {
+        let (live, mut f) = with_second(Disk::empty("/dev/vdy", 300 * GB));
+        f.fail.push(vec!["wipefs".into(), "-a".into(), disk.into()]);
+        assert_eq!(live.run(&mut f, &[], &two_disks(&[])), 1);
+        assert_eq!(f.out.last().unwrap(), &format!("ERROR {said}"));
+        assert!(!changes_made(&f).iter().any(|c| c.starts_with("mkfs")), "nothing formatted");
+    }
+}
+
+/// Windows' partition on the second disk is shrunk before any partition table changes: when ntfsresize refuses, both disks are as they were.
+#[test]
+fn a_shrink_on_the_second_disk_comes_before_any_table_changes() {
+    let more = r#"[{"disk": "/dev/vdy", "shrink": {"part": "/dev/vdy3", "size": 214748364800},
+                    "create": [{"id": "h", "start": 215080763392, "size": 107374182400, "kind": "linux"}]}]"#;
+    let p = two_disks(&[("more_disks", more)]);
+    let (live, mut f) = with_second(Disk::windows_full("/dev/vdy"));
+    assert_eq!(live.run(&mut f, &[], &p), 0, "{:?}", f.out);
+    let made = changes_made(&f);
+    let at = |start: &str| made.iter().position(|c| c.starts_with(start)).unwrap_or_else(|| panic!("no {start} in {made:?}"));
+    assert!(at("ntfsresize --no-progress-bar") < at("sfdisk --wipe never") && at("sfdisk --wipe never") < at("wipefs -a /dev/vdz"));
+    let (live, mut f) = with_second(Disk::windows_full("/dev/vdy"));
+    f.fail.push(["ntfsresize", "--no-action"].map(String::from).to_vec());
+    assert_eq!(live.run(&mut f, &[], &p), 1);
+    assert!(f.out.last().unwrap().ends_with("(on /dev/vdy; nothing on the other disk was changed)"), "{:?}", f.out.last());
+    assert!(changes_made(&f).is_empty(), "{:?}", changes_made(&f));
+}
+
+/// Windows shrunk on both disks: a dry run that refuses on the second leaves the first as it was, too.
+#[test]
+fn every_dry_run_comes_before_the_first_shrink() {
+    let shrink = r#"{"part": "/dev/vdz3", "size": 214748364800}"#;
+    let create = r#"[{"id": "r", "start": 215080763392, "size": 107374182400, "kind": "linux"}]"#;
+    let more = r#"[{"disk": "/dev/vdy", "shrink": {"part": "/dev/vdy3", "size": 214748364800}}]"#;
+    let using = r#"[{"part": "/dev/vdz1", "mount": "/boot/efi", "format": null}, {"part": "new:r", "mount": "/", "format": "btrfs"}]"#;
+    let p = two_disks(&[("new_table", "false"), ("shrink", shrink), ("create", create), ("more_disks", more), ("use", using)]);
+    let (live, mut f) = with_second(Disk::windows_full("/dev/vdy"));
+    f.disks[0] = Disk::windows_full("/dev/vdz");
+    f.fail.push(["ntfsresize", "--no-action", "--no-progress-bar", "--size", "214748364800", "/dev/vdy3"].map(String::from).to_vec());
+    assert_eq!(live.run(&mut f, &[], &p), 1);
+    assert!(f.out.last().unwrap().ends_with("(on /dev/vdy; nothing on the other disk was changed)"), "{:?}", f.out.last());
+    assert!(changes_made(&f).is_empty(), "{:?}", changes_made(&f));
+    f.fail.clear();
+    assert_eq!(live.run(&mut f, &[], &p), 0, "{:?}", f.out);
+}
+
+/// What holds a partition that is deleted, formatted or mounted stops the install in step 1; a disk that keeps its table may have
+/// something else open on it.
+#[test]
+fn a_partition_that_something_holds_is_found_in_step_1() {
+    let using = |format: &str| {
+        format!(
+            r#"[{{"part": "new:e", "mount": "/boot/efi", "format": "vfat"}}, {{"part": "new:r", "mount": "/", "format": "btrfs"}},
+                {{"part": "/dev/vdy3", "mount": "/home", "format": {format}}}]"#
+        )
+    };
+    let formatted = two_disks(&[("more_disks", r#"[{"disk": "/dev/vdy"}]"#), ("use", &using(r#""ext4""#))]);
+    let kept = two_disks(&[("more_disks", r#"[{"disk": "/dev/vdy"}]"#), ("use", &using("null"))]);
+    let deleting = two_disks(&[("more_disks", r#"[{"disk": "/dev/vdy", "delete": [2]}]"#), ("use", &using("null"))]);
+    for (plan, held, stops) in [
+        (&formatted, "/dev/vdy3", true),
+        (&kept, "/dev/vdy3", true),
+        (&deleting, "/dev/vdy2", true),
+        (&kept, "/dev/vdy2", false),
+        (&kept, "/dev/vdy", false),
+    ] {
+        let (live, mut f) = with_second(Disk::windows("/dev/vdy"));
+        f.disks[1].parts[2].fstype = "ext4".into();
+        f.held.push(held.into());
+        assert_eq!(live.run(&mut f, &[], plan), i32::from(stops), "{held}: {:?}", f.out);
+        if stops {
+            assert!(f.out.last().unwrap().starts_with(&format!("ERROR {held} is in use (something on it is open")), "{:?}", f.out);
+            assert!(changes_made(&f).is_empty(), "{:?}", changes_made(&f));
+        }
+    }
+}
+
+/// A partition kept as it is has a file system the new system can use there; what cannot be mounted, or keeps no owner of a file, is
+/// refused before the disk of / is erased.
+#[test]
+fn a_kept_partition_that_cannot_serve_is_found_in_step_1() {
+    for (fstype, mount, said) in [
+        (
+            "crypto_LUKS",
+            "/srv",
+            "/dev/vdy3 holds no file system that can be used as /srv (crypto_LUKS): format it or choose another partition",
+        ),
+        (
+            "LVM2_member",
+            "/home",
+            "/dev/vdy3 holds no file system that can be used as /home (LVM2_member): format it or choose another partition",
+        ),
+        (
+            "BitLocker",
+            "/home",
+            "/dev/vdy3 holds no file system that can be used as /home (BitLocker): format it or choose another partition",
+        ),
+        // no driver for it in the new system's kernel
+        ("bcachefs", "/home", "/dev/vdy3 holds no file system that can be used as /home (bcachefs): format it or choose another partition"),
+        ("apfs", "/srv", "/dev/vdy3 holds no file system that can be used as /srv (apfs): format it or choose another partition"),
+        // /srv/ftp is not root's group's, which these refuse
+        ("exfat", "/srv", "/dev/vdy3 holds no file system that can be used as /srv (exfat): format it or choose another partition"),
+        ("vfat", "/srv", "/dev/vdy3 holds no file system that can be used as /srv (vfat): format it or choose another partition"),
+        ("ntfs", "/home", "/dev/vdy3 has ntfs, and /home needs a Linux file system: format it or choose another partition"),
+        ("ext4", "swap", "/dev/vdy3 is no swap partition: format it or choose another partition"),
+        ("ntfs", "/srv", ""),
+        ("xfs", "/home", ""),
+        ("swap", "swap", ""),
+    ] {
+        let using = format!(
+            r#"[{{"part": "new:e", "mount": "/boot/efi", "format": "vfat"}}, {{"part": "new:r", "mount": "/", "format": "btrfs"}},
+                {{"part": "/dev/vdy3", "mount": "{mount}", "format": null}}]"#
+        );
+        let (live, mut f) = with_second(Disk::windows("/dev/vdy"));
+        f.disks[1].parts[2].fstype = fstype.into();
+        let code = live.run(&mut f, &[], &two_disks(&[("more_disks", r#"[{"disk": "/dev/vdy"}]"#), ("use", &using)]));
+        assert_eq!(code, i32::from(!said.is_empty()), "{fstype} as {mount}: {:?}", f.out);
+        if !said.is_empty() {
+            assert_eq!(f.out.last().unwrap(), &format!("ERROR {said}"));
+            assert!(changes_made(&f).is_empty(), "{:?}", changes_made(&f));
+        }
+    }
+}
+
+/// An old (MBR) partition table numbers its logical partitions by their order: with 5 deleted, sfdisk makes the old 6 the new 5, and the
+/// partition chosen as /dev/vdy6 would be the one after it. Such a plan is refused, on one disk as on two, before anything changes.
+#[test]
+fn a_deletion_that_would_renumber_other_partitions_is_refused() {
+    let logical = |dev: &str| {
+        let mut d = Disk::windows(dev);
+        d.table = "dos".into();
+        let mut last = d.parts[2].clone();
+        d.parts[2].sectors /= 2;
+        (last.start, last.sectors) = (last.start + last.sectors / 2, last.sectors / 2);
+        d.parts.push(last);
+        for (q, n) in d.parts.iter_mut().zip([1, 5, 6, 7]) {
+            (q.n, q.fstype) = (n, "ext4".into());
+        }
+        d
+    };
+    let using = |part: &str| {
+        format!(
+            r#"[{{"part": "new:e", "mount": "/boot/efi", "format": "vfat"}}, {{"part": "new:r", "mount": "/", "format": "btrfs"}},
+                {{"part": "{part}", "mount": "/home", "format": "ext4"}}]"#
+        )
+    };
+    for (delete, part, stops) in [("[5]", "/dev/vdy6", true), ("[7]", "/dev/vdy6", false), ("[5, 6, 7]", "/dev/vdy1", false)] {
+        let more = format!(r#"[{{"disk": "/dev/vdy", "delete": {delete}}}]"#);
+        let (live, mut f) = with_second(logical("/dev/vdy"));
+        let code = live.run(&mut f, &[], &two_disks(&[("more_disks", &more), ("use", &using(part))]));
+        assert_eq!(code, i32::from(stops), "{delete}: {:?}", f.out);
+        if stops {
+            assert!(f.out.last().unwrap().contains("would remove or renumber others that are kept"), "{:?}", f.out);
+            assert!(changes_made(&f).is_empty(), "{:?}", changes_made(&f));
+        }
+    }
+    let one = manual_plan(&[
+        ("delete", "[5]"),
+        ("create", "[]"),
+        (
+            "use",
+            r#"[{"part": "/dev/vdz1", "mount": "/boot/efi", "format": "vfat"}, {"part": "/dev/vdz6", "mount": "/", "format": "btrfs"}]"#,
+        ),
+    ]);
+    let (live, mut f) = with_second(Disk::empty("/dev/vdy", 300 * GB));
+    f.disks[0] = logical("/dev/vdz");
+    assert_eq!(live.run(&mut f, &[], &one), 1);
+    assert!(f.out.last().unwrap().contains("would remove or renumber others that are kept"), "{:?}", f.out);
+    assert!(changes_made(&f).is_empty(), "{:?}", changes_made(&f));
+}
+
+/// On an MBR disk with an extended partition new partitions go where sfdisk makes them, a primary one beside it and a logical one in it;
+/// what it would refuse is refused before the first change. Where the extended partition ends only root sees (lsblk says 1 KiB).
+#[test]
+fn new_partitions_beside_and_in_an_extended_one() {
+    let gib = 2048 * 1024;
+    let disk = || {
+        let mut d = Disk::windows("/dev/vdz");
+        d.table = "dos".into();
+        let of = d.parts[2].clone();
+        let part = |n: u32, start: i128, sectors: i128, fs: &str| {
+            let mut q = of.clone();
+            (q.n, q.start, q.sectors, q.fstype) = (n, start, sectors, fs.into());
+            q
+        };
+        d.parts.truncate(1);
+        d.parts.push(part(2, gib, 99 * gib, "ext4"));
+        d.parts.push(part(3, 100 * gib, 200 * gib, fake::EXTENDED));
+        d.parts.push(part(5, 100 * gib + 2048, 50 * gib, "ext4"));
+        d
+    };
+    let plan = |delete: &str, start: i128, size: i128| {
+        manual_plan(&[
+            ("delete", delete),
+            ("create", &format!(r#"[{{"id": "r", "start": {}, "size": {}, "kind": "linux"}}]"#, start * 512, size * 512)),
+            (
+                "use",
+                r#"[{"part": "/dev/vdz1", "mount": "/boot/efi", "format": "vfat"}, {"part": "new:r", "mount": "/", "format": "btrfs"}]"#,
+            ),
+        ])
+    };
+    for (what, delete, start, size, root) in [
+        ("where 2 was", "[2]", gib, 99 * gib, "/dev/vdz2"),
+        ("behind the extended one", "[]", 300 * gib, 100 * gib, "/dev/vdz4"),
+        ("behind 5, in the extended one", "[]", 151 * gib, 149 * gib, "/dev/vdz6"),
+        ("the only logical one again", "[5]", 100 * gib + 2048, 100 * gib, "/dev/vdz5"),
+        ("over the end of the extended one", "[]", 200 * gib, 200 * gib, ""),
+        ("up to 5, over the 1 MiB before it", "[2]", gib, 99 * gib + 2048, ""),
+        ("straight behind 5", "[]", 150 * gib + 2048, 50 * gib, ""),
+    ] {
+        let (live, mut f) = with_second(Disk::empty("/dev/vdy", 300 * GB));
+        f.disks[0] = disk();
+        let code = live.run(&mut f, &[], &plan(delete, start, size));
+        assert_eq!(code, i32::from(root.is_empty()), "{what}: {:?}", f.out);
+        if root.is_empty() {
+            let said = if what.starts_with("over the end") { "ends 100 GB after the start" } else { "" };
+            assert!(f.out.last().unwrap().contains(said), "{what}: {:?}", f.out);
+            assert!(changes_made(&f).is_empty(), "{what}: {:?}", changes_made(&f));
+        } else {
+            assert!(changes_made(&f).iter().any(|c| c.starts_with("mkfs.btrfs") && c.ends_with(root)), "{what}: {:?}", changes_made(&f));
+        }
+    }
+}
+
+/// An extended partition only holds others: nothing is made on it, or kept.
+#[test]
+fn the_extended_partition_itself_is_not_used() {
+    for format in [r#""ext4""#, "null"] {
+        let using = format!(
+            r#"[{{"part": "new:e", "mount": "/boot/efi", "format": "vfat"}}, {{"part": "new:r", "mount": "/", "format": "btrfs"}},
+                {{"part": "/dev/vdy2", "mount": "/home", "format": {format}}}]"#
+        );
+        let (live, mut f) = with_second(Disk::windows("/dev/vdy"));
+        f.disks[1].table = "dos".into();
+        f.disks[1].parts[1].fstype = fake::EXTENDED.into();
+        assert_eq!(live.run(&mut f, &[], &two_disks(&[("more_disks", r#"[{"disk": "/dev/vdy"}]"#), ("use", &using)])), 1);
+        let said = "ERROR /dev/vdy2 is an extended partition, which only holds others: choose another partition";
+        assert_eq!(f.out.last().unwrap(), said);
+        assert!(changes_made(&f).is_empty(), "{:?}", changes_made(&f));
+    }
+}
+
+/// bootctl takes an EFI partition and a /boot on GPT only: on an MBR disk neither is for systemd-boot, new or not. GRUB takes one there.
+#[test]
+fn a_boot_partition_on_an_mbr_disk_is_refused_in_step_1() {
+    let root = r#"{"part": "new:r", "mount": "/", "format": "btrfs"}"#;
+    let efi = r#"{"part": "/dev/vdy1", "mount": "/boot/efi", "format": "vfat"}"#;
+    let boot = r#"{"part": "/dev/vdy3", "mount": "/boot", "format": "vfat"}"#;
+    let create = r#"[{"id": "r", "start": 1048576, "size": 107374182400, "kind": "linux"}]"#;
+    let with_boot = format!("[{efi}, {boot}, {root}]");
+    let without = format!("[{efi}, {root}]");
+    for (using, table, grub, code) in [
+        (&with_boot, "dos", false, 1),
+        (&without, "dos", false, 1),
+        (&with_boot, "gpt", false, 0),
+        (&without, "gpt", false, 0),
+        (&without, "dos", true, 0),
+    ] {
+        let p = two_disks(&[("create", create), ("more_disks", r#"[{"disk": "/dev/vdy"}]"#), ("use", using)]);
+        let (live, mut f) = if grub { with_second(Disk::empty("/dev/vdy", GB)) } else { on_systemd_boot("") };
+        f.disks = vec![Disk::empty("/dev/vdz", 500 * GB), Disk::windows("/dev/vdy")];
+        f.disks[1].table = table.into();
+        // (room for the start-up images on both)
+        f.disks[1].parts[0].sectors = 2 * GB / 512;
+        f.disks[1].parts[2].start = 3 * GB / 512;
+        f.disks[1].parts.remove(1);
+        assert_eq!(live.run(&mut f, &[], &p), code, "{using} {table} {grub}: {:?}", f.out);
+        if code == 1 {
+            assert!(f.out.last().unwrap().contains("where systemd-boot cannot be installed"), "{:?}", f.out);
+            assert!(changes_made(&f).is_empty(), "{:?}", changes_made(&f));
+        }
+    }
+}
+
+/// A partition that was formatted counts as a change to its disk, in the words of a failure on the other one.
+#[test]
+fn a_formatted_partition_is_a_change_to_its_disk() {
+    let using = r#"[{"part": "/dev/vdy3", "mount": "/home", "format": "ext4"}, {"part": "new:e", "mount": "/boot/efi", "format": "vfat"},
+        {"part": "new:r", "mount": "/", "format": "btrfs"}]"#;
+    let (live, mut f) = with_second(Disk::windows("/dev/vdy"));
+    f.fail.push(vec!["mkfs.btrfs".into()]);
+    assert_eq!(live.run(&mut f, &[], &two_disks(&[("more_disks", r#"[{"disk": "/dev/vdy"}]"#), ("use", using)])), 1);
+    assert!(f.out.last().unwrap().ends_with("(on /dev/vdz; /dev/vdy had already been changed)"), "{:?}", f.out.last());
+}
+
+/// A failure after the tables were written names its disk and the ones that were changed, too.
+#[test]
+fn a_file_system_that_fails_names_its_disk() {
+    let encrypted = two_disks(&[("encrypt", "true"), ("encrypt_password", r#""disk-password""#)]);
+    let of_root = "(on /dev/vdz; /dev/vdy had already been changed)";
+    for (fails, plan) in [
+        (&["cryptsetup", "luksFormat"][..], &encrypted),
+        (&["btrfs", "subvolume", "create"], &encrypted),
+        (&["mount", "/dev/vdz2"], &two_disks(&[])),
+    ] {
+        let (live, mut f) = with_second(Disk::empty("/dev/vdy", 300 * GB));
+        f.fail.push(fails.iter().map(|w| w.to_string()).collect());
+        assert_eq!(live.run(&mut f, &[], plan), 1);
+        assert!(f.out.last().unwrap().ends_with(of_root), "{fails:?}: {:?}", f.out.last());
+    }
+    for (fails, said) in [
+        (&["mkfs.ext4"][..], "(on /dev/vdy; /dev/vdz had already been changed)"),
+        (&["mkfs.btrfs"], "(on /dev/vdz; /dev/vdy had already been changed)"),
+        (&["mount", "/dev/vdy1"], "(on /dev/vdy; /dev/vdz had already been changed)"),
+    ] {
+        let (live, mut f) = with_second(Disk::empty("/dev/vdy", 300 * GB));
+        f.fail.push(fails.iter().map(|w| w.to_string()).collect());
+        assert_eq!(live.run(&mut f, &[], &two_disks(&[])), 1);
+        let last = f.out.iter().rfind(|l| l.starts_with("ERROR")).unwrap();
+        assert!(last.ends_with(said), "{last}");
+    }
+}
+
+/// systemd-boot looks for the boot partition on the EFI partition's disk only: the two on different disks are refused in step 1.
+#[test]
+fn the_boot_partition_is_on_the_efi_partitions_disk() {
+    let boot = r#"{"id": "b", "start": 107375230976, "size": 1073741824, "kind": "xbootldr"}"#;
+    let home = r#"{"id": "h", "start": 1048576, "size": 107374182400, "kind": "linux"}"#;
+    let create = |boot: &str| {
+        format!(
+            r#"[{{"id": "e", "start": 1048576, "size": 536870912, "kind": "efi"}},
+                {{"id": "r", "start": 537919488, "size": 53687091200, "kind": "linux"}}{boot}]"#
+        )
+    };
+    let beside = format!(", {}", boot.replace("107375230976", "54225010688"));
+    let using = r#"[{"part": "new:e", "mount": "/boot/efi", "format": "vfat"}, {"part": "new:b", "mount": "/boot", "format": "vfat"},
+                    {"part": "new:r", "mount": "/", "format": "btrfs"}, {"part": "new:h", "mount": "/home", "format": "ext4"}]"#;
+    let more = |parts: &str| format!(r#"[{{"disk": "/dev/vdy", "new_table": true, "create": [{parts}]}}]"#);
+    for (create, more, said) in [
+        (create(&beside), more(home), None),
+        (
+            create(""),
+            more(&format!("{home}, {boot}")),
+            Some("ERROR the boot partition (/boot) has to be on the same disk as the EFI partition: systemd-boot looks for it only there"),
+        ),
+    ] {
+        let (live, mut f) = on_systemd_boot("");
+        f.disks = vec![Disk::empty("/dev/vdz", 500 * GB), Disk::empty("/dev/vdy", 300 * GB)];
+        let code = live.run(&mut f, &[], &two_disks(&[("create", &create), ("use", using), ("more_disks", &more)]));
+        assert_eq!(code, i32::from(said.is_some()), "{:?}", f.out);
+        if let Some(said) = said {
+            assert_eq!(f.out.last().unwrap(), said);
+            assert!(changes_made(&f).is_empty());
+        }
+    }
 }
 
 // ------------------------------------------------ a package's files in /boot from the install medium (Labyrinth LAB-82)

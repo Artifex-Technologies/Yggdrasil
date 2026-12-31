@@ -5,9 +5,9 @@ use std::collections::HashSet;
 
 use crate::catalog::{self, texts};
 use crate::conf::{Loader, Os, GIB};
-use crate::disks::{arg, free_space, get, index, iterate, part, to_int, Disk};
+use crate::disks::{arg, disk_of, free_space, get, index, iterate, number_of, part, to_int, Disk};
 use crate::failure;
-use crate::plan::{BOOT_ROLE, ESP_ROLE, MIB};
+use crate::plan::{on_disks, BOOT_ROLE, ESP_ROLE, MIB};
 use crate::progress::{Progress, QUIET_MS};
 use crate::py::{self, read_text, tail_chars, write_text, Fail, R};
 use crate::pyjson::{dict, loads, s, Int, Py, OTHER_NESTING};
@@ -195,6 +195,9 @@ pub struct Ctx<'a> {
     /// Where the new system's own file systems were mounted (its /, then each partition of its own under it): what
     /// unmount_all() writes to the disks before it unmounts.
     pub mounted: Vec<String>,
+    /// The disks of a plan with more than one (YGG-310), and those of them that were changed: for the words of a failure (`on_disk`).
+    disks: Vec<String>,
+    changed: Vec<String>,
     /// The clock from the program's start, and what each step took (timing.rs).
     pub timing: Timing,
     /// How far the step is, while it is the followed one (progress.rs).
@@ -589,6 +592,8 @@ impl<'a> Ctx<'a> {
             bound: false,
             opened: false,
             mounted: vec![],
+            disks: vec![],
+            changed: vec![],
             timing,
             progress: None,
             said: Default::default(),
@@ -996,11 +1001,16 @@ impl<'a> Ctx<'a> {
         // the window's check of the medium (--check-medium): waited for while it runs; a damaged one stops here
         self.medium_checked()?;
         let disk = p.at("disk").as_str().unwrap_or("").to_string();
-        let choice = self.disks()?.into_iter().find(|d| d.path.as_str() == Some(disk.as_str()));
-        let Some(mut choice) = choice else {
-            return stop(format!("{disk} cannot be installed onto (not a disk, read-only, or the {name} USB itself)"));
-        };
-        if !choice.big_enough {
+        let found = self.disks()?;
+        // the plan's disks as they are now, the one of / first (one alone, unless partitions were chosen by hand on more)
+        let mut chosen: Vec<Disk> = vec![];
+        for path in crate::plan::disk_paths(p) {
+            let Some(d) = found.iter().find(|d| d.path.as_str() == Some(path)) else {
+                return stop(format!("{path} cannot be installed onto (not there, not a disk, read-only, or the {name} USB itself)"));
+            };
+            chosen.push(d.clone());
+        }
+        if !chosen[0].big_enough {
             return stop(format!("{disk} is too small: {name} needs at least {} GB", floor_div(self.os.min_bytes, GIB)?));
         }
         if p.at("mode").as_str() == Some("erase") {
@@ -1010,31 +1020,45 @@ impl<'a> Ctx<'a> {
             }
         } else {
             // Windows' partition to be shrunk (YGG-309): read again as root now, before anything on the disk changes
-            if let Some(dev) = p.at("shrink").at("part").as_str() {
-                let q = choice.partitions.iter_mut().find(|q| q.path.as_str() == Some(dev) && q.fstype.as_str() == Some("ntfs"));
+            for (changes, d) in on_disks(p).zip(chosen.iter_mut()) {
+                let Some(dev) = changes.at("shrink").at("part").as_str() else { continue };
+                let q = d.partitions.iter_mut().find(|q| q.path.as_str() == Some(dev) && q.fstype.as_str() == Some("ntfs"));
                 if let Some(q) = q.filter(|q| !q.mounted) {
                     self.say("INFO", &format!("checking Windows' partition {dev} before shrinking it (ntfsresize --info)"))?;
                     q.ntfs = Some(self.ntfs_state(dev)?);
                 }
             }
-            if let Some(problem) = manual_fits(p, &choice, self.os.boot_loader)? {
+            for (changes, d) in on_disks(p).zip(chosen.iter_mut()) {
+                if d.table.as_str() == Some("dos") && !changes.at("new_table").truthy() && changes.at("create").truthy() {
+                    d.mbr = Some(self.mbr(changes, d)?);
+                }
+            }
+            if let Some(problem) = manual_fits(p, &chosen, self.os.boot_loader)? {
                 return stop(problem);
             }
-            self.kept_fat_can_be_checked(p, &choice)?;
+            // what something holds refuses its change, and by then others could have been changed
+            for dev in to_be_free(p, &chosen) {
+                if self.sys.held(&dev) {
+                    return stop(format!(
+                        "{dev} is in use (something on it is open: an encrypted partition, an LVM or a RAID, say); nothing was changed"
+                    ));
+                }
+            }
+            self.kept_fat_can_be_checked(p, &chosen)?;
         }
         // Secure Boot's state, for the log (YGG-266): reported only, the install does the same either way
         let secure_boot = yggdrasil_conf::secure_boot::state(std::path::Path::new(&format!("{}/efivars", self.host.efi)));
         self.say("INFO", secure_boot.words())
     }
 
-    /// Whether the check that `format_and_mount` gives each FAT file system the plan keeps on the disk D comes to its end. On one kind of
+    /// Whether the check that `format_and_mount` gives each FAT file system the plan keeps on its DISKS comes to its end. On one kind of
     /// damage it does not for hours (the name of a folder is there, its content is not, and what stood there before is taken for thousands
     /// of names), and it cannot be ended there, as it may be writing. So the same check is made here without writing, which can be.
-    fn kept_fat_can_be_checked(&mut self, p: &Py, d: &Disk) -> R<()> {
+    fn kept_fat_can_be_checked(&mut self, p: &Py, disks: &[Disk]) -> R<()> {
         for u in p.at("use").as_list().unwrap_or(&[]).iter().filter(|u| *u.at("format") == Py::None) {
             let dev = u.at("part").as_str().unwrap_or("");
             // (a number given twice keeps the last partition, as in `manual_fits`)
-            let kept = d.partitions.iter().rev().find(|q| q.path.as_str() == Some(dev));
+            let kept = disks.iter().flat_map(|d| d.partitions.iter().rev()).find(|q| q.path.as_str() == Some(dev));
             if kept.is_none_or(|q| q.fstype.as_str() != Some("vfat")) {
                 continue;
             }
@@ -1071,48 +1095,144 @@ impl<'a> Ctx<'a> {
         Ok(index(&v, "partitiontable")?.clone())
     }
 
-    /// Carries out the partitioning of a manual plan: the partitions made, ("new:id", their device).
-    fn manual_partition(&mut self, p: &Py) -> R<Vec<(String, Py)>> {
-        let disk = p.at("disk").as_str().unwrap_or("").to_string();
-        if p.at("new_table").truthy() {
-            self.run(&strings(&["wipefs", "-a", &disk]), None, true)?;
-            self.run(&strings(&["sfdisk", "--wipe", "always", &disk]), Some("label: gpt\n"), true)?;
-        } else {
-            // Windows' partition shrunk first (YGG-309): the file system, then the partition's end, before anything else
-            if let Some(dev) = p.at("shrink").at("part").as_str() {
-                let size = p.at("shrink").at("size").whole().unwrap_or(0);
-                let digits: String = {
-                    let rev: Vec<char> = dev.chars().rev().take_while(char::is_ascii_digit).collect();
-                    rev.into_iter().rev().collect()
-                };
-                let Ok(n) = digits.parse::<u32>() else {
-                    return stop(format!("{dev} has no partition number"));
-                };
-                let table = self.sfdisk_table(&disk)?;
-                let ss = to_int(get(&table, "sectorsize")?.unwrap_or(&Py::Int(Int::new(512))))?.value;
-                let dev = dev.to_string();
-                self.shrink_ntfs(&disk, n, &dev, size, ss)?;
-                self.settle()?;
+    /// What only root sees of the MBR table of D: where the extended partition that is kept there ends, and the size of a sector.
+    fn mbr(&mut self, changes: &Py, d: &Disk) -> R<crate::disks::Mbr> {
+        let table = self.sfdisk_table(d.path.as_str().unwrap_or(""))?;
+        let sector = to_int(get(&table, "sectorsize")?.unwrap_or(&Py::Int(Int::new(512))))?.value;
+        let deleted = changes.at("delete").as_list().unwrap_or(&[]);
+        let goes = |n: i128| deleted.iter().any(|x| x.whole() == Some(n));
+        let kept = d.partitions.iter().find(|q| crate::disks::is_extended(q.number.value, q.size.value) && !goes(q.number.value));
+        let mut extended_end = None;
+        for q in iterate(get(&table, "partitions")?.unwrap_or(&Py::List(vec![])))? {
+            let start = to_int(index(&q, "start")?)?.value * sector;
+            if kept.is_some_and(|k| k.start.value == start) {
+                extended_end = Some(start + to_int(index(&q, "size")?)?.value * sector);
+                break;
             }
-            // a number given twice is deleted once
-            let mut numbers: Vec<Int> = p
-                .at("delete")
-                .as_list()
-                .unwrap_or(&[])
-                .iter()
-                .filter_map(|n| if let Py::Int(i) = n { Some(i.clone()) } else { None })
-                .collect();
+        }
+        Ok(crate::disks::Mbr { sector, extended_end })
+    }
+
+    /// Which disk of a plan with more than one `dev` is, or is on (the encrypted / is on the first). None with one disk.
+    fn disk_with(&self, dev: &str) -> Option<String> {
+        let disks: Vec<&str> = self.disks.iter().map(String::as_str).collect();
+        let on = disks.iter().copied().find(|d| *d == dev).or_else(|| disk_of(dev, &disks));
+        on.or(disks.first().copied()).map(str::to_string)
+    }
+
+    /// `done` with a failure's words made whole in a plan with more than one disk: which one it was (`disk_with`) and whether others had
+    /// been changed by then.
+    fn on_disk<T>(&self, dev: &str, done: R<T>) -> R<T> {
+        let (Err(Fail::Stop(why)), Some(disk)) = (&done, self.disk_with(dev)) else { return done };
+        let disks = &self.disks;
+        let others: Vec<&str> = self.changed.iter().map(String::as_str).filter(|d| *d != disk).collect();
+        let others = match others[..] {
+            [] if disks.len() == 2 => "nothing on the other disk was changed".to_string(),
+            [] => "nothing on the other disks was changed".to_string(),
+            _ => format!("{} had already been changed", others.join(" and ")),
+        };
+        stop(format!("{why} (on {disk}; {others})"))
+    }
+
+    /// The disk that `dev` is, or is on, was changed.
+    fn was_changed(&mut self, dev: &str) {
+        if let Some(disk) = self.disk_with(dev).filter(|disk| !self.changed.contains(disk)) {
+            self.changed.push(disk);
+        }
+    }
+
+    /// Carries out the partitioning of a manual plan: the partitions made, ("new:id", their device). On several disks (YGG-310) Windows'
+    /// partitions are shrunk first, what is likeliest to be refused (each one's dry run before the first is shrunk), then the partition tables change, that of the disk of / first. A
+    /// failure then says on which disk it was and which others had been changed.
+    fn manual_partition(&mut self, p: &Py) -> R<Vec<(String, Py)>> {
+        let paths = crate::plan::disk_paths(p);
+        if paths.len() > 1 {
+            self.disks = strings(&paths);
+        }
+        // every check that changes nothing, then every Windows shrunk, then the tables
+        let mut shrinks = vec![];
+        for (changes, disk) in on_disks(p).zip(paths.iter().copied()) {
+            let looked = self.shrink_wanted(changes, disk);
+            shrinks.extend(self.on_disk(disk, looked)?.map(|shrink| (disk, shrink)));
+        }
+        for (disk, (n, dev, size, sector)) in shrinks {
+            let done = self.shrink_ntfs(disk, n, dev, size, sector);
+            self.on_disk(disk, done)?;
+            self.was_changed(disk);
+            self.settle()?;
+        }
+        let mut made = vec![];
+        for (changes, disk) in on_disks(p).zip(paths.iter().copied()) {
+            let done = self.change_table(changes, disk, &mut made);
+            if self.on_disk(disk, done)? {
+                self.was_changed(disk);
+            }
+        }
+        self.types_of_kept(p, &paths)?;
+        self.settle()?;
+        // every partition the plan uses, kept or made, before anything is formatted or mounted
+        let mut used: Vec<String> = vec![];
+        for u in p.at("use").as_list().unwrap_or(&[]) {
+            let name = u.at("part").as_str().unwrap_or("");
+            let node = match made.iter().find(|(k, _)| k == name) {
+                Some((_, dev)) => dev.as_str().unwrap_or(""),
+                None => name,
+            };
+            if node.starts_with("/dev/") && !used.iter().any(|x| x == node) {
+                used.push(node.to_string());
+            }
+        }
+        for node in used {
+            let done = self.wait_for(std::slice::from_ref(&node));
+            self.on_disk(&node, done)?;
+        }
+        Ok(made)
+    }
+
+    /// Windows' partition to be shrunk on DISK (YGG-309), when the plan's `changes` there say so, after ntfsresize's dry run: its number,
+    /// its device, its new size and the disk's sector size.
+    fn shrink_wanted<'p>(&mut self, changes: &'p Py, disk: &str) -> R<Option<(u32, &'p str, i128, i128)>> {
+        let Some(dev) = changes.at("shrink").at("part").as_str() else { return Ok(None) };
+        let size = changes.at("shrink").at("size").whole().unwrap_or(0);
+        let Ok(n) = number_of(dev).parse::<u32>() else {
+            return stop(format!("{dev} has no partition number"));
+        };
+        let table = self.sfdisk_table(disk)?;
+        let ss = to_int(get(&table, "sectorsize")?.unwrap_or(&Py::Int(Int::new(512))))?.value;
+        self.shrink_dry_run(dev, size, ss)?;
+        Ok(Some((n, dev, size, ss)))
+    }
+
+    /// The partition table of DISK changed as the plan's `changes` there say: made new, or partitions deleted, then the new partitions,
+    /// which go to `made`. Whether anything was changed.
+    fn change_table(&mut self, changes: &Py, disk: &str, made: &mut Vec<(String, Py)>) -> R<bool> {
+        // a number given twice is deleted once
+        let mut numbers: Vec<Int> = changes
+            .at("delete")
+            .as_list()
+            .unwrap_or(&[])
+            .iter()
+            .filter_map(|n| if let Py::Int(i) = n { Some(i.clone()) } else { None })
+            .collect();
+        let creates = changes.at("create").as_list().unwrap_or(&[]);
+        let new_table = changes.at("new_table").truthy();
+        if !new_table && numbers.is_empty() && creates.is_empty() {
+            return Ok(false);
+        }
+        if new_table {
+            self.run(&strings(&["wipefs", "-a", disk]), None, true)?;
+            self.run(&strings(&["sfdisk", "--wipe", "always", disk]), Some("label: gpt\n"), true)?;
+        } else {
             numbers.sort_by(|a, b| (b.value, b.text.len(), &b.text).cmp(&(a.value, a.text.len(), &a.text)));
             numbers.dedup();
             for n in numbers {
-                self.run(&strings(&["sfdisk", "--delete", &disk, &n.text]), None, true)?;
+                self.run(&strings(&["sfdisk", "--delete", disk, &n.text]), None, true)?;
             }
         }
         self.settle()?;
-        let table = self.sfdisk_table(&disk)?;
+        let table = self.sfdisk_table(disk)?;
         let ss = to_int(get(&table, "sectorsize")?.unwrap_or(&Py::Int(Int::new(512))))?.value;
-        let mut made: Vec<(String, Py)> = vec![];
-        for c in p.at("create").as_list().unwrap_or(&[]) {
+        for c in creates {
             let start = floor_div(c.at("start").whole().unwrap_or(0), ss)?;
             let kind = match c.at("kind").as_str() {
                 Some("efi") => "uefi",
@@ -1121,9 +1241,9 @@ impl<'a> Ctx<'a> {
                 _ => "linux",
             };
             let size = floor_div(c.at("size").whole().unwrap_or(0), ss)?;
-            self.run(&strings(&["sfdisk", "--append", &disk]), Some(&format!("start={start}, size={size}, type={kind}\n")), true)?;
+            self.run(&strings(&["sfdisk", "--append", disk]), Some(&format!("start={start}, size={size}, type={kind}\n")), true)?;
             self.settle()?;
-            let table = self.sfdisk_table(&disk)?;
+            let table = self.sfdisk_table(disk)?;
             let mut node = None;
             for q in iterate(get(&table, "partitions")?.unwrap_or(&Py::List(vec![])))? {
                 if to_int(index(&q, "start")?)?.value == start {
@@ -1139,6 +1259,11 @@ impl<'a> Ctx<'a> {
             }
             made.push((format!("new:{}", c.at("id").as_str().unwrap_or("")), node));
         }
+        Ok(true)
+    }
+
+    /// Gives existing partitions their type where the plan formats them for a role that needs one, each on its disk.
+    fn types_of_kept(&mut self, p: &Py, paths: &[&str]) -> R<()> {
         // an existing partition chosen as the EFI partition and formatted gets the EFI type, so firmware looks there; one chosen
         // as the boot partition gets XBOOTLDR's, which is how systemd-boot and bootctl find it: without it the new system would
         // not start, so a failure stops the install
@@ -1151,31 +1276,16 @@ impl<'a> Ctx<'a> {
                 _ => continue,
             };
             if index(u, "format")?.truthy() && !partname.starts_with("new:") {
-                let digits: String = {
-                    let rev: Vec<char> = partname.chars().rev().take_while(|c| pycompat::decimal(*c).is_some()).collect();
-                    rev.into_iter().rev().collect()
+                let Some(disk) = disk_of(&partname, paths) else {
+                    return stop(format!("{partname} has no partition number"));
                 };
-                if digits.is_empty() {
-                    return crash("'NoneType' object has no attribute 'group'");
-                }
-                self.run(&strings(&["sfdisk", "--part-type", &disk, &digits, kind]), None, kind == crate::disks::XBOOTLDR)?;
+                let argv = strings(&["sfdisk", "--part-type", disk, number_of(&partname), kind]);
+                let done = self.run(&argv, None, kind == crate::disks::XBOOTLDR);
+                self.on_disk(disk, done)?;
+                self.was_changed(disk);
             }
         }
-        self.settle()?;
-        // every partition the plan uses, kept or made, before anything is formatted or mounted
-        let mut used: Vec<String> = vec![];
-        for u in p.at("use").as_list().unwrap_or(&[]) {
-            let name = u.at("part").as_str().unwrap_or("");
-            let node = match made.iter().find(|(k, _)| k == name) {
-                Some((_, dev)) => dev.as_str().unwrap_or(""),
-                None => name,
-            };
-            if node.starts_with("/dev/") && !used.iter().any(|x| x == node) {
-                used.push(node.to_string());
-            }
-        }
-        self.wait_for(&used)?;
-        Ok(made)
+        Ok(())
     }
 
     fn encrypt(&mut self, dev: &str, password: &str) -> R<String> {
@@ -1258,7 +1368,10 @@ impl<'a> Ctx<'a> {
                 let mut argv = strings(MKFS.iter().find(|(k, _)| *k == fmt).map(|(_, a)| *a).unwrap_or(&[]));
                 argv.push(LABELS.iter().find(|(m, _)| m == mount).map_or(default_label.clone(), |(_, l)| l.to_string()));
                 argv.push(arg(dev)?);
-                self.run(&argv, None, true)?;
+                let dev = dev.as_str().unwrap_or("");
+                self.was_changed(dev);
+                let done = self.run(&argv, None, true);
+                self.on_disk(dev, done)?;
             }
         }
         let (root_dev, _, root_fs) = uses.iter().find(|u| u.1 == "/").cloned().unwrap();
@@ -1269,10 +1382,12 @@ impl<'a> Ctx<'a> {
         let mut fstab = vec![];
         if root_fs.as_deref() == Some("btrfs") {
             let subs: Vec<(&str, &str)> = SUBVOLUMES.iter().copied().filter(|(_, w)| !(*w == "home" && own_home)).collect();
-            self.run(&strings(&["mount", &root_dev, &target]), None, true)?;
+            let done = self.run(&strings(&["mount", &root_dev, &target]), None, true);
+            self.on_disk(&root_dev, done)?;
             self.mounted.push(target.clone());
             for (sub, _) in &subs {
-                self.run(&strings(&["btrfs", "subvolume", "create", &format!("{target}/{sub}")]), None, true)?;
+                let done = self.run(&strings(&["btrfs", "subvolume", "create", &format!("{target}/{sub}")]), None, true);
+                self.on_disk(&root_dev, done)?;
             }
             self.run(&strings(&["umount", &target]), None, true)?;
             let opts = "compress=zstd:1,noatime";
@@ -1280,11 +1395,13 @@ impl<'a> Ctx<'a> {
             for (sub, place) in &subs {
                 let dst = py::join(&target, place);
                 py::makedirs(&dst)?;
-                self.run(&strings(&["mount", "-o", &format!("{opts},subvol={sub}"), &root_dev, &dst]), None, true)?;
+                let done = self.run(&strings(&["mount", "-o", &format!("{opts},subvol={sub}"), &root_dev, &dst]), None, true);
+                self.on_disk(&root_dev, done)?;
                 fstab.push(format!("{root} /{place} btrfs {opts},subvol=/{sub} 0 0"));
             }
         } else {
-            self.run(&strings(&["mount", &root_dev, &target]), None, true)?;
+            let done = self.run(&strings(&["mount", &root_dev, &target]), None, true);
+            self.on_disk(&root_dev, done)?;
             self.mounted.push(target.clone());
             let root = self.in_fstab(&root_dev)?;
             fstab.push(format!("{root} / {} noatime 0 1", root_fs.unwrap_or_default()));
@@ -1311,7 +1428,8 @@ impl<'a> Ctx<'a> {
                     kept
                 }
             };
-            self.run(&strings(&["mount", &dev, &dst]), None, true)?;
+            let done = self.run(&strings(&["mount", &dev, &dst]), None, true);
+            self.on_disk(&dev, done)?;
             self.mounted.push(dst.clone());
             // FAT keeps no owner or mode of its own: only root reads the EFI partition and the boot partition
             let opts = if role == ESP_ROLE || role == BOOT_ROLE {
@@ -2374,7 +2492,7 @@ fi
     /// GRUB's firmware boot entry (step 9, after the Install click; grub-install ran in step 7 with --no-nvram), the one
     /// grub-install 2.16 itself writes (grub_install_register_efi): none when a boot entry the firmware lists already names
     /// GRUB's file (efibootmgr's list, compared without case: GRUB then leaves the entries as they are), else `efibootmgr -q -c
-    /// -d DISK -p N -w -L ID -l \EFI\ID\grubx64.efi`, N the EFI partition's number on the chosen disk (its device's last
+    /// -d DISK -p N -w -L ID -l \EFI\ID\grubx64.efi`, N the EFI partition's number on its disk (its device's last
     /// digits: the kernel's number for it, GPT's slot), the same label and file as before. systemd-boot's (YGG-443): the file
     /// `\EFI\systemd\systemd-bootx64.efi`, the same label, and since that file has the same path on every EFI partition, only
     /// an entry that also names this EFI partition (its PARTUUID, from blkid) counts.
@@ -2401,14 +2519,11 @@ fi
         if named {
             return self.say("INFO", &format!("the firmware already has a boot entry for {file}: left as it is"));
         }
-        let number: String = {
-            let rev: Vec<char> = esp.chars().rev().take_while(char::is_ascii_digit).collect();
-            rev.into_iter().rev().collect()
-        };
+        let number = number_of(esp);
         if number.is_empty() {
             return stop(format!("the EFI partition {esp} has no partition number in its name"));
         }
-        self.inside(&strings(&["efibootmgr", "-q", "-c", "-d", disk, "-p", &number, "-w", "-L", &id, "-l", &file]), None, true)?;
+        self.inside(&strings(&["efibootmgr", "-q", "-c", "-d", disk, "-p", number, "-w", "-L", &id, "-l", &file]), None, true)?;
         Ok(())
     }
 
@@ -2602,7 +2717,7 @@ fi
             let (esp, root_part) = self.partition(&disk)?;
             (vec![(s(&esp), ESP_ROLE.into(), Some("vfat".into())), (s(&root_part), "/".into(), Some("btrfs".into()))], s(&root_part))
         } else {
-            self.say("INFO", &format!("installing onto the partitions chosen on {disk}"))?;
+            self.say("INFO", &format!("installing onto the partitions chosen on {}", crate::plan::disk_paths(p).join(" and ")))?;
             let made = self.manual_partition(p)?;
             let mut plan = vec![];
             for u in iterate(index(p, "use")?)? {
@@ -2622,7 +2737,10 @@ fi
         let password = p.at("encrypt_password").as_str().unwrap_or("").to_string();
         let mut root = root_part.clone();
         if encrypted {
-            root = s(&self.encrypt(&arg(&root_part)?, &password)?);
+            let dev = arg(&root_part)?;
+            self.was_changed(&dev);
+            let done = self.encrypt(&dev, &password);
+            root = s(&self.on_disk(&dev, done)?);
             for u in plan.iter_mut() {
                 if u.1 == "/" {
                     u.0 = root.clone();
@@ -2681,7 +2799,9 @@ fi
             }
         }
         // the firmware's boot entry only now: an install stopped before the Install click (or before this) changed nothing there
-        self.timed("firmware boot entry (efibootmgr)", |me| me.boot_entry(&disk, &esp))?;
+        // (it names the EFI partition's disk, which need not be the one of /)
+        let esp_disk = disk_of(&esp, &crate::plan::disk_paths(p)).unwrap_or(&disk);
+        self.timed("firmware boot entry (efibootmgr)", |me| me.boot_entry(esp_disk, &esp))?;
         // Secure Boot's keys and signatures after the Install click (nothing of it before), and before the finishing program, so
         // it signs what it builds; the firmware's keys are only changed at the new system's first start
         let signed = secure_boot && self.timed("Secure Boot: keys and signatures (sbctl)", |me| me.secure_boot_prepare(esp_formatted))?;
@@ -2744,11 +2864,45 @@ fn checked(argv: &[String], r: Output) -> R<Output> {
     Ok(r)
 }
 
-/// A manual plan against the disk as it is now: the partitions it names exist and are not in use, the new ones fit in free
-/// space, / is big enough, and the EFI partition has room for what the install writes there (esp.rs: free space on one kept
-/// as it is, size on one formatted or made); with systemd-boot (`loader`) a boot partition, or an EFI partition that holds
-/// /boot, has room for the start-up images too (esp.rs `BOOT_MIN`). An error, or None.
-pub fn manual_fits(p: &Py, d: &Disk, loader: Loader) -> R<Option<String>> {
+/// What nothing may hold open when a manual plan's changes begin: each of its `disks` whose table is written anew or gets partitions, and
+/// elsewhere the partitions that are deleted, formatted or mounted.
+fn to_be_free(p: &Py, disks: &[Disk]) -> Vec<String> {
+    let mut out = vec![];
+    for (changes, d) in on_disks(p).zip(disks) {
+        if ["new_table", "create", "shrink"].iter().any(|key| changes.at(key).truthy()) {
+            out.push(d.path.as_str().unwrap_or("").to_string());
+        }
+        let goes = |q: &crate::disks::Part| {
+            let deleted = changes.at("delete").as_list().unwrap_or(&[]);
+            let used = p.at("use").as_list().unwrap_or(&[]);
+            deleted.iter().any(|n| n.whole() == Some(q.number.value)) || used.iter().any(|u| u.at("part") == &q.path)
+        };
+        let parts = d.partitions.iter().filter(|q| !changes.at("new_table").truthy() && goes(q));
+        out.extend(parts.filter_map(|q| q.path.as_str()).map(str::to_string));
+    }
+    out
+}
+
+/// What a manual plan leaves on one of its disks.
+struct Changed<'a> {
+    disk: &'a Disk,
+    deleted: Vec<Int>,
+}
+
+impl Changed<'_> {
+    fn is_deleted(&self, n: i128) -> bool {
+        self.deleted.iter().any(|x| x.value == n && x.value.abs() < crate::pyjson::CLAMP)
+    }
+
+    /// The partition `dev` of this disk that is still there (a path given twice is the last partition's).
+    fn kept(&self, dev: &str) -> Option<&crate::disks::Part> {
+        self.disk.partitions.iter().rev().find(|q| q.path.as_str() == Some(dev)).filter(|q| !self.is_deleted(q.number.value))
+    }
+}
+
+/// What the plan's `changes` on the disk `d` leave there: the partitions they name exist and are not in use, and the new ones fit in
+/// free space. An error in words otherwise (`on`: which disk, where the plan has more than one).
+fn changed<'a>(changes: &'a Py, d: &'a Disk, uses: &[Py], on: &str, loader: Loader) -> R<Result<Changed<'a>, String>> {
     for q in &d.partitions {
         if matches!(q.path, Py::List(_) | Py::Dict(_)) {
             return crash(format!("unhashable type: '{}'", q.path.type_name()));
@@ -2756,103 +2910,148 @@ pub fn manual_fits(p: &Py, d: &Disk, loader: Loader) -> R<Option<String>> {
     }
     // {q["number"]: q}: a number given twice keeps the last partition
     let by_num = |n: i128| d.partitions.iter().rev().find(|q| q.number.value == n);
-    let new_table = p.at("new_table").truthy();
+    let new_table = changes.at("new_table").truthy();
     let mut deleted: Vec<Int> = if new_table {
         d.partitions.iter().map(|q| q.number.clone()).collect()
     } else {
-        p.at("delete").as_list().unwrap_or(&[]).iter().filter_map(|n| if let Py::Int(i) = n { Some(i.clone()) } else { None }).collect()
+        let named = changes.at("delete").as_list().unwrap_or(&[]);
+        named.iter().filter_map(|n| if let Py::Int(i) = n { Some(i.clone()) } else { None }).collect()
     };
     deleted.sort_by(|a, b| (a.value, a.text.len(), &a.text).cmp(&(b.value, b.text.len(), &b.text)));
     deleted.dedup();
-    let is_deleted = |n: i128| deleted.iter().any(|x| x.value == n && x.value.abs() < crate::pyjson::CLAMP);
-    if !new_table && !d.table.truthy() {
-        return Ok(Some("the disk has no partition table: start with a new one".into()));
+    let creates = changes.at("create").as_list().unwrap_or(&[]);
+    // (a further disk that is only used as it is needs no table)
+    let changes_nothing = !on.is_empty() && deleted.is_empty() && creates.is_empty();
+    if !new_table && !d.table.truthy() && !changes_nothing {
+        return Ok(Err(format!("the disk{} has no partition table: start with a new one", on.replace(" on", ""))));
     }
     for n in &deleted {
         match by_num(n.value).filter(|_| n.value.abs() < crate::pyjson::CLAMP) {
-            None => return Ok(Some(format!("there is no partition {} to delete", n.text))),
-            Some(q) if q.mounted => return Ok(Some(format!("{} is in use (mounted)", q.path.py_str()))),
+            None => return Ok(Err(format!("there is no partition {} to delete{on}", n.text))),
+            Some(q) if q.mounted => return Ok(Err(format!("{} is in use (mounted)", q.path.py_str()))),
             Some(_) => {}
         }
     }
-    // Windows' NTFS partition to be shrunk first (YGG-309): its new size counts for the free space
-    let shrink = match p.at("shrink") {
-        Py::None => None,
-        sh => Some((sh.at("part").as_str().unwrap_or("").to_string(), sh.at("size").whole().unwrap_or(0))),
-    };
-    if let Some((partname, size)) = &shrink {
-        let q = d.partitions.iter().rev().find(|q| q.path.as_str() == Some(partname.as_str()));
-        if let Some(problem) = shrink_problem(partname, *size, q.filter(|q| !new_table && !is_deleted(q.number.value)), d, p) {
-            return Ok(Some(problem));
+    if !new_table && d.table.as_str() == Some("dos") {
+        let parts: Vec<_> = d.partitions.iter().map(|q| (q.number.value, q.start.value, q.size.value)).collect();
+        let whole = |c: &Py, key: &str| c.at(key).whole().unwrap_or(0);
+        let new: Vec<_> = creates.iter().map(|c| (whole(c, "start"), whole(c, "start") + whole(c, "size"))).collect();
+        let here = |part: &str| match part.strip_prefix("new:") {
+            Some(id) => creates.iter().any(|c| c.at("id").as_str() == Some(id)),
+            None => d.partitions.iter().any(|q| q.path.as_str() == Some(part)),
+        };
+        let starts = |u: &Py| [Some(ESP_ROLE), Some(BOOT_ROLE)].contains(&u.at("mount").as_str());
+        let boot = loader == Loader::SystemdBoot && uses.iter().any(|u| starts(u) && u.at("part").as_str().is_some_and(here));
+        let gone: Vec<i128> = deleted.iter().map(|n| n.value).collect();
+        if let Some(why) = crate::disks::mbr_problem(&parts, &gone, &new, boot, d.mbr) {
+            return Ok(Err(format!("{} cannot be changed so: {why}", d.path.py_str())));
         }
     }
-    let size_now = |q: &crate::disks::Part| match &shrink {
-        Some((partname, size)) if q.path.as_str() == Some(partname.as_str()) => *size,
-        _ => q.size.value,
+    let after = Changed { disk: d, deleted };
+    // Windows' NTFS partition to be shrunk first (YGG-309), and its new size, which counts for the free space
+    let shrink = match changes.at("shrink") {
+        Py::None => None,
+        sh => Some((sh.at("part").as_str().unwrap_or(""), sh.at("size").whole().unwrap_or(0))),
     };
+    if let Some((partname, size)) = shrink {
+        if let Some(problem) = shrink_problem(partname, size, after.kept(partname).filter(|_| !new_table), d, uses) {
+            return Ok(Err(problem));
+        }
+    }
+    let size_now = |q: &crate::disks::Part| shrink.filter(|(dev, _)| q.path.as_str() == Some(*dev)).map_or(q.size.value, |(_, size)| size);
     let kept: Vec<(i128, i128)> =
-        d.partitions.iter().filter(|q| !is_deleted(q.number.value)).map(|q| (q.start.value, size_now(q))).collect();
+        d.partitions.iter().filter(|q| !after.is_deleted(q.number.value)).map(|q| (q.start.value, size_now(q))).collect();
     let gaps = free_space(&kept, MIB, d.size.value - MIB);
     let mut taken: Vec<(i128, i128)> = vec![];
-    let creates = p.at("create").as_list().unwrap_or(&[]);
     for c in creates {
         let (start, size) = (c.at("start").whole().unwrap_or(0), c.at("size").whole().unwrap_or(0));
         let inside_gap = gaps.iter().any(|g| g.0 <= start && start + size <= g.0 + g.1);
         let overlaps = taken.iter().any(|t| start < t.0 + t.1 && t.0 < start + size);
         if !inside_gap || overlaps || start.rem_euclid(MIB) != 0 {
-            return Ok(Some("a new partition does not fit in the free space".into()));
+            return Ok(Err(format!("a new partition does not fit in the free space{on}")));
         }
         taken.push((start, size));
     }
-    let mut sizes: Vec<(String, i128)> =
-        creates.iter().map(|c| (format!("new:{}", c.at("id").as_str().unwrap_or("")), c.at("size").whole().unwrap_or(0))).collect();
-    let set_size = |sizes: &mut Vec<(String, i128)>, k: &str, v: i128| match sizes.iter_mut().find(|(key, _)| key == k) {
-        Some(slot) => slot.1 = v,
-        None => sizes.push((k.to_string(), v)),
-    };
+    Ok(Ok(after))
+}
+
+/// A manual plan against its disks as they are now (`disks`, the one of / first): what it changes on each fits there (`changed`), the
+/// partitions it uses are there, / is big enough, and the EFI partition has room for what the install writes there (esp.rs: free
+/// space on one kept as it is, size on one formatted or made); with systemd-boot (`loader`) a boot partition, or an EFI partition
+/// that holds /boot, has room for the start-up images too (esp.rs `BOOT_MIN`), and is on the EFI partition's disk. An error, or None.
+pub fn manual_fits(p: &Py, disks: &[Disk], loader: Loader) -> R<Option<String>> {
     let uses = p.at("use").as_list().unwrap_or(&[]);
+    let mut after: Vec<Changed> = vec![];
+    for (changes, d) in on_disks(p).zip(disks) {
+        let on = if disks.len() > 1 { format!(" on {}", d.path.py_str()) } else { String::new() };
+        match changed(changes, d, uses, &on, loader)? {
+            Ok(c) => after.push(c),
+            Err(problem) => return Ok(Some(problem)),
+        }
+    }
     // with systemd-boot and no boot partition, the EFI partition is /boot
     let esp_holds_boot = loader == Loader::SystemdBoot && !uses.iter().any(|u| u.at("mount").as_str() == Some(BOOT_ROLE));
+    // the disks (by their place in the plan) of the EFI partition and a boot partition
+    let (mut esp_on, mut boot_on) = (None, None);
     for u in uses {
         let partname = index(u, "part")?.as_str().unwrap_or("").to_string();
         let mount = index(u, "mount")?.as_str().unwrap_or("").to_string();
-        if !partname.starts_with("new:") {
-            let q = d.partitions.iter().rev().find(|q| q.path.as_str() == Some(partname.as_str()));
-            let Some(q) = q.filter(|q| !is_deleted(q.number.value)) else {
-                return Ok(Some(format!("{partname} is not a partition on {} (or it is being deleted)", d.path.py_str())));
+        let (place, size) = if let Some(id) = partname.strip_prefix("new:") {
+            let made = on_disks(p).enumerate().find_map(|(i, changes)| {
+                let made = changes.at("create").as_list().unwrap_or(&[]).iter().rev().find(|c| c.at("id").as_str() == Some(id))?;
+                Some((i, made.at("size").whole().unwrap_or(0)))
+            });
+            made.unwrap_or((0, 0))
+        } else {
+            let Some((i, q)) = after.iter().enumerate().find_map(|(i, c)| Some((i, c.kept(&partname)?))) else {
+                let on: Vec<String> = after.iter().map(|c| c.disk.path.py_str()).collect();
+                return Ok(Some(format!("{partname} is not a partition on {} (or it is being deleted)", on.join(" or "))));
             };
             if q.mounted {
                 return Ok(Some(format!("{partname} is in use (mounted)")));
+            }
+            if let Some(problem) = crate::disks::extended_problem(&partname, q.number.value, q.size.value) {
+                return Ok(Some(problem));
             }
             let keep = *index(u, "format")? == Py::None;
             if keep && mount == ESP_ROLE && q.fstype.as_str() != Some("vfat") {
                 return Ok(Some(format!("{partname} has no FAT file system to use as the EFI partition as it is: format it")));
             }
-            if keep && mount != ESP_ROLE && !q.fstype.truthy() {
-                return Ok(Some(format!("{partname} has no file system to keep: format it")));
+            let kept = || crate::disks::kept_problem(&partname, q.fstype.as_str().unwrap_or(""), &mount);
+            if let Some(problem) = (keep && mount != ESP_ROLE).then(kept).flatten() {
+                return Ok(Some(problem));
             }
             if keep && mount == ESP_ROLE {
                 if let Some(problem) = crate::esp::kept_problem(&partname, q.size.value, q.fs_free, loader) {
                     return Ok(Some(problem));
                 }
                 // kept: its free space counts, not its size
+                esp_on = Some(i);
                 continue;
             }
-            set_size(&mut sizes, &partname, q.size.value);
-        }
-        let size = sizes.iter().find(|(k, _)| *k == partname).map_or(0, |(_, v)| *v);
-        if mount == "/" && size < MIN_ROOT {
-            return Ok(Some(format!("/ needs at least {} GB", MIN_ROOT / GIB)));
-        }
-        if mount == ESP_ROLE {
-            if let Some(problem) = crate::esp::formatted_problem(size) {
-                return Ok(Some(problem));
+            (i, q.size.value)
+        };
+        match mount.as_str() {
+            "/" if place != 0 => return Ok(Some("the system (/) has to be on the disk the plan names first".into())),
+            "/" if size < MIN_ROOT => return Ok(Some(format!("/ needs at least {} GB", MIN_ROOT / GIB))),
+            ESP_ROLE => {
+                esp_on = Some(place);
+                if let Some(problem) = crate::esp::formatted_problem(size) {
+                    return Ok(Some(problem));
+                }
             }
+            BOOT_ROLE => boot_on = Some(place),
+            _ => {}
         }
         let holds_boot = mount == BOOT_ROLE || (mount == ESP_ROLE && esp_holds_boot);
         if let Some(problem) = crate::esp::boot_problem(size, mount == ESP_ROLE).filter(|_| holds_boot) {
             return Ok(Some(problem));
         }
+    }
+    if boot_on.is_some() && boot_on != esp_on {
+        return Ok(Some(
+            "the boot partition (/boot) has to be on the same disk as the EFI partition: systemd-boot looks for it only there".into(),
+        ));
     }
     Ok(None)
 }
@@ -2860,7 +3059,7 @@ pub fn manual_fits(p: &Py, d: &Disk, loader: Loader) -> R<Option<String>> {
 /// What is wrong with shrinking `partname` (`q`, None when it is not a partition on the disk or is being deleted) to `size`
 /// bytes (YGG-309), or None: an NTFS partition, not in use or used by the plan, made smaller and ending on a MiB, and no smaller
 /// than Windows' smallest (ntfs.rs), with nothing the root side found against shrinking it now.
-fn shrink_problem(partname: &str, size: i128, q: Option<&crate::disks::Part>, d: &Disk, p: &Py) -> Option<String> {
+fn shrink_problem(partname: &str, size: i128, q: Option<&crate::disks::Part>, d: &Disk, uses: &[Py]) -> Option<String> {
     let Some(q) = q else {
         return Some(format!("{partname} is not a partition on {} (or it is being deleted)", d.path.py_str()));
     };
@@ -2870,7 +3069,7 @@ fn shrink_problem(partname: &str, size: i128, q: Option<&crate::disks::Part>, d:
     if q.mounted {
         return Some(format!("{partname} is in use (mounted)"));
     }
-    if p.at("use").as_list().unwrap_or(&[]).iter().any(|u| u.at("part").as_str() == Some(partname)) {
+    if uses.iter().any(|u| u.at("part").as_str() == Some(partname)) {
         return Some(format!("{partname} is shrunk, and cannot be used for the new system as well"));
     }
     if size <= 0 || size >= q.size.value {
@@ -3026,6 +3225,7 @@ mod tests {
                 part(3, (17 + esp_mib) * MIB, windows, "ntfs", false, None),
             ],
             free: vec![],
+            mbr: None,
         }
     }
 
@@ -3074,11 +3274,11 @@ mod tests {
             d
         };
         let fine = || read(Some(crate::ntfs::Ntfs { used: 60 * GIB, min: 55 * GIB, windows: true, refused: None }));
-        let refused = |p: &Py, d: &Disk| manual_fits(p, d, Loader::Grub).unwrap().unwrap_or_default();
+        let refused = |p: &Py, d: &Disk| manual_fits(p, std::slice::from_ref(d), Loader::Grub).unwrap().unwrap_or_default();
         let shrunk = to("/dev/vda3", 150 * GIB);
-        assert_eq!(manual_fits(&shrunk, &fine(), Loader::Grub).unwrap(), None);
+        assert_eq!(manual_fits(&shrunk, &[fine()], Loader::Grub).unwrap(), None);
         // the same new partition without the shrink overlaps Windows
-        assert!(manual_fits(&plan(None, windows_at + 150 * GIB, ""), &fine(), Loader::Grub).unwrap().is_some());
+        assert!(manual_fits(&plan(None, windows_at + 150 * GIB, ""), &[fine()], Loader::Grub).unwrap().is_some());
         assert_eq!(refused(&shrunk, &read(None)), "Windows' partition /dev/vda3 was not checked before shrinking it");
         let hibernated = read(Some(crate::ntfs::Ntfs::refused(crate::ntfs::Refusal::Hibernated)));
         assert!(refused(&shrunk, &hibernated)
@@ -3089,7 +3289,7 @@ mod tests {
             "Windows' partition /dev/vda3 cannot be shrunk below 81920 MB: Windows uses 61440 MB of it and keeps 20 GB or a tenth of \
              it free"
         );
-        assert_eq!(manual_fits(&to("/dev/vda3", 80 * GIB), &fine(), Loader::Grub).unwrap(), None);
+        assert_eq!(manual_fits(&to("/dev/vda3", 80 * GIB), &[fine()], Loader::Grub).unwrap(), None);
         assert_eq!(
             refused(&to("/dev/vda1", 50 * MIB), &fine()),
             "/dev/vda1 is not an NTFS partition: only Windows' NTFS partition can be shrunk"
@@ -3118,29 +3318,29 @@ mod tests {
         let fat_free = |files: &[u64]| crate::esp::free_bytes(&mut std::io::Cursor::new(fat_image(100 * mib, 512, 2, 32, files).0));
         let usual = fat_free(&windows_files()).unwrap();
         let kept = beside_windows_plan(100, "null");
-        assert_eq!(manual_fits(&kept, &beside_windows(100, Some(usual)), Loader::Grub).unwrap(), None);
+        assert_eq!(manual_fits(&kept, &[beside_windows(100, Some(usual))], Loader::Grub).unwrap(), None);
         // a maker's firmware updates left on it besides Windows' own files: too little free
         let mut crowded = windows_files();
         crowded.extend([18 * mib, 18 * mib, 10 * mib]);
         let full = fat_free(&crowded).unwrap();
         assert_eq!(full / MIB, 17);
         assert_eq!(
-            manual_fits(&kept, &beside_windows(100, Some(full)), Loader::Grub).unwrap().as_deref(),
+            manual_fits(&kept, &[beside_windows(100, Some(full))], Loader::Grub).unwrap().as_deref(),
             Some(
                 "the EFI partition /dev/vda1 has 17 MB free; installing beside what is on it needs 18 MB free (2 MB for the boot \
                  menu, and 16 MB left for the system already there to update its own start-up files)"
             )
         );
         // its free space unknown: a small one is not used blind, one of the old minimum's size is
-        assert!(manual_fits(&kept, &beside_windows(100, None), Loader::Grub).unwrap().unwrap().contains("could not be read"));
-        assert_eq!(manual_fits(&beside_windows_plan(300, "null"), &beside_windows(300, None), Loader::Grub).unwrap(), None);
+        assert!(manual_fits(&kept, &[beside_windows(100, None)], Loader::Grub).unwrap().unwrap().contains("could not be read"));
+        assert_eq!(manual_fits(&beside_windows_plan(300, "null"), &[beside_windows(300, None)], Loader::Grub).unwrap(), None);
         // formatted for the install, its size counts, not what was on it
         let formatted = beside_windows_plan(100, r#""vfat""#);
         assert_eq!(
-            manual_fits(&formatted, &beside_windows(100, Some(usual)), Loader::Grub).unwrap().as_deref(),
+            manual_fits(&formatted, &[beside_windows(100, Some(usual))], Loader::Grub).unwrap().as_deref(),
             Some("an EFI partition formatted for the install needs at least 260 MB")
         );
-        assert_eq!(manual_fits(&beside_windows_plan(300, r#""vfat""#), &beside_windows(300, Some(0)), Loader::Grub).unwrap(), None);
+        assert_eq!(manual_fits(&beside_windows_plan(300, r#""vfat""#), &[beside_windows(300, Some(0))], Loader::Grub).unwrap(), None);
     }
 
     /// YGG-443: with systemd-boot a boot partition, and an EFI partition that holds /boot (no boot partition beside it),
@@ -3166,9 +3366,9 @@ mod tests {
             .unwrap()
         };
         let d = beside_windows(300, Some(200 * MIB));
-        assert_eq!(manual_fits(&beside(crate::esp::BOOT_MIN), &d, Loader::SystemdBoot).unwrap(), None);
+        assert_eq!(manual_fits(&beside(crate::esp::BOOT_MIN), std::slice::from_ref(&d), Loader::SystemdBoot).unwrap(), None);
         assert_eq!(
-            manual_fits(&beside(crate::esp::BOOT_MIN - 1), &d, Loader::SystemdBoot).unwrap().as_deref(),
+            manual_fits(&beside(crate::esp::BOOT_MIN - 1), std::slice::from_ref(&d), Loader::SystemdBoot).unwrap().as_deref(),
             Some("the boot partition (/boot) needs at least 1 GB")
         );
         // an EFI partition made for the install, with no boot partition: it is /boot
@@ -3187,12 +3387,16 @@ mod tests {
             )
             .unwrap()
         };
-        assert_eq!(manual_fits(&esp(crate::esp::BOOT_MIN), &d, Loader::SystemdBoot).unwrap(), None);
+        assert_eq!(manual_fits(&esp(crate::esp::BOOT_MIN), std::slice::from_ref(&d), Loader::SystemdBoot).unwrap(), None);
         assert_eq!(
-            manual_fits(&esp(crate::esp::BOOT_MIN - 1), &d, Loader::SystemdBoot).unwrap().as_deref(),
+            manual_fits(&esp(crate::esp::BOOT_MIN - 1), std::slice::from_ref(&d), Loader::SystemdBoot).unwrap().as_deref(),
             Some("an EFI partition that also holds /boot needs at least 1 GB")
         );
-        assert_eq!(manual_fits(&esp(crate::esp::BOOT_MIN - 1), &d, Loader::Grub).unwrap(), None, "GRUB's /boot is inside /");
+        assert_eq!(
+            manual_fits(&esp(crate::esp::BOOT_MIN - 1), std::slice::from_ref(&d), Loader::Grub).unwrap(),
+            None,
+            "GRUB's /boot is inside /"
+        );
         // an existing partition as the boot partition: its own size counts
         let with_boot = beside_windows(300, Some(200 * MIB));
         let part = |n: i128, size: i128| crate::disks::Part {
@@ -3227,9 +3431,9 @@ mod tests {
             OTHER_NESTING,
         )
         .unwrap();
-        assert_eq!(manual_fits(&on_4, &existing(crate::esp::BOOT_MIN), Loader::SystemdBoot).unwrap(), None);
+        assert_eq!(manual_fits(&on_4, &[existing(crate::esp::BOOT_MIN)], Loader::SystemdBoot).unwrap(), None);
         assert_eq!(
-            manual_fits(&on_4, &existing(crate::esp::BOOT_MIN - 1), Loader::SystemdBoot).unwrap().as_deref(),
+            manual_fits(&on_4, &[existing(crate::esp::BOOT_MIN - 1)], Loader::SystemdBoot).unwrap().as_deref(),
             Some("the boot partition (/boot) needs at least 1 GB")
         );
     }

@@ -523,10 +523,8 @@ impl Ctx<'_> {
         Ok(Some(d))
     }
 
-    /// Step 2 of a plan that shrinks Windows' partition `dev` (partition `n` of `disk`) to `size` bytes: ntfsresize's dry run,
-    /// then the file system, then the partition's end (sfdisk keeps its start, type, UUID, name and attributes). A failure
-    /// stops the install before the partition table is touched, with ntfsresize's own words.
-    pub fn shrink_ntfs(&mut self, disk: &str, n: u32, dev: &str, size: i128, sector: i128) -> R<()> {
+    /// Step 2 of a plan that shrinks Windows' partition `dev` to `size` bytes begins with ntfsresize's dry run, which changes nothing.
+    pub fn shrink_dry_run(&mut self, dev: &str, size: i128, sector: i128) -> R<()> {
         if size % sector != 0 {
             return crate::install::stop(format!("{size} bytes is not a whole number of the disk's {sector}-byte sectors"));
         }
@@ -539,6 +537,13 @@ impl Ctx<'_> {
                 said(&dry)
             ));
         }
+        Ok(())
+    }
+
+    /// Then `dev`, partition `n` of `disk`, is shrunk: the file system, then the partition's end (sfdisk keeps its start, type, UUID, name
+    /// and attributes). A failure stops the install before the partition table is touched, with ntfsresize's own words.
+    pub fn shrink_ntfs(&mut self, disk: &str, n: u32, dev: &str, size: i128, sector: i128) -> R<()> {
+        let bytes = size.to_string();
         // its question answered (never --force, which would also let it past a volume Windows marked to be checked)
         let real = self.sys.run(&argv(&["ntfsresize", "--no-progress-bar", "--size", &bytes, dev]), Some("y\n"))?;
         if real.code != 0 {

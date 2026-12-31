@@ -2,6 +2,7 @@
 //! as lsblk gave them where the script passed them on, and the script's exceptions (a Crash) where lsblk's JSON is not what it
 //! expected.
 
+use crate::conf::GIB;
 use crate::install::Ctx;
 use crate::plan::MIB;
 use crate::py::{Fail, R};
@@ -56,6 +57,8 @@ pub struct Disk {
     pub table: Py,
     pub partitions: Vec<Part>,
     pub free: Vec<(i128, i128)>,
+    /// Read by the install's step 1 where new partitions go onto an MBR table (`Ctx::mbr`).
+    pub mbr: Option<Mbr>,
 }
 
 impl Disk {
@@ -212,6 +215,108 @@ pub fn part(disk: &str, n: u32) -> String {
     }
 }
 
+/// The number at the end of a partition's name, as it is written there ("2" of /dev/sda2; none of a name without one).
+pub fn number_of(dev: &str) -> &str {
+    &dev[dev.trim_end_matches(|c: char| c.is_ascii_digit()).len()..]
+}
+
+/// Which of `disks` the partition `dev` is on, by its name (/dev/nvme0n1p2 is on /dev/nvme0n1).
+pub fn disk_of<'a>(dev: &str, disks: &[&'a str]) -> Option<&'a str> {
+    let n = number_of(dev).parse().ok()?;
+    disks.iter().copied().find(|d| part(d, n) == dev)
+}
+
+/// What only sfdisk says of an old (MBR) partition table, read as root: the size of the disk's sectors, and where the extended partition
+/// that is kept ends (in bytes; lsblk lists it as one of 1 KiB).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Mbr {
+    pub sector: i128,
+    pub extended_end: Option<i128>,
+}
+
+/// Whether partition N of SIZE bytes is the extended partition of an MBR table: the kernel gives it two sectors at the most. (A GPT disk can
+/// have a BIOS boot partition of a little under 1 MiB.)
+pub fn is_extended(n: i128, size: i128) -> bool {
+    n < 5 && size <= 4096
+}
+
+/// What an old (MBR) partition table does not allow of a layout by hand (YGG-310), or None. `parts`: the number, start and size of each
+/// partition there is, `deleted` the numbers that go, `new` where each new partition starts and ends, `boot` whether systemd-boot is to
+/// find its EFI partition or /boot there (bootctl takes them on GPT only), `real` what root has read (without it, what cannot be known is let
+/// through: step 1 asks again).
+///
+/// From 5 on the numbers are the logical partitions' order: when one goes, those after it move up, and a partition chosen by its name would
+/// be another. All of them lie in the extended partition; before each is a small table of its own, for which sfdisk keeps 1 MiB, also where
+/// that reaches in front of the extended partition (the first logical one of Windows XP's time is 63 sectors into it).
+pub fn mbr_problem(parts: &[(i128, i128, i128)], deleted: &[i128], new: &[(i128, i128)], boot: bool, real: Option<Mbr>) -> Option<String> {
+    const OLD: &str = "it has an old (MBR) partition table";
+    if boot {
+        return Some(format!(
+            "{OLD}, where systemd-boot cannot be installed: put the EFI partition (and /boot) on a disk with a GPT table, or start with a new table"
+        ));
+    }
+    let kept: Vec<_> = parts.iter().copied().filter(|(n, ..)| !deleted.contains(n)).collect();
+    let extended_goes = parts.iter().any(|(n, _, size)| is_extended(*n, *size) && deleted.contains(n));
+    let moves = |n: i128| extended_goes || deleted.iter().any(|d| (5..n).contains(d));
+    if kept.iter().any(|(n, ..)| *n >= 5 && moves(*n)) {
+        return Some(format!(
+            "{OLD}, where deleting this partition would remove or renumber others that are kept: delete all of its logical partitions, or start with a new table"
+        ));
+    }
+    let extended = kept.iter().find(|(n, _, size)| is_extended(*n, *size)).map(|(_, start, _)| *start);
+    let extended_end = real.and_then(|r| r.extended_end);
+    let mut primary = kept.iter().filter(|(n, ..)| *n < 5).count();
+    let mut logical: Vec<(i128, i128)> = kept.iter().filter(|(n, ..)| *n >= 5).map(|(_, start, size)| (*start, start + size)).collect();
+    let mut room = extended.is_some() || logical.is_empty();
+    for &(start, end) in new {
+        room &= real.is_none_or(|r| end < (1 << 32) * r.sector);
+        room &= logical.iter().all(|(s, _)| start >= *s || end + MIB <= *s);
+        match extended {
+            Some(first) if start >= first && extended_end.is_none_or(|last| start < last) => {
+                room &= start >= first + MIB && logical.iter().all(|(s, e)| start < *s || start >= e + MIB);
+                if let Some(last) = extended_end.filter(|last| room && end > *last) {
+                    return Some(format!(
+                        "{OLD}, whose extended partition ends {} after the start of a new partition: make that one no larger (the space behind can have another)",
+                        match last - start {
+                            room if room < 10 * GIB => format!("{} MB", room / MIB),
+                            room => format!("{} GB", room / GIB),
+                        }
+                    ));
+                }
+                logical.push((start, end));
+            }
+            _ => primary += 1,
+        }
+    }
+    (!new.is_empty() && (primary > 4 || !room))
+        .then(|| format!("{OLD}, which cannot take these new partitions: use the partitions it has, or start with a new table"))
+}
+
+/// Why the existing partition `dev` cannot be used at all, or None: an extended partition only holds others.
+pub fn extended_problem(dev: &str, n: i128, size: i128) -> Option<String> {
+    is_extended(n, size).then(|| format!("{dev} is an extended partition, which only holds others: choose another partition"))
+}
+
+/// Why the existing partition `dev`, which holds `fstype`, cannot be used as `mount` without formatting it, or None. (The EFI partition
+/// has rules of its own: esp.rs.)
+pub fn kept_problem(dev: &str, fstype: &str, mount: &str) -> Option<String> {
+    let otherwise = "format it or choose another partition";
+    if mount == "swap" {
+        return (fstype != "swap").then(|| format!("{dev} is no swap partition: {otherwise}"));
+    }
+    if fstype.is_empty() {
+        return Some(format!("{dev} has no file system to keep: format it"));
+    }
+    // what the new system's kernel mounts and what takes the owners of the files that the install puts there (FAT and exFAT refuse them)
+    let linux = ["btrfs", "ext2", "ext3", "ext4", "xfs", "f2fs", "jfs"].contains(&fstype);
+    if !linux && fstype != "ntfs" {
+        return Some(format!("{dev} holds no file system that can be used as {mount} ({fstype}): {otherwise}"));
+    }
+    // an account's files need an owner and permissions, which Windows' file systems do not keep
+    (["/home", "/var"].contains(&mount) && !linux)
+        .then(|| format!("{dev} has {fstype}, and {mount} needs a Linux file system: {otherwise}"))
+}
+
 impl Ctx<'_> {
     /// The disk the live system runs from (never offered).
     pub fn live_disk(&mut self) -> R<Option<String>> {
@@ -267,7 +372,7 @@ impl Ctx<'_> {
             let transport = get_or(&d, "tran", &empty)?.clone();
             let big_enough = size.value >= self.os.min_bytes;
             let (table, partitions, free) = self.disk_layout(path, size.value)?;
-            found.push(Disk { path: path.clone(), size, model, removable, transport, big_enough, table, partitions, free });
+            found.push(Disk { path: path.clone(), size, model, removable, transport, big_enough, table, partitions, free, mbr: None });
         }
         Ok(found)
     }
@@ -353,6 +458,72 @@ impl Ctx<'_> {
 mod tests {
     use super::*;
 
+    /// Two primary partitions, the extended one (3, as lsblk lists it) with logical 5, 6 and 7 in it.
+    #[test]
+    fn what_an_old_partition_table_does_not_allow() {
+        let gib = 1 << 30;
+        let at = |n: i128, start: i128| (n, start * gib, gib);
+        // (the extended one from 3 to 40 GiB, each logical one with its 1 MiB before it)
+        let inside = |n: i128, start: i128| (n, start * gib + MIB, gib);
+        let parts = [at(1, 1), at(2, 2), (3, 3 * gib, 1024), inside(5, 3), inside(6, 5), inside(7, 7)];
+        for (deleted, ok) in [
+            (&[][..], true),
+            (&[1, 2], true),
+            (&[7], true),
+            (&[6, 7], true),
+            (&[3, 5, 6, 7], true),
+            (&[5], false),
+            (&[6], false),
+            (&[5, 7], false),
+            (&[3], false),
+            (&[3, 5, 6], false),
+        ] {
+            assert_eq!(mbr_problem(&parts, deleted, &[], false, None).is_none(), ok, "{deleted:?}");
+        }
+        // new ones, each as sfdisk 2.42.4 took it or refused it on an image file: four primary ones at most, the extended one counted
+        let real = Some(Mbr { sector: 512, extended_end: Some(40 * gib) });
+        let fits = |parts: &[_], deleted: &[i128], new: &[(i128, i128)]| mbr_problem(parts, deleted, new, false, real).is_none();
+        let four = [at(1, 1), at(2, 2), at(3, 3), at(4, 4)];
+        let new = |start: i128, end: i128| (start * gib, end * gib);
+        assert!(fits(&four[..3], &[], &[new(10, 20)]));
+        assert!(fits(&four, &[4], &[new(10, 20)]));
+        assert!(!fits(&four, &[], &[new(10, 20)]));
+        assert!(!fits(&four[..3], &[], &[new(10, 20), new(20, 30)]));
+        // beside the extended one: where a primary one was, and behind it; not more than four
+        assert!(fits(&parts, &[2], &[new(2, 3)]));
+        assert!(fits(&parts, &[], &[new(40, 50)]));
+        assert!(!fits(&parts, &[], &[new(40, 50), new(50, 60)]));
+        assert!(fits(&parts, &[3, 5, 6, 7], &[new(10, 20), new(20, 30)]));
+        // in it: with 1 MiB before each logical one, and not over its end
+        assert!(fits(&parts, &[], &[new(9, 40)]));
+        assert!(fits(&parts, &[], &[new(9, 10), (10 * gib + MIB, 11 * gib)]));
+        assert!(!fits(&parts, &[], &[new(9, 10), new(10, 11)]));
+        assert!(!fits(&parts, &[], &[(8 * gib + MIB, 9 * gib)]), "straight behind 7");
+        assert!(!fits(&parts, &[], &[new(6, 7), (4 * gib + 2 * MIB, 5 * gib + MIB)]), "up to 6");
+        assert!(fits(&parts, &[], &[(4 * gib + 2 * MIB, 5 * gib)]), "between 5 and 6");
+        assert!(!fits(&parts, &[], &[new(20, 41)]));
+        let said = mbr_problem(&parts, &[], &[new(20, 41)], false, real).unwrap();
+        assert!(said.contains("whose extended partition ends 20 GB after the start"), "{said}");
+        let said = mbr_problem(&parts, &[], &[new(39, 41)], false, real).unwrap();
+        assert!(said.contains("whose extended partition ends 1024 MB after the start"), "{said}");
+        // Windows XP's layout: 5 begins 63 sectors into the extended one, and sfdisk keeps the 1 MiB before it free
+        let xp = [(1, 63 * 512, 64_259_937 * 512), (2, 64_260_000 * 512, 1024), (5, 64_260_063 * 512, gib)];
+        let from_1_mib = |sectors: i128| [(MIB, MIB + sectors * 512)];
+        assert!(!fits(&xp, &[1], &from_1_mib(64_256_000)));
+        assert!(fits(&xp, &[1], &from_1_mib(64_256_000 - 2048)));
+        assert!(fits(&parts, &[5, 6, 7], &[(3 * gib + MIB, 5 * gib)]));
+        assert!(!fits(&parts, &[5, 6, 7], &[new(3, 5)]), "at the extended one's own start");
+        // (the live user cannot see where it ends: the page lets that through)
+        assert!(mbr_problem(&parts, &[], &[new(20, 41)], false, None).is_none());
+        // up to 2 TiB, or 16 with sectors of 4 KiB; no boot partition, new or not
+        assert!(!fits(&four[..1], &[], &[new(10, 3 << 10)]));
+        assert!(!fits(&four[..1], &[], &[new(10, 2 << 10)]), "sfdisk stops a sector before it");
+        assert!(fits(&four[..1], &[], &[(10 * gib, (2 << 40) - MIB)]));
+        let large = Some(Mbr { sector: 4096, extended_end: None });
+        assert!(mbr_problem(&four[..1], &[], &[new(10, 3 << 10)], false, large).is_none());
+        assert!(mbr_problem(&four[..1], &[], &[], true, real).is_some());
+    }
+
     #[test]
     fn free_space_lies_between_the_partitions() {
         let gb = 1024 * MIB;
@@ -380,6 +551,17 @@ mod tests {
         assert_eq!(part("/dev/sda", 2), "/dev/sda2");
         assert_eq!(part("/dev/nvme0n1", 2), "/dev/nvme0n1p2");
         assert_eq!(part("/dev/mmcblk0", 1), "/dev/mmcblk0p1");
+        let disks = ["/dev/sda", "/dev/nvme0n1", "/dev/sdaa", "/dev/nvme0n1p1"];
+        for (dev, disk) in [
+            ("/dev/sda2", Some("/dev/sda")),
+            ("/dev/sdaa2", Some("/dev/sdaa")),
+            ("/dev/nvme0n1p12", Some("/dev/nvme0n1")),
+            ("/dev/sdb1", None),
+            ("/dev/sda", None),
+            ("/dev/mapper/x", None),
+        ] {
+            assert_eq!(disk_of(dev, &disks), disk, "{dev}");
+        }
     }
 
     #[test]

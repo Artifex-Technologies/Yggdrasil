@@ -471,9 +471,9 @@ impl LogSave {
         LogSave { places, drives: vec![], looks: None, saving: None, saved: None }
     }
 
-    /// Has the places and the drives looked at from now on. `but`: the disk installed onto.
-    fn watch_drives(&mut self, but: Option<String>, ctx: &egui::Context) {
-        let look = move || [install_log::places_here(), install_log::drives_here(but.as_deref())];
+    /// Has the places and the drives looked at from now on. `but`: the disks installed onto.
+    fn watch_drives(&mut self, but: Vec<String>, ctx: &egui::Context) {
+        let look = move || [install_log::places_here(), install_log::drives_here(&but)];
         let every = std::time::Duration::from_secs(2);
         self.looks = Some(watching::Watching::start(ctx, (std::time::Duration::ZERO, every), None, look, |a, b| a == b));
     }
@@ -642,6 +642,34 @@ fn parse_ntfs(v: &serde_json::Value) -> Option<install_system::ntfs::Ntfs> {
 /// A disk by its model and size, as a screen reader names it on the Disk page ("Sample NVMe 1TB, 932 GB").
 fn disk_name(d: &Disk) -> String {
     format!("{}, {}", if d.model.is_empty() { "Disk" } else { &d.model }, size_text(d.size))
+}
+
+/// The same, with its device when another of `disks` has the same model and size.
+fn disk_among(d: &Disk, disks: &[Disk]) -> String {
+    let name = disk_name(d);
+    let alike = disks.iter().any(|o| o.path != d.path && disk_name(o) == name);
+    if alike {
+        format!("{name} ({})", d.path)
+    } else {
+        name
+    }
+}
+
+impl Disk {
+    /// Whether `other`, listed under the same device later, is still this disk with the same partitions.
+    fn same_as(&self, other: &Disk) -> bool {
+        let parts = |d: &Disk| d.parts.iter().map(|p| (p.number, p.start, p.size, p.fstype.clone(), p.label.clone())).collect::<Vec<_>>();
+        (&self.model, self.size, &self.table) == (&other.model, other.size, &other.table) && parts(self) == parts(other)
+    }
+}
+
+/// Names in a sentence: "A", "A and B", "A, B and C".
+fn listed(names: &[String]) -> String {
+    match names {
+        [] => String::new(),
+        [one] => one.clone(),
+        [first @ .., last] => format!("{} and {last}", first.join(", ")),
+    }
 }
 
 /// A password shorter than this gets a hint on the Account page (`SHORT_PASSWORD`).
@@ -880,7 +908,7 @@ struct App {
     boot_loader: Loader,
     /// What this computer says of Secure Boot, when the OS has the install set it up (its integration's `secure_boot`).
     secure_boot: Option<secure_boot::Here>,
-    manual: partitions::Manual,
+    manual: partitions::Layout,
     /// Beside Windows without enough free space (YGG-309): the room chosen for the new system when Windows' partition is shrunk
     /// (None: the suggestion), the install program's `--probe` of the chosen disk while it runs, and a probe that failed (the
     /// disk, why).
@@ -963,12 +991,14 @@ struct App {
     computer_check: Option<Receiver<Report>>,
     computer_problem: Option<String>,
     disk_check: Option<Receiver<Report>>,
-    /// The disk the running disk check was started for: its answer opens the question only while that disk is still the chosen
-    /// one and the Disk page is still shown.
-    disk_check_for: Option<String>,
+    /// The plan the running disk check was started for: its answer opens the question only while the choices are still the same and the
+    /// Disk page is still shown.
+    disk_check_for: Option<serde_json::Value>,
     /// The latest `INFO` line of the running disk check (what it is checking), shown beside Next while it runs.
     disk_check_info: Option<String>,
     disk_problem: Option<String>,
+    /// The disks that were taken out, or are others now, while something was chosen on them by hand.
+    disk_lost: Option<String>,
     /// The folder the power supplies are read under ("/"; None in `--demo`, where nothing is read), the looks at them while
     /// the note can show, and whether the computer ran on its battery at the last one.
     power_root: Option<std::path::PathBuf>,
@@ -1116,17 +1146,36 @@ impl App {
             let d = &self.disks[0];
             let end = d.parts.iter().map(|p| p.start + p.size).max().unwrap_or(0);
             let free = (d.size - end - (1 << 20)) / (1 << 20) * (1 << 20);
-            self.manual = partitions::Manual::beside(&d.parts, end, free, self.boot_loader);
+            self.manual = partitions::Layout::one(&d.path, partitions::Manual::beside(&d.parts, end, free, self.boot_loader));
         }
         if what == "disk-manual-shrink" {
             // Windows' C: chosen among the partitions and shrunk to 600 GB, nothing made in the room yet
             if let Some(partitions::Beside::Shrink { windows, to, .. }) = self.beside() {
-                self.manual.shrink = Some((windows.clone(), to));
-                self.manual.selected = Some(windows);
+                self.manual = partitions::Layout::new(self.boot_loader, "/dev/nvme0n1");
+                let here = self.manual.here();
+                here.shrink = Some((windows.clone(), to));
+                here.selected = Some(windows);
             }
         }
+        if what.starts_with("disk-two") || what == "summary-two" {
+            // the system on the empty disk, /home in the free space beside Windows on the other
+            const MIB: u64 = 1 << 20;
+            let new = |mount: &str, fs: &str| Some(partitions::Use { mount: mount.into(), format: Some(fs.into()) });
+            let (home, system) = (&self.disks[0], &self.disks[1]);
+            self.disk = Some(system.path.clone());
+            self.manual = partitions::Layout::new(self.boot_loader, &system.path);
+            let m = self.manual.here();
+            m.new_table = true;
+            m.add(MIB, 2048 * MIB, new("/boot/efi", "vfat"));
+            m.add(2049 * MIB, (system.size / MIB - 2050) * MIB, new("/", "btrfs"));
+            let end = home.parts.iter().map(|p| p.start + p.size).max().unwrap_or(0);
+            self.manual.show(&home.path);
+            self.manual.here().add(end, (home.size - end - MIB) / MIB * MIB, new("/home", "ext4"));
+        }
         self.way = match what {
-            "disk-manual" | "disk-manual-full" | "disk-manual-shrink" | "summary" => Way::Manual,
+            "disk-two" | "disk-two-ask" | "summary-two" | "disk-manual" | "disk-manual-full" | "disk-manual-shrink" | "summary" => {
+                Way::Manual
+            }
             "disk-beside" | "disk-beside-full" | "summary-beside" => Way::Beside,
             "disk-beside-shrink" | "disk-beside-shrink-ask" | "disk-beside-refused" | "summary-beside-shrink" => Way::Beside,
             _ => Way::Erase,
@@ -1157,20 +1206,23 @@ impl App {
             | "disk-manual"
             | "disk-manual-full"
             | "disk-manual-shrink"
+            | "disk-two"
+            | "disk-two-ask"
             | "disk-erase"
             | "disk-erase-battery"
             | "disk-bitlocker"
             | "disk-bitlocker-erase"
             | "disk-none" => Page::Disk,
             "account" | "error-account-passwords-differ" => Page::Account,
-            "summary" | "summary-beside" | "summary-beside-shrink" | "summary-battery" | "summary-started" => Page::Summary,
+            "summary" | "summary-two" | "summary-beside" | "summary-beside-shrink" | "summary-battery" | "summary-started" => Page::Summary,
             "summary-updates" | "summary-updates-waiting" => Page::Summary,
             // `done` and `failed` leave it as an install does, by what is reported
             "installing" | "done" | "failed" => Page::Installing,
             _ => Page::Welcome,
         };
         // the Disk page's question before the disk work starts
-        self.confirm_erase = matches!(what, "disk-erase" | "disk-erase-battery" | "disk-bitlocker-erase" | "disk-beside-shrink-ask");
+        self.confirm_erase =
+            matches!(what, "disk-erase" | "disk-erase-battery" | "disk-bitlocker-erase" | "disk-beside-shrink-ask" | "disk-two-ask");
         // the Summary is only reached once the Disk page is confirmed: the disk part is running or done
         if self.page == Page::Summary {
             self.started = true;
@@ -1270,7 +1322,7 @@ impl App {
             } else {
                 secure_boot_here(settings.secure_boot, "/", &install_system::install::Host::real())
             },
-            manual: partitions::Manual::new(settings.boot_loader),
+            manual: partitions::Layout::default(),
             shrink_to: None,
             probe: None,
             probe_failed: None,
@@ -1330,6 +1382,7 @@ impl App {
             disk_check_for: None,
             disk_check_info: None,
             disk_problem: None,
+            disk_lost: None,
             power_root: Some("/".into()),
             power_looks: None,
             on_battery: false,
@@ -1422,9 +1475,11 @@ impl App {
     /// Runs `argv` as the disk check of the plan so far, for the disk chosen now.
     fn run_disk_check(&mut self, ctx: &egui::Context, argv: Vec<String>) {
         self.disk_problem = None;
+        self.disk_lost = None;
         self.disk_check_info = None;
-        self.disk_check_for = self.disk.clone();
-        self.disk_check = Some(self.spawn_check(ctx, argv, format!("{}\n", self.first_part())));
+        let plan = self.first_part();
+        self.disk_check = Some(self.spawn_check(ctx, argv, format!("{plan}\n")));
+        self.disk_check_for = Some(plan);
     }
 
     /// Forgets a running disk check (another disk or way was chosen meanwhile): its late answer is never read. The check itself
@@ -1472,8 +1527,12 @@ impl App {
                 self.disk_check_info = info;
             }
             if ended {
-                // the answer is about the disk it was asked for: it opens the question only on the Disk page, for that disk
-                let current = self.page == Page::Disk && self.disk_check_for.is_some() && self.disk_check_for == self.disk;
+                // the answer is about the plan it was asked for: it opens the question only on the Disk page, for that plan
+                let same = self.disk_check_for.as_ref() == Some(&self.first_part());
+                let current = self.page == Page::Disk && same;
+                if !same {
+                    self.disk_problem = None;
+                }
                 self.drop_disk_check();
                 self.confirm_erase = current && self.disk_problem.is_none();
             }
@@ -1604,13 +1663,44 @@ impl App {
         self.browsers.iter().find(|b| b.id == id).map(|b| b.name.clone()).unwrap_or_else(|| id.to_string())
     }
 
+    /// "Look again": another disk under the chosen one's name starts over, as a disk just clicked does (by hand, `load_disks` does it).
+    /// Not after a failed install, which has changed the disk itself.
+    fn look_again(&mut self) {
+        let before = self.chosen_disk().cloned();
+        // (a refusal was about the disks as they were)
+        self.disk_problem = None;
+        self.load_disks();
+        let other = before.zip(self.chosen_disk()).filter(|(was, now)| !was.same_as(now)).map(|(was, _)| was.path);
+        if let Some(path) = other.filter(|_| self.way != Way::Manual) {
+            self.disk = None;
+            self.choose_disk(&path);
+            let again = if self.mode_chosen { "" } else { ": choose again how to install" };
+            self.disk_lost = Some(format!("{path} is not as before{again}"));
+        }
+    }
+
     fn load_disks(&mut self) {
         let Some(cmd) = &self.command else { return };
         let out = Command::new(&cmd[0]).args(&cmd[1..]).arg("--disks").output();
         match out.ok().and_then(|o| serde_json::from_slice::<serde_json::Value>(&o.stdout).ok()) {
             Some(v) => {
-                self.disks = parse_disks(&v);
+                let before = std::mem::replace(&mut self.disks, parse_disks(&v));
                 self.disk_error = None;
+                let lost = self.manual.forget_missing(&before, &self.disks);
+                let by_hand = self.mode_chosen && self.way == Way::Manual;
+                self.disk_lost = (by_hand && !lost.is_empty()).then(|| {
+                    let (is, it) = if lost.len() == 1 { ("is", "it") } else { ("are", "them") };
+                    format!("{} {is} no longer there or not as before: what was chosen on {it} is gone", listed(&lost))
+                });
+                // the disk chosen at the top is gone: by hand another with a choice on it takes its place, else none is chosen
+                if self.disk.is_some() && self.chosen_disk().is_none() {
+                    self.disk = self.manual.used(&self.disks).first().filter(|_| by_hand).map(|(d, _)| d.path.clone());
+                    self.mode_chosen = self.disk.is_some();
+                }
+                // the partitions shown are always those of a disk that is there
+                if let Some(d) = self.disk.clone().filter(|_| !self.disks.iter().any(|d| d.path == self.manual.shown())) {
+                    self.manual.show(&d);
+                }
                 // read as root again when needed (Windows may have been shut down properly meanwhile)
                 self.probe = None;
                 self.probe_failed = None;
@@ -1619,22 +1709,75 @@ impl App {
         }
     }
 
-    /// The Summary's "Changes to the disk": nothing when it is erased (its row says so); beside Windows, what that does first
-    /// ("Labyrinth OS goes into the 530 GB of free space after Windows; Windows and its files are kept", or Windows shrunk:
-    /// `partitions::shrink_line`), then, as by hand, each partition used.
-    fn disk_changes(&self) -> Vec<String> {
-        let (Some(d), Some(layout)) = (self.chosen_disk(), self.layout()) else { return vec![] };
-        let mut lines = vec![];
-        match (self.way, self.beside()) {
-            (Way::Beside, Some(partitions::Beside::Fits { size, after, .. })) => lines.push(partitions::beside_line(&self.os, size, after)),
-            (Way::Beside, Some(partitions::Beside::Shrink { from, to, size, .. })) => {
-                lines.push(partitions::shrink_line(&self.os, from, to, size))
+    /// The question's and the Summary's "Changes to the disk", for each disk that is changed or used: nothing when it is erased (its row
+    /// says so); beside Windows, what that does first ("Labyrinth OS goes into the 530 GB of free space after Windows; Windows and its
+    /// files are kept", or Windows shrunk: `partitions::shrink_line`), then, as by hand, each partition used.
+    fn disk_changes(&self) -> Vec<(&Disk, Vec<String>)> {
+        let Some(layout) = self.layout() else { return vec![] };
+        let mut all = layout.describe(&self.disks);
+        for ((_, lines), (d, m)) in all.iter_mut().zip(layout.used(&self.disks)) {
+            let first = match (self.way, self.beside()) {
+                (Way::Beside, Some(partitions::Beside::Fits { size, after, .. })) => Some(partitions::beside_line(&self.os, size, after)),
+                (Way::Beside, Some(partitions::Beside::Shrink { from, to, size, .. })) => {
+                    Some(partitions::shrink_line(&self.os, from, to, size))
+                }
+                (Way::Manual, _) => m.shrunk(&d.parts).map(|(c, to)| partitions::shrink_alone(c.size, to)),
+                _ => None,
+            };
+            if let Some(first) = first {
+                lines.insert(0, first);
             }
-            (Way::Manual, _) => lines.extend(layout.shrunk(&d.parts).map(|(c, to)| partitions::shrink_alone(c.size, to))),
-            _ => {}
         }
-        lines.extend(layout.describe(d.size, &d.parts));
-        lines
+        all
+    }
+
+    /// The disks the install changes or uses, the one of / first: by hand those with a choice on them, else the chosen one.
+    fn disks_used(&self) -> Vec<&Disk> {
+        let by_hand = self.layout().filter(|_| self.way == Way::Manual);
+        let used: Vec<&Disk> = by_hand.iter().flat_map(|l| l.used(&self.disks)).map(|(d, _)| d).collect();
+        if used.is_empty() {
+            self.chosen_disk().into_iter().collect()
+        } else {
+            used
+        }
+    }
+
+    /// Those disks by model and size, for a sentence ("Sample NVMe 1TB (932 GB) and Sample SSD 512GB (477 GB)").
+    fn onto(&self) -> String {
+        let alike = |d: &Disk| self.disks.iter().any(|o| o.path != d.path && disk_name(o) == disk_name(d));
+        let device = |d: &Disk| if alike(d) { format!(", {}", d.path) } else { String::new() };
+        let name = |d: &&Disk| {
+            let model = if d.model.is_empty() { "the disk" } else { &d.model };
+            format!("{model} ({}{})", size_text(d.size), device(d))
+        };
+        listed(&self.disks_used().iter().map(name).collect::<Vec<_>>())
+    }
+
+    /// On more than one disk: that the new system starts only with all of them, and which of them is easily unplugged (then true).
+    fn needs_all_disks(&self) -> Option<(String, bool)> {
+        let used = self.layout().filter(|_| self.way == Way::Manual)?.needed(&self.disks);
+        let names = |of: &[&Disk]| listed(&of.iter().map(|d| disk_among(d, &self.disks)).collect::<Vec<_>>());
+        let all = match used.len() {
+            0 | 1 => return None,
+            n if n < self.disks_used().len() => names(&used), // (another is changed and not used)
+            2 => "both disks".to_string(),
+            n => format!("all {n} disks"),
+        };
+        let unplugged: Vec<&Disk> = used.iter().copied().filter(|d| d.removable || d.transport == "usb").collect();
+        let which = if unplugged.is_empty() { String::new() } else { format!(", also {}, which can be unplugged", names(&unplugged)) };
+        Some((format!("{} needs {all} to start{which}.", self.os), !unplugged.is_empty()))
+    }
+
+    /// The disk whose partitions the page shows: by hand one after another, else the chosen one.
+    fn disk_shown(&self) -> Option<&Disk> {
+        let shown = self.disks.iter().find(|d| d.path == self.manual.shown());
+        shown.filter(|_| self.mode_chosen && self.way == Way::Manual).or(self.chosen_disk())
+    }
+
+    /// Only / is encrypted: the parts of the new system on partitions of their own that are not, while encryption is on ("/home").
+    fn left_open(&self) -> Vec<String> {
+        let layout = self.layout().filter(|_| self.encrypt);
+        layout.map(|l| l.unencrypted(&self.disks)).unwrap_or_default()
     }
 
     /// What is still missing on a page before Next (None: it can go on).
@@ -1648,12 +1791,13 @@ impl App {
         if self.disk.as_deref() == Some(path) {
             return;
         }
-        self.manual = partitions::Manual::new(self.boot_loader);
+        self.manual = partitions::Layout::new(self.boot_loader, path);
         self.shrink_to = None;
         self.way = Way::Erase;
         self.mode_chosen = self.disks.iter().find(|d| d.path == path).is_some_and(|d| !partitions::holds_something(&d.parts));
         self.disk = Some(path.to_string());
         self.disk_problem = None;
+        self.disk_lost = None;
         self.drop_disk_check();
     }
 
@@ -1679,6 +1823,7 @@ impl App {
         }
         self.way = way;
         self.mode_chosen = true;
+        self.disk_lost = None;
     }
 
     /// Whether the chosen disk holds Windows, so "Install beside Windows" is offered (partitions::holds_windows).
@@ -1700,9 +1845,9 @@ impl App {
         })
     }
 
-    /// Whether the install program is reading the chosen disk as root (`--probe`).
-    fn probing(&self) -> bool {
-        self.probe.as_ref().is_some_and(|p| Some(&p.disk) == self.disk.as_ref())
+    /// Whether the install program is reading a disk as root (`--probe`).
+    fn probing(&self, disk: &str) -> bool {
+        self.probe.as_ref().is_some_and(|p| p.disk == disk)
     }
 
     /// What it reads for: whether Windows is there at all, and with too little room beside it whether C: can be shrunk.
@@ -1747,29 +1892,31 @@ impl App {
         }
     }
 
-    /// The disk to read as root now (`probe_if_needed`): the chosen one, when it holds Windows by its partitions and its EFI
+    /// The disk to read as root now (`probe_if_needed`): the one shown, when it holds Windows by its partitions and its EFI
     /// partition was not read yet, or its NTFS partition was not and may have to be shrunk (too little free space, or the partitions
     /// are chosen by hand); no read of it failed, and it is not to be erased.
     fn probe_wanted(&self) -> Option<String> {
-        let d = self.chosen_disk()?;
+        let d = self.disk_shown()?;
+        let windows = partitions::holds_windows(&d.parts, &d.table);
         let c_unread = partitions::windows_ntfs(&d.parts).is_some_and(|c| c.ntfs.is_none());
-        let boot_unread = self.windows_on_disk() && d.parts.iter().any(|p| p.efi && p.windows_boot.is_none());
+        let boot_unread = windows && d.parts.iter().any(|p| p.efi && p.windows_boot.is_none());
         let failed = self.probe_failed.as_ref().is_some_and(|(disk, _)| *disk == d.path);
         let by_hand = self.mode_chosen && self.way == Way::Manual;
         let wanted = !self.mode_chosen || self.way != Way::Erase;
-        let short = matches!(self.beside(), Some(partitions::Beside::TooSmall { .. }));
-        ((boot_unread || c_unread && (short || by_hand && self.windows_on_disk())) && !failed && wanted && self.probe.is_none())
-            .then(|| d.path.clone())
+        let short = self.disk.as_ref() == Some(&d.path) && matches!(self.beside(), Some(partitions::Beside::TooSmall { .. }));
+        ((boot_unread || c_unread && (short || by_hand && windows)) && !failed && wanted && self.probe.is_none()).then(|| d.path.clone())
     }
 
-    /// The disk's partitions as the plan describes them: the layout chosen by hand, or the one beside Windows (None: erased,
-    /// or no room beside Windows).
-    fn layout(&self) -> Option<partitions::Manual> {
+    /// The partitions as the plan describes them: the layout chosen by hand, or the one beside Windows (None: erased, or no room
+    /// beside Windows).
+    fn layout(&self) -> Option<partitions::Layout> {
         match self.way {
             Way::Erase => None,
             Way::Manual => Some(self.manual.clone()),
             Way::Beside => match self.beside() {
-                Some(partitions::Beside::Fits { manual, .. } | partitions::Beside::Shrink { manual, .. }) => Some(manual),
+                Some(partitions::Beside::Fits { manual, .. } | partitions::Beside::Shrink { manual, .. }) => {
+                    self.disk.as_ref().map(|disk| partitions::Layout::one(disk, manual))
+                }
                 _ => None,
             },
         }
@@ -1785,13 +1932,15 @@ impl App {
                     Some("Choose how: beside Windows, erase the disk, or choose partitions".into())
                 } else if !self.mode_chosen {
                     Some("Choose how: erase the disk, or choose partitions".into())
-                } else if self.way == Way::Beside && self.probing() {
+                } else if self.way == Way::Beside && self.disk.as_ref().is_some_and(|d| self.probing(d)) {
                     Some(self.probing_for().into())
                 } else if let (Way::Beside, Some(partitions::Beside::TooSmall { needs, .. })) = (self.way, self.beside()) {
                     Some(partitions::too_small_line(needs))
                 } else if self.way == Way::Beside && !self.windows_on_disk() {
                     Some("Windows is not on this disk: choose how to install".into())
-                } else if let Some(p) = self.chosen_disk().zip(self.layout()).and_then(|(d, m)| m.problem(d.size, &d.parts, &d.table)) {
+                } else if self.way == Way::Erase && self.chosen_disk().is_some_and(|d| !d.big_enough) {
+                    Some("This disk is too small for the system".into())
+                } else if let Some(p) = self.layout().and_then(|l| l.problem(&self.disks)) {
                     Some(p)
                 } else {
                     self.field_problem(Field::DiskPassword).or_else(|| self.field_problem(Field::DiskPasswordAgain))
@@ -1967,6 +2116,10 @@ impl App {
             ui.add(egui::Label::new(RichText::new(format!("The install cannot start: {problem}")).color(pal.red)).wrap());
             ui.add_space(8.0);
         }
+        if let Some(lost) = &self.disk_lost {
+            ui.add(egui::Label::new(RichText::new(lost).color(pal.amber)).wrap());
+            ui.add_space(8.0);
+        }
         // why a disk cannot be chosen: the OS's own least size (its integration's `min_size_gb`), as the install program says it
         let too_small = format!("Too small: at least {} GB are needed", self.min_bytes.div_ceil(1 << 30));
         // the disk chosen has the keyboard first, or the first one that can be
@@ -2013,10 +2166,11 @@ impl App {
                 ui.add_space(8.0);
             }
         }
-        let again = steady(ui, "again", |ui| ui.button("Look again"));
+        // not while the disk check runs: its answer is about the disks as they were listed
+        let again = steady(ui, "again", |ui| ui.add_enabled(self.disk_check.is_none(), egui::Button::new("Look again")));
         self.keyboard.take(Stop::First, &again);
         if again.clicked() {
-            self.load_disks();
+            self.look_again();
         }
         // Windows with BitLocker on any disk: its recovery key first (YGG-266); a warning, never a reason to wait
         if self.disks.iter().any(|d| partitions::has_bitlocker(&d.parts)) {
@@ -2034,7 +2188,7 @@ impl App {
                 Some(partitions::Beside::TooSmall { needs, largest, refused }) => {
                     let mut what =
                         format!("Needs {} of free space; the largest on this disk is {}", size_text(*needs), size_text(*largest));
-                    if self.probing() {
+                    if self.probing(&d.path) {
                         what.push_str(". Checking whether Windows' C: can be shrunk to make room");
                     } else if let Some(why) = refused {
                         what.push_str(&format!(". {why}"));
@@ -2102,7 +2256,7 @@ impl App {
             if let Some(partitions::Beside::TooSmall { needs, largest, refused }) = beside {
                 if !(self.mode_chosen && self.way == Way::Erase) {
                     ui.add_space(8.0);
-                    if self.probing() {
+                    if self.probing(&d.path) {
                         ui.horizontal(|ui| {
                             ui.spinner();
                             ui.label(format!("{}…", self.probing_for()));
@@ -2118,18 +2272,43 @@ impl App {
             }
             if self.way == Way::Manual && self.mode_chosen {
                 ui.add_space(8.0);
-                let failed = self.probe_failed.as_ref().filter(|(disk, _)| *disk == d.path);
+                let shown = self.manual.shown();
+                let failed = self.probe_failed.as_ref().filter(|(disk, _)| *disk == shown);
                 let unread = match failed {
                     Some((_, why)) => Some(format!("Windows' C: could not be checked, so it cannot be shrunk ({why})")),
-                    None => self.probing().then(|| "Checking whether Windows' C: can be shrunk…".into()),
+                    None => self.probing(shown).then(|| "Checking whether Windows' C: can be shrunk…".into()),
                 };
-                partitions::ui(ui, pal, &mut self.manual, (d.size, &d.parts, &d.table), unread.as_deref());
+                partitions::ui(ui, pal, &mut self.manual, &self.disks, unread.as_deref());
+                if let Some((needs_all, unplugged)) = self.needs_all_disks() {
+                    ui.add_space(6.0);
+                    ui.add(egui::Label::new(RichText::new(needs_all).color(if unplugged { pal.amber } else { pal.dim })).wrap());
+                }
             }
         }
         ui.add_space(16.0);
         let what = if self.way == Way::Erase { "Encrypt the disk (recommended)" } else { "Encrypt the system partition (/, recommended)" };
         steady(ui, "encrypt", |ui| ui.checkbox(&mut self.encrypt, what));
-        ui.label(RichText::new("Without this password nobody can read the disk, even with the computer in hand. It is asked each time the computer starts. If you forget it, the data cannot be recovered.").color(pal.dim));
+        let part = if self.way == Way::Erase { "disk" } else { "system partition" };
+        ui.label(RichText::new(format!("Without this password nobody can read the {part}, even with the computer in hand. It is asked each time the computer starts. If you forget it, the data cannot be recovered.")).color(pal.dim));
+        let open = self.left_open();
+        if !open.is_empty() {
+            let words = |n: usize| if n == 1 { ("is", "it") } else { ("are", "them") };
+            let (is, it) = words(open.len());
+            // (swap is a partition or nothing: it cannot go onto /)
+            let on_root: Vec<String> = open.iter().filter(|m| *m != "swap").cloned().collect();
+            let advice = match &on_root[..] {
+                [] => String::new(),
+                some => format!(" Leave {} on the system partition (/) to encrypt {} too.", listed(some), words(some.len()).1),
+            };
+            ui.add_space(4.0);
+            ui.add(
+                egui::Label::new(
+                    RichText::new(format!("{} {is} not encrypted: anyone who has the disk can read {it}.{advice}", listed(&open)))
+                        .color(pal.amber),
+                )
+                .wrap(),
+            );
+        }
         if self.encrypt {
             ui.add_space(6.0);
             // named for screen readers, whom the hint alone would not reach once something is typed
@@ -2241,10 +2420,10 @@ impl App {
             }
         }
         if self.way != Way::Erase {
-            if let (Some(d), Some(obj)) = (self.chosen_disk(), plan.as_object_mut()) {
+            if let Some(obj) = plan.as_object_mut() {
                 match self.layout() {
                     Some(layout) => {
-                        if let Some(m) = layout.plan(&d.parts).as_object() {
+                        if let Some(m) = layout.plan(&self.disks).as_object() {
                             for (k, v) in m {
                                 obj.insert(k.clone(), v.clone());
                             }
@@ -2304,12 +2483,16 @@ impl App {
     /// copy runs while the rest is answered, and that closing the installer after it leaves the disk so. A dialog named after
     /// its question for a screen reader; Cancel comes first for Tab, before the button that erases.
     fn erase_question(&mut self, ctx: &egui::Context, pal: &Palette) {
-        let chosen = self.chosen_disk();
-        let disk = chosen
-            .map(|d| format!("{} ({})", if d.model.is_empty() { "the disk" } else { &d.model }, size_text(d.size)))
-            .unwrap_or_default();
-        let what = chosen.map(describe_disk).unwrap_or_default();
-        let bitlocker = chosen.is_some_and(|d| partitions::has_bitlocker(&d.parts));
+        let used = self.disks_used();
+        let disk = self.onto();
+        let bitlocker = used.iter().any(|d| partitions::has_bitlocker(&d.parts));
+        let several = used.len() > 1;
+        // each disk, and by hand what is done to it: the Summary, which says it too, is only reached once it is done
+        let changes = if self.way == Way::Manual { self.disk_changes() } else { vec![] };
+        let lines_of = |d: &Disk| changes.iter().find(|(c, _)| c.path == d.path).map(|(_, lines)| lines.clone()).unwrap_or_default();
+        let name = |d: &Disk| if several { format!("{}: {}", disk_name(d), describe_disk(d)) } else { describe_disk(d) };
+        let what: Vec<(String, Vec<String>)> = used.iter().map(|d| (name(d), lines_of(d))).collect();
+        let needs_all = self.needs_all_disks().map(|(line, _)| line);
         // beside Windows: with systemd-boot a boot partition is made before the new one, and its boot loader goes onto Windows'
         // EFI partition only at the Install click
         let (made, made_now, onto, loader_goes, unfinished) = match self.boot_loader {
@@ -2329,13 +2512,12 @@ impl App {
             ),
         };
         // Windows shrunk by hand (YGG-314)
-        let shrink = match self.chosen_disk().and_then(|d| self.manual.shrunk(&d.parts)) {
-            Some((c, to)) => format!(
-                "{}. Its partition is checked again and shrunk first (if ntfsresize finds a problem, nothing on the disk changes). ",
-                partitions::shrink_alone(c.size, to)
-            ),
-            None => String::new(),
+        let shrink = if self.manual.shrinks(&self.disks) {
+            "Windows' partition is checked again and shrunk first (if ntfsresize finds a problem, nothing on its disk changes). "
+        } else {
+            ""
         };
+        let (these, the_disk, onto_it) = if several { ("these disks", "the disks", "them") } else { (&disk[..], "the disk", "it") };
         let (title, body) = match (self.way, self.beside()) {
             (Way::Beside, Some(partitions::Beside::Shrink { from, to, size, .. })) => (
                 format!("Shrink Windows and install beside it on {disk}?"),
@@ -2346,8 +2528,8 @@ impl App {
                 format!("{}. {made_now}, and {} is copied onto {onto} while you answer the remaining questions; {loader_goes}. Closing the installer after this leaves {unfinished} unfinished, and Windows as it is.", partitions::beside_line(&self.os, size, after), self.os),
             ),
             (Way::Manual, _) => (
-                "Change the disk and start copying?".to_string(),
-                format!("{shrink}The changes to {disk} are made now: deleted and formatted partitions lose what is on them. {} is copied onto it while you answer the remaining questions. Closing the installer after this leaves the disk changed.", self.os),
+                if several { format!("Change {} disks and start copying?", used.len()) } else { "Change the disk and start copying?".to_string() },
+                format!("{shrink}The changes to {these} are made now: deleted and formatted partitions lose what is on them. {} is copied onto {onto_it} while you answer the remaining questions. Closing the installer after this leaves {the_disk} changed.", self.os),
             ),
             _ => (
                 format!("Erase {disk} and start copying?"),
@@ -2364,8 +2546,17 @@ impl App {
             question_text(ui, if bitlocker { 640.0 } else { 440.0 }, |ui| {
                 ui.label(RichText::new(&title).size(18.0).strong());
                 ui.add_space(6.0);
-                ui.add(egui::Label::new(RichText::new(&what).color(pal.text)).wrap());
-                ui.add_space(8.0);
+                for (disk, lines) in &what {
+                    ui.add(egui::Label::new(RichText::new(disk).color(pal.text)).wrap());
+                    for line in lines {
+                        ui.add(egui::Label::new(format!("•  {line}")).wrap());
+                    }
+                    ui.add_space(8.0);
+                }
+                if let Some(needs_all) = &needs_all {
+                    ui.add(egui::Label::new(needs_all).wrap());
+                    ui.add_space(8.0);
+                }
                 ui.add(egui::Label::new(RichText::new(&body).color(pal.amber)).wrap());
                 if bitlocker {
                     ui.add_space(8.0);
@@ -2545,6 +2736,10 @@ impl App {
     /// Back on the failure page. A failure comes only once the Disk page's confirmation started the disk part, so it starts
     /// over there (the disk may be half prepared, and is read again).
     fn back_after_failure(&mut self) {
+        // from step 2 on the partitions may be others than those the choices by hand were made on: they start anew
+        if let (Some(disk), true) = (&self.disk, self.step.0 >= 2) {
+            self.manual = partitions::Layout::new(self.boot_loader, disk);
+        }
         self.failed = None;
         self.log.clear();
         // the log itself is kept for the next try; what the last save said is not
@@ -2572,7 +2767,7 @@ impl App {
     /// 2 seconds so that one plugged in meanwhile shows up, then the home folder), and how the last save went.
     fn save_log_ui(&mut self, ui: &mut egui::Ui, pal: &Palette) {
         ui.add_space(12.0);
-        let onto = self.disk.clone();
+        let onto: Vec<String> = self.disks_used().iter().map(|d| d.path.clone()).collect();
         let Some(s) = &mut self.save_log else {
             let hint = "Everything the installer and the install program said, as a file: for a bug report, or to read later";
             let save = ui.button("Save the log").on_hover_text(hint);
@@ -2696,7 +2891,7 @@ impl App {
             ui.add_space(12.0);
             ui.label(RichText::new("The installation stopped").color(pal.red).strong());
             ui.add(egui::Label::new(RichText::new(e).color(pal.red)).selectable(true));
-            ui.add(egui::Label::new(RichText::new(failure_note(self.way, self.step.0)).color(pal.dim)).wrap());
+            ui.add(egui::Label::new(RichText::new(failure_note(self.way, self.step.0, self.disks_used().len() > 1)).color(pal.dim)).wrap());
         }
         self.notes(ui, pal);
         if self.failed.is_some() {
@@ -2715,7 +2910,7 @@ impl App {
     fn done_page(&mut self, ui: &mut egui::Ui, pal: &Palette) {
         heading(ui, pal, "All done", &format!("{} is installed. Take out the USB stick and restart.", self.os));
         // Windows was shrunk (YGG-309, YGG-314): ntfsresize marked its disk to be checked
-        if self.layout().is_some_and(|m| m.shrink.is_some()) {
+        if self.layout().is_some_and(|l| l.shrinks(&self.disks)) {
             ui.add(
                 egui::Label::new(
                     RichText::new(
@@ -2814,10 +3009,8 @@ impl App {
         if let Some(w) = waited.filter(|_| !waited_too_long) {
             ctx.request_repaint_after(self.stop_patience.saturating_sub(w));
         }
-        let disk = self
-            .chosen_disk()
-            .map(|d| format!("{} ({})", if d.model.is_empty() { "the disk" } else { &d.model }, size_text(d.size)))
-            .unwrap_or_else(|| "the disk".into());
+        let disk = if self.disks_used().is_empty() { "the disk".into() } else { self.onto() };
+        let the_disk = if self.disks_used().len() > 1 { "the disks" } else { "the disk" };
         let (n, total, text) = &self.step;
         let doing = if *n > 0 {
             format!("{} is being installed onto {disk}: {} (step {n} of {total}).", self.os, text.to_lowercase())
@@ -2832,7 +3025,7 @@ impl App {
         let (title, body) = match ask {
             CloseAsk::Ask => (
                 "Stop installing?",
-                format!("{doing} Stopping now leaves the disk half-written: {half}. The install stops at once while it copies the system, or else at the end of its current step, and then this window closes."),
+                format!("{doing} Stopping now leaves {the_disk} half-written: {half}. The install stops at once while it copies the system, or else at the end of its current step, and then this window closes."),
             ),
             CloseAsk::CannotStop => (
                 "The install cannot be stopped now",
@@ -2966,7 +3159,7 @@ impl App {
 
 /// The Summary's rows that the disk part was started from (what the Disk page's confirmation sent), marked "set": Back stops at
 /// the Disk page, so they cannot be changed any more.
-const SET_ROWS: [&str; 7] = ["Language", "Keyboard", "Time zone", "Disk", "Encryption", "Layout", "Font"];
+const SET_ROWS: [&str; 8] = ["Language", "Keyboard", "Time zone", "Disk", "Disks", "Encryption", "Layout", "Font"];
 
 /// The erase question's last sentence: the pages up to and including the Disk page are what the disk part of the install is made
 /// from, so Back stops there; the Summary marks their rows.
@@ -2976,14 +3169,22 @@ const FIXED_AFTER_THIS: &str =
 /// What the failure page says about the disk: step 1 only checks; step 2 is where the install program begins to change it, so a
 /// stop in step 2 may have come before or after the first change, and a stop after it leaves a disk without a working new
 /// system and, when the whole disk was to be erased, one that is already erased.
-fn failure_note(way: Way, step: usize) -> &'static str {
+fn failure_note(way: Way, step: usize, several: bool) -> &'static str {
     match (step, way) {
         (0 | 1, _) => "Nothing on the disk was changed. You can go back, change something, and try again.",
         (2, Way::Erase) => {
             "The disk may already have been erased when this stopped: what was on it may be gone, and the new system is not \
              complete, so this computer may not start from the disk. Go back to try again, or start the installer again."
         }
-        (2, Way::Beside | Way::Manual) => {
+        (2, Way::Manual) if several => {
+            "The disks may already have been changed when this stopped (the reason above names the one it stopped at), and the new \
+             system is not complete. Go back to choose the partitions again, or start the installer again."
+        }
+        (2, Way::Manual) => {
+            "The disk may already have been changed when this stopped (the changes listed on the Summary page may have begun), \
+             and the new system is not complete. Go back to choose the partitions again, or start the installer again."
+        }
+        (2, Way::Beside) => {
             "The disk may already have been changed when this stopped (the changes listed on the Summary page may have begun), \
              and the new system is not complete. Go back to try again, or start the installer again."
         }
@@ -2991,7 +3192,15 @@ fn failure_note(way: Way, step: usize) -> &'static str {
             "The disk was already erased when this stopped: what was on it is gone, and the new system is not complete, so \
              this computer cannot start from the disk yet. Go back to try again, or start the installer again."
         }
-        (_, Way::Beside | Way::Manual) => {
+        (_, Way::Manual) if several => {
+            "The disks had already been changed when this stopped, and the new system is not complete. Go back to choose the \
+             partitions again, or start the installer again."
+        }
+        (_, Way::Manual) => {
+            "The disk had already been changed when this stopped (the changes listed on the Summary page were begun), and the new \
+             system is not complete. Go back to choose the partitions again, or start the installer again."
+        }
+        (_, Way::Beside) => {
             "The disk had already been changed when this stopped (the changes listed on the Summary page were begun), and the new \
              system is not complete. Go back to try again, or start the installer again."
         }
@@ -3615,14 +3824,23 @@ impl App {
                             ui.add_space(10.0);
                         }
                         let net_state = self.net.state();
-                        let disk = self.chosen_disk();
+                        let used = self.disks_used();
+                        let how = match self.way { Way::Erase => "erased", Way::Beside => "beside Windows, below", Way::Manual => "partitions chosen below" };
+                        let disks: Vec<String> = used.iter().map(|d| format!("{} ({}): {}", disk_name(d), how, describe_disk(d))).collect();
+                        let open = self.left_open();
+                        let encryption = match (self.encrypt, &open[..]) {
+                            (false, _) => "off".to_string(),
+                            (true, []) => "on".to_string(),
+                            (true, [_]) => format!("on, for the system partition: {} is not encrypted", listed(&open)),
+                            (true, _) => format!("on, for the system partition: {} are not encrypted", listed(&open)),
+                        };
                         let rows = [
                             ("Language", self.languages.label(&self.locale)),
                             ("Keyboard", self.kb_chosen().map(KbChoice::label).unwrap_or_else(|| self.keymap.clone())),
                             ("Time zone", self.zones.catalog().label(&self.zone)),
                             ("Network", net_state.summary()),
-                            ("Disk", disk.map(|d| format!("{} ({}): {}", disk_name(d), match self.way { Way::Erase => "erased", Way::Beside => "beside Windows, below", Way::Manual => "partitions chosen below" }, describe_disk(d))).unwrap_or_default()),
-                            ("Encryption", if self.encrypt { "on".to_string() } else { "off".to_string() }),
+                            (if disks.len() > 1 { "Disks" } else { "Disk" }, disks.join("\n")),
+                            ("Encryption", encryption),
                             ("Account", format!("{} ({})", self.name.trim(), self.login)),
                             ("Computer's name", self.hostname.clone()),
                             ("Layout", layout_summary(self.layout).to_string()),
@@ -3658,9 +3876,15 @@ impl App {
                         let changes = self.disk_changes();
                         if !changes.is_empty() {
                             ui.add_space(10.0);
-                            ui.label(RichText::new("Changes to the disk").color(pal.dim));
-                            for line in changes {
-                                ui.add(egui::Label::new(format!("•  {line}")).wrap());
+                            let several = changes.len() > 1;
+                            ui.label(RichText::new(if several { "Changes to the disks" } else { "Changes to the disk" }).color(pal.dim));
+                            for (d, lines) in changes {
+                                if several {
+                                    ui.add(egui::Label::new(format!("{} ({})", disk_name(d), d.path)).wrap());
+                                }
+                                for line in lines {
+                                    ui.add(egui::Label::new(format!("•  {line}")).wrap());
+                                }
                             }
                         }
                         if let Some(note) = network::summary_note(self.net.snap.as_ref()) {
@@ -4253,7 +4477,7 @@ mod tests {
         app.way = Way::Manual;
         let root = |format: Option<&str>| partitions::Use { mount: "/".into(), format: format.map(str::to_string) };
         for (format, expected) in [("ext4", &without), ("btrfs", &both)] {
-            app.manual.uses = [("new:1".to_string(), root(Some(format)))].into_iter().collect();
+            app.manual.here().uses = [("new:1".to_string(), root(Some(format)))].into_iter().collect();
             assert_eq!(&parts(&app), expected, "{format}");
         }
         app.way = Way::Erase;
@@ -4429,8 +4653,7 @@ mod tests {
         app.demo("disk-manual");
         assert!(app.demo && app.command.is_none() && app.page == Page::Disk && app.way == Way::Manual);
         assert!((app.net.backend.join)(&yggdrasil_netjoin::join::Request::new("Example-5G", "x")).is_err(), "the demo joins no network");
-        let d = app.chosen_disk().unwrap().clone();
-        assert_eq!(app.manual.problem(d.size, &d.parts, &d.table), None, "{:?}", app.manual.problem(d.size, &d.parts, &d.table));
+        assert_eq!(app.manual.problem(&app.disks), None, "{:?}", app.manual.problem(&app.disks));
         assert_eq!(app.missing(Page::Disk), None);
     }
 
@@ -5288,6 +5511,7 @@ mod tests {
                 })
                 .collect(),
             free: vec![],
+            mbr: None,
         }
     }
 
@@ -5332,7 +5556,7 @@ mod tests {
         assert_eq!(plan["create"][0]["size"], serde_json::json!(325 * GIB));
         assert_eq!(c.start + to + 325 * GIB, d.parts[3].start, "up to Windows' recovery partition");
         let read = checked_plan(&app);
-        assert_eq!(install_system::install::manual_fits(&read, &as_root_reads(&d), Loader::Grub).unwrap(), None);
+        assert_eq!(install_system::install::manual_fits(&read, &[as_root_reads(&d)], Loader::Grub).unwrap(), None);
         // the page: the slider, and the line
         let pal = theme::palette(true);
         let nodes = crate::readers::tests::tree(|ui| app.disk_page(ui, &pal));
@@ -5364,7 +5588,7 @@ mod tests {
         assert!(window_says(&mut app).iter().any(|t| t.starts_with("Windows checks its disk the next time it starts")));
         // a smaller room chosen: Windows keeps more
         app.shrink_to = Some(100 * GIB);
-        assert!(app.disk_changes()[0].starts_with("Windows' C: shrinks from 925 GB to 825 GB"), "{:?}", app.disk_changes());
+        assert!(app.disk_changes()[0].1[0].starts_with("Windows' C: shrinks from 925 GB to 825 GB"), "{:?}", app.disk_changes());
     }
 
     /// YGG-309: the shrink is offered for an unencrypted Windows without enough free space only once root read its C:
@@ -5445,24 +5669,28 @@ mod tests {
         assert!(says(&mut app, line));
         let d = app.chosen_disk().unwrap().clone();
         let c = d.parts[2].clone();
-        let (_, to) = app.manual.shrunk(&d.parts).unwrap();
-        let shrink = app.manual.shrink.clone();
-        app.manual = partitions::Manual::beside(&d.parts, c.start + to, 325 * GIB, app.boot_loader);
-        app.manual.shrink = shrink;
+        let (_, to) = app.manual.here().shrunk(&d.parts).unwrap();
+        let shrink = app.manual.here().shrink.clone();
+        app.manual = partitions::Layout::one(&d.path, partitions::Manual::beside(&d.parts, c.start + to, 325 * GIB, app.boot_loader));
+        app.manual.here().shrink = shrink;
         assert_eq!(app.missing(Page::Disk), None);
         let read = checked_plan(&app);
-        assert_eq!(install_system::install::manual_fits(&read, &as_root_reads(&d), Loader::Grub).unwrap(), None);
-        assert_eq!(app.disk_changes()[0], line);
+        assert_eq!(install_system::install::manual_fits(&read, &[as_root_reads(&d)], Loader::Grub).unwrap(), None);
+        assert_eq!(app.disk_changes()[0].1[0], line);
         app.confirm_erase = true;
         let asked = window_says(&mut app);
-        assert!(asked.iter().any(|t| t.starts_with(&format!("{line}. Its partition is checked again and shrunk first"))), "{asked:?}");
+        assert!(
+            asked.contains(&format!("•  {line}"))
+                && asked.iter().any(|t| t.starts_with("Windows' partition is checked again and shrunk first")),
+            "{asked:?}"
+        );
         assert!(page_says(&mut app, App::done_page).iter().any(|(_, t)| t.starts_with("Windows checks its disk")));
 
         // read as root once the partitions are chosen by hand, though there is room beside Windows; what stands against it is said
         let mut app = App::new();
         app.demo("disk-manual");
         app.demo = false;
-        app.manual.selected = Some("/dev/nvme0n1p3".into());
+        app.manual.here().selected = Some("/dev/nvme0n1p3".into());
         assert_eq!(app.probe_wanted().as_deref(), Some("/dev/nvme0n1"));
         assert!(!says(&mut app, "Shrink Windows"));
         app.probe_failed = Some(("/dev/nvme0n1".into(), "the administrator's permission was not given".into()));
@@ -5650,7 +5878,7 @@ mod tests {
         // the install program's checks: the plan, then the plan against the disk as root reads it (the EFI partition's free
         // space too)
         let read = checked_plan(&app);
-        assert_eq!(install_system::install::manual_fits(&read, &as_root_reads(&d), Loader::Grub).unwrap(), None);
+        assert_eq!(install_system::install::manual_fits(&read, &[as_root_reads(&d)], Loader::Grub).unwrap(), None);
 
         // the bigger of two free spaces, before Windows here
         let mut app = App::new();
@@ -5680,7 +5908,7 @@ mod tests {
         assert_eq!(app.plan()["create"][0]["start"], serde_json::json!(317 * MIB));
         assert_eq!(app.missing(Page::Disk), None);
         assert_eq!(
-            app.disk_changes()[0],
+            app.disk_changes()[0].1[0],
             format!("{} goes into the 400 GB of free space before Windows; Windows and its files are kept", app.os)
         );
     }
@@ -5714,7 +5942,7 @@ mod tests {
             ])
         );
         let read = checked_plan(&app);
-        assert_eq!(install_system::install::manual_fits(&read, &as_root_reads(&d), Loader::SystemdBoot).unwrap(), None);
+        assert_eq!(install_system::install::manual_fits(&read, &[as_root_reads(&d)], Loader::SystemdBoot).unwrap(), None);
         let said = window_says(&mut app);
         assert!(
             said.iter().any(|t| t.ends_with(&format!(
@@ -5967,7 +6195,7 @@ mod tests {
         let checked = |n: &Node| n.toggled() == Some(Toggled::True);
         let selected = |n: &Node| n.is_selected() == Some(true);
         type Chosen = (Role, &'static str, fn(&Node) -> bool);
-        let chosen: [(&str, usize, Option<Chosen>); 27] = [
+        let chosen: [(&str, usize, Option<Chosen>); 29] = [
             ("welcome", 1, Some((Role::ListBoxOption, "English (United States)   (en_US.UTF-8)", selected))),
             ("appearance", 2, Some((Role::RadioButton, "macOS-style", checked))),
             ("network", 3, None),
@@ -5981,6 +6209,8 @@ mod tests {
             ("disk-erase-battery", 6, Some((Role::RadioButton, "Erase the disk", checked))),
             ("disk-beside", 6, Some((Role::RadioButton, "Install beside Windows", checked))),
             ("disk-beside-full", 6, Some((Role::RadioButton, "Install beside Windows", checked))),
+            ("disk-two", 6, Some((Role::RadioButton, "Partitions on Sample NVMe 1TB, 932 GB", checked))),
+            ("summary-two", 10, None),
             ("disk-manual-full", 6, Some((Role::RadioButton, "Choose partitions", checked))),
             ("disk-manual-shrink", 6, Some((Role::ListBoxOption, "/dev/nvme0n1p3, 600 GB", selected))),
             ("disk-none", 6, None),
@@ -6668,6 +6898,8 @@ mod tests {
             ("timezone", None),
             ("network-hidden", Some(true)),
             ("disk-manual", Some(true)),
+            ("disk-two", Some(true)),
+            ("summary-two", Some(true)),
             ("disk-manual-full", Some(true)),
             ("disk-beside-full", Some(true)),
             ("disk-beside-shrink", Some(true)),
@@ -7372,5 +7604,296 @@ mod tests {
         assert_eq!(app.page, Page::Disk);
         assert!(!app.started && !app.ready && app.rest_to.is_none() && app.failed.is_none());
         assert_eq!(app.prev_page(Page::Account), Some(Page::Disk), "the way back to the Disk page is open again");
+    }
+
+    /// YGG-310: a layout across two disks, / on one and /home beside Windows on the other: the install program takes the plan, and the
+    /// question names both disks with what is done to each, before anything is changed.
+    #[test]
+    fn partitions_chosen_on_two_disks_are_installed_and_told() {
+        for loader in [Loader::Grub, Loader::SystemdBoot] {
+            let mut app = App::new();
+            app.boot_loader = loader;
+            app.demo("disk-two-ask");
+            assert_eq!(app.missing(Page::Disk), None);
+            let plan = checked_plan(&app);
+            assert_eq!(app.plan()["disk"], "/dev/sda", "the disk of /, not the first of the list");
+            assert_eq!(app.plan()["more_disks"][0]["disk"], "/dev/nvme0n1");
+            let read: Vec<_> = app.disks_used().into_iter().map(as_root_reads).collect();
+            assert_eq!(install_system::install::manual_fits(&plan, &read, loader).unwrap(), None);
+            let asked = window_says(&mut app);
+            let has = |words: &str| asked.iter().any(|t| t.contains(words));
+            for words in [
+                "Change 2 disks and start copying?",
+                "Sample SSD 512GB, 477 GB: /dev/sda",
+                "Sample NVMe 1TB, 932 GB: /dev/nvme0n1",
+                "as /, formatted as btrfs",
+                "as /home, formatted as ext4",
+                "Closing the installer after this leaves the disks changed",
+                "Labyrinth OS needs both disks to start.",
+            ] {
+                assert!(has(words), "{words}: {asked:?}");
+            }
+        }
+    }
+
+    /// The new system needs every disk it is on; one that can be unplugged is named.
+    #[test]
+    fn a_disk_that_can_be_unplugged_is_named() {
+        let mut app = App::new();
+        app.demo("disk-two");
+        assert_eq!(app.needs_all_disks(), Some(("Labyrinth OS needs both disks to start.".into(), false)));
+        app.disks[0].transport = "usb".into();
+        let line = "Labyrinth OS needs both disks to start, also Sample NVMe 1TB, 932 GB, which can be unplugged.";
+        assert_eq!(app.needs_all_disks(), Some((line.into(), true)));
+        assert!(window_says(&mut app).contains(&line.to_string()));
+        app.demo("disk-manual");
+        assert_eq!(app.needs_all_disks(), None);
+    }
+
+    /// Only / is encrypted: the page and the Summary say which of the partitions chosen are not, and nothing of the kind without them.
+    #[test]
+    fn what_is_not_encrypted_is_said() {
+        let mut app = App::new();
+        app.demo("disk-two");
+        assert!(app.encrypt);
+        let note = "/home is not encrypted";
+        assert!(window_says(&mut app).iter().any(|t| t.starts_with(note)));
+        app.encrypt = false;
+        assert!(!window_says(&mut app).iter().any(|t| t.contains(note)));
+        let mut app = App::new();
+        app.demo("summary-two");
+        let said = window_says(&mut app);
+        assert!(said.iter().any(|t| t == "on, for the system partition: /home is not encrypted"), "{said:?}");
+        assert!(said.contains(&"Changes to the disks".to_string()));
+        let mut app = App::new();
+        app.demo("disk-manual");
+        assert!(app.left_open().is_empty());
+        assert!(!window_says(&mut app).iter().any(|t| t.contains("not encrypted")));
+    }
+
+    /// After a failure once the disks were being changed the partitions are chosen anew: those the choices were made on may be gone.
+    /// Before that they stay. And the log is not saved onto a disk that is installed onto.
+    #[test]
+    fn the_partitions_are_chosen_anew_after_a_failure_that_may_have_changed_them() {
+        for (step, kept) in [(1, true), (2, false), (6, false)] {
+            let mut app = App::new();
+            app.demo("disk-two");
+            app.step = (step, 10, String::new());
+            app.failed = Some("a reason".into());
+            assert_eq!(app.disks_used().iter().map(|d| d.path.as_str()).collect::<Vec<_>>(), ["/dev/sda", "/dev/nvme0n1"]);
+            app.back_after_failure();
+            assert_eq!((app.page, app.missing(Page::Disk).is_none()), (Page::Disk, kept), "step {step}");
+        }
+        assert!(failure_note(Way::Manual, 2, true).contains("The disks may already have been changed"));
+        assert!(failure_note(Way::Manual, 1, true).starts_with("Nothing on the disk was changed"));
+        for (step, several) in [(2, false), (6, false), (2, true), (6, true)] {
+            assert!(failure_note(Way::Manual, step, several).contains("Go back to choose the partitions again"));
+            assert!(failure_note(Way::Beside, step, false).contains("Go back to try again"));
+        }
+    }
+
+    /// Erase the disk is one disk, whatever was looked at or chosen by hand before.
+    #[test]
+    fn erasing_stays_with_the_chosen_disk() {
+        let mut app = App::new();
+        app.demo("disk-two");
+        app.choose_way(Way::Erase);
+        assert_eq!(app.disks_used().len(), 1);
+        let plan = app.plan();
+        assert_eq!((plan["disk"].as_str(), plan["mode"].as_str()), (Some("/dev/sda"), Some("erase")));
+        assert!(plan.get("more_disks").is_none());
+        assert!(app.disk_changes().is_empty() && app.left_open().is_empty() && app.needs_all_disks().is_none());
+    }
+
+    /// The window's list of disks read again as `disks`.
+    fn look_again(app: &mut App, disks: &[Disk]) {
+        use serde_json::json;
+        let part = |p: &partitions::Part| {
+            json!({"path": p.path, "number": p.number, "start": p.start, "size": p.size, "fstype": p.fstype, "label": p.label, "efi": p.efi,
+                   "mounted": p.mounted})
+        };
+        let disk = |d: &Disk| {
+            json!({"path": d.path, "size": d.size, "model": d.model, "removable": d.removable, "transport": d.transport,
+                   "big_enough": d.big_enough, "table": d.table, "partitions": d.parts.iter().map(part).collect::<Vec<_>>()})
+        };
+        let list = json!(disks.iter().map(disk).collect::<Vec<_>>()).to_string();
+        app.command = Some(["sh", "-c", "printf %s \"$0\"", &list].map(str::to_string).to_vec());
+        app.look_again();
+    }
+
+    /// "Look again" once another disk has the name of the one that partitions were chosen on: they are gone, and the page says so.
+    #[test]
+    fn choices_do_not_move_to_another_disk_of_the_same_name() {
+        let mut app = App::new();
+        app.demo("disk-two");
+        let same = app.disks.clone();
+        look_again(&mut app, &same);
+        assert_eq!((app.missing(Page::Disk), app.disks_used().len(), app.disk_lost.clone()), (None, 2, None), "the same disks: all stays");
+        app.manual.show("/dev/sda");
+        let mut other = same.clone();
+        (other[0].model, other[0].size) = ("Family Photos".into(), 2_000_000_000_000);
+        look_again(&mut app, &other);
+        assert_eq!(app.disks_used().iter().map(|d| d.path.as_str()).collect::<Vec<_>>(), ["/dev/sda"]);
+        let lost = "/dev/nvme0n1 is no longer there or not as before: what was chosen on it is gone";
+        assert!(window_says(&mut app).contains(&lost.to_string()));
+        app.choose_way(Way::Erase);
+        assert!(!window_says(&mut app).contains(&lost.to_string()));
+        // a disk only looked at by hand before is not missed when another one is erased
+        look_again(&mut app, &other[1..]);
+        assert!(app.disk_lost.is_none() && app.disk_problem.is_none() && app.missing(Page::Disk).is_none());
+    }
+
+    /// The disk chosen at the top is taken out: by hand the page goes on with the one the system is on, else a disk has to be chosen.
+    #[test]
+    fn the_chosen_disk_taken_out_leaves_no_page_without_a_choice() {
+        let mut app = App::new();
+        app.demo("disk-two");
+        let left = [app.disks[1].clone()];
+        app.disk = Some("/dev/nvme0n1".into());
+        look_again(&mut app, &left);
+        assert_eq!((app.disk.as_deref(), app.missing(Page::Disk)), (Some("/dev/sda"), None));
+        assert!(window_says(&mut app).iter().any(|t| t == "Choose partitions"));
+        let mut app = App::new();
+        app.demo("disk-two");
+        app.choose_way(Way::Erase);
+        app.disk = Some("/dev/nvme0n1".into());
+        look_again(&mut app, &left);
+        assert_eq!((app.disk.as_deref(), app.missing(Page::Disk).as_deref()), (None, Some("Choose a disk")));
+    }
+
+    /// The disk whose partitions are shown is taken out while the chosen one has changed as well: the chosen one's are shown then.
+    #[test]
+    fn the_partitions_shown_are_of_a_disk_that_is_there() {
+        let mut app = App::new();
+        app.demo("disk-two");
+        app.disk = Some("/dev/sda".into());
+        app.manual.show("/dev/nvme0n1");
+        let mut left = app.disks.iter().find(|d| d.path == "/dev/sda").unwrap().clone();
+        left.model = "Other SSD".into();
+        look_again(&mut app, &[left]);
+        assert_eq!((app.disk.as_deref(), app.manual.shown()), (Some("/dev/sda"), "/dev/sda"));
+        assert!(window_says(&mut app).iter().any(|t| t.contains("New partition table")));
+    }
+
+    /// An empty disk, for which Erase was chosen by itself, and a full one in its place after "Look again": nothing is chosen for it.
+    #[test]
+    fn a_way_to_install_does_not_move_to_another_disk_of_the_same_name() {
+        let mut app = App::new();
+        app.demo("disk-two");
+        let full = app.disks.clone();
+        let path = full[0].path.clone();
+        app.disks[0].parts.clear();
+        app.disk = None;
+        app.choose_disk(&path);
+        assert!(app.way == Way::Erase && app.mode_chosen);
+        look_again(&mut app, &full);
+        assert!(!app.mode_chosen && app.missing(Page::Disk).is_some());
+        let lost = format!("{path} is not as before: choose again how to install");
+        assert!(window_says(&mut app).contains(&lost));
+        // the same disk again: what was chosen stays, and what step 1 said of the disks before is gone
+        app.choose_way(Way::Erase);
+        app.disk_problem = Some(format!("{path} is in use"));
+        look_again(&mut app, &full);
+        assert_eq!((app.mode_chosen, app.missing(Page::Disk), app.disk_problem.clone()), (true, None, None));
+        // an empty one in its place: Erase is chosen by itself again, so there is nothing left to choose
+        let mut empty = full.clone();
+        empty[0].parts.clear();
+        look_again(&mut app, &empty);
+        assert_eq!((app.way == Way::Erase, app.missing(Page::Disk)), (true, None));
+        assert_eq!(app.disk_lost, Some(format!("{path} is not as before")));
+    }
+
+    /// A disk too small for the system can hold /home, and be left alone in the list so: it is not offered for Erase.
+    #[test]
+    fn a_disk_that_is_too_small_is_not_erased() {
+        let mut app = App::new();
+        app.demo("disk-two");
+        let mut small = app.disks[0].clone();
+        small.big_enough = false;
+        look_again(&mut app, &[small]);
+        app.choose_way(Way::Erase);
+        assert_eq!(app.missing(Page::Disk).as_deref(), Some("This disk is too small for the system"));
+    }
+
+    /// Closing the window asks with the disks' devices where their models do not tell them apart.
+    #[test]
+    fn alike_disks_are_named_by_their_devices_when_the_window_closes() {
+        let mut app = App::new();
+        app.demo("disk-two");
+        assert!(!app.onto().contains("/dev/"), "{}", app.onto());
+        (app.disks[1].model, app.disks[1].size) = (app.disks[0].model.clone(), app.disks[0].size);
+        assert!(app.disks.iter().all(|d| app.onto().contains(&format!(", {})", d.path))), "{}", app.onto());
+    }
+
+    /// Step 1's refusal is about the plan it was asked for, too; and the disks are not read again while it runs.
+    #[test]
+    fn a_refusal_of_other_partitions_is_not_shown() {
+        let ctx = egui::Context::default();
+        for changed in [false, true] {
+            let mut app = App::new();
+            app.demo("disk-two");
+            let refuses = "cat > /dev/null; sleep 0.2; echo 'ERROR /dev/nvme0n1 is in use'";
+            app.run_disk_check(&ctx, ["sh", "-c", refuses].map(str::to_string).to_vec());
+            assert!(!page_enabled(&mut app, "Look again"));
+            if changed {
+                app.manual.show("/dev/sda");
+                app.manual.here().uses.clear();
+            }
+            wait_for_checks(&mut app);
+            assert_eq!(app.disk_problem.is_some(), !changed);
+            assert!(page_enabled(&mut app, "Look again"));
+        }
+    }
+
+    /// The new system needs the disks it has partitions on, not one where something is only deleted.
+    #[test]
+    fn a_disk_that_is_only_changed_is_not_needed_to_start() {
+        let mut app = App::new();
+        app.demo("disk-two");
+        app.manual.show("/dev/nvme0n1");
+        let m = app.manual.here();
+        m.uses.clear();
+        m.create.clear();
+        m.delete = vec![4];
+        assert_eq!((app.disks_used().len(), app.needs_all_disks()), (2, None));
+        // three changed, two needed: these are named
+        let mut app = App::new();
+        app.demo("disk-two");
+        let mut third = app.disks[1].clone();
+        (third.path, third.model) = ("/dev/sdb".into(), "Sample HDD 1TB".into());
+        app.disks.push(third);
+        app.manual.show("/dev/sdb");
+        app.manual.here().new_table = true;
+        let line = "Labyrinth OS needs Sample SSD 512GB, 477 GB and Sample NVMe 1TB, 932 GB to start.";
+        assert_eq!(app.needs_all_disks(), Some((line.into(), false)));
+    }
+
+    /// Step 1's answer is about the plan it was asked for: other partitions chosen meanwhile, and it opens no question.
+    #[test]
+    fn a_check_does_not_answer_for_partitions_chosen_after_it() {
+        let ctx = egui::Context::default();
+        let slow = || ["sh", "-c", "cat > /dev/null; sleep 0.2; echo DONE"].map(str::to_string).to_vec();
+        for (changed, asks) in [(false, true), (true, false)] {
+            let mut app = App::new();
+            app.demo("disk-two");
+            app.run_disk_check(&ctx, slow());
+            if changed {
+                app.manual.show("/dev/nvme0n1");
+                app.manual.here().uses.clear();
+            }
+            wait_for_checks(&mut app);
+            assert_eq!(app.confirm_erase, asks);
+        }
+    }
+
+    /// Swap is a partition or nothing: nobody is told to leave it on /.
+    #[test]
+    fn the_advice_about_encryption_leaves_swap_out() {
+        let mut app = App::new();
+        app.demo("disk-two");
+        app.manual.show("/dev/nvme0n1");
+        app.manual.here().uses[0].1 = partitions::Use { mount: "swap".into(), format: Some("swap".into()) };
+        let said = window_says(&mut app);
+        assert!(said.contains(&"swap is not encrypted: anyone who has the disk can read it.".to_string()), "{said:?}");
     }
 }

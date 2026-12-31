@@ -98,6 +98,9 @@ impl System for Files {
     fn fat_holds(&mut self, _: &str, _: &str) -> Option<bool> {
         None
     }
+    fn held(&mut self, _: &str) -> bool {
+        false
+    }
     fn first_bytes(&mut self, argv: &[String], n: usize) -> R<Head> {
         guard(&self.dir, argv);
         Real.first_bytes(argv, n)
@@ -357,7 +360,7 @@ fn same(a: &str, b: &str) -> bool {
     }
 }
 
-/// The shrink as step 2 runs it (shrink_ntfs), on files: ntfsresize's dry run refusing a size below the files leaves both
+/// The shrink as step 2 runs it (shrink_dry_run, shrink_ntfs), on files: ntfsresize's dry run refusing a size below the files leaves both
 /// images as they were; a size it allows shrinks the file system (its files intact, marked to be checked, so Windows runs
 /// chkdsk at its next start), then moves the partition's end in the disk image, its start, type, UUID and name kept.
 #[test]
@@ -385,7 +388,7 @@ fn windows_shrunk_on_image_files_file_system_first_then_its_partition() {
     let too_small = 8 * MIB;
     assert!(too_small < state.min);
     let mut ctx = Ctx::new(Os::default(), host.clone(), &mut f);
-    let Err(Fail::Stop(why)) = ctx.shrink_ntfs(&disk, 1, &vol, too_small, 512) else { panic!("a dry run below the files passed") };
+    let Err(Fail::Stop(why)) = ctx.shrink_dry_run(&vol, too_small, 512) else { panic!("a dry run below the files passed") };
     assert!(
         why.starts_with(&format!(
             "Windows' partition {vol} cannot be shrunk; nothing on the disk was changed. ntfsresize's dry run said: ERROR"
@@ -402,6 +405,7 @@ fn windows_shrunk_on_image_files_file_system_first_then_its_partition() {
     assert!(size >= state.min);
     f.said.clear();
     let mut ctx = Ctx::new(Os::default(), host, &mut f);
+    assert!(ctx.shrink_dry_run(&vol, size, 512).is_ok());
     assert!(ctx.shrink_ntfs(&disk, 1, &vol, size, 512).is_ok());
     assert_eq!(f.said.last().unwrap(), &format!("INFO Windows' partition {vol} is 64 MB now; Windows checks its disk at its next start"));
     // the file system ends within the new size (its boot sector's sector count, the last sector kept for its backup)

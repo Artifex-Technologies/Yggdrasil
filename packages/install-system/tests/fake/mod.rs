@@ -153,6 +153,9 @@ impl Ntfs {
     }
 }
 
+/// What a made-up MBR table's extended partition has as its `fstype`: lsblk says 1 KiB of it, sfdisk its size.
+pub const EXTENDED: &str = "extended";
+
 #[derive(Clone, Debug)]
 pub struct Disk {
     pub path: String,
@@ -282,6 +285,8 @@ pub struct Fake {
     pub err: Vec<String>,
     pub euid: u32,
     pub accounts: Vec<String>,
+    /// the disks something holds (an LVM or a RAID on them, say): no program gets them for itself
+    pub held: Vec<String>,
     pub disks: Vec<Disk>,
     pub live: Option<(String, String)>,
     /// archiso copied the image into memory at boot: the stick (live) is unmounted, found only by its UUID
@@ -455,6 +460,7 @@ impl Fake {
             err: vec![],
             euid: 0,
             accounts: ["root", "nobody", "taken"].iter().map(|s| s.to_string()).collect(),
+            held: vec![],
             disks: vec![Disk::empty("/dev/vdz", 500 * GB), Disk::empty("/dev/sdy", 16 * GB)],
             live: Some(("/dev/sdy1".into(), "sdy".into())),
             in_ram: false,
@@ -646,8 +652,8 @@ impl Fake {
                         dict(vec![
                             ("path", s(&path)),
                             ("start", int(q.start)),
-                            ("size", int(q.sectors * 512)),
-                            ("fstype", if fstype.is_empty() { Py::None } else { s(&fstype) }),
+                            ("size", int(if fstype == EXTENDED { 1024 } else { q.sectors * 512 })),
+                            ("fstype", if fstype.is_empty() || fstype == EXTENDED { Py::None } else { s(&fstype) }),
                             ("label", Py::None),
                             ("partlabel", Py::None),
                             (
@@ -739,13 +745,16 @@ impl Fake {
                     .filter_map(|kv| kv.trim().split_once('='))
                     .map(|(k, v)| (k.to_string(), v.to_string()))
                     .collect();
-                let mut n = 1;
+                // (a logical partition of an MBR table, in its extended one)
+                let start: i128 = spec["start"].parse().unwrap();
+                let inside = |q: &Partition| q.fstype == EXTENDED && (q.start..q.start + q.sectors).contains(&start);
+                let mut n = if d.parts.iter().any(inside) { 5 } else { 1 };
                 while d.parts.iter().any(|q| q.n == n) {
                     n += 1;
                 }
                 d.parts.push(Partition {
                     n,
-                    start: spec["start"].parse().unwrap(),
+                    start,
                     sectors: spec["size"].parse().unwrap(),
                     fstype: String::new(),
                     efi: spec["type"] == "uefi",
@@ -1309,6 +1318,10 @@ impl System for Fake {
         self.disks.iter().flat_map(|d| d.parts.iter().map(move |q| (part_name(&d.path, q.n), q))).find(|(p, _)| p == dev)?.1.fat_free
     }
 
+    fn held(&mut self, disk: &str) -> bool {
+        self.held.iter().any(|d| d == disk)
+    }
+
     fn fat_holds(&mut self, dev: &str, path: &str) -> Option<bool> {
         let q = self.disks.iter().flat_map(|d| d.parts.iter().map(move |q| (part_name(&d.path, q.n), q))).find(|(p, _)| p == dev)?.1;
         q.fat_free.map(|_| q.files.iter().any(|(at, _)| format!("/{at}").eq_ignore_ascii_case(path)))
@@ -1549,6 +1562,32 @@ pub fn manual_plan(extra: &[(&str, &str)]) -> String {
         ("delete", "[]"),
         ("create", r#"[{"id": "r", "start": 322122547200, "size": 161061273600, "kind": "linux"}]"#),
         ("use", r#"[{"part": "/dev/vdz1", "mount": "/boot/efi", "format": null}, {"part": "new:r", "mount": "/", "format": "btrfs"}]"#),
+    ];
+    changes.extend_from_slice(extra);
+    plan_with(&changes)
+}
+
+/// A manual plan across two disks (YGG-310): an EFI partition and / on /dev/vdz, /home on /dev/vdy, each with a new partition table.
+pub fn two_disks(extra: &[(&str, &str)]) -> String {
+    let mut changes = vec![
+        ("mode", r#""manual""#),
+        ("new_table", "true"),
+        ("delete", "[]"),
+        (
+            "create",
+            r#"[{"id": "e", "start": 1048576, "size": 2147483648, "kind": "efi"},
+                {"id": "r", "start": 2148532224, "size": 107374182400, "kind": "linux"}]"#,
+        ),
+        (
+            "use",
+            r#"[{"part": "new:e", "mount": "/boot/efi", "format": "vfat"}, {"part": "new:r", "mount": "/", "format": "btrfs"},
+                {"part": "new:h", "mount": "/home", "format": "ext4"}]"#,
+        ),
+        (
+            "more_disks",
+            r#"[{"disk": "/dev/vdy", "new_table": true, "delete": [],
+                 "create": [{"id": "h", "start": 1048576, "size": 107374182400, "kind": "linux"}]}]"#,
+        ),
     ];
     changes.extend_from_slice(extra);
     plan_with(&changes)

@@ -231,6 +231,9 @@ shots() {
     shot installer-timezone-light       desktop app yggdrasil-installer --demo timezone
     shot installer-disk                 desktop app yggdrasil-installer --demo disk
     shot installer-disk-manual          desktop app yggdrasil-installer --demo disk-manual
+    shot installer-disk-two             desktop app yggdrasil-installer --demo disk-two
+    shot installer-disk-two-ask         desktop app yggdrasil-installer --demo disk-two-ask
+    shot installer-summary-two          desktop app yggdrasil-installer --demo summary-two
     shot installer-disk-erase           desktop app yggdrasil-installer --demo disk-erase
     shot installer-disk-beside          desktop app yggdrasil-installer --demo disk-beside
     shot installer-disk-beside-light    desktop app yggdrasil-installer --demo disk-beside

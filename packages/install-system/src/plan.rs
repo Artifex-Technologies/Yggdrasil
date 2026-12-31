@@ -218,6 +218,8 @@ pub fn check_plan(p: &Py, os: &Os, ask: &mut Ask) -> Option<String> {
         if let Some(problem) = check_manual(p, os.boot_loader) {
             return Some(problem);
         }
+    } else if *p.at("more_disks") != Py::None {
+        return Some("the whole disk is erased on one disk only: choose partitions by hand to use more than one".into());
     }
     // a two-part plan's first part (`"stage": "disk"`) comes before the account's page: its account and name come later
     if p.at("stage").as_str() != Some("disk") {
@@ -300,11 +302,9 @@ fn list_or_empty<'a>(p: &'a Py, key: &str) -> Result<&'a [Py], ()> {
     v.as_list().ok_or(())
 }
 
-/// The shape of a manual plan for an OS on `loader` (the disk itself is checked in preflight): an error, or None. Something that
-/// is not an object where an object belongs reads as an empty one. A boot partition (/boot, XBOOTLDR) only with systemd-boot,
-/// always made new (an earlier system's start-up files never stay there), and needed beside an EFI partition kept as it is; a
-/// new one is of kind xbootldr, the type systemd-boot finds it by, and that kind is for nothing else.
-pub fn check_manual(p: &Py, loader: Loader) -> Option<String> {
+/// The shape of what a manual plan changes on one disk (`p`), an error or None; the ids of its new partitions go to `ids`, those of kind
+/// xbootldr to `boot_ids` too.
+fn check_changes<'a>(p: &'a Py, loader: Loader, ids: &mut Vec<&'a str>, boot_ids: &mut Vec<&'a str>) -> Option<String> {
     // only true or false: "false" (text) was true, and a new table erases every partition on the disk
     if !matches!(p.at("new_table"), Py::None | Py::Bool(_)) {
         return Some("a new partition table is chosen with true or false".into());
@@ -312,9 +312,6 @@ pub fn check_manual(p: &Py, loader: Loader) -> Option<String> {
     let Ok(creates) = list_or_empty(p, "create") else {
         return Some("a new partition is not described properly".into());
     };
-    let mut ids: Vec<&str> = vec![];
-    // the new partitions of kind xbootldr (systemd-boot only; with GRUB the kind is refused, as before)
-    let mut boot_ids: Vec<&str> = vec![];
     for c in creates {
         let c = if c.as_dict().is_some() { c } else { &NONE };
         let id = c.at("id").as_str().filter(|i| part_id_ok(i));
@@ -331,7 +328,6 @@ pub fn check_manual(p: &Py, loader: Loader) -> Option<String> {
             boot_ids.push(id);
         }
     }
-    let boot_kind = "a new partition for /boot has to be of kind xbootldr, and one of that kind is only for /boot";
     match list_or_empty(p, "delete") {
         Ok(deletes) if deletes.iter().all(|n| n.whole().is_some_and(|n| n > 0)) => {}
         _ => return Some("a partition to delete is not a number".into()),
@@ -350,6 +346,48 @@ pub fn check_manual(p: &Py, loader: Loader) -> Option<String> {
         }
         _ => return Some("the partition to shrink is not described properly".into()),
     }
+    None
+}
+
+/// The disks of a manual plan, each with what changes on it (`disk`, `new_table`, `delete`, `create`, `shrink`): the plan itself, whose
+/// disk is the one of /, then the further ones (`more_disks`, YGG-310).
+pub fn on_disks(p: &Py) -> impl Iterator<Item = &Py> {
+    std::iter::once(p).chain(p.at("more_disks").as_list().unwrap_or(&[]))
+}
+
+/// Their paths.
+pub fn disk_paths(p: &Py) -> Vec<&str> {
+    on_disks(p).map(|d| d.at("disk").as_str().unwrap_or("")).collect()
+}
+
+/// The shape of a manual plan for an OS on `loader` (the disks themselves are checked in preflight): an error, or None. Something that
+/// is not an object where an object belongs reads as an empty one. A boot partition (/boot, XBOOTLDR) only with systemd-boot,
+/// always made new (an earlier system's start-up files never stay there), and needed beside an EFI partition kept as it is; a
+/// new one is of kind xbootldr, the type systemd-boot finds it by, and that kind is for nothing else.
+pub fn check_manual(p: &Py, loader: Loader) -> Option<String> {
+    let more = match p.at("more_disks") {
+        Py::None => &[][..],
+        Py::List(more) => more,
+        _ => return Some("the other disks are not described properly".into()),
+    };
+    if more.iter().any(|d| !fits(d.at("disk"), device_ok)) {
+        return Some("the other disks are not described properly".into());
+    }
+    let mut paths = disk_paths(p);
+    paths.sort();
+    paths.dedup();
+    if paths.len() != 1 + more.len() {
+        return Some("a disk is chosen twice".into());
+    }
+    let mut ids: Vec<&str> = vec![];
+    // the new partitions of kind xbootldr (systemd-boot only; with GRUB the kind is refused, as before)
+    let mut boot_ids: Vec<&str> = vec![];
+    for d in on_disks(p) {
+        if let Some(problem) = check_changes(d, loader, &mut ids, &mut boot_ids) {
+            return Some(problem);
+        }
+    }
+    let boot_kind = "a new partition for /boot has to be of kind xbootldr, and one of that kind is only for /boot";
     let uses: Vec<&Py> = match p.at("use") {
         v if !v.truthy() => vec![],
         Py::List(l) => l.iter().map(|u| if u.as_dict().is_some() { u } else { &NONE }).collect(),
