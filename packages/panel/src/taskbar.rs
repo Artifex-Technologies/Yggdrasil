@@ -750,6 +750,34 @@ mod tests {
         assert!(!icons.read_start_picture(&file));
     }
 
+    /// YGG-417: a system built on this desktop had Labyrinth's arrowhead on its start button. The mark is its own now, as a shape in the
+    /// colour of the text, whatever colours the drawing has.
+    #[test]
+    fn the_start_button_shows_the_systems_own_mark() {
+        let file = std::env::temp_dir().join(format!("ygg-mark-{}.svg", std::process::id()));
+        let of = |icons: &mut Icons, ink| icons.start_mark(20, ink).unwrap().clone();
+        let mut icons = Icons::new();
+        let (white, black) = ((255, 255, 255, 255), (0, 0, 0, 255));
+        let arrowhead = of(&mut icons, white);
+        let square = "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 10 10'><g fill='#437569'><path d='M0 0H5V10H0Z'/>\
+                      <path d='M5 0H10V5H5Z' fill='red'/></g></svg>";
+        std::fs::write(&file, square).unwrap();
+        icons.read_mark(&file);
+        for (ink, level) in [(white, 255), (black, 0)] {
+            let mark = of(&mut icons, ink);
+            let full = mark.pixels().iter().filter(|p| p.alpha() == 255).count();
+            assert_eq!(full, 300, "three quarters of 20 x 20");
+            assert!(mark.pixels().iter().all(|p| p.alpha() == 0 || (p.red(), p.green(), p.blue()) == (level, level, level)));
+        }
+        // a drawing that is none, or is gone: the one that is built in
+        std::fs::write(&file, "nothing to draw").unwrap();
+        icons.read_mark(&file);
+        assert!(of(&mut icons, white).data() == arrowhead.data());
+        std::fs::remove_file(&file).unwrap();
+        icons.read_mark(&file);
+        assert!(of(&mut icons, white).data() == arrowhead.data());
+    }
+
     /// YGG-585: on a crowded taskbar the add-ons were drawn on over the start button and off the screen. Now they give way, and the apps
     /// keep their room as long as there is something that can.
     #[test]

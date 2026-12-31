@@ -369,7 +369,11 @@ kind = branding
 accent = #7c54d6                   # the default accent until the user picks one
 highlight = #ff8c32                # what is picked on a map (the time zone picker's chosen zone); default orange
 wallpaper = /usr/share/wallpapers/labyrinth/labyrinth-purple.png
+mark = /usr/share/example/logo/mark.svg   # the start button's logo; default the arrowhead of Labyrinth OS
 ```
+
+`mark` is an SVG file. The panel draws its shape in the colour of the bar's text, so one drawing does for the dark and the light
+style; a quiet, filled shape reads best, as it is about 15 pixels high.
 
 The operating system's name and logo come from `/etc/os-release` (`NAME`, `LOGO`), not from here.
 
