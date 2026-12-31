@@ -1,5 +1,5 @@
 //! A stranger's file opens in a guest of Limbo's that is gone with its window (`limbo view`; YGG-773), or such a guest makes a harmless
-//! copy of it, pictures of its pages (`limbo harmless`; YGG-780). Limbo writes for which types it can do either (docs/CONTRACTS.md
+//! copy of it, pictures of its pages (`limbo harmless`; YGG-780), if wanted with their text to search in (`--text`; YGG-783). Limbo writes for which types it can do either (docs/CONTRACTS.md
 //! there, "Which files can be opened in a throwaway guest"); without that file, or for another type, Minos offers nothing.
 
 use std::collections::HashMap;
@@ -24,13 +24,23 @@ pub enum Way {
     Open,
     OpenWithInternet,
     HarmlessCopy,
+    HarmlessCopyWithText,
 }
 
-/// The types that Limbo has a viewer for, and those that it makes harmless copies of, in small letters.
+impl Way {
+    /// It puts a new file beside the one it is for.
+    pub fn copies(self) -> bool {
+        matches!(self, Way::HarmlessCopy | Way::HarmlessCopyWithText)
+    }
+}
+
+/// The types that Limbo has a viewer for, those that it makes harmless copies of, and those whose copy can have text, in small
+/// letters.
 #[derive(Debug, Default, PartialEq)]
 struct Types {
     opens: Vec<String>,
     copies: Vec<String>,
+    texts: Vec<String>,
 }
 
 impl Types {
@@ -40,14 +50,14 @@ impl Types {
             return Types::default();
         }
         let list = |key: &str| v[key].as_array().into_iter().flatten().filter_map(|t| Some(t.as_str()?.to_lowercase())).collect();
-        Types { opens: list("types"), copies: list("copies") }
+        Types { opens: list("types"), copies: list("copies"), texts: list("texts") }
     }
 
     fn of(&self, way: Way) -> &[String] {
-        if way == Way::HarmlessCopy {
-            &self.copies
-        } else {
-            &self.opens
+        match way {
+            Way::Open | Way::OpenWithInternet => &self.opens,
+            Way::HarmlessCopy => &self.copies,
+            Way::HarmlessCopyWithText => &self.texts,
         }
     }
 }
@@ -118,6 +128,7 @@ pub fn ask(file: &Path, way: Way) -> io::Result<()> {
         Way::Open => &["view"],
         Way::OpenWithInternet => &["view", "--internet"],
         Way::HarmlessCopy => &["harmless"],
+        Way::HarmlessCopyWithText => &["harmless", "--text"],
     };
     let mut c = Command::new("limbo");
     c.args(args).arg("--").arg(file);
@@ -149,7 +160,8 @@ mod tests {
     fn only_the_known_format_is_read() {
         let one = Types::read(br#"{"format": 1, "types": ["Application/PDF", 3], "image": {}}"#);
         assert!(one.opens == ["application/pdf"] && one.copies.is_empty());
-        assert_eq!(Types::read(br#"{"format": 1, "types": [], "copies": ["Application/PDF"]}"#).copies, ["application/pdf"]);
+        let two = Types::read(br#"{"format": 1, "types": [], "copies": ["Application/PDF"], "texts": ["A/B"]}"#);
+        assert!(two.copies == ["application/pdf"] && two.texts == ["a/b"]);
         for other in
             [&br#"{"format": 2, "types": ["application/pdf"], "copies": ["application/pdf"]}"#[..], b"{}", b"[]", b"", b"{\"format\": 1}"]
         {

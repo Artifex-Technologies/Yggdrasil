@@ -103,6 +103,7 @@ fn a_strangers_file_opens_in_a_throwaway_guest() {
     apart("menu_tests::a_strangers_file_opens_in_a_throwaway_guest", |d| {
         const ENTRY: &str = "Open in a throwaway guest";
         const COPY: &str = "Make a harmless copy";
+        const TEXT: &str = "Make a harmless copy with text";
         let (says, limbo) = (d.join("viewer.json"), d.join("bin/limbo"));
         // SAFETY: nothing else runs in this process yet
         unsafe { std::env::set_var("MINOS_LIMBO_VIEWER", &says) };
@@ -127,8 +128,18 @@ fn a_strangers_file_opens_in_a_throwaway_guest() {
         menu_of(&mut w, "my $(a).bill");
         assert!(w.tells(ENTRY) && !w.tells(COPY));
         w.tap(egui::Key::Escape, Default::default());
+        // (one from before they could have text)
         std::fs::write(&says, r#"{"format": 1, "types": ["A/Bill"], "copies": ["A/Bill"], "made": "later"}"#).unwrap();
-        for (entry, asks) in [(ENTRY, "view\n"), ("Open in a throwaway guest with internet", "view\n--internet\n"), (COPY, "harmless\n")] {
+        menu_of(&mut w, "my $(a).bill");
+        assert!(w.tells(COPY) && !w.tells(TEXT));
+        w.tap(egui::Key::Escape, Default::default());
+        std::fs::write(&says, r#"{"format": 1, "types": ["A/Bill"], "copies": ["A/Bill"], "texts": ["A/Bill"], "made": "last"}"#).unwrap();
+        for (entry, asks) in [
+            (ENTRY, "view\n"),
+            ("Open in a throwaway guest with internet", "view\n--internet\n"),
+            (COPY, "harmless\n"),
+            (TEXT, "harmless\n--text\n"),
+        ] {
             menu_of(&mut w, "my $(a).bill");
             w.click(entry);
             w.until("limbo is asked", |_| d.join("asked").exists());
