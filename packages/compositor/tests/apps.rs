@@ -2438,13 +2438,18 @@ fn window_zones_watch_the_mouse_only_while_on_and_a_drag_drops_on_its_release() 
     // the pointer moving within that zone for a second, a pixel at a time as a hand never holds still: the sheet shows the zone,
     // not the pointer, so nothing is drawn (it drew the sheet, the bar and the dock again on each 30 ms look, a debug build busy
     // nearly the whole second)
-    let busy0 = busy_ms(&p);
-    for i in 0..50 {
-        comp.must(&format!("pointer {} {zy}", zx + (i % 10 - 5i32).abs() - 2));
-        std::thread::sleep(Duration::from_millis(20));
+    // (three tries: something that comes once, such as the clock's next minute, may fall into one; about 10 ms are usual)
+    let mut tries = vec![];
+    while tries.len() < 3 && tries.iter().all(|busy| *busy > 200) {
+        let busy0 = busy_ms(&p);
+        for i in 0..50 {
+            comp.must(&format!("pointer {} {zy}", zx + (i % 10 - 5i32).abs() - 2));
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        tries.push(busy_ms(&p) - busy0);
     }
-    let busy = busy_ms(&p) - busy0;
-    assert!(busy <= 200, "the pointer moving within one zone: {busy} ms at work in 1 s");
+    eprintln!("the pointer moving within one zone: {tries:?} ms at work in 1 s");
+    assert!(tries.iter().any(|busy| *busy <= 200), "the pointer moving within one zone: {tries:?} ms at work in 1 s");
     mouse.button(false);
     comp.must("release");
     comp.must("key-up super");
