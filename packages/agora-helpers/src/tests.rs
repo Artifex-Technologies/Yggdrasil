@@ -62,9 +62,8 @@ fn the_plan_is_the_scripts() {
     assert_eq!(check(&["-S", "--needed", "krita"]).unwrap(), plain(&["-S", "--needed", "krita"], &["krita"], true, false));
     assert!(!check(&["-Rns", "--noconfirm", "krita"]).unwrap().installing);
     assert!(!check(&["-Syu", "--ignore", "a,b"]).unwrap().installing, "an upgrade is not undone");
-    // -S -y: always the full upgrade, -y taken out, every -S made -Syu
     assert_eq!(
-        check(&["-S", "-y", "--ignore", "x", "--noconfirm", "--config", "/etc/pacman.conf", "--"]).unwrap(),
+        check(&["-Syu", "--ignore", "x", "--noconfirm", "--config", "/etc/pacman.conf", "--"]).unwrap(),
         plain(&["-Syu", "--ignore", "x", "--noconfirm", "--config", "/etc/pacman.conf", "--"], &[], false, true)
     );
     assert!(check(&["-U", "--", "/tmp/pkgs/a-1-1-x86_64.pkg.tar.zst"]).unwrap().installing);
@@ -93,8 +92,9 @@ fn hostile_arguments_are_refused() {
         &["-S", "--cachedir", "/tmp", "krita"],
         &["-S", "--gpgdir", "/tmp", "krita"],
         &["-S", "--assume-installed", "x", "krita"],
+        // the package lists are refreshed only by a full update
+        &["-S", "-y"],
         &["-S", "-y", "krita"],
-        &["-U", "-y"],
         &["-D", "krita"],
         &["-U", "--", "/tmp/pkgs/../../etc/x.pkg.tar.zst.sig"],
         &["-U", "--", "/etc/passwd"],

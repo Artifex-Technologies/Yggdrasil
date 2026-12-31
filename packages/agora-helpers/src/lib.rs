@@ -1,10 +1,10 @@
 //! pkg-root: run one pacman command with administrator rights for Agora (the app store), so it can be cancelled and cleaned
-//! up. The Python script's rules, line for line:
+//! up. The rules:
 //!
 //!   pkexec /usr/lib/agora/pkg-root CANCELFILE pacman OPTIONS... PACKAGES...
 //!
-//! Only pacman, and only install (-S, -U), remove (-R, -Rs, -Rns), mark (-D with --asdeps or --asexplicit) and a refresh that
-//! is always a full upgrade (-S -y becomes -Syu) are accepted, with a short list of plain options; --config may only name
+//! Only pacman, and only install (-S, -U), remove (-R, -Rs, -Rns), mark (-D with --asdeps or --asexplicit) and a full
+//! update (-Syu; the lists are never refreshed without it) are accepted, with a short list of plain options; --config may only name
 //! /etc/pacman.conf, --ignore only a plain list of names, -U only real package files. The cancel file must be in the invoking
 //! user's runtime folder (/run/user/PKEXEC_UID/agora/). While pacman runs (in a session of its own) the file is looked for
 //! every 0.25 s: on cancel pacman is stopped (SIGINT to its group, at which it lets go of its lock, SIGHUP a second later, SIGKILL
@@ -48,7 +48,7 @@ use std::process::{Child, Command, ExitStatus, Stdio};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const ALLOWED_OPTS: &[&str] =
-    &["-S", "-U", "-R", "-Rs", "-Rns", "-D", "-s", "-n", "-q", "-y", "-Syu", "--needed", "--noconfirm", "--asdeps", "--asexplicit"];
+    &["-S", "-U", "-R", "-Rs", "-Rns", "-D", "-s", "-n", "-q", "-Syu", "--needed", "--noconfirm", "--asdeps", "--asexplicit"];
 const OPS: &[&str] = &["-S", "-U", "-R", "-Rs", "-Rns", "-Syu", "-D"];
 /// yay passes pacman's own settings file explicitly; no other one is accepted (another file could point pacman anywhere)
 const CONFIG: &str = "/etc/pacman.conf";
@@ -112,7 +112,7 @@ pub fn plan(argv: &[String], pkexec_uid: &str, is_file: &dyn Fn(&str) -> bool) -
     if command.len() < 3 || command[0] != "pacman" {
         return refuse("usage: pkg-root CANCELFILE pacman OPTIONS... PACKAGES... (or CANCELFILE component setup|teardown ID...)");
     }
-    let (cancel_file, mut args) = (&argv[0], command[1..].to_vec());
+    let (cancel_file, args) = (&argv[0], command[1..].to_vec());
     if !valid_cancel_file(cancel_file, pkexec_uid) {
         return refuse("the cancel file must be in the invoking user's runtime folder");
     }
@@ -155,18 +155,9 @@ pub fn plan(argv: &[String], pkexec_uid: &str, is_file: &dyn Fn(&str) -> bool) -
             packages.push(a.clone());
         }
     }
-    let mut ops: Vec<&str> = options.iter().map(String::as_str).filter(|a| OPS.contains(a)).collect();
+    let ops: Vec<&str> = options.iter().map(String::as_str).filter(|a| OPS.contains(a)).collect();
     if ops.len() != 1 {
         return refuse("one install, remove or mark command at a time");
-    }
-    if options.iter().any(|o| o == "-y") {
-        // a refresh of the package lists (yay's first step of an update). Refreshing without upgrading leaves the system half
-        // updated, where the next single install can break it, so a refresh is always a full upgrade of the repositories here.
-        if ops != ["-S"] || !packages.is_empty() {
-            return refuse("-y only refreshes, as the first step of a full update");
-        }
-        args = args.into_iter().filter(|a| a != "-y").map(|a| if a == "-S" { "-Syu".to_string() } else { a }).collect();
-        ops = vec!["-Syu"];
     }
     if no_snapshots && ops != ["-S"] {
         return refuse("only an install (-S) goes without snapshots");
