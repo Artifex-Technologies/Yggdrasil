@@ -48,8 +48,18 @@ fn framed_inside(pic: &Picture, (x, y, w, h): (i32, i32, i32, i32), colour: (u8,
     sides.iter().all(|r| pic.count(*r, colour) == (r.2 * r.3) as usize)
 }
 
-/// How much of the guest's colour is where the tag of a window at `rect` hangs, below the frame.
+/// How much of the guest's colour is where the tag stands on the top edge of a window at `rect`, above the frame.
 fn tag(pic: &Picture, (x, y, w, _): (i32, i32, i32, i32), colour: (u8, u8, u8)) -> usize {
+    pic.count((x + w / 2 - 12, y - 18, 24, 14), colour)
+}
+
+/// The same where it stands inside, on the bottom edge.
+fn foot(pic: &Picture, (x, y, w, h): (i32, i32, i32, i32), colour: (u8, u8, u8)) -> usize {
+    pic.count((x + w - 16 - 24, y + h - 18, 24, 14), colour)
+}
+
+/// The same where it hangs from the top edge in full screen, below the frame.
+fn hanging(pic: &Picture, (x, y, w, _): (i32, i32, i32, i32), colour: (u8, u8, u8)) -> usize {
     pic.count((x + w / 2 - 12, y + 4, 24, 14), colour)
 }
 
@@ -91,6 +101,8 @@ fn a_guests_window_has_its_frame_and_name_whatever_it_does() {
     let pic = shows(&comp, "the guest's frame", |p| framed(p, r, GREEN));
     let had = tag(&pic, r, GREEN);
     assert!(had > 100, "the tag: {had}");
+    let within = (r.0 + 14, r.1, r.2 - 28, r.3);
+    assert_eq!(pic.count(within, GREEN), 0, "it hides nothing of the window, whose title may be in the middle");
     let mine = rect(&comp, "test.own");
     assert!(!framed(&pic, mine, GREEN) && tag(&pic, mine, GREEN) == 0, "a window of this computer has neither");
     if let Some(dir) = std::env::var_os("YGGDRASIL_TEST_SHOTS") {
@@ -104,15 +116,26 @@ fn a_guests_window_has_its_frame_and_name_whatever_it_does() {
     comp.wait(5, "the title with the guest's name", |c| titles(c).contains("lab: Password"));
     assert!(titles(&comp).contains("Files") && !titles(&comp).contains("lab: Files"));
 
-    // the tag gives way to the pointer and is there again after it; the press goes to the program
+    // the tag gives way to the pointer and is there again after it
     c.input();
-    let on_tag = (r.0 + r.2 / 2, r.1 + 10);
+    let on_tag = (r.0 + r.2 / 2, r.1 - 10);
     comp.must(&format!("pointer {} {}", on_tag.0, on_tag.1));
     shows(&comp, "what is under the tag", |p| tag(p, r, GREEN) == 0 && framed(p, r, GREEN));
+    comp.must("pointer 5 700");
+    shows(&comp, "the tag again", |p| tag(p, r, GREEN) == had);
+
+    // no room above: inside on the bottom edge, where a press on it goes to the program
+    comp.must(&format!("place {} 500 15 500 300", common::dnd::id_of(&comp, LAB)));
+    let r = rect(&comp, LAB);
+    shows(&comp, "the tag at the foot", |p| foot(p, r, GREEN) > 100 && p.count((r.0 + 14, r.1, r.2 - 28, 100), GREEN) == 0);
+    if let Some(dir) = std::env::var_os("YGGDRASIL_TEST_SHOTS") {
+        comp.screenshot(SCREEN).save(&std::path::Path::new(&dir).join("guest-foot.png"));
+    }
+    comp.must(&format!("pointer {} {}", r.0 + r.2 - 25, r.1 + r.3 - 10));
+    shows(&comp, "what is under the tag", |p| foot(p, r, GREEN) == 0 && framed(p, r, GREEN));
     comp.must("click");
     c.until("the press", |s| !s.buttons.is_empty());
     comp.must("pointer 5 700");
-    shows(&comp, "the tag again", |p| tag(p, r, GREEN) == had);
 
     // maximized: inside its edges, with the tag
     w.toplevel.set_maximized();
@@ -120,7 +143,7 @@ fn a_guests_window_has_its_frame_and_name_whatever_it_does() {
     c.draw(&w, (0, 0), WHITE);
     comp.wait(5, "maximized", |c| c.window(LAB).is_some_and(|w| w.has("maximized")));
     let r = rect(&comp, LAB);
-    shows(&comp, "the frame of the maximized window", |p| framed_inside(p, r, GREEN) && tag(p, r, GREEN) > 100);
+    shows(&comp, "the frame of the maximized window", |p| framed_inside(p, r, GREEN) && foot(p, r, GREEN) > 100);
 
     // full screen: the frame stays, the tag goes after its time
     comp.must("clock stop");
@@ -132,9 +155,9 @@ fn a_guests_window_has_its_frame_and_name_whatever_it_does() {
     comp.wait(5, "full screen", |c| c.window(LAB).is_some_and(|w| w.has("fullscreen")));
     comp.must("clock +1000");
     let all = (0, 0, 1280, 720);
-    shows(&comp, "the frame and the tag in full screen", |p| framed_inside(p, all, GREEN) && tag(p, all, GREEN) > 100);
+    shows(&comp, "the frame and the tag in full screen", |p| framed_inside(p, all, GREEN) && hanging(p, all, GREEN) > 100);
     comp.must("clock +6000");
-    let pic = shows(&comp, "the frame alone", |p| framed_inside(p, all, GREEN) && tag(p, all, GREEN) == 0);
+    let pic = shows(&comp, "the frame alone", |p| framed_inside(p, all, GREEN) && hanging(p, all, GREEN) == 0);
     assert_eq!(pic.at(640, 1), GREEN, "its top, too");
 }
 
@@ -252,12 +275,12 @@ fn the_tag_goes_in_full_screen_with_a_second_screen_too() {
     comp.must("clock +1000");
     let shot = |c: &Compositor| c.screenshot(SCREEN);
     assert_eq!(on, (0, 0), "on the first screen");
-    comp.wait(5, "the tag", |c| tag(&shot(c), all, GREEN) > 100);
+    comp.wait(5, "the tag", |c| hanging(&shot(c), all, GREEN) > 100);
     for _ in 0..3 {
         comp.must("clock +2000");
         comp.screenshot("HEADLESS-2");
     }
-    comp.wait(5, "no tag after its time", |c| tag(&shot(c), all, GREEN) == 0 && framed_inside(&shot(c), all, GREEN));
+    comp.wait(5, "no tag after its time", |c| hanging(&shot(c), all, GREEN) == 0 && framed_inside(&shot(c), all, GREEN));
 }
 
 /// A throwaway guest's window (YGG-770), and one of a program of this computer beside it.
@@ -424,4 +447,36 @@ fn the_switcher_has_the_guest_and_a_program_here_cannot_pose_as_one() {
         assert!(seen > 60, "the picture of the guest in its card: {seen}");
     }
     comp.must("key-up alt");
+}
+
+/// Three tiles, the guest's below another: the lower one's tag is in it, and none of it on the upper one.
+#[test]
+fn a_tiles_tag_is_not_on_the_tile_beside_it() {
+    if !has_font() {
+        return;
+    }
+    let _l = limit(60, "a guest's tile");
+    let comp = Compositor::start_with(&["--size", "600x900"], |dir| {
+        std::fs::write(dir.join("home/.config/yggdrasil/workspaces.conf"), "default = tiling\n").unwrap();
+    });
+    comp.must("pointer 5 5");
+    let mut own = comp.connect();
+    let here = ["test.left", "test.own"].map(|app| {
+        let w = own.window(app, "Files");
+        own.draw(&w, (0, 0), WHITE);
+        comp.wait(10, app, |c| c.window(app).is_some());
+        w
+    });
+    let (mut c, _open) = guest(&comp, "guest/lab/green");
+    let w = c.window("test.guest", "Files");
+    c.draw(&w, (0, 0), WHITE);
+    comp.wait(10, "the guest's tile", |c| c.window(LAB).is_some());
+    own.roundtrip();
+    for w in &here {
+        own.draw(w, (0, 0), WHITE);
+    }
+    let (upper, r) = (rect(&comp, "test.own"), rect(&comp, LAB));
+    assert!(r.1 > upper.1 + 300, "one above the other: {upper:?} {r:?}");
+    let pic = shows(&comp, "the tile's frame and tag", |p| framed(p, r, GREEN) && foot(p, r, GREEN) > 100);
+    assert_eq!(pic.count(upper, GREEN), 0, "nothing on the other tile");
 }

@@ -385,8 +385,9 @@ after the list):
    a frame of 3 pixels in the guest's colour and a tag with its name, and their titles begin with that name in every list. Their
    app id there is the guest's (`guest/NAME/COLOUR`, YGG-747), not the one the program chose: the dock and the switcher show one
    picture for each guest, and none of its windows under an app of this computer. The
-   frame is there maximized and in full screen too, and round each menu. The tag goes while the pointer is on it, and in full
-   screen after 5 seconds in front. Nothing a guest draws reaches past its frame: a menu is cut to the size it gave, a drag's
+   frame is there maximized and in full screen too, and round each menu. The tag stands on the window's top edge, outside
+   it; inside on the bottom edge where there is no room above, in a tile and maximized (YGG-750); and in full screen it hangs
+   from the top edge for the first 5 seconds in front. It goes while the pointer is on it. Nothing a guest draws reaches past its frame: a menu is cut to the size it gave, a drag's
    picture to 256 x 256, and a pointer's picture over 128 x 128, or one that lies away from the pointer, is not taken.
    A throwaway guest's programs (`src/closed.rs`, YGG-770) have no clipboard and no drags: their `wl_data_device_manager` does
    nothing, since GTK gives a program no mouse and keyboard without one, and the primary selection they do not see.
