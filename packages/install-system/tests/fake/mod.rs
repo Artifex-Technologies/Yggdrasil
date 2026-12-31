@@ -296,6 +296,10 @@ pub struct Fake {
     pub fs: HashMap<String, String>,
     /// the types of partitions as lsblk says them, by path, where they are not the ones by `efi`
     pub types: HashMap<String, String>,
+    /// the kernel's numbers of the disks (DISK-SEQ), by path, where they are not 1
+    pub disk_seq: HashMap<String, i128>,
+    /// the first sector a GPT table gives to partitions, by the disk's path, where it is not 2048
+    pub first_lba: HashMap<String, i128>,
     pub installed: Vec<String>,
     pub groups: Vec<String>,
     /// argv prefixes that fail (inside the new system: the program's own argv)
@@ -467,6 +471,8 @@ impl Fake {
             live_keyring: false,
             fs: HashMap::new(),
             types: HashMap::new(),
+            disk_seq: HashMap::new(),
+            first_lba: HashMap::new(),
             installed: ["vivaldi", "firefox"].iter().map(|s| s.to_string()).collect(),
             groups: ["users", "wheel", "audio"].iter().map(|s| s.to_string()).collect(),
             fail: vec![],
@@ -634,6 +640,8 @@ impl Fake {
                             ("ro", Py::Bool(false)),
                             ("type", s("disk")),
                             ("rm", Py::Bool(false)),
+                            ("log-sec", int(512)),
+                            ("disk-seq", int(self.disk_seq.get(&d.path).copied().unwrap_or(1))),
                         ])
                     })
                     .collect();
@@ -676,6 +684,7 @@ impl Fake {
                     ("path", s(&d.path)),
                     ("start", Py::None),
                     ("size", int(d.size)),
+                    ("fstype", self.fs.get(&d.path).map_or(Py::None, |t| s(t))),
                     ("pttype", if d.table.is_empty() { Py::None } else { s(&d.table) }),
                     ("type", s("disk")),
                     ("children", Py::List(children)),
@@ -695,6 +704,7 @@ impl Fake {
 
     fn sfdisk(&mut self, a: &[String], stdin: Option<&str>) -> Output {
         let disk = a.iter().find(|x| x.starts_with("/dev/")).cloned().unwrap_or_default();
+        let first_lba = self.first_lba.get(&disk).copied().unwrap_or(2048);
         let Some(d) = self.disk(&disk) else {
             return out(1, "", "no such disk\n");
         };
@@ -722,7 +732,12 @@ impl Fake {
                     0,
                     &dict(vec![(
                         "partitiontable",
-                        dict(vec![("label", s("gpt")), ("sectorsize", int(512)), ("partitions", Py::List(parts))]),
+                        dict(vec![
+                            ("label", s("gpt")),
+                            ("sectorsize", int(512)),
+                            ("firstlba", int(first_lba)),
+                            ("partitions", Py::List(parts)),
+                        ]),
                     )])
                     .dumps(),
                     "",

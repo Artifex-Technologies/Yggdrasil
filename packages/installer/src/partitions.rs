@@ -62,6 +62,9 @@ pub struct Part {
     /// Whether Windows' boot manager is on an EFI partition, as root reads it (`--probe`, YGG-311). None until it was read, and
     /// for other partitions.
     pub windows_boot: Option<bool>,
+    /// Where the extended partition of an old (MBR) table really ends, as root reads it (`--probe`): lsblk gives it 1 KiB. None until it was
+    /// read, and for other partitions.
+    pub extended_end: Option<u64>,
 }
 
 /// A partition to be made.
@@ -224,6 +227,15 @@ impl Manual {
             _ if first_logical.is_some_and(|first| s.start() > first) => MIB,
             _ => 0,
         };
+        // the space in the extended partition and that behind it are two pieces: no partition can lie over its end
+        let end = used.iter().find(|s| extended(s)).and_then(|s| if let Seg::Existing(p) = s { p.extended_end } else { None });
+        let gap = |out: &mut Vec<Seg>, from: u64, to: u64| match end {
+            Some(end) if from < end && end < to => {
+                gap(out, from, end);
+                gap(out, end, to);
+            }
+            _ => gap(out, from, to),
+        };
         let mut out = vec![];
         let (first, last) = (MIB, disk_size.saturating_sub(MIB));
         let mut at = first;
@@ -281,16 +293,28 @@ impl Manual {
     /// Why nothing can be made on the disk as it is chosen: no partition table, or Windows' partition that cannot be shrunk now.
     fn unready(&self, d: &Disk) -> Option<String> {
         if !self.new_table && d.table.is_empty() {
-            return Some("The disk has no partition table yet: make a new one".into());
+            return Some(match contents(&d.holds()) {
+                empty if empty == EMPTY => "The disk has no partition table yet: make a new one".into(),
+                data => format!("The disk has no partition table, but it holds {data}: a new partition table erases that"),
+            });
+        }
+        // (these, too, are the install program's own checks)
+        let boots = self.used(d).iter().any(|(_, u)| ["/boot/efi", BOOT_ROLE].contains(&u.mount.as_str()));
+        let changes = !self.delete.is_empty() || !self.create.is_empty() || self.shrunk(&d.parts).is_some();
+        if let Some(why) = install_system::disks::table_problem(&d.table, changes, boots).filter(|_| !self.new_table) {
+            return Some(format!("The disk cannot be changed so: {why}"));
         }
         if !self.new_table && d.table == "dos" {
             // (the install program's own check: install_system::disks)
             let parts: Vec<_> = d.parts.iter().map(|p| (p.number.into(), p.start.into(), p.size.into())).collect();
             let gone: Vec<i128> = self.delete.iter().map(|n| (*n).into()).collect();
             let new: Vec<(i128, i128)> = self.create.iter().map(|n| (n.start.into(), (n.start + n.size).into())).collect();
-            let boot = self.loader == Loader::SystemdBoot
-                && self.used(d).iter().any(|(_, u)| ["/boot/efi", BOOT_ROLE].contains(&u.mount.as_str()));
-            if let Some(why) = install_system::disks::mbr_problem(&parts, &gone, &new, boot, None) {
+            let boot = self.loader == Loader::SystemdBoot && boots;
+            let known = install_system::disks::Mbr {
+                sector: d.sector.into(),
+                extended_end: d.parts.iter().filter(|p| !self.delete.contains(&p.number)).find_map(|p| p.extended_end).map(i128::from),
+            };
+            if let Some(why) = install_system::disks::mbr_problem(&parts, &gone, &new, boot, Some(known)) {
                 return Some(format!("The disk cannot be changed so: {why}"));
             }
         }
@@ -456,6 +480,7 @@ impl Layout {
         let Some((first, m)) = used.next() else { return serde_json::json!({"mode": "manual", "use": []}) };
         let mut plan = m.plan(&first.parts);
         plan["disk"] = serde_json::json!(first.path);
+        plan["seen"] = serde_json::json!(first.seen);
         let mut more = vec![];
         for (d, m) in used {
             let mut p = m.plan(&d.parts);
@@ -463,6 +488,7 @@ impl Layout {
                 all.append(here);
             }
             p["disk"] = serde_json::json!(d.path);
+            p["seen"] = serde_json::json!(d.seen);
             if let Some(p) = p.as_object_mut() {
                 p.remove("mode");
                 p.remove("use");
@@ -919,11 +945,48 @@ fn holds(p: &Part) -> Holds {
                     "apfs" | "hfsplus" | "hfs" => "macOS",
                     "vfat" | "exfat" => "Data",
                     "ext2" | "ext3" | "ext4" | "btrfs" | "xfs" | "f2fs" | "jfs" | "reiserfs" | "bcachefs" | "LVM2_member" => "Linux",
+                    raid if raid.ends_with("raid_member") => "RAID",
                     other => other,
                 }
             };
             Holds::Named(format!("{name} ({} {})", fs_known_as(fs), size_text(p.size)), p.size)
         }
+    }
+}
+
+/// What `contents` says of a disk with nothing on it.
+const EMPTY: &str = "empty";
+
+impl Disk {
+    /// What the disk holds, for `contents` and the like: its partitions, or a file system (LUKS, LVM, RAID) that lies on the disk itself,
+    /// without a partition table, as one partition over all of it.
+    pub fn holds(&self) -> std::borrow::Cow<'_, [Part]> {
+        if self.fstype.is_empty() || !self.table.is_empty() {
+            return std::borrow::Cow::Borrowed(&self.parts);
+        }
+        // (Windows itself never lies so)
+        let label = if self.label.trim().is_empty() && self.fstype == "ntfs" { "Data" } else { &self.label };
+        std::borrow::Cow::Owned(vec![Part {
+            path: self.path.clone(),
+            number: 0,
+            start: 0,
+            size: self.size,
+            fstype: self.fstype.clone(),
+            label: label.into(),
+            efi: false,
+            recovery: Some(false),
+            mounted: false,
+            fs_free: None,
+            ntfs: None,
+            windows_boot: None,
+            extended_end: None,
+        }])
+    }
+
+    /// Whether where its extended partition ends is not known yet (root reads it).
+    pub fn extended_unread(&self) -> bool {
+        let extended = |p: &Part| install_system::disks::is_extended(p.number.into(), p.size.into());
+        self.table == "dos" && self.parts.iter().any(|p| extended(p) && p.extended_end.is_none())
     }
 }
 
@@ -949,7 +1012,7 @@ pub fn contents(parts: &[Part]) -> String {
     short.sort_by_key(|s| order.iter().position(|o| o == s));
     let all: Vec<String> = named.into_iter().map(|(t, _)| t).chain(short.into_iter().map(str::to_string)).collect();
     if all.is_empty() {
-        "empty".into()
+        EMPTY.into()
     } else {
         all.join(", ")
     }
@@ -1359,7 +1422,11 @@ mod tests {
             removable: false,
             transport: String::new(),
             big_enough: true,
+            sector: 512,
             table: table.into(),
+            fstype: String::new(),
+            label: String::new(),
+            seen: format!("seen-{path}"),
             parts: parts.to_vec(),
         }
     }
@@ -1390,6 +1457,7 @@ mod tests {
             fs_free: None,
             ntfs: None,
             windows_boot: None,
+            extended_end: None,
         };
         (500 * GB, vec![p(1, MIB, 300 * MIB, "vfat", true), p(2, 301 * MIB, 299 * GB, "ntfs", false)])
     }
@@ -1428,6 +1496,7 @@ mod tests {
             fs_free: None,
             ntfs: None,
             windows_boot: None,
+            extended_end: None,
         };
         // 500 GB: the EFI partition, Windows' C: (498 GB), its recovery partition; under 1 GB free at the end
         let (disk, c_start, c_size) = (500 * GB, 301 * MIB, 498 * GB);
@@ -2074,6 +2143,74 @@ mod tests {
         assert!(page.iter().any(|t| t.starts_with("An extended partition")) && !page.iter().any(|t| t == "Use as"), "{page:?}");
         l.here().selected = Some("/dev/vda5".into());
         assert!(said(&mut l).iter().any(|t| t == "Use as"));
+    }
+
+    /// Behind the extended partition there can be free space, too. Once root has read where it ends, that is a piece of its own, and what
+    /// the page offers is taken by the install program's check, however small the room left in the extended one.
+    #[test]
+    fn free_space_behind_an_extended_partition() {
+        let (mut disks, _) = across();
+        let one = disks[0].parts[0].clone();
+        let part = |number: u32, start: u64, size: u64| Part { number, start, size, path: format!("/dev/vda{number}"), ..one.clone() };
+        let (first, end) = (100 * GB, disks[0].size - MIB);
+        for tail in [10 * GB, 100 * MIB, 0] {
+            let last = first + 51 * GB + tail;
+            disks[0].table = "dos".into();
+            disks[0].parts = vec![part(1, MIB, first - MIB), part(2, first, 1024), part(5, first + MIB, 51 * GB - MIB)];
+            let free = |m: &Manual, d: &Disk| -> Vec<(u64, u64)> {
+                let segs = m.segments(d.size, &d.parts);
+                segs.iter().filter(|s| matches!(s, Seg::Free { .. })).map(|s| (s.start(), s.start() + s.size())).collect()
+            };
+            assert!(disks[0].extended_unread());
+            assert_eq!(free(&Manual::default(), &disks[0]), [(first + 51 * GB + MIB, end)], "not read yet: one piece");
+            disks[0].parts[1].extended_end = Some(last);
+            assert!(!disks[0].extended_unread());
+            let pieces = free(&Manual::default(), &disks[0]);
+            let behind = if tail == 0 { last + MIB } else { last };
+            assert_eq!(pieces.last(), Some(&(behind, end)), "{tail}");
+            assert_eq!(pieces.len(), if tail == 0 { 1 } else { 2 }, "{pieces:?}");
+            let mut m = Manual::default();
+            for (start, to) in pieces {
+                m.add(start, to - start, None);
+            }
+            assert_eq!(m.unready(&disks[0]), None, "{tail}");
+            // over its end: said on the page at once
+            m.create.clear();
+            m.add(first + 51 * GB + MIB, 60 * GB, None);
+            assert_eq!(m.unready(&disks[0]).is_some(), tail > 0, "{tail}");
+            // the extended one deleted with what is in it: one piece again
+            let all = Manual { delete: vec![2, 5], ..Manual::default() };
+            assert_eq!(free(&all, &disks[0]), [(first, end)]);
+        }
+    }
+
+    /// An old (MBR) table reaches 2 TB into the disk (4 KiB sectors: 16): the page says at once how large a partition can be.
+    #[test]
+    fn an_old_table_reaches_2_tb_into_the_disk() {
+        let (mut disks, _) = across();
+        let part = Part { size: 1024 * GB, ..disks[0].parts[0].clone() };
+        (disks[0].size, disks[0].table, disks[0].parts) = (3000 * GB, "dos".into(), vec![part]);
+        let mut m = Manual::default();
+        m.add(1025 * GB, 1900 * GB, None);
+        assert!(m.unready(&disks[0]).unwrap().ends_with("make the new partition no larger than 1022 GB"), "{:?}", m.unready(&disks[0]));
+        m.create[0].size = 1022 * GB;
+        assert_eq!(m.unready(&disks[0]), None);
+        m.create[0].size = 1900 * GB;
+        disks[0].sector = 4096;
+        assert_eq!(m.unready(&disks[0]), None);
+    }
+
+    /// A disk with a partition table of another kind (an old Mac's) can be used as it is or start anew, nothing else.
+    #[test]
+    fn a_table_of_another_kind_starts_anew() {
+        let (mut disks, _) = across();
+        disks[0].table = "mac".into();
+        let mut m = Manual::default();
+        assert_eq!(m.unready(&disks[0]), None);
+        m.delete.push(disks[0].parts[0].number);
+        assert!(m.unready(&disks[0]).unwrap().contains("the installer cannot change (mac): start with a new table"));
+        m.new_table = true;
+        assert_eq!(m.unready(&disks[0]), None);
     }
 
     /// Windows XP's layout: the first logical partition is 63 sectors into the extended one, and the 1 MiB before it stays free.

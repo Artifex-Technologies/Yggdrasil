@@ -450,6 +450,7 @@ mod tests {
                 fs_free: None,
                 ntfs: None,
                 windows_boot: None,
+                extended_end: None,
             };
             app.disks[0].parts = (1..=n).map(part).collect();
             app.manual = partitions::Layout::new(app.boot_loader, app.disk.as_deref().unwrap_or_default());

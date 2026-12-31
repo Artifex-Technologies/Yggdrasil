@@ -860,9 +860,11 @@ yet.
   `package_lists_that_cannot_be_removed_are_a_warning`. With nothing to download, the new system's pacman stays as the image
   has it, without lists (its keyring is made at its first start; `nothing_to_download_leaves_pacman_as_the_image_has_it`).
 - `COMMAND --disks` prints the disks it could install onto, as JSON: `[{"path", "size", "model", "removable", "transport",
-  "big_enough", "table", "partitions": [{"path", "number", "start", "size", "fstype", "label", "efi", "mounted", "fs_free",
-  "ntfs", "windows_boot"}], "free": [{"start", "size"}]}]` (bytes; `fs_free`: the free bytes on a FAT file system, null for others and where the
-  partition cannot be read; `ntfs`, `windows_boot`: below). It runs as the live user (no root needed, so these three are null there)
+  "big_enough", "sector", "table", "fstype", "label", "seen", "partitions": [{"path", "number", "start", "size", "fstype", "label",
+  "efi", "mounted", "fs_free", "ntfs", "windows_boot", "extended_end"}], "free": [{"start", "size"}]}]` (bytes; the disk's own `fstype` and
+  `label`: a file system, LUKS, LVM or RAID on the disk itself, without a partition table; `seen`: the disk as it is, for the plan, below;
+  `extended_end`: where an MBR table's extended partition ends, which only root sees; `fs_free`: the free bytes on a FAT file system, null for others and where the
+  partition cannot be read; `ntfs`, `windows_boot`: below). It runs as the live user (no root needed, so these four are null there)
   and never offers the live medium itself.
 - `pkexec COMMAND --probe DISK` prints that one disk the same way, read as root, and changes nothing: `fs_free` read, for an EFI
   partition `windows_boot`: whether Windows' boot manager is on it (its FAT's folders read, nothing mounted), and for each NTFS partition `"ntfs": {"used", "min", "windows", "refused"}`: the bytes in use (ntfsresize's MB of 1,000,000), the
@@ -900,6 +902,9 @@ yet.
   /, /home, /var, /srv, /opt, /boot/efi, /boot (systemd-boot only, below) and swap; `format` is the file system to make (btrfs, ext4, xfs; vfat for /boot/efi; swap)
   or null to keep what is there (never for /). Exactly one / (at least 20 GB) and one /boot/efi are needed: kept as it is, with
   18 MB free on its FAT (or, when that cannot be read, at least 260 MB big); formatted or new, at least 260 MB.
+  `"seen"`, beside each `"disk"` and with `erase` too, is what `--disks` said of that disk. Step 1 refuses the plan, with nothing changed, when
+  the disk under that name is another by then, or other partitions or file systems are on it: the names are given out anew as disks come and
+  go. A plan typed by hand can leave it out (`a_disk_that_is_not_the_one_chosen_is_not_touched`).
   `new_table` is true or false (or left out); partition numbers are numbers, not true or false; the ids of new partitions are
   text.
   Partitions on further disks (YGG-310): `"disk"` is then the disk of /, the only one that has to be `min_size_gb` big, and
@@ -919,9 +924,11 @@ yet.
   Of an old (MBR) partition table it refuses what cannot be done there: a deletion that would remove or renumber other partitions (from 5 on
   their numbers are their order), the EFI partition or /boot for systemd-boot (bootctl takes them on GPT only), the extended partition itself for
   anything, and new partitions that sfdisk would not make: beyond four primary ones (the extended one counts), up to 2^32 sectors or past it,
-  over the end of the extended partition, or without 1 MiB before each logical one. Where the extended partition ends only root sees, so the
-  page leaves that to step 1, whose words then give the size that fits
-  (`what_an_old_partition_table_does_not_allow`, `new_partitions_beside_and_in_an_extended_one`).
+  over the end of the extended partition, or without 1 MiB before each logical one. Where the extended partition ends only root sees: the page
+  has it read (`--probe`) and then offers the room in it and behind it apart; both the page and step 1 give the size that fits
+  (`what_an_old_partition_table_does_not_allow`, `new_partitions_beside_and_in_an_extended_one`,
+  `free_space_behind_an_extended_partition`). A table of another kind (an old Mac's) can only be used as it is or made new, and a new
+  partition cannot begin before the first sector that a GPT table gives out (`a_table_that_cannot_take_the_change_is_found_in_step_1`).
   Encryption applies to / only. An EFI partition that is kept (Windows' own, for one) gets the OS's boot loader beside what is
   on it, and its firmware fallback file is left alone; when it holds Windows' boot manager, the boot menu gets an entry for
   Windows ("Windows in the boot menu", below).
@@ -1039,7 +1046,8 @@ reads `GRUB_ENABLE_CRYPTODISK`; its two calls one after the other, as they share
 `--no-nvram`, since in a two-part plan this comes before the Install click), writes the boot menu once both are done
 (`grub-mkconfig`, then the OS's `boot_menu_theme` if it names one), then GRUB's firmware boot entry as grub-install 2.16 would
 have written it (`efibootmgr -q -c -d DISK -p N -w -L ID -l \EFI\ID\grubx64.efi`: the OS's name with `_` for spaces as the
-label and folder, N the EFI partition's number; none when an entry the firmware lists already names that file, as GRUB does),
+label and folder, N the EFI partition's number; none when an entry the firmware lists already names that file on this
+EFI partition, by its PARTUUID; an earlier install's on another disk does not count),
 and runs its `finish` program. Labyrinth's integration file names `labyrinth-install-cleanup` and `labyrinth-install-bootfinish` for those,
 and no `boot_menu_theme`: its finishing program installs the menu's look itself, after its own GRUB settings and with other
 systems found (os-prober), so the menu is written twice (the plain one here, then the themed one) and os-prober runs once.

@@ -12,7 +12,8 @@ const DISK_TOOLS: [&str; 11] =
 fn devices_touched(f: &fake::Fake) -> Vec<String> {
     f.calls
         .iter()
-        .filter(|(a, _)| DISK_TOOLS.contains(&a[0].as_str()))
+        // (`sfdisk -J` only reads the table)
+        .filter(|(a, _)| DISK_TOOLS.contains(&a[0].as_str()) && a.get(1).is_none_or(|x| x != "-J"))
         .flat_map(|(a, _)| a.iter().filter(|x| x.starts_with("/dev/") && *x != "/dev").cloned().collect::<Vec<_>>())
         .collect()
 }
@@ -390,7 +391,8 @@ fn windows_own_100_mb_efi_partition_is_used_when_it_has_room() {
             );
             assert!(out.iter().all(|l| !l.starts_with("STEP 2")), "{out:?}");
             // only looked at the disks, then the clean-up every stop runs
-            let changed = |a: &[String]| !matches!(a[0].as_str(), "lsblk" | "findmnt" | "umount") && a[..2] != ["cryptsetup", "close"];
+            let looks = |a: &[String]| a[..2] == ["sfdisk", "-J"] || a[..2] == ["cryptsetup", "close"];
+            let changed = |a: &[String]| !matches!(a[0].as_str(), "lsblk" | "findmnt" | "umount") && !looks(a);
             assert!(!f.calls.iter().any(|(a, _)| changed(a)), "{:?}", f.calls);
         }
     }
@@ -2452,13 +2454,13 @@ fn an_install_stopped_before_the_click_leaves_the_firmware_alone() {
     assert_eq!(f.nvram, before);
 }
 
-/// As grub-install 2.16 does: no second entry when one already names GRUB's file (compared without case, as the firmware may
-/// have changed it), and the entries stay as they are.
+/// No second entry when one already names GRUB's file on this EFI partition (compared without case, as the firmware may have changed
+/// it), and the entries stay as they are. One that names the same path on another EFI partition starts another system, or nothing.
 #[test]
 fn an_entry_already_naming_grubs_file_is_left_as_it_is() {
     let live = Live::new();
     let mut f = live.fake();
-    f.nvram.push("Boot0001* Example\tHD(1,GPT,an-old-one)/\\EFI\\EXAMPLE\\GRUBX64.EFI".into());
+    f.nvram.push(format!("Boot0001* Example\tHD(1,GPT,{})/\\EFI\\EXAMPLE\\GRUBX64.EFI", fake::partuuid_of("/dev/vdz1")));
     let before = f.nvram.clone();
     assert_eq!(live.run(&mut f, &[], &plan().dumps()), 0, "{:?}", f.out);
     assert!(f.nvram_writes().is_empty());
@@ -2473,6 +2475,7 @@ fn an_entry_already_naming_grubs_file_is_left_as_it_is() {
     let mut f = live.fake();
     f.nvram.push("BootNext-ish \\EFI\\Example\\grubx64.efi".into());
     f.nvram.push("Boot0002* Other\tHD(1,GPT,x)/\\EFI\\Example\\shimx64.efi".into());
+    f.nvram.push("Boot0003* Example\tHD(1,GPT,an-old-one)/\\EFI\\Example\\grubx64.efi".into());
     assert_eq!(live.run(&mut f, &[], &plan().dumps()), 0, "{:?}", f.out);
     assert_eq!(f.nvram_writes().len(), 1);
 }
@@ -2904,6 +2907,102 @@ fn new_partitions_beside_and_in_an_extended_one() {
             assert!(changes_made(&f).iter().any(|c| c.starts_with("mkfs.btrfs") && c.ends_with(root)), "{what}: {:?}", changes_made(&f));
         }
     }
+}
+
+/// The disk as `--disks` tells the window of it.
+fn as_listed(live: &Live, f: &mut fake::Fake, path: &str) -> install_system::pyjson::Py {
+    f.out.clear();
+    assert_eq!(live.run(f, &["--disks"], ""), 0, "{:?}", f.out);
+    let all = install_system::read_plan(f.out.last().unwrap().as_bytes()).unwrap();
+    f.out.clear();
+    f.calls.clear();
+    all.as_list().unwrap().iter().find(|d| d.at("path").as_str() == Some(path)).unwrap().clone()
+}
+
+/// Between the window's list and the install another disk can take the name of the one chosen, or its partitions can change: nothing is
+/// written then, on the first disk or a further one, by hand or with Erase. Unchanged, it is installed.
+#[test]
+fn a_disk_that_is_not_the_one_chosen_is_not_touched() {
+    let seen = |live: &Live, f: &mut fake::Fake, path: &str| as_listed(live, f, path).at("seen").as_str().unwrap().to_string();
+    type Swap = fn(&mut fake::Fake);
+    let swaps: [(&str, Swap); 5] = [
+        ("", |_| {}),
+        ("another disk of the same kind", |f| f.disk_seq = [("/dev/vdy".to_string(), 2)].into()),
+        ("a larger one", |f| f.disks[1].size += GB),
+        ("a file system made on it", |f| drop(f.fs.insert("/dev/vdy".into(), "ext4".into()))),
+        ("Windows' disk", |f| f.disks[1] = Disk { size: f.disks[1].size, ..Disk::windows("/dev/vdy") }),
+    ];
+    for (what, swap) in swaps {
+        let (live, mut f) = with_second(Disk::empty("/dev/vdy", 300 * GB));
+        let (one, two) = (seen(&live, &mut f, "/dev/vdz"), seen(&live, &mut f, "/dev/vdy"));
+        swap(&mut f);
+        let more = format!(
+            r#"[{{"disk": "/dev/vdy", "seen": "{two}", "new_table": true, "create": [{{"id": "h", "start": 1048576, "size": 107374182400, "kind": "linux"}}]}}]"#
+        );
+        let code = live.run(&mut f, &[], &two_disks(&[("seen", &format!("{one:?}")), ("more_disks", &more)]));
+        assert_eq!(code, i32::from(!what.is_empty()), "{what}: {:?}", f.out);
+        if !what.is_empty() {
+            assert!(f.out.last().unwrap().contains("ERROR /dev/vdy is not as it was when it was chosen"), "{what}: {:?}", f.out);
+            assert!(changes_made(&f).is_empty(), "{what}: {:?}", changes_made(&f));
+        }
+    }
+    let live = Live::new();
+    let mut f = live.fake();
+    let was = seen(&live, &mut f, "/dev/vdz");
+    f.disk_seq.insert("/dev/vdz".into(), 2);
+    assert_eq!(live.run(&mut f, &[], &plan_with(&[("seen", &format!("{was:?}"))])), 1);
+    assert!(f.out.last().unwrap().contains("ERROR /dev/vdz is not as it was"), "{:?}", f.out);
+    assert!(changes_made(&f).is_empty(), "{:?}", changes_made(&f));
+    // (a plan that is typed by hand need not say it; one that says it wrongly is no plan)
+    assert_eq!(live.run(&mut f, &[], &plan_with(&[("seen", "7")])), 2);
+}
+
+/// A file system, LUKS or LVM can lie on the disk itself: it is told, so that the disk is not called empty.
+#[test]
+fn what_lies_on_a_disk_without_a_partition_table_is_told() {
+    let (live, mut f) = with_second(Disk::empty("/dev/vdy", 300 * GB));
+    assert_eq!(as_listed(&live, &mut f, "/dev/vdy").at("fstype").as_str(), Some(""));
+    f.fs.insert("/dev/vdy".into(), "crypto_LUKS".into());
+    let d = as_listed(&live, &mut f, "/dev/vdy");
+    assert_eq!((d.at("fstype").as_str(), d.at("table").as_str()), (Some("crypto_LUKS"), Some("")));
+    // with a table its partitions say what is there (the image of an ISO has both)
+    f.disks[1] = Disk::windows("/dev/vdy");
+    assert_eq!(as_listed(&live, &mut f, "/dev/vdy").at("fstype").as_str(), Some(""));
+}
+
+/// What sfdisk would refuse on the second disk is found before the first one is changed: a table it does not know, and a new partition in
+/// front of what a GPT table gives to partitions (sfdisk 2.42.4 on an image whose table begins at sector 65535: "already used").
+#[test]
+fn a_table_that_cannot_take_the_change_is_found_in_step_1() {
+    let create = r#""create": [{"id": "h", "start": 1048576, "size": 107374182400, "kind": "linux"}]"#;
+    for (table, first, change, said) in [
+        ("mac", 2048, format!(r#""delete": [2, 3], {create}"#), "of a kind that the installer cannot change (mac)"),
+        ("mac", 2048, format!(r#""new_table": true, {create}"#), ""),
+        ("gpt", 65535, format!(r#""delete": [1, 2, 3], {create}"#), "keeps the first 32 MB free"),
+        ("gpt", 2048, format!(r#""delete": [1, 2, 3], {create}"#), ""),
+        ("gpt", 65535, format!(r#""new_table": true, {create}"#), ""),
+    ] {
+        let (live, mut f) = with_second(Disk { table: table.into(), ..Disk::windows("/dev/vdy") });
+        f.first_lba.insert("/dev/vdy".into(), first);
+        let code = live.run(&mut f, &[], &two_disks(&[("more_disks", &format!(r#"[{{"disk": "/dev/vdy", {change}}}]"#))]));
+        assert_eq!(code, i32::from(!said.is_empty()), "{table} {change}: {:?}", f.out);
+        if !said.is_empty() {
+            assert!(f.out.last().unwrap().contains(said), "{:?}", f.out);
+            assert!(changes_made(&f).is_empty(), "{:?}", changes_made(&f));
+        }
+    }
+}
+
+/// Root's look at a disk says where the extended partition ends, which lsblk does not: the window offers the room in it and behind it apart.
+#[test]
+fn the_probe_says_where_the_extended_partition_ends() {
+    let (live, mut f) = with_second(Disk { table: "dos".into(), ..Disk::windows("/dev/vdy") });
+    f.disks[1].parts[2].fstype = fake::EXTENDED.into();
+    let q = f.disks[1].parts[2].clone();
+    assert_eq!(live.run(&mut f, &["--probe", "/dev/vdy"], ""), 0, "{:?}", f.out);
+    let d = install_system::read_plan(f.out.last().unwrap().as_bytes()).unwrap();
+    let ends: Vec<Option<i128>> = d.at("partitions").as_list().unwrap().iter().map(|p| p.at("extended_end").whole()).collect();
+    assert_eq!(ends, [None, None, Some((q.start + q.sectors) * 512)]);
 }
 
 /// An extended partition only holds others: nothing is made on it, or kept.
@@ -3358,7 +3457,7 @@ fn a_volume_windows_left_in_use_is_refused_before_anything_changes() {
         }
         assert!(!out.iter().any(|l| l.starts_with("STEP 2 ")), "{what}: stopped in step 1");
         assert!(!f.calls.iter().any(|(a, _)| ntfsresize_resizes(a)), "{what}: {:?}", f.calls);
-        assert!(f.calls.iter().all(|(a, _)| a[0] != "sfdisk"), "{what}");
+        assert!(f.calls.iter().all(|(a, _)| a[0] != "sfdisk" || a[1] == "-J"), "{what}");
     }
     // a working Windows: shrunk (the same plan, nothing changed in it)
     let live = Live::new();

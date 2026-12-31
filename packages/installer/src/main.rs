@@ -215,8 +215,15 @@ struct Disk {
     /// How it is connected, as lsblk says it: nvme, sata, usb, ... ("" when lsblk does not know)
     transport: String,
     big_enough: bool,
+    /// The size of its logical sectors in bytes.
+    sector: u32,
     /// gpt, dos, or "" (no partition table)
     table: String,
+    /// The file system (LUKS, LVM, RAID) on the disk itself, without a partition table, and its label (`Disk::holds`).
+    fstype: String,
+    label: String,
+    /// The install program's word for the disk as it is; the plan names it, so that another disk under the same name is not touched.
+    seen: String,
     parts: Vec<partitions::Part>,
 }
 
@@ -532,6 +539,7 @@ fn merge_probe(d: &mut Disk, read: &[partitions::Part]) {
             p.ntfs = q.ntfs.clone();
             p.fs_free = q.fs_free.or(p.fs_free);
             p.windows_boot = p.efi.then(|| q.windows_boot.unwrap_or(true));
+            p.extended_end = q.extended_end;
         }
     }
 }
@@ -614,6 +622,7 @@ fn parse_disks(v: &serde_json::Value) -> Vec<Disk> {
         fs_free: p["fs_free"].as_u64(),
         ntfs: parse_ntfs(&p["ntfs"]),
         windows_boot: p["windows_boot"].as_bool(),
+        extended_end: p["extended_end"].as_u64(),
     };
     let disk = |d: &serde_json::Value| Disk {
         path: text(&d["path"]),
@@ -622,7 +631,11 @@ fn parse_disks(v: &serde_json::Value) -> Vec<Disk> {
         removable: d["removable"].as_bool().unwrap_or(false),
         transport: text(&d["transport"]),
         big_enough: d["big_enough"].as_bool().unwrap_or(false),
+        sector: d["sector"].as_u64().and_then(|n| n.try_into().ok()).unwrap_or(512),
         table: text(&d["table"]),
+        fstype: text(&d["fstype"]),
+        label: text(&d["label"]),
+        seen: text(&d["seen"]),
         parts: d["partitions"].as_array().map(|a| a.iter().map(part).collect()).unwrap_or_default(),
     };
     v.as_array().map(|a| a.iter().map(disk).collect()).unwrap_or_default()
@@ -659,7 +672,8 @@ impl Disk {
     /// Whether `other`, listed under the same device later, is still this disk with the same partitions.
     fn same_as(&self, other: &Disk) -> bool {
         let parts = |d: &Disk| d.parts.iter().map(|p| (p.number, p.start, p.size, p.fstype.clone(), p.label.clone())).collect::<Vec<_>>();
-        (&self.model, self.size, &self.table) == (&other.model, other.size, &other.table) && parts(self) == parts(other)
+        let whole = |d: &Disk| (d.model.clone(), d.size, d.table.clone(), d.fstype.clone(), d.seen.clone());
+        whole(self) == whole(other) && parts(self) == parts(other)
     }
 }
 
@@ -685,7 +699,7 @@ fn describe_disk(d: &Disk) -> String {
     if d.removable {
         words.push("removable".into());
     }
-    words.push(partitions::contents(&d.parts));
+    words.push(partitions::contents(&d.holds()));
     words.join(" · ")
 }
 
@@ -1033,6 +1047,7 @@ fn demo_disks() -> Vec<Disk> {
         fs_free: None,
         ntfs: None,
         windows_boot: efi.then_some(true),
+        extended_end: None,
     };
     vec![
         Disk {
@@ -1042,7 +1057,11 @@ fn demo_disks() -> Vec<Disk> {
             removable: false,
             transport: "nvme".into(),
             big_enough: true,
+            sector: 512,
             table: "gpt".into(),
+            fstype: String::new(),
+            label: String::new(),
+            seen: "seen".into(),
             parts: vec![
                 part(1, MIB, 300 * MIB, "vfat", "SYSTEM", true),
                 part(2, 301 * MIB, 16 * MIB, "", "", false),
@@ -1057,7 +1076,11 @@ fn demo_disks() -> Vec<Disk> {
             removable: false,
             transport: "sata".into(),
             big_enough: true,
+            sector: 512,
             table: String::new(),
+            fstype: String::new(),
+            label: String::new(),
+            seen: "seen".into(),
             parts: vec![],
         },
     ]
@@ -1794,7 +1817,7 @@ impl App {
         self.manual = partitions::Layout::new(self.boot_loader, path);
         self.shrink_to = None;
         self.way = Way::Erase;
-        self.mode_chosen = self.disks.iter().find(|d| d.path == path).is_some_and(|d| !partitions::holds_something(&d.parts));
+        self.mode_chosen = self.disks.iter().find(|d| d.path == path).is_some_and(|d| !partitions::holds_something(&d.holds()));
         self.disk = Some(path.to_string());
         self.disk_problem = None;
         self.disk_lost = None;
@@ -1820,6 +1843,8 @@ impl App {
     fn choose_way(&mut self, way: Way) {
         if way != self.way {
             self.drop_disk_check();
+            // (a refusal was about the plan as it was)
+            self.disk_problem = None;
         }
         self.way = way;
         self.mode_chosen = true;
@@ -1870,7 +1895,8 @@ impl App {
                     if let Some(d) = self.disks.iter_mut().find(|d| d.path == disk) {
                         merge_probe(d, &read);
                         let unread = |p: &partitions::Part| p.efi && p.windows_boot.is_none();
-                        if partitions::windows_ntfs(&d.parts).is_some_and(|c| c.ntfs.is_none()) || d.parts.iter().any(unread) {
+                        let c_unread = partitions::windows_ntfs(&d.parts).is_some_and(|c| c.ntfs.is_none());
+                        if c_unread || d.parts.iter().any(unread) || d.extended_unread() {
                             self.probe_failed = Some((disk, "it was not found as root".into()));
                         }
                     }
@@ -1894,7 +1920,7 @@ impl App {
 
     /// The disk to read as root now (`probe_if_needed`): the one shown, when it holds Windows by its partitions and its EFI
     /// partition was not read yet, or its NTFS partition was not and may have to be shrunk (too little free space, or the partitions
-    /// are chosen by hand); no read of it failed, and it is not to be erased.
+    /// are chosen by hand), or by hand, when it is not known where its extended partition ends; no read of it failed, and it is not to be erased.
     fn probe_wanted(&self) -> Option<String> {
         let d = self.disk_shown()?;
         let windows = partitions::holds_windows(&d.parts, &d.table);
@@ -1904,7 +1930,9 @@ impl App {
         let by_hand = self.mode_chosen && self.way == Way::Manual;
         let wanted = !self.mode_chosen || self.way != Way::Erase;
         let short = self.disk.as_ref() == Some(&d.path) && matches!(self.beside(), Some(partitions::Beside::TooSmall { .. }));
-        ((boot_unread || c_unread && (short || by_hand && windows)) && !failed && wanted && self.probe.is_none()).then(|| d.path.clone())
+        let extended = by_hand && d.extended_unread();
+        ((boot_unread || extended || c_unread && (short || by_hand && windows)) && !failed && wanted && self.probe.is_none())
+            .then(|| d.path.clone())
     }
 
     /// The partitions as the plan describes them: the layout chosen by hand, or the one beside Windows (None: erased, or no room
@@ -2173,7 +2201,7 @@ impl App {
             self.look_again();
         }
         // Windows with BitLocker on any disk: its recovery key first (YGG-266); a warning, never a reason to wait
-        if self.disks.iter().any(|d| partitions::has_bitlocker(&d.parts)) {
+        if self.disks.iter().any(|d| partitions::has_bitlocker(&d.holds())) {
             ui.add_space(8.0);
             bitlocker_note(ui, pal);
         }
@@ -2227,7 +2255,7 @@ impl App {
                 };
                 ui.add(
                     egui::Label::new(
-                        RichText::new(format!("This disk holds {}. {choose}", partitions::contents(&d.parts))).color(pal.amber),
+                        RichText::new(format!("This disk holds {}. {choose}", partitions::contents(&d.holds()))).color(pal.amber),
                     )
                     .wrap(),
                 );
@@ -2378,6 +2406,7 @@ impl App {
     fn plan(&self) -> serde_json::Value {
         let mut plan = serde_json::json!({
             "disk": self.disk.clone().unwrap_or_default(),
+            "seen": self.chosen_disk().map(|d| d.seen.clone()).unwrap_or_default(),
             "mode": "erase",
             "encrypt": self.encrypt,
             "encrypt_password": if self.encrypt { self.crypt_pw.clone() } else { String::new() },
@@ -2485,7 +2514,7 @@ impl App {
     fn erase_question(&mut self, ctx: &egui::Context, pal: &Palette) {
         let used = self.disks_used();
         let disk = self.onto();
-        let bitlocker = used.iter().any(|d| partitions::has_bitlocker(&d.parts));
+        let bitlocker = used.iter().any(|d| partitions::has_bitlocker(&d.holds()));
         let several = used.len() > 1;
         // each disk, and by hand what is done to it: the Summary, which says it too, is only reached once it is done
         let changes = if self.way == Way::Manual { self.disk_changes() } else { vec![] };
@@ -5237,6 +5266,7 @@ mod tests {
                     fs_free: None,
                     ntfs: None,
                     windows_boot: None,
+                    extended_end: None,
                 };
                 at += size;
                 p
@@ -5249,7 +5279,11 @@ mod tests {
             removable: false,
             transport: transport.into(),
             big_enough: true,
+            sector: 512,
             table: "gpt".into(),
+            fstype: String::new(),
+            label: String::new(),
+            seen: "seen".into(),
             parts,
         }
     }
@@ -5279,6 +5313,11 @@ mod tests {
         let mut stick = sample_disk("/dev/sdb", "usb", &[(1, 58 * GIB, "exfat", "STICK", false)]);
         stick.removable = true;
         let unknown = sample_disk("/dev/vda", "", &[]);
+        // without a partition table, on the disk itself
+        let whole = |fstype: &str, label: &str| {
+            let (table, fstype, label) = (String::new(), fstype.to_string(), label.to_string());
+            Disk { table, fstype, label, ..sample_disk("/dev/sdd", "sata", &[]) }
+        };
         vec![
             (demo_disks()[0].clone(), "/dev/nvme0n1 · NVMe · Windows (NTFS 400 GB), Recovery, EFI"),
             (bitlocker, "/dev/sda · SATA · Windows (BitLocker 450 GB), Recovery, EFI"),
@@ -5287,6 +5326,10 @@ mod tests {
             (encrypted, "/dev/nvme1n1 · NVMe · Labyrinth-crypt (LUKS 448 GB), swap, EFI"),
             (stick, "/dev/sdb · USB · removable · STICK (exFAT 58 GB)"),
             (unknown, "/dev/vda · empty"),
+            (whole("btrfs", "Photos"), "/dev/sdd · SATA · Photos (btrfs 932 GB)"),
+            (whole("crypto_LUKS", ""), "/dev/sdd · SATA · Encrypted (LUKS 932 GB)"),
+            (whole("ntfs", ""), "/dev/sdd · SATA · Data (NTFS 932 GB)"),
+            (whole("linux_raid_member", ""), "/dev/sdd · SATA · RAID (linux_raid_member 932 GB)"),
         ]
     }
 
@@ -5333,7 +5376,7 @@ mod tests {
         for (d, _) in described() {
             let mut app = App::new();
             app.encrypt = false;
-            let empty = !partitions::holds_something(&d.parts);
+            let empty = !partitions::holds_something(&d.holds());
             let path = d.path.clone();
             app.disks = vec![d];
             app.choose_disk(&path);
@@ -5491,7 +5534,11 @@ mod tests {
             removable: false,
             transport: py(&d.transport),
             big_enough: true,
+            sector: i128::from(d.sector),
             table: py(&d.table),
+            fstype: py(&d.fstype),
+            label: py(&d.label),
+            seen: d.seen.clone(),
             partitions: d
                 .parts
                 .iter()
@@ -5508,10 +5555,12 @@ mod tests {
                     fs_free: p.efi.then_some(200 << 20),
                     ntfs: p.ntfs.clone(),
                     windows_boot: p.windows_boot,
+                    extended_end: p.extended_end.map(i128::from),
                 })
                 .collect(),
             free: vec![],
             mbr: None,
+            first_usable: None,
         }
     }
 
@@ -5898,6 +5947,7 @@ mod tests {
             fs_free: None,
             ntfs: None,
             windows_boot: None,
+            extended_end: None,
         };
         d.parts.push(c);
         app.disks = vec![d.clone()];
@@ -7714,7 +7764,8 @@ mod tests {
         };
         let disk = |d: &Disk| {
             json!({"path": d.path, "size": d.size, "model": d.model, "removable": d.removable, "transport": d.transport,
-                   "big_enough": d.big_enough, "table": d.table, "partitions": d.parts.iter().map(part).collect::<Vec<_>>()})
+                   "big_enough": d.big_enough, "table": d.table, "fstype": d.fstype, "seen": d.seen,
+                   "partitions": d.parts.iter().map(part).collect::<Vec<_>>()})
         };
         let list = json!(disks.iter().map(disk).collect::<Vec<_>>()).to_string();
         app.command = Some(["sh", "-c", "printf %s \"$0\"", &list].map(str::to_string).to_vec());
@@ -7843,6 +7894,58 @@ mod tests {
             assert_eq!(app.disk_problem.is_some(), !changed);
             assert!(page_enabled(&mut app, "Look again"));
         }
+    }
+
+    /// A refusal is about the way it was asked for: with another one chosen it goes.
+    #[test]
+    fn a_refusal_goes_with_the_way_it_was_about() {
+        let mut app = App::new();
+        app.demo("disk-two");
+        app.disk_problem = Some("/dev/sda cannot be changed so".into());
+        app.choose_way(Way::Manual);
+        assert!(app.disk_problem.is_some(), "the same way again");
+        app.choose_way(Way::Erase);
+        assert!(app.disk_problem.is_none());
+    }
+
+    /// The plan names each disk as it was listed, so that the install refuses another one under its name; and two disks of the same model
+    /// and size that changed places are not taken for the same.
+    #[test]
+    fn the_plan_says_which_disks_were_seen() {
+        let mut app = App::new();
+        app.demo("disk-two");
+        app.disks[0].seen = "one".into();
+        app.disks[1].seen = "two".into();
+        let by_path = |path: &serde_json::Value| app.disks.iter().find(|d| path == &d.path).unwrap().seen.clone();
+        let plan = app.plan();
+        assert_eq!(plan["seen"], by_path(&plan["disk"]));
+        assert_eq!(plan["more_disks"][0]["seen"], by_path(&plan["more_disks"][0]["disk"]));
+        assert_ne!(plan["seen"], plan["more_disks"][0]["seen"]);
+        let other = Disk { seen: "three".into(), ..app.disks[0].clone() };
+        assert!(app.disks[0].same_as(&app.disks[0].clone()) && !app.disks[0].same_as(&other));
+        app.choose_way(Way::Erase);
+        let seen = app.chosen_disk().unwrap().seen.clone();
+        assert_eq!(app.plan()["seen"], seen);
+    }
+
+    /// Where an extended partition ends is read as root, once, when partitions are chosen by hand on its disk.
+    #[test]
+    fn the_end_of_an_extended_partition_is_read_as_root() {
+        let mut app = App::new();
+        app.demo("disk-two");
+        app.manual.show("/dev/sda");
+        let at = app.disks.iter().position(|d| d.path == "/dev/sda").unwrap();
+        assert_eq!(app.probe_wanted(), None);
+        app.disks[at].table = "dos".into();
+        app.disks[at].parts = sample_disk("/dev/sda", "", &[(1, 1024, "", "", false)]).parts;
+        assert_eq!(app.probe_wanted().as_deref(), Some("/dev/sda"));
+        let mut read = app.disks[at].parts.clone();
+        read[0].extended_end = Some(50 * GIB);
+        merge_probe(&mut app.disks[at], &read);
+        assert_eq!((app.disks[at].parts[0].extended_end, app.probe_wanted()), (Some(50 * GIB), None));
+        app.disks[at].parts[0].extended_end = None;
+        app.probe_failed = Some(("/dev/sda".into(), "it was not found as root".into()));
+        assert_eq!(app.probe_wanted(), None);
     }
 
     /// The new system needs the disks it has partitions on, not one where something is only deleted.

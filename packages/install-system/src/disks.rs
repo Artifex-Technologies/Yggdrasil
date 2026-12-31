@@ -43,6 +43,9 @@ pub struct Part {
     /// Whether Windows' boot manager is on an EFI partition (beside.rs), read as root by `--probe`; None for another partition,
     /// when it cannot be read, and in `--disks`.
     pub windows_boot: Option<bool>,
+    /// Where an MBR table's extended partition really ends, in bytes (lsblk lists it as one of 1 KiB), read as root by `--probe`; None for
+    /// another partition, and in `--disks`.
+    pub extended_end: Option<i128>,
 }
 
 /// A disk it could install onto.
@@ -54,11 +57,32 @@ pub struct Disk {
     pub removable: bool,
     pub transport: Py,
     pub big_enough: bool,
+    /// The size of its logical sectors in bytes.
+    pub sector: i128,
     pub table: Py,
+    /// The file system (or LUKS, LVM, RAID) that lies on the disk itself, without a partition table, and its label; both empty otherwise.
+    pub fstype: Py,
+    pub label: Py,
+    /// Which disk it is and what is on it, in one word (`seen`): a plan that names it is refused when the disk under that name is another.
+    pub seen: String,
     pub partitions: Vec<Part>,
     pub free: Vec<(i128, i128)>,
     /// Read by the install's step 1 where new partitions go onto an MBR table (`Ctx::mbr`).
     pub mbr: Option<Mbr>,
+    /// Where the first partition of a GPT table can begin, in bytes; read by step 1 where new partitions go onto it.
+    pub first_usable: Option<i128>,
+}
+
+/// What a disk is known by between the window's list and the install, which may lie minutes apart: another one can take its name, or its
+/// partitions can change. The kernel numbers the disks as they come (DISK-SEQ), so no two have one number until the next start, and the
+/// live user reads the same as root, which is not sure of a serial number. Only compared with another run's: a short sum will do (FNV-1a).
+fn seen(about: &[&dyn std::fmt::Debug], parts: &[Part]) -> String {
+    let mut all = format!("{about:?}");
+    for q in parts {
+        all += &format!("{:?}", (&q.path, q.number.value, q.start.value, q.size.value, &q.fstype, &q.label, q.efi));
+    }
+    let sum = all.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |sum, b| (sum ^ u64::from(b)).wrapping_mul(0x100_0000_01b3));
+    format!("{sum:016x}")
 }
 
 impl Disk {
@@ -71,7 +95,11 @@ impl Disk {
             ("removable", Py::Bool(self.removable)),
             ("transport", self.transport.clone()),
             ("big_enough", Py::Bool(self.big_enough)),
+            ("sector", int(self.sector)),
             ("table", self.table.clone()),
+            ("fstype", self.fstype.clone()),
+            ("label", self.label.clone()),
+            ("seen", s(&self.seen)),
             (
                 "partitions",
                 Py::List(
@@ -91,6 +119,7 @@ impl Disk {
                                 ("fs_free", q.fs_free.map_or(Py::None, int)),
                                 ("ntfs", q.ntfs.as_ref().map_or(Py::None, crate::ntfs::Ntfs::to_py)),
                                 ("windows_boot", q.windows_boot.map_or(Py::None, Py::Bool)),
+                                ("extended_end", q.extended_end.map_or(Py::None, int)),
                             ])
                         })
                         .collect(),
@@ -101,8 +130,8 @@ impl Disk {
     }
 }
 
-/// A disk's partition table, partitions and free space.
-type Layout = (Py, Vec<Part>, Vec<(i128, i128)>);
+/// A disk's partition table, what lies on it without one (file system, label), partitions and free space.
+type Layout = (Py, (Py, Py), Vec<Part>, Vec<(i128, i128)>);
 
 fn crash<T>(m: String) -> R<T> {
     Err(Fail::Crash(m))
@@ -226,8 +255,8 @@ pub fn disk_of<'a>(dev: &str, disks: &[&'a str]) -> Option<&'a str> {
     disks.iter().copied().find(|d| part(d, n) == dev)
 }
 
-/// What only sfdisk says of an old (MBR) partition table, read as root: the size of the disk's sectors, and where the extended partition
-/// that is kept ends (in bytes; lsblk lists it as one of 1 KiB).
+/// What an old (MBR) partition table's limits depend on: the size of the disk's sectors, and where the extended partition that is kept ends
+/// (in bytes; lsblk lists it as one of 1 KiB, so only root knows it, from sfdisk; None: not known, or there is none).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Mbr {
     pub sector: i128,
@@ -240,10 +269,28 @@ pub fn is_extended(n: i128, size: i128) -> bool {
     n < 5 && size <= 4096
 }
 
+/// Why a disk with a partition table of the kind `table` (as lsblk names it) cannot be changed, or start a system (`boot`), or None. sfdisk
+/// changes GPT and MBR tables; an Apple partition map, say, it does not know.
+pub fn table_problem(table: &str, changes: bool, boot: bool) -> Option<String> {
+    ((changes || boot) && !["", "gpt", "dos"].contains(&table)).then(|| {
+        let does = if changes { "the installer cannot change" } else { "the computer cannot start from" };
+        format!("it has a partition table of a kind that {does} ({table}): start with a new table")
+    })
+}
+
+/// A size in a refusal: whole GB, and MB below ten of them.
+fn about(bytes: i128) -> String {
+    if bytes < 10 * GIB {
+        format!("{} MB", bytes / MIB)
+    } else {
+        format!("{} GB", bytes / GIB)
+    }
+}
+
 /// What an old (MBR) partition table does not allow of a layout by hand (YGG-310), or None. `parts`: the number, start and size of each
 /// partition there is, `deleted` the numbers that go, `new` where each new partition starts and ends, `boot` whether systemd-boot is to
-/// find its EFI partition or /boot there (bootctl takes them on GPT only), `real` what root has read (without it, what cannot be known is let
-/// through: step 1 asks again).
+/// find its EFI partition or /boot there (bootctl takes them on GPT only), `real` what is known of the disk (where the extended partition
+/// ends may not be: what depends on it is let through then, and step 1, as root, asks again).
 ///
 /// From 5 on the numbers are the logical partitions' order: when one goes, those after it move up, and a partition chosen by its name would
 /// be another. All of them lie in the extended partition; before each is a small table of its own, for which sfdisk keeps 1 MiB, also where
@@ -269,7 +316,14 @@ pub fn mbr_problem(parts: &[(i128, i128, i128)], deleted: &[i128], new: &[(i128,
     let mut logical: Vec<(i128, i128)> = kept.iter().filter(|(n, ..)| *n >= 5).map(|(_, start, size)| (*start, start + size)).collect();
     let mut room = extended.is_some() || logical.is_empty();
     for &(start, end) in new {
-        room &= real.is_none_or(|r| end < (1 << 32) * r.sector);
+        // a partition's start and size are numbers of 32 bits, in sectors
+        if let Some(limit) = real.map(|r| (1 << 32) * r.sector).filter(|limit| end >= *limit) {
+            let reaches = format!("{OLD}, which reaches only {} into the disk", about(limit));
+            return Some(match limit - MIB - start {
+                fits if fits >= 16 * MIB => format!("{reaches}: make the new partition no larger than {}", about(fits)),
+                _ => format!("{reaches}: the space behind cannot be used unless you start with a new table"),
+            });
+        }
         room &= logical.iter().all(|(s, _)| start >= *s || end + MIB <= *s);
         match extended {
             Some(first) if start >= first && extended_end.is_none_or(|last| start < last) => {
@@ -277,10 +331,7 @@ pub fn mbr_problem(parts: &[(i128, i128, i128)], deleted: &[i128], new: &[(i128,
                 if let Some(last) = extended_end.filter(|last| room && end > *last) {
                     return Some(format!(
                         "{OLD}, whose extended partition ends {} after the start of a new partition: make that one no larger (the space behind can have another)",
-                        match last - start {
-                            room if room < 10 * GIB => format!("{} MB", room / MIB),
-                            room => format!("{} GB", room / GIB),
-                        }
+                        about(last - start)
                     ));
                 }
                 logical.push((start, end));
@@ -338,7 +389,7 @@ impl Ctx<'_> {
 
     /// Whole disks it could install onto: not the live medium, not read-only, not a loop or zram device.
     pub fn disks(&mut self) -> R<Vec<Disk>> {
-        let text = self.capture(&["lsblk", "-J", "-b", "-d", "-o", "NAME,PATH,SIZE,MODEL,TRAN,RO,TYPE,RM"], true)?;
+        let text = self.capture(&["lsblk", "-J", "-b", "-d", "-o", "NAME,PATH,SIZE,MODEL,TRAN,RO,TYPE,RM,LOG-SEC,DISK-SEQ"], true)?;
         // (json's own words for an empty text; other broken output is described in words of our own)
         let out = loads(&text, OTHER_NESTING).or_else(|_| {
             crash(if text.is_empty() { "Expecting value: line 1 column 1 (char 0)".into() } else { "lsblk's output is not JSON".into() })
@@ -371,8 +422,26 @@ impl Ctx<'_> {
             let removable = get(&d, "rm")?.is_some_and(Py::truthy);
             let transport = get_or(&d, "tran", &empty)?.clone();
             let big_enough = size.value >= self.os.min_bytes;
-            let (table, partitions, free) = self.disk_layout(path, size.value)?;
-            found.push(Disk { path: path.clone(), size, model, removable, transport, big_enough, table, partitions, free, mbr: None });
+            let sector = get(&d, "log-sec")?.and_then(Py::whole).filter(|n| *n > 0).unwrap_or(512);
+            let (table, (fstype, label), partitions, free) = self.disk_layout(path, size.value)?;
+            let seen = seen(&[&get(&d, "disk-seq")?, &size.value, &table, &fstype, &label], &partitions);
+            found.push(Disk {
+                path: path.clone(),
+                size,
+                model,
+                removable,
+                transport,
+                big_enough,
+                sector,
+                table,
+                fstype,
+                label,
+                seen,
+                partitions,
+                free,
+                mbr: None,
+                first_usable: None,
+            });
         }
         Ok(found)
     }
@@ -407,9 +476,14 @@ impl Ctx<'_> {
         walk(&tree, &mut flat)?;
         let empty = s("");
         let mut table = empty.clone();
+        let mut itself = (empty.clone(), empty.clone());
         for x in &flat {
             if get(x, "path")? == Some(disk) {
                 table = get_or(x, "pttype", &empty)?.clone();
+                // (an ISO's image has a file system and a table both: its partitions say what is there)
+                if !table.truthy() {
+                    itself = (get_or(x, "fstype", &empty)?.clone(), get_or(x, "label", &empty)?.clone());
+                }
                 break;
             }
         }
@@ -445,12 +519,26 @@ impl Ctx<'_> {
                 (Py::Str(t), Py::Str(p)) if t == "vfat" => self.sys.fat_free(p),
                 _ => None,
             };
-            parts.push(Part { path, number, start, size, fstype, label, efi, recovery, mounted, fs_free, ntfs: None, windows_boot: None });
+            parts.push(Part {
+                path,
+                number,
+                start,
+                size,
+                fstype,
+                label,
+                efi,
+                recovery,
+                mounted,
+                fs_free,
+                ntfs: None,
+                windows_boot: None,
+                extended_end: None,
+            });
         }
         parts.sort_by_key(|q| q.start.value);
         let used: Vec<(i128, i128)> = parts.iter().map(|q| (q.start.value, q.size.value)).collect();
         let free = free_space(&used, MIB, size - MIB);
-        Ok((table, parts, free))
+        Ok((table, itself, parts, free))
     }
 }
 
@@ -522,6 +610,21 @@ mod tests {
         let large = Some(Mbr { sector: 4096, extended_end: None });
         assert!(mbr_problem(&four[..1], &[], &[new(10, 3 << 10)], false, large).is_none());
         assert!(mbr_problem(&four[..1], &[], &[], true, real).is_some());
+        // and it says what would fit
+        let said = |new| mbr_problem(&four[..1], &[], &[new], false, real).unwrap();
+        assert!(said(new(1 << 10, 3 << 10)).contains("reaches only 2048 GB into the disk: make the new partition no larger than 1023 GB"));
+        assert!(said(new(2 << 10, 3 << 10)).contains("the space behind cannot be used"));
+        assert!(fits(&four[..1], &[], &[new(1 << 10, (1 << 10) + 1023)]));
+    }
+
+    #[test]
+    fn a_table_of_another_kind_is_not_changed() {
+        for table in ["", "gpt", "dos"] {
+            assert_eq!(table_problem(table, true, true), None);
+        }
+        assert!(table_problem("mac", true, false).unwrap().contains("cannot change (mac)"));
+        assert!(table_problem("mac", false, true).unwrap().contains("cannot start from (mac)"));
+        assert_eq!(table_problem("mac", false, false), None, "a partition of it that is only used");
     }
 
     #[test]

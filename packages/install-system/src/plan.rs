@@ -214,6 +214,9 @@ pub fn check_plan(p: &Py, os: &Os, ask: &mut Ask) -> Option<String> {
     if !fits(get(p, "disk", &empty), device_ok) {
         return Some("no disk chosen".into());
     }
+    if on_disks(p).any(|d| !matches!(d.at("seen"), Py::None | Py::Str(_))) {
+        return Some("the disk as it was seen is not described properly".into());
+    }
     if mode == Some("manual") {
         if let Some(problem) = check_manual(p, os.boot_loader) {
             return Some(problem);
@@ -349,7 +352,7 @@ fn check_changes<'a>(p: &'a Py, loader: Loader, ids: &mut Vec<&'a str>, boot_ids
     None
 }
 
-/// The disks of a manual plan, each with what changes on it (`disk`, `new_table`, `delete`, `create`, `shrink`): the plan itself, whose
+/// The disks of a manual plan, each with what changes on it (`disk`, `seen`, `new_table`, `delete`, `create`, `shrink`): the plan itself, whose
 /// disk is the one of /, then the further ones (`more_disks`, YGG-310).
 pub fn on_disks(p: &Py) -> impl Iterator<Item = &Py> {
     std::iter::once(p).chain(p.at("more_disks").as_list().unwrap_or(&[]))

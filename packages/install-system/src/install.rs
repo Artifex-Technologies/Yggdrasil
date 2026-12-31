@@ -1010,6 +1010,15 @@ impl<'a> Ctx<'a> {
             };
             chosen.push(d.clone());
         }
+        // the disk that was chosen, not one that has taken its name since (another stick in its place, say)
+        for (changes, d) in on_disks(p).zip(&chosen) {
+            if changes.at("seen").as_str().is_some_and(|seen| seen != d.seen) {
+                return stop(format!(
+                    "{} is not as it was when it was chosen: it is another disk, or what is on it has changed. Nothing was changed; look at the disks again",
+                    d.path.py_str()
+                ));
+            }
+        }
         if !chosen[0].big_enough {
             return stop(format!("{disk} is too small: {name} needs at least {} GB", floor_div(self.os.min_bytes, GIB)?));
         }
@@ -1029,8 +1038,20 @@ impl<'a> Ctx<'a> {
                 }
             }
             for (changes, d) in on_disks(p).zip(chosen.iter_mut()) {
-                if d.table.as_str() == Some("dos") && !changes.at("new_table").truthy() && changes.at("create").truthy() {
-                    d.mbr = Some(self.mbr(changes, d)?);
+                if changes.at("new_table").truthy() || !changes.at("create").truthy() {
+                    continue;
+                }
+                match d.table.as_str() {
+                    Some("dos") => {
+                        let deleted = changes.at("delete").as_list().unwrap_or(&[]);
+                        d.mbr = Some(self.mbr(d, |n| deleted.iter().any(|x| x.whole() == Some(n)))?);
+                    }
+                    // (a table made on a disk with large blocks can begin tens of MB into it)
+                    Some("gpt") => {
+                        let table = self.sfdisk_table(d.path.as_str().unwrap_or(""))?;
+                        d.first_usable = get(&table, "firstlba")?.and_then(Py::whole).map(|first| first * d.sector);
+                    }
+                    _ => {}
                 }
             }
             if let Some(problem) = manual_fits(p, &chosen, self.os.boot_loader)? {
@@ -1095,12 +1116,10 @@ impl<'a> Ctx<'a> {
         Ok(index(&v, "partitiontable")?.clone())
     }
 
-    /// What only root sees of the MBR table of D: where the extended partition that is kept there ends, and the size of a sector.
-    fn mbr(&mut self, changes: &Py, d: &Disk) -> R<crate::disks::Mbr> {
+    /// What only root sees of the MBR table of D: where the extended partition ends, unless it `goes`, and the size of a sector.
+    pub(crate) fn mbr(&mut self, d: &Disk, goes: impl Fn(i128) -> bool) -> R<crate::disks::Mbr> {
         let table = self.sfdisk_table(d.path.as_str().unwrap_or(""))?;
         let sector = to_int(get(&table, "sectorsize")?.unwrap_or(&Py::Int(Int::new(512))))?.value;
-        let deleted = changes.at("delete").as_list().unwrap_or(&[]);
-        let goes = |n: i128| deleted.iter().any(|x| x.whole() == Some(n));
         let kept = d.partitions.iter().find(|q| crate::disks::is_extended(q.number.value, q.size.value) && !goes(q.number.value));
         let mut extended_end = None;
         for q in iterate(get(&table, "partitions")?.unwrap_or(&Py::List(vec![])))? {
@@ -2491,11 +2510,12 @@ fi
 
     /// GRUB's firmware boot entry (step 9, after the Install click; grub-install ran in step 7 with --no-nvram), the one
     /// grub-install 2.16 itself writes (grub_install_register_efi): none when a boot entry the firmware lists already names
-    /// GRUB's file (efibootmgr's list, compared without case: GRUB then leaves the entries as they are), else `efibootmgr -q -c
+    /// GRUB's file on this EFI partition (efibootmgr's list, compared without case), else `efibootmgr -q -c
     /// -d DISK -p N -w -L ID -l \EFI\ID\grubx64.efi`, N the EFI partition's number on its disk (its device's last
     /// digits: the kernel's number for it, GPT's slot), the same label and file as before. systemd-boot's (YGG-443): the file
-    /// `\EFI\systemd\systemd-bootx64.efi`, the same label, and since that file has the same path on every EFI partition, only
-    /// an entry that also names this EFI partition (its PARTUUID, from blkid) counts.
+    /// `\EFI\systemd\systemd-bootx64.efi`, the same label. This EFI partition is known by its PARTUUID, from blkid: an earlier
+    /// install can have left an entry for the same path on another disk, or on a partition that is gone (grub-install would leave
+    /// it at that one; YGG-310).
     fn boot_entry(&mut self, disk: &str, esp: &str) -> R<()> {
         let id = self.loader_id();
         let file = match self.os.boot_loader {
@@ -2504,17 +2524,13 @@ fi
         };
         let listed = self.inside(&strings(&["efibootmgr"]), None, false)?.stdout;
         let wanted = file.to_ascii_lowercase();
-        let ours = match self.os.boot_loader {
-            Loader::Grub => None,
-            Loader::SystemdBoot => {
-                Some(pycompat::strip(&self.capture(&["blkid", "-s", "PARTUUID", "-o", "value", esp], false)?).to_ascii_lowercase())
-            }
-        };
+        let ours = pycompat::strip(&self.capture(&["blkid", "-s", "PARTUUID", "-o", "value", esp], false)?).to_ascii_lowercase();
         let named = listed.lines().any(|l| {
             let line = l.to_ascii_lowercase();
             l.strip_prefix("Boot").is_some_and(|n| n.starts_with(|c: char| c.is_ascii_digit()))
                 && line.contains(&wanted)
-                && ours.as_ref().is_none_or(|u| !u.is_empty() && line.contains(u.as_str()))
+                && !ours.is_empty()
+                && line.contains(&ours)
         });
         if named {
             return self.say("INFO", &format!("the firmware already has a boot entry for {file}: left as it is"));
@@ -2932,19 +2948,34 @@ fn changed<'a>(changes: &'a Py, d: &'a Disk, uses: &[Py], on: &str, loader: Load
             Some(_) => {}
         }
     }
+    let here = |part: &str| match part.strip_prefix("new:") {
+        Some(id) => creates.iter().any(|c| c.at("id").as_str() == Some(id)),
+        None => d.partitions.iter().any(|q| q.path.as_str() == Some(part)),
+    };
+    let starts = |u: &Py| [Some(ESP_ROLE), Some(BOOT_ROLE)].contains(&u.at("mount").as_str());
+    let boot = uses.iter().any(|u| starts(u) && u.at("part").as_str().is_some_and(here));
+    let cannot = |why: String| Ok(Err(format!("{} cannot be changed so: {why}", d.path.py_str())));
+    if !new_table {
+        let changes_it = !deleted.is_empty() || !creates.is_empty() || changes.at("shrink") != &Py::None;
+        if let Some(why) = crate::disks::table_problem(d.table.as_str().unwrap_or(""), changes_it, boot) {
+            return cannot(why);
+        }
+        let first = d.first_usable.filter(|first| creates.iter().any(|c| c.at("start").whole().unwrap_or(0) < *first));
+        if let Some(first) = first {
+            return cannot(format!(
+                "its partition table keeps the first {} MB free, where a new partition would begin: use the partition that is there now instead of deleting it, or start with a new table",
+                (first + MIB - 1) / MIB
+            ));
+        }
+    }
     if !new_table && d.table.as_str() == Some("dos") {
         let parts: Vec<_> = d.partitions.iter().map(|q| (q.number.value, q.start.value, q.size.value)).collect();
         let whole = |c: &Py, key: &str| c.at(key).whole().unwrap_or(0);
         let new: Vec<_> = creates.iter().map(|c| (whole(c, "start"), whole(c, "start") + whole(c, "size"))).collect();
-        let here = |part: &str| match part.strip_prefix("new:") {
-            Some(id) => creates.iter().any(|c| c.at("id").as_str() == Some(id)),
-            None => d.partitions.iter().any(|q| q.path.as_str() == Some(part)),
-        };
-        let starts = |u: &Py| [Some(ESP_ROLE), Some(BOOT_ROLE)].contains(&u.at("mount").as_str());
-        let boot = loader == Loader::SystemdBoot && uses.iter().any(|u| starts(u) && u.at("part").as_str().is_some_and(here));
+        let boot = boot && loader == Loader::SystemdBoot;
         let gone: Vec<i128> = deleted.iter().map(|n| n.value).collect();
         if let Some(why) = crate::disks::mbr_problem(&parts, &gone, &new, boot, d.mbr) {
-            return Ok(Err(format!("{} cannot be changed so: {why}", d.path.py_str())));
+            return cannot(why);
         }
     }
     let after = Changed { disk: d, deleted };
@@ -3209,6 +3240,7 @@ mod tests {
             fs_free,
             ntfs: None,
             windows_boot: None,
+            extended_end: None,
         };
         let windows = 200 * GIB;
         Disk {
@@ -3218,7 +3250,11 @@ mod tests {
             removable: false,
             transport: s("nvme"),
             big_enough: true,
+            sector: 512,
             table: s("gpt"),
+            fstype: s(""),
+            label: s(""),
+            seen: String::new(),
             partitions: vec![
                 part(1, MIB, esp_mib * MIB, "vfat", true, esp_free),
                 part(2, (1 + esp_mib) * MIB, 16 * MIB, "", false, None),
@@ -3226,6 +3262,7 @@ mod tests {
             ],
             free: vec![],
             mbr: None,
+            first_usable: None,
         }
     }
 
@@ -3412,6 +3449,7 @@ mod tests {
             fs_free: None,
             ntfs: None,
             windows_boot: None,
+            extended_end: None,
         };
         let existing = |size: i128| {
             let mut d = with_boot.clone();

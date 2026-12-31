@@ -106,7 +106,7 @@ cannot be closed, after a stop too. Tests: `the_install_mounts_in_a_namespace_of
 
 `cargo test`: the plan's checks, the install on a made-up computer in the test itself (tests/fake; nothing is
 started), where the passwords go (only chpasswd's and cryptsetup's standard input), and property tests with random plans: the
-checks never panic, a refused plan runs no program, and no plan makes a disk tool name anything but the chosen disk, its
+checks never panic, a refused plan runs no program, and no plan makes a disk tool name anything but the chosen disks, their
 partitions and the mapper (with Windows on another disk beside it). `PROPTEST_CASES=20000 cargo test --release` for more.
 
 An OS checks its own files with the same made-up computer: `YGGDRASIL_INSTALL_OS_CONF=<its installer integration file>

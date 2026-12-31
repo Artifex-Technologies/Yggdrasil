@@ -510,6 +510,14 @@ impl Ctx<'_> {
         let Some(mut d) = self.disks()?.into_iter().find(|d| d.path.as_str() == Some(disk)) else {
             return Ok(None);
         };
+        if d.table.as_str() == Some("dos") {
+            // (a table that sfdisk cannot read is no reason to say nothing of Windows)
+            let end = self.mbr(&d, |_| false).ok().and_then(|mbr| mbr.extended_end);
+            let extended = d.partitions.iter_mut().find(|q| crate::disks::is_extended(q.number.value, q.size.value));
+            if let Some(q) = extended {
+                q.extended_end = end;
+            }
+        }
         for q in d.partitions.iter_mut() {
             if let (true, Some("vfat"), Some(dev)) = (q.efi, q.fstype.as_str(), q.path.as_str()) {
                 q.windows_boot = self.sys.fat_holds(dev, crate::beside::BOOT_MANAGER);
