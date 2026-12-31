@@ -1687,7 +1687,7 @@ impl App {
     }
 
     /// "Look again": another disk under the chosen one's name starts over, as a disk just clicked does (by hand, `load_disks` does it).
-    /// Not after a failed install, which has changed the disk itself.
+    /// Not after an install that may have changed the disk itself.
     fn look_again(&mut self) {
         let before = self.chosen_disk().cloned();
         // (a refusal was about the disks as they were)
@@ -2250,6 +2250,8 @@ impl App {
             if !self.mode_chosen {
                 let choose = if beside.is_some() {
                     "Install beside Windows to keep it, erase it, or choose partitions yourself."
+                } else if d.table.is_empty() {
+                    "It has no partition table, so none of that can be kept: erase it, or choose another disk."
                 } else {
                     "Erase it, or choose partitions to keep what is on it and install beside it."
                 };
@@ -2765,8 +2767,10 @@ impl App {
     /// Back on the failure page. A failure comes only once the Disk page's confirmation started the disk part, so it starts
     /// over there (the disk may be half prepared, and is read again).
     fn back_after_failure(&mut self) {
+        // (step 1 only looks: nothing is changed before the second)
+        let untouched = self.step.0 < 2;
         // from step 2 on the partitions may be others than those the choices by hand were made on: they start anew
-        if let (Some(disk), true) = (&self.disk, self.step.0 >= 2) {
+        if let (Some(disk), false) = (&self.disk, untouched) {
             self.manual = partitions::Layout::new(self.boot_loader, disk);
         }
         self.failed = None;
@@ -2782,7 +2786,12 @@ impl App {
         self.ready = false;
         self.updates = updates::Updates::default();
         self.rest_to = None;
-        self.load_disks();
+        // refused before anything was changed, perhaps because another disk has the chosen one's name now: compared, and said
+        if untouched {
+            self.look_again();
+        } else {
+            self.load_disks();
+        }
     }
 
     /// A line of the window's own in the log.
@@ -7852,6 +7861,48 @@ mod tests {
         look_again(&mut app, &empty);
         assert_eq!((app.way == Way::Erase, app.missing(Page::Disk)), (true, None));
         assert_eq!(app.disk_lost, Some(format!("{path} is not as before")));
+    }
+
+    /// A disk with something on it but no partition table (a stick that is one file system, a whole disk with LUKS): the page does not
+    /// say that partitions could keep any of it.
+    #[test]
+    fn a_disk_without_a_table_is_not_said_to_keep_anything() {
+        let mut app = App::new();
+        app.demo("disk-two");
+        let path = app.disks[1].path.clone();
+        let says = |app: &mut App| window_says(app).into_iter().find(|t| t.starts_with("This disk holds ")).unwrap();
+        app.disk = None;
+        app.choose_disk(&path);
+        app.mode_chosen = false;
+        let photos = partitions::Part { fstype: "ext4".into(), label: "Photos".into(), ..app.disks[0].parts.last().unwrap().clone() };
+        (app.disks[1].table, app.disks[1].parts) = ("gpt".into(), vec![photos]);
+        let with_a_table = says(&mut app);
+        assert!(with_a_table.ends_with("choose partitions to keep what is on it and install beside it."), "{with_a_table}");
+        app.disks[1].parts.clear();
+        (app.disks[1].table, app.disks[1].fstype) = (String::new(), "crypto_LUKS".into());
+        assert!(says(&mut app).ends_with("none of that can be kept: erase it, or choose another disk."), "{}", says(&mut app));
+    }
+
+    /// Step 1 refused the install because another disk has the name of the chosen one: Back says so, and Erase is not chosen for it.
+    #[test]
+    fn back_after_a_refusal_does_not_erase_the_other_disk() {
+        use serde_json::json;
+        for (step, told) in [(1, true), (2, false)] {
+            let mut app = App::new();
+            app.demo("disk-two");
+            let path = app.disks[0].path.clone();
+            app.disk = None;
+            app.choose_disk(&path);
+            app.choose_way(Way::Erase);
+            let other = json!([{"path": path, "size": app.disks[0].size, "big_enough": true, "table": "", "fstype": "crypto_LUKS", "seen": "other",
+                                "partitions": []}]);
+            app.command = Some(["sh", "-c", "printf %s \"$0\"", &other.to_string()].map(str::to_string).to_vec());
+            app.step = (step, 10, String::new());
+            app.failed = Some("a reason".into());
+            app.back_after_failure();
+            assert_eq!((app.page, app.mode_chosen), (Page::Disk, !told), "step {step}");
+            assert_eq!(app.disk_lost, told.then(|| format!("{path} is not as before: choose again how to install")), "step {step}");
+        }
     }
 
     /// A disk too small for the system can hold /home, and be left alone in the list so: it is not offered for Erase.

@@ -461,6 +461,12 @@ impl Layout {
         self.on.iter().find_map(|(_, m)| m.root_format())
     }
 
+    /// What a new partition is offered as first: / until the system has its place, then /home until that has one, then nothing.
+    fn next_use(&self) -> &'static str {
+        let taken = |mount: &str| self.on.iter().any(|(_, m)| m.uses.iter().any(|(_, u)| u.mount == mount));
+        ["/", "/home"].into_iter().find(|m| !taken(m)).unwrap_or("")
+    }
+
     /// What of the new system lies outside its encryption, which is for / alone: the mount points on partitions of their own, but for the
     /// start-up files' ("/home", "swap").
     pub fn unencrypted(&self, disks: &[Disk]) -> Vec<String> {
@@ -1082,15 +1088,22 @@ pub fn ui(ui: &mut egui::Ui, pal: &Palette, layout: &mut Layout, disks: &[Disk],
     }
     let Some(d) = disks.iter().find(|d| d.path == layout.shown) else { return };
     let problem = layout.problem(disks);
-    let has_root = layout.root_format().is_some();
-    editor(ui, pal, layout.here(), d, (problem, has_root), unread);
+    let next = layout.next_use();
+    editor(ui, pal, layout.here(), d, (problem, next), unread);
     layout.settle();
 }
 
 /// The editor of one disk. What is still missing (`Layout::problem`) shows right under the list of the disk's pieces, in amber, and is
-/// the list's description to screen readers (YGG-279). `has_root`: a partition for / is chosen, here or on another disk. `unread`: why
+/// the list's description to screen readers (YGG-279). `next`: what a new partition is offered as first (`next_use`). `unread`: why
 /// Windows' partition was not read as root (yet), when that is so.
-fn editor(ui: &mut egui::Ui, pal: &Palette, m: &mut Manual, d: &Disk, (problem, has_root): (Option<String>, bool), unread: Option<&str>) {
+fn editor(
+    ui: &mut egui::Ui,
+    pal: &Palette,
+    m: &mut Manual,
+    d: &Disk,
+    (problem, next): (Option<String>, &'static str),
+    unread: Option<&str>,
+) {
     let (disk_size, parts, table) = (d.size, &d.parts[..], d.table.as_str());
     let loader = m.loader;
     let segs = m.segments(disk_size, parts);
@@ -1201,7 +1214,7 @@ fn editor(ui: &mut egui::Ui, pal: &Palette, m: &mut Manual, d: &Disk, (problem, 
                 m.selected = Some(key.clone());
                 if let Seg::Free { size, .. } = s {
                     m.form_size = *size as f64 / GB as f64;
-                    m.form_use = if has_root { "/home".into() } else { "/".into() };
+                    m.form_use = next.into();
                     m.form_fs = fs_options(&m.form_use).first().unwrap_or(&"").to_string();
                 }
             }
@@ -1928,6 +1941,7 @@ mod tests {
         assert_eq!(told[1].1, ["new 100 GB partition as /home, formatted as ext4"]);
         // what lies outside an encrypted /
         assert_eq!(l.unencrypted(&disks), ["/home"]);
+        assert_eq!(l.next_use(), "", "/ and /home have their places, on whichever disk");
     }
 
     /// A disk that was only looked at is in neither the plan nor what is told.

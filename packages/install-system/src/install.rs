@@ -2515,7 +2515,7 @@ fi
     /// digits: the kernel's number for it, GPT's slot), the same label and file as before. systemd-boot's (YGG-443): the file
     /// `\EFI\systemd\systemd-bootx64.efi`, the same label. This EFI partition is known by its PARTUUID, from blkid: an earlier
     /// install can have left an entry for the same path on another disk, or on a partition that is gone (grub-install would leave
-    /// it at that one; YGG-310).
+    /// it at that one; YGG-310). On a disk with an MBR table the list names it otherwise (`names_partition`).
     fn boot_entry(&mut self, disk: &str, esp: &str) -> R<()> {
         let id = self.loader_id();
         let file = match self.os.boot_loader {
@@ -2529,8 +2529,7 @@ fi
             let line = l.to_ascii_lowercase();
             l.strip_prefix("Boot").is_some_and(|n| n.starts_with(|c: char| c.is_ascii_digit()))
                 && line.contains(&wanted)
-                && !ours.is_empty()
-                && line.contains(&ours)
+                && names_partition(&line, &ours)
         });
         if named {
             return self.say("INFO", &format!("the firmware already has a boot entry for {file}: left as it is"));
@@ -3153,9 +3152,33 @@ pub fn ram_copy(sfs: &str, copytoram: &str) -> Option<String> {
     (!name.is_empty()).then(|| format!("{copytoram}/{name}"))
 }
 
+/// Whether this line of efibootmgr's list (in small letters) names the partition with this PARTUUID (blkid's, in small letters). On an
+/// MBR disk that is the disk's signature and the partition's number, "0a1b2c3d-01", which the list has as "HD(1,MBR,0xa1b2c3d,...".
+fn names_partition(line: &str, partuuid: &str) -> bool {
+    let hex = |t: &str| u32::from_str_radix(t, 16).ok();
+    let mbr = partuuid.split_once('-').filter(|(disk, _)| disk.len() == 8).and_then(|(disk, n)| Some((hex(disk)?, hex(n)?)));
+    match mbr {
+        Some((disk, n)) => line.contains(&format!("hd({n},mbr,{disk:#x},")),
+        None => !partuuid.is_empty() && line.contains(partuuid),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_entry_names_its_partition_by_guid_or_mbr_signature() {
+        let guid = "0fc63daf-8483-4772-8e79-3d69d8477de4";
+        let gpt = format!("boot0001* example\thd(1,gpt,{guid},0x800,0x100000)/\\efi\\example\\grubx64.efi");
+        let mbr = "boot0002* example\thd(1,mbr,0xa1b2c3d,0x800,0x100000)/\\efi\\example\\grubx64.efi";
+        assert!(names_partition(&gpt, guid) && !names_partition(mbr, guid));
+        assert!(names_partition(mbr, "0a1b2c3d-01"), "the list leaves the leading zero out");
+        for other in ["0a1b2c3d-02", "1a1b2c3d-01", "", "0a1b2c3d-"] {
+            assert!(!names_partition(mbr, other), "{other:?}");
+        }
+        assert!(!names_partition(&gpt, "") && !names_partition(&gpt, "0a1b2c3d-01"));
+    }
 
     #[test]
     fn the_home_is_the_accounts_line_in_passwd() {
