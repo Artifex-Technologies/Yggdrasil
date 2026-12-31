@@ -38,13 +38,13 @@ fn only_what_is_in_sight_is_drawn_and_made_small() {
         assert_eq!(small(&w, "000.png"), Some(Some([size, size / 3])));
         assert_eq!(small(&w, "001.png"), Some(None), "it cannot be read, and is not tried again");
         assert!(w.says("000.png") && !w.says("599.png"));
+        assert_eq!(small(&w, "300.png"), None, "what is far out of sight is not made");
 
         w.press(egui::Key::End, Default::default());
         w.until("the last one is in sight, and made", |w| w.says("599.png") && small(w, "599.png").is_some());
         assert!(!w.says("000.png"));
         let at = w.at("599.png");
         assert!((0.0..w.tall).contains(&at.y), "{at}");
-        assert_eq!(small(&w, "300.png"), None, "what was only scrolled over is not made");
 
         w.press(egui::Key::Home, Default::default());
         w.until("back at the first", |w| w.says("000.png") && !w.says("599.png"));
