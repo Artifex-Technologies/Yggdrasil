@@ -235,7 +235,8 @@ pub(crate) mod tests {
         assert_eq!(rx.recv_timeout(Duration::from_secs(60)), Ok(true), "still waiting");
         assert_eq!(text(&p), "a = 2\n");
         drop(hangs);
-        assert!(lock(&d.0, Duration::ZERO).is_some(), "free again");
+        // (not at once: a program that another test starts right now holds a copy of the lock until it has become that program)
+        assert!(lock(&d.0, WAIT).is_some(), "free again");
     }
 
     /// An editor, an older Yggdrasil, a program that did not get the lock in time: whatever is written between the reading and
