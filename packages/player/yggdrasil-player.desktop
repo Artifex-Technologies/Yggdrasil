@@ -1,8 +1,8 @@
 [Desktop Entry]
 Type=Application
-Name=VLC
+Name=Video Player
 GenericName=Video and Music Player
-Comment=Watch videos and listen to music, in Yggdrasil's look
+Comment=Watch videos and listen to music, played with VLC's engine
 Exec=yggdrasil-player %f
 Icon=vlc
 Terminal=false

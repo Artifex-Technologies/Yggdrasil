@@ -115,11 +115,11 @@ Installs the operating system from its live medium; every page with a picture: [
 
 ## Other built-in apps
 
-- **Video and music player** (`yggdrasil-player`): VLC (libVLC) in Yggdrasil's window; it looks nothing up online. A sound file
+- **Video Player** (`yggdrasil-player`): videos and music, played with VLC's engine (libVLC); it looks nothing up online. A sound file
   shows its title, artist and album in the place of the picture. A title too long for the top bar scrolls slowly (it stops
   under the pointer; with reduce motion it ends in "…" and its tooltip has the whole title). Keys:
   [keys/player.md](keys/player.md).
-  ![The video player, paused](../assets/screenshots/player.png)
+  ![Video Player, paused](../assets/screenshots/player.png)
 - **Picture Viewer** (`yggdrasil-pictures`): PNG, JPEG, HEIC (the photos of an iPhone), AVIF, GIF, WebP, JPEG XL, SVG, TIFF, BMP,
   ICO, TGA, QOI and PNM pictures, one after another from their folder, turned as the camera held them and in their own colors. A
   picture is untrusted: each one is read by a process of its own that can do nothing but hand the pixels over (no file, no

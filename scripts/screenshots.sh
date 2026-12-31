@@ -421,6 +421,12 @@ inside() {
     local wall
     wall=$(sed -n 's/^wallpaper *= *//p' /usr/share/yggdrasil/integrations/*.conf 2>/dev/null | head -1) || true
     if [ -f "$wall" ]; then echo "$wall" > "$HOME/.config/yggdrasil/wallpaper"; fi
+    # an installed program has the name and the words that this repository's launcher gives it, not the installed package's
+    local launcher
+    mkdir -p "$HOME/.local/share/applications"
+    for launcher in "$repo"/packages/*/*.desktop; do
+        if [ -e "/usr/share/applications/${launcher##*/}" ]; then cp "$launcher" "$HOME/.local/share/applications/"; fi
+    done
     # Liki as a new Labyrinth account has it (its appearance.conf says `icons = Liki`): the package's pack in /usr/share/icons/Liki
     # (in the sandbox only: CI's container keeps its own) and the account's own, the installed apps' logos, made by this build's
     # liki-build with a new account's shape and style (glyph, brand) and the account's accent, from this repository's logos
