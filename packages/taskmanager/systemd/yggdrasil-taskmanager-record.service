@@ -1,0 +1,22 @@
+# The Task Manager's record, a user service that is off until you turn it on (Task Manager > App history > What was busy): once a
+# minute it writes down which programs were the busiest. In a terminal: systemctl --user enable --now yggdrasil-taskmanager-record
+[Unit]
+Description=Task Manager's record: the busiest programs, once a minute (Yggdrasil)
+Documentation=file:///usr/share/doc/yggdrasil-taskmanager/README.md
+# people's accounts only, not the login screen's
+ConditionUser=!@system
+# with the desktop: it asks it which programs have windows
+PartOf=graphical-session.target
+After=graphical-session.target
+
+[Service]
+ExecStart=/usr/bin/yggdrasil-taskmanager --record
+Restart=on-failure
+RestartSec=30
+Nice=19
+IOSchedulingClass=idle
+UMask=0077
+NoNewPrivileges=true
+
+[Install]
+WantedBy=graphical-session.target

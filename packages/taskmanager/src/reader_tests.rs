@@ -100,9 +100,15 @@ fn every_control_on_every_tab_has_a_name() {
             let name = n.label().unwrap_or_default().trim();
             assert!(name.chars().count() > 1, "{tab:?}: a {:?} called {name:?}: {n:?}", n.role());
         }
-        let on: Vec<_> = w.nodes().filter(|n| n.role() == Role::Tab && n.is_selected() == Some(true)).filter_map(|n| n.label()).collect();
+        let on: std::collections::HashSet<_> =
+            w.nodes().filter(|n| n.role() == Role::Tab && n.is_selected() == Some(true)).filter_map(|n| n.label()).collect();
         let name = TABS.iter().find(|t| t.0 == tab).unwrap().1;
-        assert_eq!(on, if tab == Tab::Performance { vec![name, "CPU"] } else { vec![name] });
+        let within = match tab {
+            Tab::Performance => Some("CPU"),
+            Tab::History => Some("Since they started"),
+            _ => None,
+        };
+        assert_eq!(on, [name].into_iter().chain(within).collect());
     }
 }
 
@@ -830,4 +836,114 @@ fn no_list_of_connections_is_said() {
         w.rest();
         assert!(w.nodes().any(|n| n.value() == Some(words) || n.label() == Some(words)), "{words}");
     }
+}
+
+/// App history's record: the way there, the moments from the keyboard, and what is said of them.
+#[test]
+fn the_record_is_gone_through_with_the_keyboard() {
+    let now = 1_798_718_430;
+    let minute = |ago: i64, name: &str| record::Moment {
+        at: now - ago * 60,
+        cpu: 40.0,
+        mem: 8 << 30,
+        mem_all: 32 << 30,
+        busy: vec![record::Busy { name: name.into(), cpu: 38.0, mem: 1 << 30, disk: 0.0, gpu: Some(12.0), gpu_mem: Some(1 << 30) }],
+        ..Default::default()
+    };
+    let kept = record::Kept { on: false, days: 7, bytes: 0, view: Default::default(), bars: Default::default(), now, clock_24h: true };
+    let mut w = open(Tab::History);
+    let set = |w: &Window<App>, k: record::Kept| w.app.shared.data.lock().unwrap().record = Some(k);
+    set(&w, kept.clone());
+    w.rest();
+    let shown = |w: &Window<App>| w.app.busy_shown;
+    assert_eq!(shown(&w), None);
+    w.node("Paint");
+    w.tab_to("What was busy");
+    w.press(Key::Enter);
+    assert_eq!(shown(&w), Some(true));
+    let has = |w: &Window<App>, words: &str| w.nodes().any(|n| [n.label(), n.value()].into_iter().flatten().any(|t| t.contains(words)));
+    assert!(has(&w, "it stays on this computer") && !has(&w, "Delete the record"));
+    w.all_named();
+    // (the switch asks systemd in the real window; here nothing is done)
+    w.app.made_up = true;
+    w.tab_to("Keep a record");
+    w.press(Key::Space);
+    assert!(w.app.note.as_ref().is_some_and(|n| n.0.contains("nothing is changed")));
+    w.app.made_up = false;
+
+    let part = |view| {
+        let moments = [minute(30, "compile"), minute(10, "copy"), minute(1, "Paint")];
+        let bars = Arc::new(record::Bars::of(view, now, moments.into_iter()));
+        record::Kept { on: true, bytes: 900, view, bars, ..kept.clone() }
+    };
+    set(&w, part(record::View::default()));
+    w.rest();
+    w.all_named();
+    let value = |w: &Window<App>| w.node("Moment").value().unwrap().to_string();
+    assert!(
+        value(&w).ends_with("Processor 40%, memory 8.0 GB of 32.0 GB, disk 0.0 MB/s, network 0 Kbps in and 0 Kbps out"),
+        "{}",
+        value(&w)
+    );
+    w.node("Paint");
+    w.tab_to("Moment");
+    let times: Vec<i64> = [Key::ArrowLeft, Key::ArrowLeft, Key::ArrowLeft, Key::ArrowRight, Key::Home]
+        .map(|k| {
+            w.press(k);
+            assert_eq!(w.at(), "Moment");
+            (now - w.app.moment.expect("not the newest")) / 60
+        })
+        .into();
+    assert_eq!(times, [10, 30, 30, 10, 30], "over the minutes without anything, and not past the first");
+    w.node("compile");
+    w.press(Key::End);
+    assert_eq!(w.app.moment, None, "the newest goes on with the time");
+    w.tab_to("Paint");
+    assert_eq!(w.node("Paint").description(), Some("CPU 38.0%, memory 1024.0 MB, disk 0.0 MB/s, GPU 12.0%, GPU memory 1024.0 MB"));
+    w.press(Key::Space);
+    assert_eq!(w.app.sel_busy.as_deref(), Some("Paint"));
+
+    // a day has longer bars: a closer look has the minutes again, and Back the day
+    assert!(!has(&w, "Look closer") && !has(&w, "Back"));
+    let day = record::View { hours: 24, end: None };
+    (w.app.view, w.app.moment) = (day, None);
+    set(&w, part(day));
+    w.rest();
+    w.all_named();
+    w.tab_to("Look closer");
+    w.press(Key::Enter);
+    let closer = w.app.view;
+    assert_eq!((closer.hours, *w.app.shared.view.lock().unwrap(), w.app.wider.as_slice()), (1, closer, [day].as_slice()));
+    set(&w, part(closer));
+    w.rest();
+    assert_eq!(w.node("Time shown").value(), Some("Last 24 hours"));
+    w.tab_to("Back");
+    w.press(Key::Enter);
+    assert!(w.app.view == day && w.app.wider.is_empty());
+
+    // its end is asked first
+    w.tab_to("Delete the record");
+    w.press(Key::Enter);
+    assert!(w.app.confirm.as_ref().is_some_and(|c| c.title == "Delete the record?"));
+    w.press(Key::Escape);
+    assert!(w.app.confirm.is_none());
+}
+
+/// The made-up system of `--demo` has its day in shorter bars as well.
+#[test]
+fn a_closer_look_at_the_made_up_day() {
+    let app = demo::app(Tab::History, PerfItem::Cpu);
+    let secs = |app: &App| app.shared.data.lock().unwrap().record.as_ref().map(|k| (k.bars.secs, k.view));
+    let day = app.view;
+    assert_eq!(secs(&app), Some((600, day)));
+    let mut w = Window::open(app, vec2(1100.0, 720.0));
+    w.rest();
+    w.tab_to("Look closer");
+    w.press(Key::Enter);
+    w.rest();
+    assert_eq!(secs(&w.app), Some((60, w.app.view)));
+    w.tab_to("Back");
+    w.press(Key::Enter);
+    w.rest();
+    assert_eq!(secs(&w.app), Some((600, day)));
 }

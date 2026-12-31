@@ -118,6 +118,19 @@ pub struct Adapter {
     pub send_rate: f64,
 }
 
+/// Which adapters count for the whole computer: what goes through a VPN or a bridge goes through a card as well, so only the cards do,
+/// where there are any.
+pub fn counted(all: &[Adapter]) -> impl Fn(&Adapter) -> bool {
+    let cards = all.iter().any(|a| a.card);
+    move |a| a.card || !cards
+}
+
+/// What the whole computer receives and sends.
+pub fn net_rate(all: &[Adapter]) -> (f64, f64) {
+    let counted = counted(all);
+    all.iter().filter(|a| counted(a)).fold((0.0, 0.0), |(r, s), a| (r + a.recv_rate, s + a.send_rate))
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct CpuInfo {
     pub model: String,
@@ -339,6 +352,14 @@ impl SysSampler {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn what_goes_through_a_vpn_counts_once() {
+        let a = |card, recv_rate| Adapter { card, name: String::new(), kind: String::new(), speed: None, recv_rate, send_rate: 1.0 };
+        assert_eq!(net_rate(&[a(true, 500.0), a(false, 480.0), a(true, 20.0)]), (520.0, 2.0));
+        assert_eq!(net_rate(&[a(false, 480.0)]), (480.0, 1.0), "no card to be seen, as in a container");
+        assert_eq!(net_rate(&[]), (0.0, 0.0));
+    }
 
     #[test]
     fn processor_lines() {

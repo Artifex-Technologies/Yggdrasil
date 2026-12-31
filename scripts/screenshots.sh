@@ -220,6 +220,7 @@ shots() {
     shot taskmanager-tree               desktop app yggdrasil-taskmanager --demo --tab details
     shot taskmanager-disk               desktop app yggdrasil-taskmanager --demo --tab performance
     shot taskmanager-connections        desktop app yggdrasil-taskmanager --demo --tab connections
+    shot taskmanager-history            desktop app yggdrasil-taskmanager --demo --tab history
     # (last: the next window would open as narrow as this one was left)
     shot taskmanager-narrow             desktop app yggdrasil-taskmanager --demo
     shot events                         desktop app yggdrasil-events --demo

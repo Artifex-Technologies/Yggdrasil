@@ -14,10 +14,10 @@ from Settings). Ctrl+Shift+Esc opens it; pressing it again brings the open one t
 
 | Tab | What it shows and does |
 |:--|:--|
-| Processes | On top a tile each for the processor, memory, disk, network and every graphics card, with the last minute in it; a click opens its page. Beside a card, the processor's own graphics are called iGPU. Below, apps (a window's process with all its helpers), background processes and the system's, with CPU, memory, disk, network and graphics (GPU, GPU engine, GPU memory) shaded by how busy they are, and what each section uses together. At the right (in a window from about 920 points wide) this computer's parts, or the chosen program with its shares and what can be done with it. In a narrower window the tiles and the tabs go sideways (the wheel, two fingers, a drag), and that pane slides over the programs when one is clicked; its X and Escape put it away. End task, force it to end, suspend and resume, Efficiency mode, bring to front, close its windows, properties, search online |
+| Processes | On top a tile each for the processor, memory, disk, network and every graphics card, with the last minute in it; a click opens its page. Beside a card, integrated graphics are called iGPU. Below, apps (a window's process with all its helpers), background processes and the system's, with CPU, memory, disk, network and graphics (GPU, GPU engine, GPU memory) shaded by how busy they are, and what each section uses together. At the right (in a window from about 920 points wide) this computer's parts, or the chosen program with its shares and what can be done with it. In a narrower window the tiles and the tabs go sideways (the wheel, two fingers, a drag), and that pane slides over the programs when one is clicked; its X and Escape put it away. End task, force it to end, suspend and resume, Efficiency mode, bring to front, close its windows, properties, search online |
 | Performance | Live graphs over a minute: CPU (overall or each logical processor, and its temperature), memory, each disk (with its temperature, its health, how much of its rated life is used and how long it has run), each network adapter, each graphics card (its engines, memory, sensors and link; the AI models Ollama has loaded) |
 | Connections | What every program is connected to (address, port, protocol, status, and what went over it), and below it the open ports: which program waits at which port, and whether only this computer or the network can reach it. A double click, or Go to details, leads to the process |
-| App history | Processor time and disk read and written for each app since it started |
+| App history | Processor time and disk read and written for each app since it started; and, with the record switched on, [what was busy](#what-was-busy) earlier, up to 90 days back |
 | Startup apps | Autostart entries and the background services switched on in your account: enable or disable them |
 | Users | Who is signed in, with their processor and memory use and apps |
 | Details | Every process: PID, status, account, CPU, memory, threads, priority (set it, or Efficiency mode), GPU, GPU engine, GPU memory and shared GPU memory, command line. The switch Tree at the foot puts each process under the one that started it: the triangle, or Left and Right, close and open a branch, and a search shows what it finds with everything above it |
@@ -39,6 +39,35 @@ code from either.
 
 `yggdrasil-taskmanager --demo` opens the window with a made-up computer and made-up programs, for pictures; it does nothing to a
 program.
+
+## What was busy
+
+App history > What was busy > Keep a record (off until you switch it on) writes down at every full minute how busy the computer was and which
+programs used the most, so that you can see later what was busy an hour ago or last night. A click on a bar, or Left and Right, choose the
+time. A bar is one minute in the last hour, 2 minutes in 6 hours, 10 in a day, an hour in a week, 4 hours in 30 days and 12 in 90, with
+the averages of its minutes; "Look closer" shows its time in shorter bars, down to single minutes. "Since they started", beside it, has what the programs open now have used so far, and
+their GPU and GPU memory now.
+
+![What was busy](../../assets/screenshots/taskmanager-history.png)
+
+- **What is written:** the time, the shares of processor and memory, what went over the disks and the network, and by name the 8 programs that used the
+  most processor time, and the 5 with the most memory, on the disk, on the graphics card and of its memory. Never a window's title, a command line, a file or an address. (A program's
+  name is that of its menu entry, or of its process.)
+- **Where:** `~/.local/state/yggdrasil/taskmanager/`, one file a day that only your account can read (the folder's rights are 0700, a file's 0600).
+  Nothing leaves the computer. "Delete the record" deletes all of it.
+- **How long:** 7 days, or 1, 30 or 90. Older days are deleted by themselves while the record is on; a shorter time takes effect at once, on or off.
+- **What it costs:** a user service (`yggdrasil-taskmanager-record`) that sleeps between its looks. Measured on an i9-9900K with an NVIDIA
+  card and many programs open: about 30 ms of processor time a minute, two thirds of it for the card, 5 MB of memory, and 400 to 650 bytes a minute,
+  0.6 to 0.9 MB a day. At most 28 programs are named a minute, which makes about 2 KB.
+- **What it does not see:** what another account's programs, the system's included, read and write on the disk (Linux tells that only to
+  root; the number for the whole computer has it). A program that came and
+  went within a minute is counted for the one that started it, if that waited for it.
+- **Graphics cards:** GPU and GPU memory are there when a card tells them. For AMD and Intel a program's share is the average of the minute; NVIDIA's
+  driver tells only the last moments before the look (two seconds). A card that sleeps is not woken: it counts as doing nothing. With two NVIDIA cards
+  of which one sleeps neither is asked, as the question would wake both. NVIDIA's library would take 26 MB for good and keep the card open, so a process
+  of its own loads it for each look and ends right after.
+- It starts with the desktop, and after an update of the package the new program goes on by itself.
+- It goes on during a game: a game that stutters is what one wants to look up later ([Game time](../../docs/GAME_TIME.md)).
 
 ## Connections
 
@@ -123,7 +152,7 @@ the limit, capability and message checks.
 
 ## Graphics cards
 
-Each card gets its own entry on the Performance tab ("GPU"; "iGPU" for the processor's own graphics beside a
+Each card gets its own entry on the Performance tab ("GPU"; "iGPU" for integrated graphics beside a
 card; "GPU 0", "GPU 1" and so on for several cards, by where they sit), with a graph per engine (3D, compute, copy, video encode, video
 decode, and the memory controller where the driver says how busy it is), dedicated and shared memory over the minute, then
 utilization, memory, temperature, power and its limit, core and memory clock (with the top clock), fan, PCIe link (and on
