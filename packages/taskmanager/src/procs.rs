@@ -91,6 +91,8 @@ pub struct Proc {
     pub started: f64,
     /// Share of the whole processor (all cores) since the last look, 0-100.
     pub cpu: f32,
+    /// The same for children that came and went since then, whom no look saw. (The record counts them, record.rs; the lists do not.)
+    pub kids_cpu: f32,
     /// Its own memory, bytes.
     pub mem: u64,
     /// Disk read + written since the last look, bytes per second (0 when Linux does not show it).
@@ -130,23 +132,59 @@ pub fn display_name(comm: &str, cmdline: &str, exe: &str) -> String {
     if comm.len() < 15 {
         return comm.to_string();
     }
+    let begins = comm.trim_end_matches('\u{FFFD}');
     let base = |p: &str| p.rsplit('/').next().unwrap_or(p).to_string();
     let arg0 = cmdline.split('\0').next().unwrap_or("");
     for cand in [base(arg0.split(' ').next().unwrap_or("")), base(exe)] {
-        if cand.starts_with(comm) {
+        if cand.starts_with(begins) {
             return cand;
         }
     }
-    comm.to_string()
+    comm.trim_end_matches('\u{FFFD}').to_string()
 }
 
+/// (the kernel may cut a process's name in the middle of a letter)
 fn read(path: &str) -> Option<String> {
-    std::fs::read_to_string(path).ok()
+    Some(String::from_utf8_lossy(&std::fs::read(path).ok()?).into_owned())
+}
+
+/// What a process had used at a look: its own processor time, that of the children it waited for (ticks), and its disk use (bytes),
+/// to which the kernel adds a child's when it has ended.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct Was {
+    start: u64,
+    ppid: u32,
+    ticks: u64,
+    kids: u64,
+    io: u64,
+}
+
+/// What each process used since the last look: its own ticks, those of children that no look saw, and bytes. What an ended child had
+/// used at the last look was counted for it then, and is taken off the one above it that has it now.
+fn used(old: &HashMap<u32, Was>, now: &HashMap<u32, Was>) -> HashMap<u32, (u64, u64, u64)> {
+    let lives = |pid: &u32| old.get(pid).zip(now.get(pid)).is_some_and(|(o, n)| o.start == n.start);
+    let mut ended: HashMap<u32, (u64, u64)> = HashMap::new();
+    for (pid, was) in old.iter().filter(|(pid, _)| !lives(pid)) {
+        let (mut above, mut hops) = (was.ppid, 0);
+        while above != *pid && !lives(&above) && hops < 64 {
+            let Some(o) = old.get(&above) else { break };
+            (above, hops) = (o.ppid, hops + 1);
+        }
+        let e = ended.entry(above).or_default();
+        *e = (e.0 + was.ticks + was.kids, e.1 + was.io);
+    }
+    let one = |(pid, n): (&u32, &Was)| {
+        let o = old.get(pid).filter(|o| o.start == n.start)?;
+        let (ticks, io) = ended.get(pid).copied().unwrap_or_default();
+        let kids = n.kids.saturating_sub(o.kids).saturating_sub(ticks);
+        Some((*pid, (n.ticks.saturating_sub(o.ticks), kids, n.io.saturating_sub(o.io).saturating_sub(io))))
+    };
+    now.iter().filter_map(one).collect()
 }
 
 pub struct Sampler {
-    /// pid -> (start, ticks, read + written) at the last look.
-    prev: HashMap<u32, (u64, u64, u64)>,
+    /// By process, at the last look.
+    prev: HashMap<u32, Was>,
     at: Option<Instant>,
     /// (pid, start) -> (command line, program): read once per process.
     fixed: HashMap<(u32, u64), (String, String)>,
@@ -220,15 +258,8 @@ impl Sampler {
             } else {
                 read(&format!("/proc/{pid}/io")).and_then(|s| parse_io(&s)).unwrap_or((0, 0))
             };
-            let io = read_b + written;
-            let (cpu, disk) = match self.prev.get(&pid) {
-                Some(&(start, ticks, io0)) if start == st.start && dt > 0.0 => {
-                    let c = st.ticks.saturating_sub(ticks) as f64 / self.tck / dt / self.ncpu * 100.0;
-                    (c.min(100.0) as f32, io.saturating_sub(io0) as f64 / dt)
-                }
-                _ => (0.0, 0.0),
-            };
-            prev.insert(pid, (st.start, st.ticks, io));
+            let was = Was { start: st.start, ppid: st.ppid, ticks: st.ticks, kids: st.child_ticks, io: read_b + written };
+            prev.insert(pid, was);
             out.push(Proc {
                 pid,
                 ppid: st.ppid,
@@ -241,9 +272,10 @@ impl Sampler {
                 threads: st.threads,
                 nice: st.nice,
                 started: st.start as f64 / self.tck,
-                cpu,
+                cpu: 0.0,
+                kids_cpu: 0.0,
                 mem,
-                disk,
+                disk: 0.0,
                 cpu_time: (st.ticks + st.child_ticks) as f64 / self.tck,
                 read: read_b,
                 written,
@@ -254,6 +286,15 @@ impl Sampler {
             });
         }
         self.fixed.retain(|k, _| live.contains(k));
+        if dt > 0.0 {
+            let used = used(&self.prev, &prev);
+            let share = |ticks: u64| (ticks as f64 / self.tck / dt / self.ncpu * 100.0).min(100.0) as f32;
+            for p in &mut out {
+                if let Some((own, kids, io)) = used.get(&p.pid) {
+                    (p.cpu, p.kids_cpu, p.disk) = (share(*own), share(*kids), *io as f64 / dt);
+                }
+            }
+        }
         self.prev = prev;
         self.at = Some(now);
         out
@@ -490,12 +531,11 @@ pub fn group(procs: &[Proc], windows: &[Window], my_uid: u32, name_of: &dyn Fn(&
                     g.net = Some(g.net.unwrap_or(0.0) + n);
                 }
                 if let Some(pg) = &p.gpu {
-                    let before = g.gpu.unwrap_or(0.0);
-                    if g.gpu_engine.is_empty() || pg.util > best {
-                        best = pg.util;
+                    if g.gpu_engine.is_empty() || pg.util.unwrap_or(0.0) > best {
+                        best = pg.util.unwrap_or(0.0);
                         g.gpu_engine = pg.engine.clone();
                     }
-                    g.gpu = Some((before + pg.util).min(100.0));
+                    g.gpu = g.gpu.into_iter().chain(pg.util).reduce(|a, b| (a + b).min(100.0));
                     if let Some(m) = pg.dedicated {
                         g.gpu_mem = Some(g.gpu_mem.unwrap_or(0) + m);
                     }
@@ -551,6 +591,35 @@ mod tests {
     use super::*;
 
     #[test]
+    fn what_an_ended_child_used_is_not_counted_again() {
+        let was = |start, ppid, ticks, kids, io| Was { start, ppid, ticks, kids, io };
+        let old = HashMap::from([
+            (1, was(1, 0, 5, 0, 0)),
+            // a terminal's shell, whose copy ends; and a build: make, a compiler under a script
+            (10, was(100, 1, 7, 0, 50)),
+            (11, was(110, 10, 40, 0, 1_000)),
+            (20, was(200, 1, 3, 100, 0)),
+            (21, was(210, 20, 1, 0, 10)),
+            (22, was(220, 21, 60, 0, 500)),
+            (30, was(300, 1, 9, 9, 9)),
+        ]);
+        let now = HashMap::from([
+            (1, was(1, 0, 5, 0, 0)),
+            // the shell has all of the copy's: what it did since the last look (2 ticks, 30 bytes) is new
+            (10, was(100, 1, 8, 42, 1_080)),
+            // make has the script and its compiler (61 at the last look), and others that came and went (200)
+            (20, was(200, 1, 4, 100 + 61 + 200, 510 + 77)),
+            // another program with a number that was used before
+            (30, was(999, 1, 50, 0, 70)),
+        ]);
+        let used = super::used(&old, &now);
+        assert_eq!((used[&1], used[&10], used[&20], used.get(&30)), ((0, 0, 0), (1, 2, 30), (1, 200, 77), None));
+        // one whose children nobody waits for: never less than nothing
+        let alone = HashMap::from([(10, was(100, 1, 7, 0, 50))]);
+        assert_eq!(super::used(&old, &alone)[&10], (0, 0, 0));
+    }
+
+    #[test]
     fn processes_stand_under_the_one_that_started_them() {
         let p = |pid, ppid| Proc { pid, ppid, ..Default::default() };
         let all = [p(1, 0), p(30, 10), p(10, 1), p(20, 1), p(40, 2), p(31, 10), p(50, 51), p(51, 50), p(60, 60)];
@@ -597,6 +666,9 @@ mod tests {
         assert_eq!(display_name("yggdrasil-panel", "/usr/bin/yggdrasil-panel\0", "/usr/bin/yggdrasil-panel"), "yggdrasil-panel");
         assert_eq!(display_name("labyrinth-sarin", "/usr/local/bin/labyrinth-sarina-speak\0x\0", ""), "labyrinth-sarina-speak");
         assert_eq!(display_name("labyrinth-sarin", "", "/usr/bin/python3"), "labyrinth-sarin");
+        // (cut in the middle of the é)
+        assert_eq!(display_name("traitement-caf\u{FFFD}", "/usr/bin/traitement-café-noir\0", ""), "traitement-café-noir");
+        assert_eq!(display_name("traitement-caf\u{FFFD}", "", ""), "traitement-caf");
     }
 
     fn p(pid: u32, ppid: u32, name: &str, uid: u32, cpu: f32, mem: u64) -> Proc {
@@ -648,8 +720,9 @@ mod tests {
     #[test]
     fn an_apps_graphics_add_up() {
         use crate::gpu::ProcGpu;
-        let gp =
-            |util: f32, engine: &str, mem: Option<u64>| Some(ProcGpu { util, engine: engine.into(), dedicated: mem, ..Default::default() });
+        let gp = |util: f32, engine: &str, mem: Option<u64>| {
+            Some(ProcGpu { util: Some(util), engine: engine.into(), dedicated: mem, ..Default::default() })
+        };
         let mut procs = vec![p(10, 1, "browser", 1000, 1.0, 10), p(11, 10, "browser", 1000, 1.0, 10), p(12, 10, "browser", 1000, 1.0, 10)];
         procs[1].gpu = gp(30.0, "GPU 0 - 3D", Some(100));
         procs[2].gpu = gp(5.0, "GPU 0 - Video decode", None);

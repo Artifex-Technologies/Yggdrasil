@@ -77,7 +77,7 @@ fn data() -> Data {
                     disk: disk * 1024.0 * x,
                     net: (own == uid).then_some(net * 1e6 / 8.0 * x),
                     gpu: (vram > 0).then(|| gpu::ProcGpu {
-                        util: gpu * x as f32,
+                        util: Some(gpu * x as f32),
                         dedicated: Some(((vram << 20) as f64 * x) as u64),
                         ..Default::default()
                     }),
@@ -94,6 +94,10 @@ fn data() -> Data {
                 cpu,
                 mem: mem << 20,
                 disk: disk * 1024.0,
+                // (as if it had gone on like this for the five hours, and read more at its start)
+                cpu_time: cpu as f64 / 100.0 * 16.0 * 1200.0,
+                read: ((mem << 20) as f64 * 1.7 + disk * 9e5) as u64,
+                written: (disk * 21e5) as u64,
                 net: (own == uid).then_some(net * 1e6 / 8.0),
                 threads: 6 * many as u32,
                 uid: own,
@@ -160,6 +164,7 @@ fn data() -> Data {
         h.gpus.insert(key.into(), GpuHistory { util: wave(n, middle, swing), ..Default::default() });
     }
     d.links = Some(links(&d));
+    d.record = Some(record(DAY));
     d
 }
 
@@ -201,9 +206,89 @@ fn links(d: &Data) -> Vec<connections::Link> {
     of.into_iter().enumerate().map(one).collect()
 }
 
+const DAY: record::View = record::View { hours: 24, end: None };
+
+/// A made-up day: a quiet night, work, a big build before noon and a game in the evening.
+fn record(view: record::View) -> record::Kept {
+    use record::{Busy, Moment};
+    // 2026-12-31 21:10 where the computer is
+    let mut tm: libc::tm = unsafe { std::mem::zeroed() };
+    (tm.tm_year, tm.tm_mon, tm.tm_mday, tm.tm_hour, tm.tm_min, tm.tm_isdst) = (126, 11, 31, 21, 10, -1);
+    let now = unsafe { libc::mktime(&mut tm) };
+    let one = |i: i64| {
+        let at = now - 1440 * 60 + i * 60;
+        let hour = ((21 * 60 + 10 + i) % 1440) as f32 / 60.0;
+        let wave = |k: f32| ((i as f32 * k).sin() + (i as f32 * k * 2.7).cos()) * 0.5;
+        let on = |from: f32, to: f32| if (from..to).contains(&hour) { 1.0 } else { 0.0 };
+        let (work, build, game) = (on(7.8, 17.5), on(10.7, 11.9), on(18.6, 20.7));
+        let mb = |m: f32| (m * 1e6) as u64;
+        let (none, on_card) = (Busy::default, |x: f32| Some((x + 2.0 * wave(0.3)).max(0.0)));
+        let mut busy = vec![
+            Busy {
+                name: "Vivaldi".into(),
+                cpu: 1.0 + 6.0 * work + 2.0 * wave(0.11),
+                mem: mb(900.0 + 1400.0 * work),
+                disk: 4e5,
+                gpu: on_card(3.0 + 5.0 * work),
+                gpu_mem: Some(mb(480.0)),
+            },
+            Busy {
+                name: "cargo".into(),
+                cpu: 71.0 * build * (1.0 + 0.2 * wave(0.7)),
+                mem: mb(6100.0 * build),
+                disk: 38e6 * build as f64,
+                ..none()
+            },
+            Busy {
+                name: "Steam".into(),
+                cpu: 0.3 + 1.1 * game,
+                mem: mb(680.0),
+                disk: 2e5 * game as f64,
+                gpu: on_card(1.0 + game),
+                gpu_mem: Some(mb(210.0)),
+            },
+            Busy {
+                name: "Sample Game".into(),
+                cpu: 44.0 * game * (1.0 + 0.15 * wave(0.5)),
+                mem: mb(9400.0 * game),
+                disk: 9e6 * game as f64,
+                gpu: on_card(91.0 * game),
+                gpu_mem: Some(mb(6100.0 * game)),
+            },
+            Busy { name: "Spotify".into(), cpu: 0.9 * work, mem: mb(398.0), disk: 4e4 * work as f64, ..none() },
+            Busy { name: "syncthing".into(), cpu: 0.4 + 0.3 * wave(0.05), mem: mb(121.0), disk: 1e5, ..none() },
+            Busy { name: "yggdrasil-panel".into(), cpu: 0.1, mem: mb(64.0), disk: 0.0, gpu: on_card(1.0), gpu_mem: Some(mb(58.0)) },
+        ];
+        busy.retain(|b| b.cpu >= 0.1);
+        let cpu = busy.iter().map(|b| b.cpu).sum::<f32>() + 2.0;
+        let mem = busy.iter().map(|b| b.mem).sum::<u64>() + (5 << 30);
+        let net = (4e5 * work as f64 + 2e5, 6e4);
+        let gpu = busy.iter().filter_map(|b| b.gpu).reduce(|a, b| a + b);
+        let gpu_mem = Some((busy.iter().filter_map(|b| b.gpu_mem).sum::<u64>() + mb(300.0), 16 << 30));
+        Moment { at, cpu, mem, mem_all: 32 << 30, disk: busy.iter().map(|b| b.disk).sum(), net, gpu, gpu_mem, busy }
+    };
+    // (asleep from half past midnight to a quarter past six)
+    let slept = |i: &i64| (200..545).contains(i);
+    let bars = Arc::new(record::Bars::of(view, now, (1..=1440).filter(|i| !slept(i)).map(one)));
+    record::Kept { on: true, days: 7, bytes: 3_412_000, view, bars, now, clock_24h: true }
+}
+
+/// What the sampler does in the real window: the part of the record that is asked for.
+pub fn look(shared: &Shared) {
+    let view = *shared.view.lock().unwrap();
+    let kept = &mut shared.data.lock().unwrap().record;
+    if kept.as_ref().is_some_and(|k| k.view != view) {
+        *kept = Some(record(view));
+    }
+}
+
 pub fn app(tab: Tab, perf: PerfItem) -> App {
     let mut app = App::showing(Arc::new(Shared::new(data(), tab, perf)), tab, perf);
     app.made_up = true;
+    // (the build before noon)
+    app.view = DAY;
+    *app.shared.view.lock().unwrap() = DAY;
+    app.moment = app.shared.data.lock().unwrap().record.as_ref().map(|k| k.now - 10 * 3600 + 1800);
     app.cpu_info = sys::CpuInfo {
         model: "Sample Processor 8-Core".into(),
         sockets: 1,
