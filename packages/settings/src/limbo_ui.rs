@@ -48,6 +48,8 @@ pub struct Instance {
     pub cpus: i64,
     pub memory_mb: i64,
     pub network: String,
+    /// What it runs with now, when it was started with another network than `network` says; else empty.
+    pub started_network: String,
     pub own_bytes: i64,
     pub base_bytes: i64,
     pub owner: String,
@@ -163,6 +165,7 @@ pub fn parse(json: &str) -> Option<Shown> {
                     cpus: i["cpus"].as_i64().unwrap_or(0),
                     memory_mb: i["memory_mb"].as_i64().unwrap_or(0),
                     network: i["network"].as_str().unwrap_or("").to_string(),
+                    started_network: i["started_network"].as_str().unwrap_or("").to_string(),
                     own_bytes: i["disk"]["own_bytes"].as_i64().unwrap_or(0),
                     base_bytes: i["disk"]["base_bytes"].as_i64().unwrap_or(0),
                     owner: i["owner"].as_str().unwrap_or("").to_string(),
@@ -246,11 +249,18 @@ pub fn describe(i: &Instance) -> String {
     } else {
         "stopped".to_string()
     };
-    let net = match i.network.as_str() {
-        "none" => "no network",
-        "allowlist" => "a few sites only",
-        "internet-only" => "internet, not your network",
-        n => n,
+    let words = |network: &str| {
+        match network {
+            "none" => "no network",
+            "allowlist" => "a few sites only",
+            "internet-only" => "internet, not your network",
+            n => n,
+        }
+        .to_string()
+    };
+    let net = match i.started_network.as_str() {
+        now if i.running && !now.is_empty() => format!("{} this time (next start: {})", words(now), words(&i.network)),
+        _ => words(&i.network),
     };
     let mut s = format!(
         "{os} · {state} · {} processor{} · {} memory · {net} · its own changes {}",
@@ -764,23 +774,36 @@ impl Panel {
                         .response
                         .on_hover_text("What it may reach, from its next start (asks for your password)");
                     if i.running {
-                        if ui.add_enabled(can, egui::Button::new("Stop")).clicked() {
+                        if ui::quiet_if(ui, pal, "Stop", can).clicked() {
                             job = Some((vec!["instance".into(), "stop".into(), i.name.clone()], false, None));
                         }
                     } else if !i.unknown() {
-                        if ui.add_enabled(can, egui::Button::new("Start")).clicked() {
+                        if ui::quiet_if(ui, pal, "Start", can).clicked() {
                             job = Some((vec!["instance".into(), "start".into(), i.name.clone()], false, None));
                         }
-                        if i.own_bytes > 0 && ui.add_enabled(can, egui::Button::new("Free space…")).clicked() {
-                            self.free_confirm = Some(i.name.clone());
-                        }
-                        if i.own_bytes > 0
-                            && ui
-                                .add_enabled(can, egui::Button::new("Snapshots…"))
-                                .on_hover_text("Keep the guest as it is now, and go back to that later")
-                                .clicked()
-                        {
-                            open_snaps = Some(i.name.clone());
+                        // (one that has no network anyway starts without it)
+                        let has_network = !["", "none"].contains(&i.network.as_str());
+                        if can && (has_network || i.own_bytes > 0) {
+                            ui::menu(ui, &format!("More for {}", i.name), RichText::new("More…"), |ui| {
+                                // this once; what it may reach at its other starts stays as it is set
+                                let hint = "This time it reaches nothing, not even this computer. Usually needs no password";
+                                if has_network && ui.button("Start without network").on_hover_text(hint).clicked() {
+                                    let args = ["instance", "start", &i.name, "--no-network"].map(String::from).to_vec();
+                                    job = Some((args, false, None));
+                                    ui.close();
+                                }
+                                if i.own_bytes > 0 {
+                                    let hint = "Keep the guest as it is now, and go back to that later";
+                                    if ui.button("Snapshots…").on_hover_text(hint).clicked() {
+                                        open_snaps = Some(i.name.clone());
+                                        ui.close();
+                                    }
+                                    if ui.button("Free space…").clicked() {
+                                        self.free_confirm = Some(i.name.clone());
+                                        ui.close();
+                                    }
+                                }
+                            });
                         }
                     }
                 });
@@ -1442,6 +1465,31 @@ mod tests {
             assert_eq!((r.has("· not known whether it runs ·"), r.has("· stopped ·")), (silent, !silent));
             assert_eq!(buttons(&mut r).len(), if silent { 0 } else { 3 });
         }
+    }
+
+    /// YGG-241: a guest with a network can be started without it for once, without the password; one that has none anyway cannot. While it
+    /// runs so, its line says that, and what it gets next time.
+    #[test]
+    fn a_guest_starts_without_network_for_once() {
+        let mut r = Rig::new("offline", "exit 126");
+        let known = std::fs::read_to_string(r.dir.join("shown")).unwrap();
+        let again = |r: &mut Rig, lab: &str| {
+            let shown = known.replace(r#""name": "lab""#, &format!(r#""name": "lab", {lab}"#));
+            std::fs::write(r.dir.join("shown"), shown).unwrap();
+            let programs = r.panel.take().unwrap().programs;
+            r.panel = Some(Panel::with(&r.ctx, programs));
+            r.until("the page again", |t| t.iter().any(|(t, _)| t == "Windows 11 Pro"));
+            r.frame(vec![]);
+            r.frame(vec![]).1.iter().filter(|(n, _)| n == "More for lab").count()
+        };
+        assert_eq!(again(&mut r, r#""network": "none""#), 0);
+        assert_eq!(again(&mut r, r#""network": "internet-only""#), 1);
+        r.click("More for lab");
+        r.click("Start without network");
+        r.until("the answer", |_| true);
+        assert_eq!(r.seen(), "limbo instance start lab --no-network --json\n", "and pkexec is not asked");
+        assert_eq!(again(&mut r, r#""network": "internet-only", "running": true, "started_network": "none""#), 0);
+        assert!(r.has("· no network this time (next start: internet, not your network) ·"));
     }
 
     /// YGG-582: what Limbo says of a start stands under that guest, a screen reader says it, and the next change takes it away.
