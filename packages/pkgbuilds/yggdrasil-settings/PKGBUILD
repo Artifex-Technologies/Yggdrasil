@@ -2,8 +2,8 @@
 # Built from packages/settings in this repository (and the shared look in packages/yggdrasil-ui), with Settings > Power's
 # root helpers tune, casefan, gpufan and powerlimit from packages/power-helpers (Rust), whose loops run in one root service,
 # yggdrasil-power, and the on-demand helpers account, bootscreen, fontconf, game-fix, yggdrasil-gpu-run and gpuunlock from
-# packages/settings-helpers (Rust), and a laptop's tablet watcher and fingerprint helper from packages/laptop. Nothing in it
-# is Python any more.
+# packages/settings-helpers (Rust), Free up space's helper from packages/cleanup, and a laptop's tablet watcher and fingerprint
+# helper from packages/laptop. Nothing in it is Python any more.
 pkgname=yggdrasil-settings
 pkgver=1.0.0
 pkgrel=1
@@ -29,6 +29,8 @@ depends=('gcc-libs' 'yggdrasil-spell' 'libxkbcommon' 'wayland' 'vulkan-icd-loade
 optdepends=('ufw: firewall page'
             'hwdata: Wi-Fi & Network: who made each access point (the IEEE list, read offline; pciutils brings it too)'
             "cuda: the graphics card unlock's correctness check and benchmark (gpuunlock bench)"
+            'pacman-contrib: Storage > Free up space: old packages (paccache)'
+            'snapper: General > Restore points, and the old ones in Free up space'
             'plymouth: the boot screen (Appearance > Boot screen)'
             'grub: the graphics card unlock picks its boot entry for one start (Power, Developer options)'
             'nvidia-utils: the Graphics card page (Power, Developer options): readout and fan control'
@@ -46,10 +48,11 @@ _helpers="$startdir/../../settings-helpers"
 _wifiscan="$startdir/../../wifiscan"
 _netjoin="$startdir/../../netjoin"
 _laptop="$startdir/../../laptop"
+_cleanup="$startdir/../../cleanup"
 # The version is the system's (VERSION at the top of this repository); the build number counts the commits since that release
 # which touch the folders above, the crates they use and this recipe (scripts/package-version.sh, Labyrinth_OS docs/VERSIONING.md)
 . "$startdir/../../../scripts/package-version.sh"
-_version "$startdir" "$_src" "$_power" "$_helpers" "$_wifiscan" "$_netjoin" "$_laptop"
+_version "$startdir" "$_src" "$_power" "$_helpers" "$_wifiscan" "$_netjoin" "$_laptop" "$_cleanup"
 
 build() {
   cd "$_src"
@@ -59,6 +62,8 @@ build() {
   cd "$_helpers"
   cargo build --release --locked --target-dir "$srcdir/target"
   cd "$_laptop"
+  cargo build --release --locked --target-dir "$srcdir/target"
+  cd "$_cleanup"
   cargo build --release --locked --target-dir "$srcdir/target"
 }
 
@@ -82,6 +87,9 @@ check() {
   # a laptop's tablet mode, rotation and fingerprint reader: a private D-Bus daemon with a pretend iio-sensor-proxy and fprintd,
   # a pretend compositor socket and /sys, a PAM file in a temporary folder; no sensor, screen, reader or PAM file is touched
   cd "$_laptop"
+  cargo test --release --locked --target-dir "$srcdir/target"
+  # Free up space on made-up homes and a made-up system, with stand-ins for paccache and snapper
+  cd "$_cleanup"
   cargo test --release --locked --target-dir "$srcdir/target"
 }
 
@@ -133,6 +141,9 @@ package() {
   # written by Settings itself, no password)
   install -Dm755 "$srcdir/target/release/fontconf" "$pkgdir/usr/lib/yggdrasil/fontconf"
   install -Dm644 "$_src/data/org.yggdrasil.fontconf.policy" "$pkgdir/usr/share/polkit-1/actions/org.yggdrasil.fontconf.policy"
+  # Storage > Free up space, System files: takes kinds by a fixed word each, never a path; the password each time
+  install -Dm755 "$srcdir/target/release/cleanup-system" "$pkgdir/usr/lib/yggdrasil/cleanup"
+  install -Dm644 "$_src/data/org.yggdrasil.cleanup.policy" "$pkgdir/usr/share/polkit-1/actions/org.yggdrasil.cleanup.policy"
   # Appearance: a picture of one's own on the start button, checked and made small (run as the person)
   install -Dm755 "$srcdir/target/release/start-picture" "$pkgdir/usr/lib/yggdrasil/start-picture"
   # applies the limits on every power-mode change (a part of yggdrasil-power); the operating system decides whether it is on

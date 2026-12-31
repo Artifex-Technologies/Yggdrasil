@@ -361,7 +361,7 @@ fn counting_waits_while_a_game_runs_and_shaders_in_use_stay() {
         assert_eq!(done[0].left_out, ["Graphics driver (Mesa)"]);
         fs::remove_dir_all(m.0.join("proc/20")).unwrap();
         assert_eq!(rx.recv(), Ok(Told::Waits(false)), "the game ended");
-        assert_eq!(rx.iter().filter(|t| matches!(t, Told::Found(_))).count(), Kind::ALL.len());
+        assert_eq!(rx.iter().filter(|t| matches!(t, Told::Found(_))).count(), Kind::HOME.len());
     });
 }
 

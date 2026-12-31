@@ -1,4 +1,5 @@
-//! Free up space: what of a person's home folder can go, how much room each part takes, and removing what was chosen.
+//! Free up space: what of a person's home folder can go, how much room each part takes, and removing what was chosen. The system's
+//! own part (old packages, logs, ...) is in system.rs, with rules of its own.
 //!
 //! No user interface, and nothing read from the environment: the caller says where the home folder and its caches are
 //! ([`Places`]) and how to tell what runs ([`Computer`]), so a test's made-up home is the only one it can reach.
@@ -15,6 +16,7 @@
 mod apps;
 pub mod map;
 mod running;
+pub mod system;
 mod way;
 
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -49,10 +51,41 @@ pub enum Kind {
     Trash,
     /// Files and folders in Downloads that did not change for [`OLD_DAYS`]: an item for each. They go to the trash.
     Downloads,
+    /// Packages of which a newer version is kept too. This and the kinds after it are the system's (system.rs): one item each,
+    /// named by how many there are.
+    OldPackages,
+    Logs,
+    Crashes,
+    /// The other packages: clearing these clears the old ones with them.
+    CurrentPackages,
+    RestorePoints,
 }
 
 impl Kind {
-    pub const ALL: [Kind; 5] = [Kind::Caches, Kind::Previews, Kind::Shaders, Kind::Trash, Kind::Downloads];
+    pub const ALL: [Kind; 10] = {
+        let ([a, b, c, d, e], [f, g, h, i, j]) = (Kind::HOME, Kind::SYSTEM);
+        [a, b, c, d, e, f, g, h, i, j]
+    };
+    /// The person's own.
+    pub const HOME: [Kind; 5] = [Kind::Caches, Kind::Previews, Kind::Shaders, Kind::Trash, Kind::Downloads];
+    /// The system's: cleaning them needs an administrator.
+    pub const SYSTEM: [Kind; 5] = [Kind::OldPackages, Kind::Logs, Kind::Crashes, Kind::CurrentPackages, Kind::RestorePoints];
+
+    /// Its word, for the helper and the history of past cleanings.
+    pub fn word(self) -> &'static str {
+        match self {
+            Kind::Caches => "caches",
+            Kind::Previews => "previews",
+            Kind::Shaders => "shaders",
+            Kind::Trash => "trash",
+            Kind::Downloads => "downloads",
+            Kind::OldPackages => "old-packages",
+            Kind::Logs => "logs",
+            Kind::Crashes => "crash-reports",
+            Kind::CurrentPackages => "current-packages",
+            Kind::RestorePoints => "restore-points",
+        }
+    }
 
     fn apps(self) -> &'static [App] {
         match self {
@@ -738,6 +771,8 @@ impl<'a> Home<'a> {
                     }
                 }
             }
+            // the system's: system.rs
+            _ => {}
         }
         together(&mut items, shares);
         items.sort_by(|a, b| b.bytes.cmp(&a.bytes).then_with(|| a.id.cmp(&b.id)));
@@ -796,7 +831,7 @@ pub fn count(at: &Places, pc: &Computer, stop: &Stop, tell: &dyn Fn(Told)) {
         return;
     }
     let running = pc.look();
-    for kind in Kind::ALL {
+    for kind in Kind::HOME {
         let Ok(items) = home.items(kind, pc, &running, &mut go) else { return };
         tell(Told::Found(Found { kind, items, refused: std::mem::take(&mut home.refused).into_iter().collect() }));
     }
@@ -811,6 +846,8 @@ pub struct Outcome {
     /// How many things went to the trash, and their room: it comes back when the trash is emptied.
     pub moved: usize,
     pub trashed: u64,
+    /// How many restore points went: btrfs does not say what they gave back.
+    pub points: u64,
     /// Apps that ran, so their caches were left out.
     pub left_out: Vec<String>,
     /// What could not be removed and why, the first ones; `failed_count` is all of them.
@@ -820,7 +857,7 @@ pub struct Outcome {
 
 impl Outcome {
     pub fn new(kind: Kind) -> Outcome {
-        Outcome { kind, freed: 0, moved: 0, trashed: 0, left_out: Vec::new(), failed: Vec::new(), failed_count: 0 }
+        Outcome { kind, freed: 0, moved: 0, trashed: 0, points: 0, left_out: Vec::new(), failed: Vec::new(), failed_count: 0 }
     }
 
     fn fail(&mut self, line: String) {
@@ -848,7 +885,7 @@ const CHANGED: &str = "it changed since it was shown, so it stays";
 /// Downloads go to the trash, and after it: what is trashed here is not deleted by the same cleaning.
 /// Stopped, it ends where it is.
 pub fn clean(at: &Places, pc: &Computer, chosen: &[(Kind, Vec<Item>)], stop: &Stop) -> Vec<Outcome> {
-    let mut chosen: Vec<&(Kind, Vec<Item>)> = chosen.iter().filter(|(_, items)| !items.is_empty()).collect();
+    let mut chosen: Vec<&(Kind, Vec<Item>)> = chosen.iter().filter(|(k, items)| !items.is_empty() && Kind::HOME.contains(k)).collect();
     chosen.sort_by_key(|(kind, _)| *kind);
     let mut out = Vec::new();
     let mut touched = HashSet::new();
@@ -870,6 +907,7 @@ pub fn clean(at: &Places, pc: &Computer, chosen: &[(Kind, Vec<Item>)], stop: &St
                 }
                 Kind::Trash => clean_trash(&mut home, items, &mut touched, &mut o, &mut go),
                 Kind::Downloads => trash_downloads(&mut home, pc.now, items, &mut touched, &mut o, &mut go),
+                _ => {}
             },
             Err(e) => o.fail(format!("{}: {}", at.home.display(), why(&e))),
         }

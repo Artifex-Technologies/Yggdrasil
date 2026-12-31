@@ -65,6 +65,7 @@ declare -A ACTIONS=(
     [settings-peripherals-lighting-colour]="tap 1427 280; wait 1; tap 1427 370; wait 2"
     [settings-displays-connect]="tap 1407 561"
     [settings-storage-cleanup-ask]="tap 1424 837; wait 2"
+    [settings-storage-cleanup-system]="pointer 1100 600; wheel 30; wait 2"
     [settings-lock-screen-designs]="wait 30"
     [lock-screen]="key Left; wait 3"
     [lock-screen-mist]="key Left; wait 3"
@@ -116,6 +117,7 @@ shots() {
     shot settings-storage               desktop settings storage system
     shot settings-storage-cleanup       desktop settings storage:cleanup system
     shot settings-storage-cleanup-ask   desktop settings storage:cleanup system
+    shot settings-storage-cleanup-system desktop settings storage:cleanup system
     shot settings-software-update       desktop settings software system
     shot settings-software-update-available desktop settings software system
     shot settings-software-update-history desktop settings software system

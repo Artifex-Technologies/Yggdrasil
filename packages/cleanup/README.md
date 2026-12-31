@@ -17,6 +17,18 @@ let done = clean(&at, &computer, &chosen, &stop); // what was freed, left out, a
 | `Trash` | each item in the trash | deleted, with its record |
 | `Downloads` | what lies in Downloads and did not change for 90 days | moved to the trash |
 
+The system's part is in `src/system.rs`. Counting it runs as the person; removing it runs in the helper `cleanup-system`, installed as
+`/usr/lib/yggdrasil/cleanup` and started through pkexec with a word for each kind (`cleanup old-packages logs`). It takes nothing
+else, finds again by itself what goes, and prints how it went as JSON.
+
+| Kind | Its word | What goes |
+| --- | --- | --- |
+| `OldPackages` | `old-packages` | `paccache --remove --keep 1`; not while pacman works (`db.lck`) |
+| `Logs` | `logs` | closed files of the journal, last written more than 14 days ago. `journalctl --vacuum-time` goes by a file's first line, so it would also take one that began before that and ended yesterday |
+| `Crashes` | `crash-reports` | `core.*` in `/var/lib/systemd/coredump` |
+| `CurrentPackages` | `current-packages` | `paccache --remove --keep 0`: the old ones too |
+| `RestorePoints` | `restore-points` | snapper's points that it would tidy away itself some day, but for the newest five, the newest five from before an update (Undo the last update and the boot menu need those), one marked important, and the one that is running |
+
 `map::count` counts a whole drive for Storage > Storage analyzer: every folder with its biggest things, and the kinds of files. It
 only reads, follows no link, and enters no other drive (`src/map.rs`).
 
@@ -69,6 +81,8 @@ Downloads, but in several items, each of these is shown as "at least" its size, 
 
 ## Known limitations
 
+- A log file that was copied back from a backup counts from the day of the copy, so it stays longer.
+- The room of a restore point is not known before, and btrfs gives it back some minutes after it was deleted.
 - On btrfs, room that a restore point still holds comes back only when the restore point goes, so more can be shown as freed than
   the disk has free afterwards.
 - Apps that are not in the list, and caches of apps that are no longer installed, are not counted.
@@ -87,4 +101,6 @@ Downloads, but in several items, each of these is shown as "at least" its size, 
 `cargo test` builds a made-up home folder and a made-up `/proc` in the temporary folder. There is no way for it to reach the real
 home folder: the places are always given. Two tests need a drive that is full, and one a folder that is mounted twice: they run
 again in a user namespace of their own with a small `tmpfs` as their temporary folder, and are left out where a user may not make
-one. The test of the clones' history needs git, and is left out where there is none.
+one. The test of the clones' history needs git, and is left out where there is none. The system's part is tested on a made-up
+system with stand-ins for `paccache`, `pacman-conf` and `snapper`; the helper itself was tried in a container with a real journal and
+the real `paccache`.
