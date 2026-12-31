@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
-"""The test machine's screen and input, for drm-vm.sh (the standard library only):
+"""The test machine's screen and input, for drm-vm.sh. Python on purpose (YGG-340): a tool for whoever works on the compositor, run by
+hand and part of no package, with the standard library only, so there is nothing to build before the machine can be looked at.
   drm-vm.py VMDIR shot OUT.png        the screen through QEMU's VNC socket (RFB 3.8, no auth, raw): QEMU reads the virgl scanout
                                       back for it, where QMP's screendump has no surface to give
+  drm-vm.py VMDIR second OUT.png      the second monitor's screen through QMP (2d only: the VNC socket shows the first alone)
   drm-vm.py VMDIR keys COMBO...       press key combinations through QMP (QEMU key names: ctrl-alt-f2, ret, meta_l)
   drm-vm.py VMDIR type TEXT           type text (US layout) on the USB keyboard
   drm-vm.py VMDIR move X Y            move the USB tablet's pointer to screen pixel X,Y
@@ -114,8 +116,17 @@ def keys(f, combo):
     time.sleep(0.08)
 
 
+def second(f, path):
+    """The second monitor's screen as a PNG; its width."""
+    cmd(f, "screendump", filename=os.path.abspath(path), format="png", device="gpu0", head=1)
+    with open(path, "rb") as png:
+        return struct.unpack(">I", png.read(20)[16:])[0]
+
+
 def move(vm, f, x, y):
     w, h = screen(vm)[:2]
+    if os.path.exists(os.path.join(vm, "second")):
+        w += second(f, os.path.join(vm, "second.png"))  # the tablet goes over all the screens, the second to the right
     cmd(f, "input-send-event", events=[{"type": "abs", "data": {"axis": "x", "value": round(x * 32767 / (w - 1))}},
                                        {"type": "abs", "data": {"axis": "y", "value": round(y * 32767 / (h - 1))}}])
 
@@ -147,6 +158,9 @@ def main(vm, what, args):
             for down in (True, False):
                 cmd(f, "input-send-event", events=[{"type": "btn", "data": {"down": down, "button": b}}])
                 time.sleep(0.1)
+    elif what == "second":
+        second(f, args[0])
+        print(f"saved {args[0]}")
     elif what == "powerdown":
         cmd(f, "system_powerdown")
     else:

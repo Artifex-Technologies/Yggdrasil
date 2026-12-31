@@ -7,7 +7,9 @@
 # own, sudo). Everything lives in $YGG_DRM_VM (default ~/.cache/yggdrasil-drm-vm).
 #
 #   drm-vm.sh boot [gl|2d]     start the guest in the background (gl: virtio-vga-gl, virgl through the host's render node;
-#                              2d: virtio-vga with no 3D, so the compositor draws in software)
+#                              2d: virtio-vga with no 3D, so the compositor draws in software, and with a socket for a second
+#                              monitor)
+#   drm-vm.sh second on|off    (2d) plug the second monitor in or pull it out; `shot` then saves its screen too, as NAME-2.png
 #   drm-vm.sh provision        once, with the guest's network: mesa, seatd (libseat), libinput, polkit (logind's VT switch),
 #                              foot, XWayland, fonts, wlr-randr; tty1 logs `ygg` in by itself and starts ~/drm-start
 #   drm-vm.sh deploy           copy the release builds (compositor, panel, Settings) into the guest's ~/bin
@@ -52,9 +54,9 @@ boot)
   if [ "${2:-gl}" = gl ]; then
     gpu="-device virtio-vga-gl,xres=1920,yres=1080 -display egl-headless,rendernode=${YGG_DRM_VM_RENDERNODE:-/dev/dri/renderD128}"
   else
-    gpu="-device virtio-vga,xres=1920,yres=1080 -display none"
+    gpu="-device virtio-vga,id=gpu0,max_outputs=2,xres=1920,yres=1080 -display none"
   fi
-  rm -f "$VM/qmp.sock" "$VM/vnc.sock"
+  rm -f "$VM/qmp.sock" "$VM/vnc.sock" "$VM/second"
   # shellcheck disable=SC2086
   systemd-run --user --scope -q -p MemoryMax=6G -p MemorySwapMax=0 -p CPUQuota=400% \
     nice -n 10 qemu-system-x86_64 -enable-kvm -cpu host -smp 4 -m 4G -machine q35 \
@@ -139,6 +141,17 @@ shot)
     sleep "${4:-1.5}"
   fi
   python3 -I "$HERE/drm-vm.py" "$VM" shot "$VM/shots/$2.png"
+  rm -f "$VM/shots/$2-2.png"
+  if [ -f "$VM/second" ]; then python3 -I "$HERE/drm-vm.py" "$VM" second "$VM/shots/$2-2.png"; fi
+  ;;
+second)
+  case "${2:-}" in
+  on) : > "$VM/second" ;;
+  off) rm -f "$VM/second" ;;
+  *) echo "usage: drm-vm.sh second on|off" >&2; exit 2 ;;
+  esac
+  # the kernel's own switch for a connector with nothing behind it, and the word to the compositor that something changed
+  ssh_ "echo $2 | sudo tee /sys/class/drm/card*-Virtual-2/status >/dev/null && sudo udevadm trigger -c change /sys/class/drm/card?"
   ;;
 type | click | move)
   python3 -I "$HERE/drm-vm.py" "$VM" "$@"
@@ -159,7 +172,7 @@ stop)
   python3 -I "$HERE/drm-vm.py" "$VM" powerdown
   ;;
 *)
-  sed -n '2,21p' "$0" >&2
+  sed -n '2,/^set -eu/{/^#/p;}' "$0" >&2
   exit 2
   ;;
 esac
