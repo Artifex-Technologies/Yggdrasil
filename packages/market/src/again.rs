@@ -887,7 +887,7 @@ pub mod tests {
         drop(service);
         ends.join().unwrap();
         let g = job.lock().unwrap();
-        assert_eq!((&g.status, g.phase.as_str()), (&Status::Cancelled, "Cancelled; what it had downloaded or installed was removed"));
+        assert_eq!((&g.status, g.phase.as_str()), (&Status::Cancelled, "Canceled; what it had downloaded or installed was removed"));
         assert!(!folder.exists() && !file.exists());
     }
 

@@ -151,7 +151,7 @@ fn a_scheme_is_chosen_with_its_own_accent() {
     let before = h.read(conf);
     let (code, words) = said(&["apply", "--scheme", "sakura", "--dark"]);
     assert_eq!((code, h.read(conf)), (Some(1), before));
-    assert_eq!(words, "ygg-theme: no colour scheme is called 'sakura'; there are yggdrasil, aizome, urushi, momiji\n");
+    assert_eq!(words, "ygg-theme: no color scheme is called 'sakura'; there are yggdrasil, aizome, urushi, momiji\n");
     // the usual colours again: no line for them
     said(&["apply", "--scheme", "yggdrasil", "--dark"]);
     assert_eq!(h.read(conf), "style = dark\nicons = Papirus\nfont = lexend\ncursor_size = 48\n");

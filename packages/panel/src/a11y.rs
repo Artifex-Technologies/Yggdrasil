@@ -103,7 +103,7 @@ pub fn describe(a: &Action, m: &Model) -> Option<(Role, String, String)> {
             let unread = if n == 0 { "none unread".to_string() } else { format!("{n} unread") };
             let dnd = if m.conf.notify_dnd { ", Do not disturb on" } else { "" };
             let name = format!("Date and time, {}, {}; notifications, {unread}{dnd}", m.clock.replace('\n', " "), m.date);
-            Some((Role::Button, name, "Opens the notification centre".into()))
+            Some((Role::Button, name, "Opens the notification center".into()))
         }
         Action::Clock => Some((Role::Button, format!("Clock, {}", m.clock.replace('\n', " ")), "Opens the calendar".into())),
         Action::Centre(c) => {
@@ -556,7 +556,7 @@ pub fn tree(m: &Model, parts: &[(Part, Vec<Hit>)], menu: Option<&MenuView>) -> (
     nodes.push((LIST, part_node(Role::List, "Kept notifications", list_kids, false)));
     kids.extend([TOASTS, LIST]);
     if !centre.is_empty() {
-        nodes.push((CENTRE, part_node(Role::Dialog, "Notification centre", centre, false)));
+        nodes.push((CENTRE, part_node(Role::Dialog, "Notification center", centre, false)));
         kids.push(CENTRE);
     }
     if !quick.is_empty() {
@@ -1280,9 +1280,9 @@ mod tests {
         let node = |id: NodeId| update.nodes.iter().find(|(i, _)| *i == id).map(|(_, n)| n).unwrap();
         let clock = node(id_of(&Action::Clock));
         assert_eq!(clock.label(), Some("Date and time, 16:41, Wed 2 Dec; notifications, 2 unread, Do not disturb on"));
-        assert_eq!(clock.description(), Some("Opens the notification centre"));
+        assert_eq!(clock.description(), Some("Opens the notification center"));
         let centre = node(CENTRE);
-        assert_eq!((centre.role(), centre.label(), centre.children().len()), (Role::Dialog, Some("Notification centre"), 4));
+        assert_eq!((centre.role(), centre.label(), centre.children().len()), (Role::Dialog, Some("Notification center"), 4));
         assert_eq!(node(id_of(&Action::Centre(CAct::N(NAct::ToggleDnd)))).label(), Some("Do not disturb, on"));
         assert_eq!(node(id_of(&Action::Centre(CAct::N(NAct::Open(2))))).label(), Some("Mail: Letter 2"));
         assert_eq!(node(id_of(&Action::Centre(CAct::N(NAct::Toggle("mail".into()))))).label(), Some("Mail, +1 notification"));

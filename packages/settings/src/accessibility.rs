@@ -29,8 +29,8 @@ use crate::{loading, peripherals, sys, ui, App, Page};
 /// A colour filter's title and what it is for.
 pub fn filter_words(f: ColorFilter) -> (&'static str, &'static str) {
     match f {
-        ColorFilter::None => ("Off", "For colour blindness, or to see the screen in grey"),
-        ColorFilter::Greyscale => ("Greyscale", "Shades of grey only"),
+        ColorFilter::None => ("Off", "For color blindness, or to see the screen in gray"),
+        ColorFilter::Greyscale => ("Grayscale", "Shades of gray only"),
         ColorFilter::Protanopia => ("Red-green (protanopia)", "Reds made easier to tell from greens"),
         ColorFilter::Deuteranopia => ("Green-red (deuteranopia)", "Greens made easier to tell from reds"),
         ColorFilter::Tritanopia => ("Blue-yellow (tritanopia)", "Blues made easier to tell from yellows"),
@@ -199,7 +199,7 @@ impl App {
                 },
             );
             let (title, about) = filter_words(conf.color_filter);
-            ui::row(ui, pal, false, "Colour filters", Some(about), |ui| {
+            ui::row(ui, pal, false, "Color filters", Some(about), |ui| {
                 egui::ComboBox::from_id_salt("colour-filter").selected_text(title).width(220.0_f32.min(ui.available_width())).show_ui(
                     ui,
                     |ui| {
@@ -354,7 +354,7 @@ impl App {
             ui,
             pal,
             &format!(
-                "Colour filters need the graphics card's drawing: in Safe Mode, or wherever the desktop draws in software, they \
+                "Color filters need the graphics card's drawing: in Safe Mode, or wherever the desktop draws in software, they \
                  are not shown.{reader}"
             ),
         );

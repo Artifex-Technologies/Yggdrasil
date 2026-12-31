@@ -139,7 +139,7 @@ fn press(id: &str) -> Result<(), String> {
         }
         gamepads::disconnect(mac)?;
     } else if let Some(name) = id.strip_prefix("light:") {
-        let (_, _, c) = SWATCHES.iter().find(|(n, _, _)| *n == name).ok_or("no such colour")?;
+        let (_, _, c) = SWATCHES.iter().find(|(n, _, _)| *n == name).ok_or("no such color")?;
         s.lightbar = Some(gamepads::color_hex(*c));
         // one colour for all: a controller's own colour gives way
         for p in s.per_pad.values_mut() {

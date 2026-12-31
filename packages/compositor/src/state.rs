@@ -126,7 +126,7 @@ impl Elem {
             Elem::Clipped(_) => "a window",
             Elem::Piece(_) => "a window's border, corner or shadow",
             Elem::Strip(_) => "a solid strip (a border or the window switcher)",
-            Elem::Filter(_) => "the screen's picture through the colour filter",
+            Elem::Filter(_) => "the screen's picture through the color filter",
             Elem::Copied(_) => "another screen's picture",
             _ => "something else",
         }
@@ -2927,7 +2927,7 @@ impl App {
             (self.start_over_fullscreen, self.start_swipe) = (panel.start_over_fullscreen, panel.start_swipe);
             let filter = panel.color_filter;
             if filter != self.filter {
-                eprintln!("yggdrasil-compositor: colour filter: {}", filter.as_str());
+                eprintln!("yggdrasil-compositor: color filter: {}", filter.as_str());
                 self.filter = filter;
                 self.wake();
             }

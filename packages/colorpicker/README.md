@@ -1,7 +1,7 @@
 # yggdrasil-colorpicker
 
-Pick a colour anywhere on the screen and copy it, as PowerToys' Color Picker does. **Win + Shift + C** (Settings > Keyboard
-Shortcuts > Color Picker also has a "Pick a colour" button).
+Pick a color anywhere on the screen and copy it, as PowerToys' Color Picker does. **Win + Shift + C** (Settings > Keyboard
+Shortcuts > Color Picker also has a "Pick a color" button).
 
 The screens are captured the moment it starts and shown frozen, full-screen, so menus and tooltips stay put while you choose. A loupe
 next to the pointer shows the pixels around it, the one in the middle framed, with its colour and hex value.

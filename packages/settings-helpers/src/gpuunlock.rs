@@ -49,7 +49,7 @@ pub const SYSTEMD_BOOT_REASON: &str =
     "This computer starts through systemd-boot, and the one-try start is made for GRUB's boot menu only: arming is refused";
 /// The reason `status` gives with the state `armed` on systemd-boot, for an arming an earlier version made there
 pub const SYSTEMD_BOOT_ARMED_REASON: &str =
-    "Armed earlier, but this computer starts through systemd-boot: its boot menu has no one-try entry to pick; cancelling ends the arming and its power hold";
+    "Armed earlier, but this computer starts through systemd-boot: its boot menu has no one-try entry to pick; canceling ends the arming and its power hold";
 const MODULE_FIRMWARE: &str = "/usr/lib/firmware/turing-unlock/610.43.03";
 const MODULE_DROPIN: &str = "/etc/mkinitcpio.conf.d/zz-turing-unlock.conf";
 const METHODS: &[&str] = &["turing-unlock-module"];
@@ -1344,7 +1344,7 @@ impl Gpu {
         self.remove_entry()?;
         remove(&self.sp("power-hold"))?;
         self.log("disarmed by the owner")?;
-        self.say("Cancelled: the next restart is a normal one.");
+        self.say("Canceled: the next restart is a normal one.");
         Ok(0)
     }
 

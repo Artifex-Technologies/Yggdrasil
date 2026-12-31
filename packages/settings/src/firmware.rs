@@ -119,7 +119,7 @@ pub fn problem(p: &str) -> String {
         "require-ac-power" => "Plug in the charger first",
         "lid-is-closed" => "Open the lid first",
         "is-emulated" => "An emulated device",
-        "missing-license" => "Needs a licence from its maker",
+        "missing-license" => "Needs a license from its maker",
         "system-inhibit" => "Updates are held by the system right now",
         "update-in-progress" => "Already updating",
         "in-use" => "In use right now",

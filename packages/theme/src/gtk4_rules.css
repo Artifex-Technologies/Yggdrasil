@@ -1,5 +1,5 @@
 
-/* GTK 4's own theme uses fixed greys (libadwaita programs read the colours above instead), so the plain GTK 4 programs get their surfaces here. */
+/* GTK 4's own theme uses fixed grays (libadwaita programs read the colors above instead), so the plain GTK 4 programs get their surfaces here. */
 window, .background { background-color: @window_bg_color; color: @window_fg_color; }
 .view, textview > text, iconview, listview, columnview, treeview.view, entry, spinbutton, dropdown > button, searchentry { background-color: @view_bg_color; color: @view_fg_color; }
 headerbar, .titlebar, searchbar, actionbar { background-color: @headerbar_bg_color; color: @headerbar_fg_color; border-color: @headerbar_border_color; box-shadow: none; }

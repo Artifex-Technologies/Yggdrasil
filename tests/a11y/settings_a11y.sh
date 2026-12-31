@@ -238,7 +238,7 @@ walk_until "$W/tree8" ' +label "Appearance  ›  Taskbar"'
 check "a reader's click opens the Taskbar page" grep -qxE ' +label "Appearance  ›  Taskbar"' "$W/tree8"
 check "its edge, Bottom checked" grep -qxE ' +radio button "Bottom" \[checked\] actions=click' "$W/tree8"
 check "the alignment's start called Left on a bottom taskbar, Centre checked" \
-    grep -qxE ' +radio button "Centre" \[checked\] actions=click' "$W/tree8"
+    grep -qxE ' +radio button "Center" \[checked\] actions=click' "$W/tree8"
 check "the lock, a switch, on" grep -qxE ' +toggle button "Lock the taskbar" \[pressed\] actions=click' "$W/tree8"
 check "auto-hide, a switch, off" grep -qxE ' +toggle button "Auto-hide" actions=click' "$W/tree8"
 no_dock() { ! grep -qE ' +label "Distance from edge"' "$W/tree8"; }

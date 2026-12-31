@@ -396,7 +396,7 @@ after the list):
    keymap first, and a real key brings the configured one back; what it types while the session is locked goes to the lock
    screen alone; and a program killed with a key of its virtual keyboard held down leaves the key up and the session running.
 
-14. **Colour filters** (`src/filter.rs`; Settings > Accessibility writes panel.conf's `color_filter`, which the
+14. **Color filters** (`src/filter.rs`; Settings > Accessibility writes panel.conf's `color_filter`, which the
    compositor reads as the file is written, so a choice is in force at once and again at the next sign-in): greyscale,
    protanopia, deuteranopia and tritanopia, each one 3x3 matrix on a pixel's colours (the colour-blind ones Daltonize's:
    every step is linear, so the whole is one matrix). How a
@@ -416,7 +416,7 @@ after the list):
    windows, so they carry neither the filter nor Night Light; headless with OpenGL ES they are the picture as the screen shows
    it, filter and all. Tests: the unit tests above (the matrices against the old shaders' steps, the CTM's encoding, the plan,
    the shader pass read back pixel by pixel) and `tests/outputs.rs` (a filtered pixel on each screen headless, changed at
-   once); `tests/look.rs filter_cost` measures it (docs/COMPOSITOR.md, "Colour filters").
+   once); `tests/look.rs filter_cost` measures it (docs/COMPOSITOR.md, "Color filters").
 15. **Presentation timing, fifo and commit timing** (`src/state/present.rs`, `src/timing.rs`): the three protocols games,
    video players and nested gamescope time their frames by, offered to every program, sandboxed ones too (a Flatpak game
    needs them):
@@ -492,7 +492,7 @@ after the list):
   the minimized windows on show. Nested and on the hardware backend there is no closing animation, and on the GPU (OpenGL ES)
   a game drawn opaque is neither rounded nor stretched. Headless with OpenGL ES and a colour filter on, a window closes
   without its animation (its last picture, taken from the filtered screen, would be filtered twice).
-- Colour filters: not seen on a real screen (neither way); the shader pass leaves the pointer unfiltered.
+- Color filters: not seen on a real screen (neither way); the shader pass leaves the pointer unfiltered.
 - Window copies: a session for the pointer's own picture (create_pointer_cursor_session) stops at once.
 - The pointer: animated cursors show their first picture.
 - Input: headless, an adaptive mouse moves as a flat one (the adaptive curve is libinput's own).

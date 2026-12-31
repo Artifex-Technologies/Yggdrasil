@@ -60,7 +60,7 @@ impl Turn {
                 Err(io::Error::new(io::ErrorKind::ResourceBusy, BUSY))
             }
             t if go_on(t) => Ok(()),
-            _ => Err(io::Error::new(io::ErrorKind::Interrupted, "cancelled")),
+            _ => Err(io::Error::new(io::ErrorKind::Interrupted, "canceled")),
         };
         // whoever waits is the next: one with thousands of files to bring lets the others in between
         let next = lock(&locks.join(format!("{drive:x}-next")), &mut wait)?;

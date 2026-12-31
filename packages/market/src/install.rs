@@ -1056,7 +1056,7 @@ pub fn request_cancel(job: &Shared) {
     if g.status == Status::Queued {
         // nothing ran: it just leaves the queue
         g.status = Status::Cancelled;
-        g.phase = "Cancelled before it started".into();
+        g.phase = "Canceled before it started".into();
         return;
     }
     if g.status != Status::Running || g.cancel_requested {
@@ -1244,7 +1244,7 @@ pub fn finish(j: &Shared, end: Result<Option<i32>, String>, undo: &Undo, ended: 
         let g = j.lock().unwrap();
         match end {
             Ok(Some(0)) => Status::Done,
-            Ok(code @ Some(126 | 127)) => g.failed(format!("Cancelled: {}", why(code))),
+            Ok(code @ Some(126 | 127)) => g.failed(format!("Canceled: {}", why(code))),
             Ok(code) => g.failed(hooks_reason(&g.log).unwrap_or_else(|| why(code))),
             Err(e) => g.failed(e),
         }
@@ -1258,7 +1258,7 @@ pub fn finish(j: &Shared, end: Result<Option<i32>, String>, undo: &Undo, ended: 
             g.frac = Some(1.0);
             g.phase = "Done".into();
         }
-        Status::Cancelled => g.phase = format!("Cancelled; {}", g.cancelled()),
+        Status::Cancelled => g.phase = format!("Canceled; {}", g.cancelled()),
         _ => {}
     }
     // what it printed, kept for Activity after Agora closes (YGG-194)
@@ -1478,7 +1478,7 @@ pub fn keep_output(job: &Job, dir: &Path, at: i64) {
         Status::Done if !job.note.is_empty() => format!("finished, but {}", job.note),
         Status::Done => "finished".to_string(),
         Status::Failed(why) => format!("failed: {why}"),
-        Status::Cancelled => "cancelled".to_string(),
+        Status::Cancelled => "canceled".to_string(),
         Status::Running | Status::Queued => "stopped".to_string(),
     };
     let mut text = format!("{} ({}), {how}\n\n", job.title, job.op.verb().to_lowercase());
@@ -2010,7 +2010,7 @@ mod tests {
         let (rest, names_again) = j.again(&[step(0), step(126)]);
         assert_eq!(rest, [step(126)]);
         let j = ends(rest, names_again);
-        let text = "Cancelled: administrator rights were not given. Tarot and Ciphers were removed; Sarina is still installed.";
+        let text = "Canceled: administrator rights were not given. Tarot and Ciphers were removed; Sarina is still installed.";
         assert_eq!(j.status, failed(text));
         let j = ends(vec![step(0)], j.names);
         assert_eq!(j.status, Status::Done);
@@ -2043,7 +2043,7 @@ mod tests {
         run(job.clone(), steps, Undo::default(), cancel_once_heard, |_| {});
         let j = wait(&job);
         assert_eq!(j.status, Status::Cancelled);
-        assert_eq!(j.phase, "Cancelled; Tarot was removed and stays removed, the removal of Sarina was stopped");
+        assert_eq!(j.phase, "Canceled; Tarot was removed and stays removed, the removal of Sarina was stopped");
     }
 
     /// YGG-402: a cancel stops the step that runs and starts no further one, and a cancelled removal does not say that
@@ -2067,7 +2067,7 @@ mod tests {
         assert_eq!(j.status, Status::Cancelled);
         assert_eq!(j.step, 0);
         assert!(!marker.exists(), "the second step never started");
-        assert_eq!(j.phase, "Cancelled; what was already removed stays removed");
+        assert_eq!(j.phase, "Canceled; what was already removed stays removed");
         assert_eq!(Op::Install.cancelled(), "what it had downloaded or installed was removed", "an install is taken back");
         // cancelled while the first step was ending (it takes no signal and ends well): the second never starts, and the
         // job stands at the second, so run again it does not repeat the first
@@ -2574,7 +2574,7 @@ log '[ALPM] transaction started'
         let c = Computer::new("first");
         c.has("waits", "mesa 1-1 -> 2-1\n");
         let error = "it stopped with an error (code 1)";
-        for (file, why) in [("no-update", error), ("no-lists", error), ("no-rights", "Cancelled: administrator rights were not given")] {
+        for (file, why) in [("no-update", error), ("no-lists", error), ("no-rights", "Canceled: administrator rights were not given")] {
             c.has(file, "");
             let (j, did, _) = c.update(&["notes"], &["notes"]);
             assert_eq!((did, &j.status), (vec!["pacman -Syu --noconfirm".into()], &Status::Failed(why.into())), "{file}");
@@ -2652,7 +2652,7 @@ log '[ALPM] transaction started'
             };
             run_on(job.clone(), steps, Undo::default(), system, cancel_once_heard, |_| {});
             let j = wait(&job);
-            assert_eq!((j.status, j.phase.as_str()), (Status::Cancelled, "Cancelled; what was already updated stays updated"));
+            assert_eq!((j.status, j.phase.as_str()), (Status::Cancelled, "Canceled; what was already updated stays updated"));
             let did = std::fs::read_to_string(c.0.join("did")).unwrap().lines().count();
             assert_eq!(did, [1, 3, 5][step], "step {step}");
             assert_eq!((j.note.as_str(), j.aur_left), ("", false));
@@ -2849,7 +2849,7 @@ log '[ALPM] transaction started'
     fn a_dismissed_password_box_is_a_cancel_not_a_crash() {
         let job = start("x", "X", Op::Install, "sh".into(), vec!["-c".into(), "exit 126".into()], Undo::default(), || {}, |_| {});
         match wait(&job).status {
-            Status::Failed(why) => assert!(why.starts_with("Cancelled")),
+            Status::Failed(why) => assert!(why.starts_with("Canceled")),
             other => panic!("{other:?}"),
         }
         let job =

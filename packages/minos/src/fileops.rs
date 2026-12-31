@@ -664,7 +664,7 @@ pub struct Placed {
 }
 
 fn cancelled() -> io::Error {
-    io::Error::new(io::ErrorKind::Interrupted, "cancelled")
+    io::Error::new(io::ErrorKind::Interrupted, "canceled")
 }
 
 /// The same time, as closely as every drive keeps one: FAT counts in steps of two seconds.
@@ -5209,7 +5209,7 @@ mod tests {
         });
         rights(0o700);
         // (root may take it away all the same)
-        let says = if unsafe { libc::geteuid() } == 0 { "cancelled" } else { "cancelled. Part of the copy is still there" };
+        let says = if unsafe { libc::geteuid() } == 0 { "canceled" } else { "canceled. Part of the copy is still there" };
         assert_eq!(half.err().unwrap().to_string(), says);
     }
 
@@ -5396,9 +5396,9 @@ mod tests {
         LIKE_A_CLOUD.set(true);
         let d = scratch("unborn-half");
         for (ours, theirs, left, says) in [
-            (4, Some("mine"), Some("mine"), "cancelled. What has its name now can be another file, so it stays"),
+            (4, Some("mine"), Some("mine"), "canceled. What has its name now can be another file, so it stays"),
             // stopped after the first piece
-            ((1 << 20) + 5, None, None, "cancelled"),
+            ((1 << 20) + 5, None, None, "canceled"),
         ] {
             let (src, dst) = (write(&d.join("a"), vec![b'x'; ours]), d.join("b"));
             let half = copy_file(&src, &dst, &Progress::default(), true, &mut |_, _| {

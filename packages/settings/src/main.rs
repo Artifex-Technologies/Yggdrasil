@@ -115,7 +115,7 @@ enum Page {
     Battery,
     /// NetworkManager's VPN and WireGuard connections, and Tailscale (vpn.rs).
     Vpn,
-    /// Text size, pointer size, zoom, colour filters, reduce motion (accessibility.rs).
+    /// Text size, pointer size, zoom, color filters, reduce motion (accessibility.rs).
     Accessibility,
     Network,
     Bluetooth,
@@ -199,7 +199,7 @@ const PAGES: [(Page, &str, Icon, &str, &str); 29] = [
         "Peripherals",
         Icon::Keyboard,
         "Devices",
-        "mouse keyboard pointer speed acceleration scrolling left-handed buttons repeat numlock num lock layout lights rgb razer logitech corsair \
+        "mouse keyboard pointer speed acceleration scrolling left-handed buttons repeat numlock num lock layout lights rgb color colour razer logitech corsair \
          dpi polling rate battery shortcuts keys hotkeys typing spelling spell check languages dictionary words find my mouse \
          color picker",
     ),
@@ -212,7 +212,7 @@ const PAGES: [(Page, &str, Icon, &str, &str); 29] = [
         "Accessibility",
         Icon::Accessibility,
         "Personal",
-        "text size larger zoom magnifier pointer cursor size colour color filters greyscale colour blind reduce motion animations sticky slow bounce mouse keys mono audio hearing",
+        "text size larger zoom magnifier pointer cursor size colour color filters greyscale grayscale colour color blind reduce motion animations sticky slow bounce mouse keys mono audio hearing",
     ),
     (
         Page::Appearance,
@@ -619,7 +619,7 @@ mod layout_tests {
             .map(|(t, _)| t)
             .collect();
             let at = t.iter().position(|x| x == "Alignment").unwrap();
-            let after: Vec<&String> = t[at..].iter().filter(|x| *x == start || *x == "Centre").collect();
+            let after: Vec<&String> = t[at..].iter().filter(|x| *x == start || *x == "Center").collect();
             assert_eq!(after.len(), 2, "{edge:?}: {t:?}");
             let other = if start == "Left" { "Top" } else { "Left" };
             // the edges' row has all four words; the alignment row only its own
@@ -1951,7 +1951,7 @@ fn taskbar_rows(ui: &mut egui::Ui, pal: &Palette, conf: &mut yggdrasil_conf::Pan
             changed = true;
         }
     });
-    let aligns = [TaskbarAlign::start_name(conf.taskbar_edge), "Centre"];
+    let aligns = [TaskbarAlign::start_name(conf.taskbar_edge), "Center"];
     let at = if conf.taskbar_align == TaskbarAlign::Center { 1 } else { 0 };
     ui::row(ui, pal, false, "Alignment", Some("Where the start button and the apps sit along it"), |ui| {
         if let Some(i) = ui::segmented(ui, pal, &aligns, at) {
@@ -2549,7 +2549,7 @@ fn load_installed(tx: &std::sync::mpsc::Sender<Msg>) -> Vec<appmgr::AppInfo> {
 
 const BRAND_SHAPES: [(&str, &str); 5] =
     [("glyph", "Logo only"), ("squircle", "Squircle"), ("rounded", "Rounded square"), ("circle", "Circle"), ("hexagon", "Hexagon")];
-const BRAND_STYLES: [(&str, &str); 3] = [("brand", "Brand colors"), ("dark", "Dark tile"), ("purple", "Accent colour")];
+const BRAND_STYLES: [(&str, &str); 3] = [("brand", "Brand colors"), ("dark", "Dark tile"), ("purple", "Accent color")];
 
 fn loading(ui: &mut egui::Ui) {
     ui.add_space(40.0);
@@ -3449,7 +3449,7 @@ impl App {
         let before = n.clone();
         let mut toggled = None;
         ui::group(ui, pal, Some("Night Light"), |ui| {
-            ui::row(ui, pal, true, "Night Light", Some("Warmer colours, easier on the eyes in the evening"), |ui| {
+            ui::row(ui, pal, true, "Night Light", Some("Warmer colors, easier on the eyes in the evening"), |ui| {
                 if ui::switch(ui, pal, on).changed() {
                     toggled = Some(*on);
                 }
@@ -3830,7 +3830,7 @@ impl App {
                         }
                     });
                 }
-                ui::row(ui, pal, a.icon_packs.is_empty(), "Liki", Some("Yggdrasil's own icon pack: app logos from Simple Icons in the shape and colours you pick. An app with no logo gets the default app icon. Make it, then choose it above"), |ui| {
+                ui::row(ui, pal, a.icon_packs.is_empty(), "Liki", Some("Yggdrasil's own icon pack: app logos from Simple Icons in the shape and colors you pick. An app with no logo gets the default app icon. Make it, then choose it above"), |ui| {
                 if ui::action(ui, pal, "Make").clicked() {
                     brand_build = true;
                 }
@@ -4055,7 +4055,7 @@ impl App {
                     pal,
                     true,
                     "Accessibility",
-                    Some("Text size, pointer size, zoom, colour filters and reduce motion"),
+                    Some("Text size, pointer size, zoom, color filters and reduce motion"),
                     |_| {},
                 ) {
                     open_access = true;
@@ -6332,8 +6332,8 @@ fn color_picker_section(ui: &mut egui::Ui, pal: &Palette) {
     let installed = std::path::Path::new("/usr/bin/yggdrasil-colorpicker").exists();
     let mut format = colorpicker::chosen_format();
     ui::group(ui, pal, Some("Color Picker"), |ui| {
-        ui::row(ui, pal, true, "Color picker", Some("Win + Shift + C: the screen freezes with a loupe; a click copies the colour"), |ui| {
-            if installed && ui.button("Pick a colour").clicked() {
+        ui::row(ui, pal, true, "Color picker", Some("Win + Shift + C: the screen freezes with a loupe; a click copies the color"), |ui| {
+            if installed && ui.button("Pick a color").clicked() {
                 sys::spawn("yggdrasil-colorpicker", &[]);
             }
         });
@@ -6351,7 +6351,7 @@ fn color_picker_section(ui: &mut egui::Ui, pal: &Palette) {
             ui,
             pal,
             false,
-            "Recent colours",
+            "Recent colors",
             Some(if history.is_empty() { "None picked yet" } else { "Click one to copy it again" }),
             |_| {},
         );

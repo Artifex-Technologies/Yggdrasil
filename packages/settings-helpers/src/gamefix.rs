@@ -466,7 +466,7 @@ pub fn load_catalogue(path: &str) -> Result<R<Vec<Value>>, String> {
             Some(_) => Ok(Err(type_error("games is not a list"))),
             None => Err("'games'".into()),
         },
-        _ => Ok(Err(type_error("the catalogue is not an object"))),
+        _ => Ok(Err(type_error("the catalog is not an object"))),
     }
 }
 

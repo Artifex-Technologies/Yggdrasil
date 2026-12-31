@@ -129,7 +129,7 @@ impl Effect {
     pub fn label(self) -> &'static str {
         match self {
             Effect::Off => "Off",
-            Effect::Static => "One colour",
+            Effect::Static => "One color",
             Effect::Spectrum => "Spectrum",
             Effect::Breathing => "Breathing",
             Effect::Wave => "Wave",
