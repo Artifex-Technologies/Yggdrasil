@@ -291,14 +291,19 @@ pub fn status(run: &Path, record: Option<&Path>) -> String {
     for (name, d) in &late {
         out += &format!("{name}: its last frame has not come for {} s\n", d.as_secs());
     }
-    let mut listed = 0;
+    let (mut listed, mut again) = (0, None);
     for ctl in &ctls {
         match (Own { ctl: ctl.clone() }).ask("outputs") {
             Ok(lines) => {
-                for name in lines.iter().filter_map(|l| l.split(' ').next()) {
+                for line in &lines {
+                    let mut words = line.split(' ');
+                    let name = words.next().unwrap_or_default();
                     listed += 1;
                     if !late.iter().any(|(n, _)| *n == name) {
                         out += &format!("{name}: no fault known\n");
+                    } else if again.is_none() {
+                        // (one that shows a copy goes dark with the screen it copies, not by itself)
+                        again = Some(words.find_map(|w| w.strip_prefix("copies=")).unwrap_or(name).to_string());
                     }
                 }
             }
@@ -309,6 +314,12 @@ pub fn status(run: &Path, record: Option<&Path>) -> String {
         out += "No desktop runs here.\n";
     } else if listed == 0 && late.is_empty() && !out.contains("does not answer") {
         out += "It names no screen.\n";
+    }
+    if let Some(name) = again {
+        out += &format!(
+            "`yggdrasil-compositor ctl power {name} off`, and a minute later the same with `on`, sets the screen up again and ends no \
+             program. Everything on the desktop may stand still for half a minute meanwhile.\n"
+        );
     }
     if !late.is_empty() {
         out += "A screen that stands still may go on showing what was on it, also while the session is locked: switch the monitor off.\n\
