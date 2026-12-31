@@ -614,6 +614,7 @@ fn sentence(m: String) -> String {
     c.next().map(|f| f.to_uppercase().chain(c).collect()).unwrap_or_default()
 }
 
+/// A size in words, of a disk or a partition, in the GB that Windows and Minos count in (1024 MB each).
 pub fn size_text(b: u64) -> String {
     if b >= 1000 * GB {
         format!("{:.1} TB", b as f64 / (1024.0 * GB as f64))

@@ -376,24 +376,24 @@ mod tests {
             ("timezone, zoomed in", "Search time zones", &["Back", "Next"]),
         ],
         Disk: [
-            ("disk", "Sample NVMe 1TB, 1.0 TB", &["Back"]),
-            ("disk-beside", "Sample NVMe 1TB, 1.0 TB", &["Back", "Next"]),
-            ("disk-beside-full", "Sample NVMe 1TB, 1.0 TB", &["Back"]),
-            ("disk-beside-shrink", "Sample NVMe 1TB, 1.0 TB", &["Back", "Next"]),
+            ("disk", "Sample NVMe 1TB, 932 GB", &["Back"]),
+            ("disk-beside", "Sample NVMe 1TB, 932 GB", &["Back", "Next"]),
+            ("disk-beside-full", "Sample NVMe 1TB, 932 GB", &["Back"]),
+            ("disk-beside-shrink", "Sample NVMe 1TB, 932 GB", &["Back", "Next"]),
             ("disk-beside-shrink-ask", "Cancel", &["Cancel", "Shrink Windows and start copying"]),
-            ("disk-beside-refused", "Sample NVMe 1TB, 1.0 TB", &["Back"]),
-            ("disk-manual", "Sample NVMe 1TB, 1.0 TB", &["Back", "Next"]),
-            ("disk-manual, 3 partitions", "Sample NVMe 1TB, 1.0 TB", &["Back"]),
-            ("disk-manual, 10 partitions", "Sample NVMe 1TB, 1.0 TB", &["Back"]),
-            ("disk-manual-full", "Sample NVMe 1TB, 1.0 TB", &["Back"]),
-            ("disk-manual-shrink", "Sample NVMe 1TB, 1.0 TB", &["Back"]),
+            ("disk-beside-refused", "Sample NVMe 1TB, 932 GB", &["Back"]),
+            ("disk-manual", "Sample NVMe 1TB, 932 GB", &["Back", "Next"]),
+            ("disk-manual, 3 partitions", "Sample NVMe 1TB, 932 GB", &["Back"]),
+            ("disk-manual, 10 partitions", "Sample NVMe 1TB, 932 GB", &["Back"]),
+            ("disk-manual-full", "Sample NVMe 1TB, 932 GB", &["Back"]),
+            ("disk-manual-shrink", "Sample NVMe 1TB, 932 GB", &["Back"]),
             ("disk-erase", "Cancel", &["Cancel", "Erase and start copying"]),
             ("disk-erase-battery", "Cancel", &["Cancel", "Erase and start copying"]),
             ("disk-erase, partitions chosen", "Cancel", &["Cancel", "Change and start copying"]),
             ("disk-erase, beside Windows", "Cancel", &["Cancel", "Install and start copying"]),
             ("disk-bitlocker-erase", "Cancel", &["Cancel", "Erase and start copying"]),
             ("disk-bitlocker-erase, on the battery", "Cancel", &["Cancel", "Erase and start copying"]),
-            ("disk-bitlocker", "Sample NVMe 1TB, 1.0 TB", &["Back"]),
+            ("disk-bitlocker", "Sample NVMe 1TB, 932 GB", &["Back"]),
             ("disk-none", "Look again", &["Back"]),
         ],
         Account: [
@@ -615,7 +615,7 @@ mod tests {
         w.app.disk_check = None;
         w.app.disk_problem = Some("the medium is damaged".into());
         w.settle();
-        assert_eq!(w.at(), "Sample NVMe 1TB, 1.0 TB");
+        assert_eq!(w.at(), "Sample NVMe 1TB, 932 GB");
     }
 
     /// The question about missing updates: the keyboard is at the answer that skips nothing, before and while it is waited for;

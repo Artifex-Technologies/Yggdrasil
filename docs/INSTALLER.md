@@ -532,7 +532,7 @@ sample lsblk output (`drives_that_are_not_open_are_offered`), a drive opened and
 
 From the Disk page's confirmation until the install program has ended, closing the window (its close button, Alt+F4, the
 taskbar, also while it is minimized) does not close it at once. While the disk part runs, a question says what is happening
-("... is being installed onto Sample NVMe 1TB (1.0 TB): copying the system (step 5 of 10).") and that stopping leaves the disk
+("... is being installed onto Sample NVMe 1TB (932 GB): copying the system (step 5 of 10).") and that stopping leaves the disk
 half-written: an erased disk holds no working system until the next install, and partitions changed by hand stay changed with
 a new system on them that does not start. "Keep installing" has the keyboard (Escape and a click beside the question keep
 installing too); "Stop and close" closes the install program's standard input, the way the program is told to stop (the
@@ -646,7 +646,7 @@ on screen comes after the buttons, so the reason is heard on Next itself ("Choos
   selected; the map's zoom buttons are "Zoom in" and "Zoom out" (greyed out when there is nothing to zoom out of). The map
   itself is for the pointer only: no Tab stop, nothing to a reader, since the list and the search do what it does. The
   picker is Settings' Date & time one (packages/tzpicker), so Settings has the same.
-- **Disk**: each disk is a radio button named after its model and size ("Sample NVMe 1TB, 1.0 TB"), what tells it from another
+- **Disk**: each disk is a radio button named after its model and size ("Sample NVMe 1TB, 932 GB"), what tells it from another
   disk its description ("/dev/nvme0n1 · NVMe · Windows (NTFS 400 GB), Recovery, EFI"), the one chosen checked; one too small is
   greyed out and says so. Install beside Windows, Erase the disk and Choose partitions are radio buttons, none checked until one
   is chosen. With Windows shrunk, the room for the new system is a slider "Space for Labyrinth OS" (its value and range in GB,
