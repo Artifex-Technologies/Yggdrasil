@@ -476,11 +476,12 @@ pub fn bytes(size: &str) -> Option<u64> {
     Some((n.replace(',', ".").parse::<f64>().ok()? * by) as u64)
 }
 
+/// How much there is to download.
 pub fn size_words(bytes: u64) -> String {
-    match bytes {
-        0..=999_999 => "less than 1 MB".into(),
-        1_000_000..=999_999_999 => format!("{} MB", (bytes as f64 / 1e6).round()),
-        _ => format!("{:.1} GB", bytes as f64 / 1e9),
+    if bytes < 1 << 20 {
+        "less than 1 MB".into()
+    } else {
+        yggdrasil_conf::size::human_size(bytes)
     }
 }
 

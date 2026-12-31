@@ -75,7 +75,7 @@ fn explain(code: &str) -> &'static str {
         "VAULT_FORMAT_CHANGED" => "Proton Authenticator's vault format changed (an app update). The helper needs an update too.",
         "DECRYPT_FAILED" => "The vault could not be opened with the stored key.",
         "DEPENDENCY_MISSING" => "A program the helper needs is missing (wl-clipboard, libsecret or glib2).",
-        "MEMLOCK_FAILED" => "The locked-memory limit (ulimit -l) is too low for the helper; it needs 8 MiB, systemd's default.",
+        "MEMLOCK_FAILED" => "The locked-memory limit (ulimit -l) is too low for the helper; it needs 8 MB, systemd's default.",
         "TIMEOUT" => "The helper took too long. Try again.",
         _ => "The helper could not read the codes.",
     }

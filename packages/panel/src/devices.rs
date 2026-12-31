@@ -10,6 +10,7 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
+use yggdrasil_conf::size::human_size;
 use zbus::blocking::{Connection, MessageIterator};
 use zbus::zvariant::{ObjectPath, OwnedObjectPath, OwnedValue};
 use zbus::MatchRule;
@@ -63,18 +64,6 @@ pub fn drive_from(ifaces: &Props) -> Option<Drive> {
     Some(Drive { device, label: text(block, "IdLabel"), size })
 }
 
-pub fn size_text(bytes: u64) -> String {
-    const GB: f64 = 1_000_000_000.0;
-    let b = bytes as f64;
-    if b >= 1000.0 * GB {
-        format!("{:.1} TB", b / (1000.0 * GB))
-    } else if b >= GB {
-        format!("{:.0} GB", b / GB)
-    } else {
-        format!("{:.0} MB", b / 1_000_000.0)
-    }
-}
-
 fn announce(tx: &calloop::channel::Sender<NMsg>, d: &Drive, arrived: bool) {
     let name = if d.label.is_empty() { d.device.clone() } else { d.label.clone() };
     let n = Notif {
@@ -83,7 +72,7 @@ fn announce(tx: &calloop::channel::Sender<NMsg>, d: &Drive, arrived: bool) {
         entry: String::new(),
         icon: "drive-removable-media".into(),
         summary: if arrived { "Drive connected".into() } else { "Drive disconnected".into() },
-        body: if d.size > 0 { format!("{name} ({})", size_text(d.size)) } else { name },
+        body: if d.size > 0 { format!("{name} ({})", human_size(d.size)) } else { name },
         // a quiet one when it goes: kept in the list, no pop-up
         urgency: if arrived { 1 } else { 0 },
         time: notify::now_secs(),
@@ -334,12 +323,5 @@ mod tests {
         assert!(told.try_recv().is_err());
         let _ = (daemon.kill(), daemon.wait());
         let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn sizes_read_naturally() {
-        assert_eq!(size_text(2_000_000_000_000), "2.0 TB");
-        assert_eq!(size_text(32_000_000_000), "32 GB");
-        assert_eq!(size_text(500_000_000), "500 MB");
     }
 }

@@ -30,6 +30,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
+use yggdrasil_conf::size::human_size;
 use yggdrasil_ui::theme::{self, Palette};
 use yggdrasil_ui::{chrome, focus, sysicon, table, widgets, winsize};
 
@@ -402,21 +403,6 @@ fn mb(bytes: u64) -> String {
         format!("{:.1} GB", m / 1024.0)
     } else {
         format!("{m:.1} MB")
-    }
-}
-
-fn size(bytes: u64) -> String {
-    let b = bytes as f64;
-    if b >= 1e12 {
-        format!("{:.1} TB", b / 1e12)
-    } else if b >= 1e9 {
-        format!("{:.1} GB", b / 1e9)
-    } else if b >= 1e6 {
-        format!("{:.1} MB", b / 1e6)
-    } else if b >= 1e3 {
-        format!("{:.0} KB", b / 1e3)
-    } else {
-        format!("{b:.0} B")
     }
 }
 
@@ -1365,8 +1351,8 @@ impl eframe::App for App {
                         ("Memory (its own)", mb(p.mem)),
                         ("Threads", p.threads.to_string()),
                         ("Priority", format!("{} (nice {})", priority(p.nice), p.nice)),
-                        ("Read from disk", size(p.read)),
-                        ("Written to disk", size(p.written)),
+                        ("Read from disk", human_size(p.read)),
+                        ("Written to disk", human_size(p.written)),
                     ]
                     .into_iter()
                     .chain(
@@ -2238,11 +2224,11 @@ impl App {
                 cell_text(ui, pal, cells[0], &label, false, None);
                 cell_text(ui, pal, cells[1], &duration(data.sys.uptime - g.started), true, None);
                 cell_text(ui, pal, cells[2], &duration(g.cpu_time), true, None);
-                cell_text(ui, pal, cells[3], &size(g.read), true, None);
-                cell_text(ui, pal, cells[4], &size(g.written), true, None);
+                cell_text(ui, pal, cells[3], &human_size(g.read), true, None);
+                cell_text(ui, pal, cells[4], &human_size(g.written), true, None);
                 table::said(resp, &label, at == Some(i), None, || {
                     let (runs, cpu) = (duration(data.sys.uptime - g.started), duration(g.cpu_time));
-                    format!("Running for {runs}, CPU time {cpu}, {} read from disk, {} written", size(g.read), size(g.written))
+                    format!("Running for {runs}, CPU time {cpu}, {} read from disk, {} written", human_size(g.read), human_size(g.written))
                 });
                 if resp.clicked() {
                     self.sel_hist = Some(g.root);
@@ -2660,15 +2646,6 @@ fn live_and_fixed(ui: &mut egui::Ui, pal: &Palette, id: &str, most: usize, live:
     }
 }
 
-/// Cache sizes count in 1024s, as processor makers and Windows give them.
-fn cache(bytes: u64) -> String {
-    if bytes >= 1 << 20 {
-        format!("{:.1} MB", bytes as f64 / 1_048_576.0)
-    } else {
-        format!("{} KB", bytes / 1024)
-    }
-}
-
 /// PCIe generation and lanes: "PCIe 3.0 x16".
 fn pcie(link: (u32, u32)) -> String {
     format!("PCIe {}.0 x{}", link.0, link.1)
@@ -3046,9 +3023,9 @@ impl App {
                     ("Cores", ci.cores.to_string()),
                     ("Logical processors", ci.logical.to_string()),
                     ("Virtualization", if ci.virtualization { "Supported".into() } else { "Not supported".into() }),
-                    ("L1 cache", cache(ci.l1)),
-                    ("L2 cache", cache(ci.l2)),
-                    ("L3 cache", cache(ci.l3)),
+                    ("L1 cache", human_size(ci.l1)),
+                    ("L2 cache", human_size(ci.l2)),
+                    ("L3 cache", human_size(ci.l3)),
                 ];
                 live_and_fixed(ui, pal, "cpu", 2, &live, &fixed);
             }
@@ -3121,13 +3098,13 @@ impl App {
                     ("Read speed", rate(d.read_rate), true),
                     ("Write speed", rate(d.write_rate), true),
                 ];
-                let mut fixed = vec![("Capacity", size(d.size)), ("Type", d.kind.clone())];
+                let mut fixed = vec![("Capacity", human_size(d.size)), ("Type", d.kind.clone())];
                 let own = data.disk_temp.as_ref().filter(|(name, _)| *name == d.name).map(|(_, t)| *t);
                 fixed.extend(own.or(health.and_then(|h| h.temp)).map(|t| ("Temperature", degrees(t))));
                 if let Some(h) = health {
                     fixed.push(("Health", if h.wrong.is_empty() { "Good" } else { "Problem" }.into()));
                     fixed.extend(h.used.map(|u| ("Rated life used", format!("{u}%"))));
-                    fixed.extend(h.written.map(|w| ("Written so far", size(w))));
+                    fixed.extend(h.written.map(|w| ("Written so far", human_size(w))));
                     fixed.extend(h.bad_sectors.map(|n| ("Bad sectors", n.to_string())));
                     fixed.extend(h.hours.map(|n| ("Powered on for", powered(n))));
                 }
@@ -3255,8 +3232,6 @@ mod tests {
         assert_eq!(priority(0), "Normal");
         assert_eq!(priority(-5), "High");
         assert_eq!(priority(19), "Low");
-        assert_eq!(size(1_500_000_000), "1.5 GB");
-        assert_eq!((cache(512 * 1024), cache(16 << 20)), ("512 KB".to_string(), "16.0 MB".to_string()));
     }
 
     /// "Suspended" as the Status cell draws it reads on the row it is on, selected or not (YGG-503).

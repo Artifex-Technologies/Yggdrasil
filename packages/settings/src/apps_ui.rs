@@ -4,6 +4,7 @@
 use std::collections::HashMap;
 
 use eframe::egui::{self, pos2, vec2, Align2, CornerRadius, FontId, Rect, RichText, Sense, Stroke, UiBuilder};
+use yggdrasil_conf::size::human_size;
 use yggdrasil_ui::theme::Palette;
 
 use crate::appmgr::{self, AppInfo, AppPolicy, Kind, NetMode};
@@ -20,19 +21,6 @@ pub enum Confirm {
 }
 
 pub const SORTS: [&str; 3] = ["A to Z", "Usage", "Size"];
-
-fn human(bytes: u64) -> String {
-    let b = bytes as f64;
-    if b >= 1e9 {
-        format!("{:.1} GB", b / 1e9)
-    } else if b >= 1e6 {
-        format!("{:.0} MB", b / 1e6)
-    } else if b >= 1e3 {
-        format!("{:.0} KB", b / 1e3)
-    } else {
-        format!("{bytes} B")
-    }
-}
 
 fn span(secs: u64) -> String {
     match secs {
@@ -271,7 +259,7 @@ impl App {
         if a.seconds >= 60 {
             bits.push(format!("used {}", span(a.seconds)));
         }
-        let size = self.app_sizes.get(&a.id).map(|b| human(*b)).unwrap_or_default();
+        let size = self.app_sizes.get(&a.id).map(|b| human_size(*b)).unwrap_or_default();
         if !size.is_empty() && size != "0 B" {
             bits.push(size);
         }
@@ -477,7 +465,7 @@ impl App {
         let cache: u64 = dirs.iter().filter(|(_, k)| *k == Kind::Cache).map(|(p, _)| self.app_dir_size(p)).sum();
         let data: u64 = dirs.iter().filter(|(_, k)| *k == Kind::Data).map(|(p, _)| self.app_dir_size(p)).sum();
         ui::group(ui, pal, Some("Storage"), |ui| {
-            ui::row(ui, pal, true, "Cache", Some(&format!("{} · temporary files the app rebuilds", human(cache))), |ui| {
+            ui::row(ui, pal, true, "Cache", Some(&format!("{} · temporary files the app rebuilds", human_size(cache))), |ui| {
                 if ui::quiet(ui, pal, "Clear cache").clicked() {
                     clear_cache = true;
                 }
@@ -487,7 +475,7 @@ impl App {
                 pal,
                 false,
                 "Settings and data",
-                Some(&format!("{} · the app's saved settings and files; clearing it is like a fresh install", human(data))),
+                Some(&format!("{} · the app's saved settings and files; clearing it is like a fresh install", human_size(data))),
                 |ui| {
                     if ui::quiet(ui, pal, "Clear data...").clicked() {
                         clear_data = true;

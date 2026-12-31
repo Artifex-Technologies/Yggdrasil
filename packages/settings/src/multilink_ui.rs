@@ -185,6 +185,7 @@ pub fn describe(l: &Link, state: &str) -> String {
     }
     if let Some(cap) = l.data_cap_mb {
         let per = if l.period == "day" { "today" } else { "this month" };
+        // (in the MB of 1,000,000 bytes that Heimdall keeps the cap in, not human_size's)
         parts.push(format!("{} of {cap} MB {per}{}", l.used_bytes / 1_000_000, if l.over_cap { ": cap reached" } else { "" }));
     }
     parts.join(" · ")

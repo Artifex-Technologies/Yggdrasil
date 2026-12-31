@@ -130,10 +130,6 @@ fn model(dark: bool) -> Model {
         bt: Some((false, String::new())),
         sinks: vec![("a".into(), "Speakers".into()), ("b".into(), "Headphones".into())],
         default_sink: "a".into(),
-        cpu: 30,
-        mem: (4000, 16000),
-        disk: (100, 500),
-        temp: Some(50),
         ..Default::default()
     };
     f.task_manager = true;
@@ -153,8 +149,8 @@ fn model(dark: bool) -> Model {
         mem_total_mb: 16000,
         mem_free_mb: 12000,
         disk_name: "Disk".into(),
-        disk_used_gb: 100,
-        disk_total_gb: 500,
+        disk_used: 100 << 30,
+        disk_total: 500 << 30,
         down_bps: 1000,
         up_bps: 100,
         uptime_s: 4000,

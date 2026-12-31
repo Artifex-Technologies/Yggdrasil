@@ -1,7 +1,7 @@
 //! Fylgja: the notch. It hangs from the top bar's black tab. Resting the pointer on the tab opens a
 //! small card with what is playing; the wheel opens the full notch and moves through its sections;
-//! moving the pointer away closes it. This file reads what the sections show (volumes, load, what
-//! was copied, the wallpapers; what is playing comes from media.rs) with the system's own tools, records a spoken
+//! moving the pointer away closes it. This file reads what the sections show (volumes, what was
+//! copied, the wallpapers; what is playing comes from media.rs, the load from stats.rs) with the system's own tools, records a spoken
 //! question for the assistant, and draws all of it. The parsing is separate from the commands so it can be
 //! tested.
 
@@ -177,12 +177,6 @@ pub struct Snapshot {
     /// Sound outputs as (name, description), and the one in use.
     pub sinks: Vec<(String, String)>,
     pub default_sink: String,
-    pub cpu: u32,
-    /// Memory used and total, in MiB.
-    pub mem: (u64, u64),
-    /// The root disk, used and total, in GiB.
-    pub disk: (u64, u64),
-    pub temp: Option<u32>,
 }
 
 /// Everything the notch draws from, kept in the panel's model.
@@ -350,50 +344,15 @@ fn out(cmd: &str, args: &[&str]) -> String {
         .unwrap_or_default()
 }
 
-fn temperature() -> Option<u32> {
-    let mut best: Option<u32> = None;
-    for e in std::fs::read_dir("/sys/class/hwmon").ok()?.flatten() {
-        let name = std::fs::read_to_string(e.path().join("name")).unwrap_or_default();
-        if !matches!(name.trim(), "coretemp" | "k10temp" | "zenpower") {
-            continue;
-        }
-        if let Some(t) = std::fs::read_to_string(e.path().join("temp1_input")).ok().and_then(|t| t.trim().parse::<u32>().ok()) {
-            best = best.max(Some(t / 1000));
-        }
-    }
-    best
-}
-
-fn disk() -> (u64, u64) {
-    let o = out("df", &["-B1", "--output=used,size", "/"]);
-    let n: Vec<u64> = o.lines().nth(1).unwrap_or("").split_whitespace().filter_map(|v| v.parse().ok()).collect();
-    if n.len() == 2 {
-        (n[0] >> 30, n[1] >> 30)
-    } else {
-        (0, 0)
-    }
-}
-
-/// Reads what the notch shows while `active` is set, into `shared`: what is playing, volumes and load
-/// every second; networks, Bluetooth, outputs and Night Light (slower, and several programs) every third.
+/// Reads what the notch shows while `active` is set, into `shared`: volumes every second; networks, Bluetooth, outputs and
+/// Night Light (slower, and several programs) every third.
 pub fn spawn_poller(active: Arc<AtomicBool>, shared: Arc<Mutex<Snapshot>>) {
     std::thread::spawn(move || {
-        let mut prev: Option<(u64, u64)> = None;
         let mut snap = Snapshot::default();
         let mut round = 0u32;
         while active.load(Ordering::Relaxed) {
-            let cur = std::fs::read_to_string("/proc/stat").ok().and_then(|s| parse_cpu_stat(&s));
-            if let (Some(p), Some(c)) = (prev, cur) {
-                if c.1 > p.1 {
-                    snap.cpu = (((c.0 - p.0) * 100) / (c.1 - p.1)) as u32;
-                }
-            }
-            prev = cur;
             snap.master = parse_wpctl(&out("wpctl", &["get-volume", "@DEFAULT_AUDIO_SINK@"]));
             snap.apps = parse_sink_inputs(&out("pactl", &["-f", "json", "list", "sink-inputs"]));
-            snap.mem = std::fs::read_to_string("/proc/meminfo").ok().and_then(|m| parse_meminfo(&m)).unwrap_or_default();
-            snap.disk = disk();
-            snap.temp = temperature();
             crate::quick::fixture_snapshot(&mut snap);
             snap.ready = true;
             if let Ok(mut g) = shared.lock() {

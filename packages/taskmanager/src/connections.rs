@@ -382,13 +382,13 @@ impl App {
                 if let (Some((received, sent)), Some(a), Some(b)) =
                     (l.bytes.filter(|_| l.state != State::Waiting), cells.get(6), cells.get(7))
                 {
-                    cell_text(ui, pal, *a, &size(received), true, None);
-                    cell_text(ui, pal, *b, &size(sent), true, None);
+                    cell_text(ui, pal, *a, &human_size(received), true, None);
+                    cell_text(ui, pal, *b, &human_size(sent), true, None);
                 }
                 table::said(resp, &s.name, sel, None, || {
                     let to = if l.state == State::Waiting { "open to " } else { "" };
                     let bytes = l.bytes.filter(|_| l.state != State::Waiting);
-                    let bytes = bytes.map_or(String::new(), |(r, s)| format!(", {} received, {} sent", size(r), size(s)));
+                    let bytes = bytes.map_or(String::new(), |(r, s)| format!(", {} received, {} sent", human_size(r), human_size(s)));
                     format!("{}, {to}{}, port {}, {}{bytes}", l.state.words(), s.place, s.port(), s.protocol())
                 });
                 if resp.clicked() {

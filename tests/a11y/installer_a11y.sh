@@ -322,7 +322,7 @@ for p in welcome:1 appearance:2 network:3 network-hidden:3 error-network-passwor
             ;;
         disk-beside-full)
             check "$page: the way to install chosen, checked, why it cannot yet its description" \
-                has "$t" ' +radio button "Install beside Windows" - Needs [0-9]+ GB of free space; the largest on this disk is 5 GB \[checked\] actions=click'
+                has "$t" ' +radio button "Install beside Windows" - Needs [0-9]+ GB of free space; the largest on this disk is 5\.0 GB \[checked\] actions=click'
             check "$page: how to make room in Windows first, on the page" \
                 has "$t" ' +label "Make room in Windows first\. .*Fast Startup.*powercfg /h off.*Disk Management, right-click C:, choose Shrink Volume and enter at least [0-9]+ MB\..*"'
             check "$page: Next says why it waits" \
@@ -347,7 +347,7 @@ for p in welcome:1 appearance:2 network:3 network-hidden:3 error-network-passwor
             ;;
         disk-beside-refused)
             check "$page: the way to install chosen, checked, why Windows cannot be shrunk its description" \
-                has "$t" " +radio button \"Install beside Windows\" - Needs [0-9]+ GB of free space; the largest on this disk is 5 GB\\. Windows' C: cannot be shrunk now: Windows is hibernated or was shut down with Fast Startup on, .*powercfg /h off.* \\[checked\\] actions=click"
+                has "$t" " +radio button \"Install beside Windows\" - Needs [0-9]+ GB of free space; the largest on this disk is 5\.0 GB\\. Windows' C: cannot be shrunk now: Windows is hibernated or was shut down with Fast Startup on, .*powercfg /h off.* \\[checked\\] actions=click"
             check "$page: the reason above how to make room in Windows, its Fast Startup steps once, on the page" \
                 has "$t" " +label \"Windows' C: cannot be shrunk now: Windows is hibernated .*powercfg /h off.*\\. Or make room in Windows yourself\\. .*After those steps, open Disk Management, right-click C:, choose Shrink Volume.*\""
             check "$page: no slider" lacks "$t" ' +slider .*'
