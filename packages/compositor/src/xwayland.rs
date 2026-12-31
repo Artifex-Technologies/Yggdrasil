@@ -655,11 +655,11 @@ impl XWaylandShellHandler for App {
         let Some(w) = self.x11_window(&window) else { return };
         // window controls for an X11 window that does not draw its own (Steam and most games say they draw their own, or none)
         let decorate = (self.decorates_all() || !window.is_decorated()) && !is_quiet_window(&w);
-        // one that asked to start minimized goes out of sight before it is listed, so it never has the keyboard
+        // one that asked to start minimized goes out of sight before it is listed, so it never has the keyboard, which stays where it is
         if w.user_data().get::<StartsMinimized>().is_some() {
-            self.minimize_surface(&surface);
+            self.put_away(&w);
         }
-        let quiet_behind = is_quiet_window(&w) && self.focused_window().is_some();
+        let quiet_behind = is_quiet_window(&w) && self.focused_surface().is_some();
         self.adopt(&w, &surface, decorate);
         if !self.is_minimized(&w) && !quiet_behind {
             self.mark_active(&w);
@@ -739,7 +739,9 @@ impl XwmHandler for App {
         if !full && !maximized {
             state::x11_place(&w, place.loc, place.size);
         }
-        self.space.map_element(w.clone(), place.loc, true);
+        // not active yet: it becomes the active window with the keyboard (`adopt`), and one that opens minimized or takes no keyboard
+        // never does. Until then the one in use stays it (YGG-184)
+        self.space.map_element(w.clone(), place.loc, false);
         // its own icon, for the dock (x11asked.rs)
         if let Some(r) = &self.x11_reader {
             r.icon(window.window_id(), &window.class());

@@ -2136,8 +2136,9 @@ impl App {
         self.foreign_added(window);
         self.retile();
         // one that opened minimized (an X11 window that asked to) leaves the keyboard where it is, and so does a helper window
-        // that takes no keyboard (Wine's tool and no-activate windows, 1x1 helpers: xwayland.rs, is_quiet) while a window has it
-        if self.is_minimized(window) || (crate::xwayland::is_quiet_window(window) && self.focused_window().is_some()) {
+        // that takes no keyboard (Wine's tool and no-activate windows, 1x1 helpers: xwayland.rs, is_quiet) while a window or an open
+        // menu of the desktop's has it
+        if self.is_minimized(window) || (crate::xwayland::is_quiet_window(window) && self.focused_surface().is_some()) {
             return;
         }
         // the others are told they are no longer active (a full screen game under it would think it still has the keyboard)
@@ -2399,8 +2400,19 @@ impl App {
         self.wake();
         self.peek.retain(|s| s != surface);
         let Some(window) = self.shown_window(surface) else { return };
-        minimized_at(&window).set(self.space.element_location(&window).unwrap_or_default());
-        self.space.unmap_elem(&window);
+        self.put_away(&window);
+        // the keyboard, and the active look, go to the window now on top
+        let next = self.space.elements().rev().find(|w| surface_of(w).is_some()).cloned();
+        if let Some(w) = &next {
+            self.mark_active(w);
+        }
+        self.give_keyboard(next.as_ref().and_then(surface_of), SERIAL_COUNTER.next_serial());
+    }
+
+    /// Takes a window out of sight, to the minimized ones; who has the keyboard then is the caller's to say.
+    pub fn put_away(&mut self, window: &Window) {
+        minimized_at(window).set(self.space.element_location(window).unwrap_or_default());
+        self.space.unmap_elem(window);
         // an X11 program is told it is hidden (_NET_WM_STATE_HIDDEN, and WM_STATE Iconic from Smithay), so a game may stop drawing
         if let Some(x) = window.x11_surface() {
             let _ = x.set_hidden(true);
@@ -2414,15 +2426,9 @@ impl App {
         if let Some(t) = window.toplevel() {
             t.send_pending_configure();
         }
-        self.off_screen(&window);
-        self.minimized.push(window);
+        self.off_screen(window);
+        self.minimized.push(window.clone());
         self.retile();
-        // the keyboard, and the active look, go to the window now on top
-        let next = self.space.elements().rev().find(|w| surface_of(w).is_some()).cloned();
-        if let Some(w) = &next {
-            self.mark_active(w);
-        }
-        self.give_keyboard(next.as_ref().and_then(surface_of), SERIAL_COUNTER.next_serial());
     }
 
     pub fn set_maximized(&mut self, surface: &WlSurface, on: bool) {

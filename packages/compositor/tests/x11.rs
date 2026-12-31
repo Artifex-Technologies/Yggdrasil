@@ -2672,6 +2672,72 @@ fn helper_windows_take_no_keyboard_and_are_not_listed() {
     drop((main, tool, tiny));
 }
 
+/// A window that opens without taking the keyboard, minimized or as a helper of Wine's, is never told that it has it
+/// (`_NET_WM_STATE_FOCUSED`), and the program in use hears nothing: not that it lost the keyboard, not even for a moment (YGG-184).
+/// The keyboard stays with an open menu of the desktop's too.
+#[test]
+fn a_window_that_opens_out_of_the_way_leaves_the_one_in_use_active() {
+    if !xwayland_installed() {
+        eprintln!("skipped: XWayland is not installed");
+        return;
+    }
+    use x11rb::protocol::{xproto::ChangeWindowAttributesAux, Event};
+    let _l = limit(60, "windows that open out of the way");
+    let (comp, display) = with_xwayland_on(&["--size", "800x600"], |_| {});
+    let game = Game::open(&comp, &display, "Game", (400, 300));
+    comp.wait(10, "the game has the keyboard", |c| c.focus().contains("Game"));
+    let (state, focused) = (game.atom("_NET_WM_STATE"), game.atom("_NET_WM_STATE_FOCUSED"));
+    let is_focused = |g: &Game| {
+        let s = g.conn.get_property(false, g.win, state, AtomEnum::ATOM, 0, 32).unwrap().reply().unwrap();
+        let focus = s.value32().is_some_and(|mut v| v.any(|a| a == focused));
+        focus
+    };
+    comp.wait(10, "the game told so", |_| is_focused(&game));
+    let listen = |g: &Game| {
+        let aux = ChangeWindowAttributesAux::new().event_mask(EventMask::PROPERTY_CHANGE);
+        g.conn.change_window_attributes(g.win, &aux).unwrap().check().unwrap();
+    };
+    // how often a window's states changed since the last look
+    let changes = |g: &Game| {
+        g.conn.sync().unwrap();
+        let events = std::iter::from_fn(|| g.conn.poll_for_event().unwrap());
+        events.filter(|e| matches!(e, Event::PropertyNotify(p) if p.window == g.win && p.atom == state)).count()
+    };
+    listen(&game);
+
+    let mut c = comp.connect();
+    let mut menu = None;
+    for with_menu in [false, true] {
+        if with_menu {
+            let on = KeyboardInteractivity::Exclusive;
+            let l = c.layer_with(0, Layer::Overlay, "test-menu", Anchor::Bottom | Anchor::Left, (200, 100), 0, on);
+            c.draw_layer(&l, 0xff303030);
+            comp.wait(10, "the menu has the keyboard", |c| c.focus().contains("test-menu"));
+            menu = Some(l);
+            changes(&game);
+        }
+        let before = comp.focus();
+        for (what, class) in [("minimized", "Iconic"), ("a helper", "Helper")] {
+            let class = format!("{class}{with_menu}");
+            let g = Game::new(&display, &class, (120, 80));
+            if what == "minimized" {
+                g.starts_minimized();
+            } else {
+                let quiet = [g.atom("_NET_WM_STATE_SKIP_TASKBAR"), g.atom("_NET_WM_STATE_SKIP_PAGER")];
+                g.conn.change_property32(PropMode::REPLACE, g.win, state, AtomEnum::ATOM, &quiet).unwrap();
+            }
+            g.map();
+            comp.wait(10, "its window", |c| c.window(&class).is_some_and(|w| w.has("minimized") == (what == "minimized")));
+            std::thread::sleep(Duration::from_millis(300));
+            assert_eq!(comp.focus(), before, "{what}: the keyboard stays where it is");
+            assert_eq!(changes(&game), 0, "{what}: the game heard something of it");
+            assert!(!is_focused(&g), "{what}: told that it has the keyboard");
+        }
+        assert!(is_focused(&game));
+    }
+    drop(menu);
+}
+
 /// `_NET_ACTIVE_WINDOW` (YGG-156): Wine 10 and later bring a window to the foreground by asking the window manager. A request
 /// from the program that has the keyboard (it names its active window, or the window is of the same program) is granted; one
 /// from elsewhere does not take the keyboard, and the window is marked as wanting attention instead.
