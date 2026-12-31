@@ -29,7 +29,10 @@ use wayland_client::{Connection, Dispatch, Proxy, QueueHandle};
 use wayland_protocols::xdg::shell::client::xdg_surface::{self, XdgSurface};
 use wayland_protocols::xdg::shell::client::xdg_toplevel::{self, XdgToplevel};
 use x11rb::connection::Connection as _;
-use x11rb::protocol::xproto::{Atom, AtomEnum, ConnectionExt as _, CreateWindowAux, EventMask, PropMode, Window as XWindow, WindowClass};
+use x11rb::protocol::xproto::{
+    Atom, AtomEnum, ChangeWindowAttributesAux, ConnectionExt as _, CreateWindowAux, EventMask, PropMode, Property, Window as XWindow,
+    WindowClass,
+};
 use x11rb::protocol::Event;
 use x11rb::wrapper::ConnectionExt as _;
 
@@ -2838,6 +2841,124 @@ fn a_paste_from_an_x11_program_ends_when_xwayland_goes_away() {
     let got = read_all(read);
     goes_on(&mut comp, gone);
     assert!(got == files[..room], "the paste ended with XWayland: {} bytes of {}", got.len(), files.len());
+}
+
+/// An X11 program that copied something, and the Wayland program that pastes it, which was offered it.
+fn an_x11_copy(comp: &Compositor, display: &str) -> (X11, Client) {
+    let x = X11::connect(display);
+    let win = x.window(b"x11copy\0X11copy\0", EventMask::NO_EVENT);
+    place_x11(comp, "X11copy", (600, 100));
+    let mut t = comp.connect();
+    t.input();
+    let tw = t.window("test.paste", "Paste");
+    t.draw(&tw, (300, 200), 0xff00ff00);
+    t.until("the keyboard on the pasting program", |st| st.kb_focus == Some(tw.surface.id()));
+    data_device(&mut t);
+    x.conn.set_selection_owner(win, x.clipboard, x11rb::CURRENT_TIME).unwrap();
+    x.conn.flush().unwrap();
+    let asked = x.asked(&mut [&mut t], x.clipboard);
+    x.give_types(&asked, &[x.targets, x.uri]);
+    until(&mut [&mut t], "the Wayland program offered the copy", |l| l.clipboard.is_some() && l.mimes.iter().any(|m| m == URI_MIME));
+    (x, t)
+}
+
+/// The offered copy asked for: where it will come.
+fn paste(t: &mut Client) -> std::io::PipeReader {
+    let (read, write) = std::io::pipe().unwrap();
+    log(|l| l.clipboard.clone()).unwrap().receive(URI_MIME.into(), write.as_fd());
+    t.roundtrip();
+    read
+}
+
+/// A copy that an X11 program gives in parts (INCR, as they do with pictures and long texts), some larger than a pipe holds and some
+/// tiny, arrives whole in a Wayland program.
+#[test]
+fn a_paste_an_x11_program_gives_in_parts_arrives_whole() {
+    if !xwayland_installed() {
+        eprintln!("skipped: XWayland is not installed");
+        return;
+    }
+    let _l = limit(60, "a paste in parts");
+    let (comp, display) = with_xwayland_on(&["--size", "1000x600"], |_| {});
+    let (x, mut t) = an_x11_copy(&comp, &display);
+    let incr = x.conn.intern_atom(false, b"INCR").unwrap().reply().unwrap().atom;
+    for sizes in [&[200_000, 10, 70_000, 1][..], &[100; 50], &[200_000; 20]] {
+        let mut data = vec![];
+        let parts: Vec<Vec<u8>> = (sizes.iter().enumerate())
+            .map(|(n, size)| (0..*size).map(|i| (i * 7 + n * 31) as u8).collect::<Vec<u8>>())
+            .inspect(|part| data.extend_from_slice(part))
+            .collect();
+        let read = paste(&mut t);
+        let reads = std::thread::spawn(|| read_all(read));
+        let asked = x.asked(&mut [&mut t], x.clipboard);
+        // it hears when a part was taken, and gives the next; an empty one is the end
+        let heard = ChangeWindowAttributesAux::new().event_mask(EventMask::PROPERTY_CHANGE);
+        x.conn.change_window_attributes(asked.requestor, &heard).unwrap();
+        x.conn.change_property32(PropMode::REPLACE, asked.requestor, asked.property, incr, &[data.len() as u32]).unwrap();
+        x.answered(&asked);
+        for part in parts.iter().map(Vec::as_slice).chain([&[][..]]) {
+            x.until(&mut [], "the part before taken", |e| match e {
+                Event::PropertyNotify(p) if p.window == asked.requestor && p.state == Property::DELETE => Some(()),
+                _ => None,
+            });
+            x.conn.change_property8(PropMode::REPLACE, asked.requestor, asked.property, asked.target, part).unwrap();
+            x.conn.flush().unwrap();
+        }
+        let got = reads.join().unwrap();
+        assert!(got == data, "{} bytes of {} arrived", got.len(), data.len());
+    }
+}
+
+/// XWayland hangs while a Wayland program pastes from an X11 program and drags something in and out of an X11 window: the desktop goes
+/// on, with one wait at most, and what was pasted arrives when XWayland goes on.
+#[test]
+fn a_paste_and_a_drag_while_xwayland_hangs_do_not_hold_up_the_desktop() {
+    if !xwayland_installed() {
+        eprintln!("skipped: XWayland is not installed");
+        return;
+    }
+    let _l = limit(60, "a paste and a drag while XWayland hangs");
+    let (comp, display) = with_xwayland_on(&["--size", "1000x600"], |_| {});
+    let (x, mut t) = an_x11_copy(&comp, &display);
+    let win = x.window(b"x11target\0X11target\0", EventMask::NO_EVENT);
+    x.conn.change_property32(PropMode::REPLACE, win, x.aware, AtomEnum::ATOM, &[XDND]).unwrap();
+    x.conn.flush().unwrap();
+    place_x11(&comp, "X11target", (600, 350));
+    x11_drawn(&comp, (600, 350));
+    let mut s = comp.connect();
+    s.input();
+    let sw = s.window("test.source", "Source");
+    s.draw(&sw, (300, 200), 0xff0000ff);
+    comp.must(&format!("place {} 50 350 300 200", id_of(&comp, "test.source")));
+    // the pasting program has the keyboard, so it is still offered the copy
+    comp.must(&format!("activate {}", id_of(&comp, "test.paste")));
+    t.roundtrip();
+    drag_from(&comp, &mut s, &sw, comp.window("test.source").unwrap().at, URI_MIME);
+
+    let mut pasted = vec![];
+    while_stopped(xwayland_of(&comp).expect("an Xwayland"), || {
+        let start = Instant::now();
+        for _ in 0..3 {
+            pasted.push(paste(&mut t));
+        }
+        for _ in 0..30 {
+            for over in [(700, 450), (450, 50)] {
+                comp.must(&format!("pointer {} {}", over.0, over.1));
+            }
+        }
+        s.roundtrip();
+        // (a tenth of a second for every time over the window would be 3 s)
+        assert!(start.elapsed() < Duration::from_secs(2), "the desktop held up for {:?}", start.elapsed());
+    });
+    for read in pasted {
+        let asked = x.asked(&mut [&mut t, &mut s], x.clipboard);
+        x.give(&asked, URI);
+        assert_eq!(read_all(read), URI, "what was pasted arrived");
+    }
+    // and the drag comes to the X11 window again
+    comp.must("pointer 700 450");
+    x.message(&mut [&mut s], x.enter, "XdndEnter");
+    comp.must("release");
 }
 
 /// XWayland goes away while an X11 program asks for the file a Wayland program dropped on it, before the Wayland program has

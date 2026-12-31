@@ -1,4 +1,5 @@
-//! The map of Sarina's notes: the tree (`tree.rs`) as a star map, seen from any side. One texture made here and one mesh for all of it,
+//! The map of Sarina's notes: the tree (`tree.rs`) as light, seen from any side: the notes are its stars, and their fibres and links are
+//! all that its trunk, its boughs and its roots are made of. One texture made here and one mesh for all of it,
 //! built anew only in a frame that egui draws anyway: nothing here asks for one but the short flight to a note.
 
 use std::collections::HashSet;
@@ -7,8 +8,8 @@ use eframe::egui::{
     self, pos2, vec2, Align2, Color32, ColorImage, EventFilter, FontId, Key, Mesh, PointerButton, Pos2, Rect, Sense, Shape, TextureHandle,
     TextureOptions, Vec2,
 };
-use yggdrasil_sarina::tree::{add, less, times, Tree, P};
-use yggdrasil_ui::theme::Palette;
+use yggdrasil_sarina::tree::{add, less, soft, times, Point, Tree, P};
+use yggdrasil_ui::theme::{self, Palette};
 
 /// How far away the eye is from the middle: the nearer, the stronger what is in front stands out.
 const AWAY: f32 = 3.6;
@@ -16,6 +17,11 @@ const AWAY: f32 = 3.6;
 const FLIGHT: f64 = 0.35;
 /// The most names drawn beside stars.
 const NAMES: usize = 40;
+/// The most fibres drawn: of more notes, every second, third and so on.
+const FIBRES: usize = 420;
+
+/// A note's place in the tree and its fibre.
+type Fibre = (u32, Vec<Point>);
 
 /// From where the tree is seen.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -49,7 +55,7 @@ impl View {
     fn new(eye: &Eye, tree: &Tree, rect: Rect) -> View {
         let ((st, ct), (sr, cr)) = (eye.turn.sin_cos(), eye.rise.sin_cos());
         // room at the top for the folders' names
-        let whole = vec2(rect.width() / (2.0 * tree.side + 0.2), rect.height() / (tree.top + 1.0 + 0.3)).min_elem();
+        let whole = vec2(rect.width() / (2.0 * tree.side + 0.2), rect.height() / (tree.top + 1.0 + 0.4)).min_elem();
         View {
             right: [ct, 0.0, -st],
             up: [-st * sr, cr, -ct * sr],
@@ -78,7 +84,7 @@ impl View {
 }
 
 fn home(tree: &Tree) -> P {
-    [0.0, (tree.top - 1.0) / 2.0 + 0.03, 0.0]
+    [0.0, (tree.top - 1.0) / 2.0 - 0.045, 0.0]
 }
 
 /// What is said about the notes in a frame.
@@ -92,6 +98,8 @@ pub struct Shown<'a> {
     /// the notes of Sarina's last answer
     pub used: &'a HashSet<u32>,
     pub open: Option<u32>,
+    /// another number for each tree
+    pub version: u64,
 }
 
 #[derive(Default)]
@@ -101,6 +109,8 @@ pub struct Map {
     flight: Option<(Eye, Eye, f64)>,
     pub pointed: Option<u32>,
     sprites: Option<TextureHandle>,
+    /// the fibres that are always drawn, of the tree with this number (`Shown::version`)
+    fibres: Option<(u64, Vec<Fibre>)>,
     /// where each star was drawn, for the tests
     #[cfg(test)]
     pub drawn: Vec<Option<Pos2>>,
@@ -182,6 +192,13 @@ impl Map {
         }
         let at = resp.hover_pos().filter(|_| !resp.dragged()).or(resp.interact_pointer_pos().filter(|_| resp.clicked()));
         self.pointed = at.and_then(|at| nearest(&seen, at, s.found, self.eye.zoom));
+        // the tree is light and stands in the night, whatever the window's colours are
+        let bright = pal.bg.intensity() >= 0.5;
+        let night = bright.then(|| theme::palette_for(true, Some([pal.accent.r(), pal.accent.g(), pal.accent.b()])));
+        if let Some(n) = &night {
+            ui.painter().rect_filled(rect, 10.0, n.bg);
+        }
+        let pal = night.as_ref().unwrap_or(pal);
         self.draw(ui, pal, s, &view, &seen, rect);
         if resp.has_focus() {
             ui.painter().rect_stroke(rect, 8.0, egui::Stroke::new(1.5, pal.accent), egui::StrokeKind::Inside);
@@ -261,59 +278,88 @@ impl Map {
     fn draw(&mut self, ui: &egui::Ui, pal: &Palette, s: &Shown, view: &View, seen: &[Option<(Pos2, f32)>], rect: Rect) {
         let tree = s.tree;
         let texture = self.sprites.get_or_insert_with(|| ui.ctx().load_texture("sarina-stars", sprites(), TextureOptions::LINEAR)).id();
+        if self.fibres.as_ref().is_none_or(|(v, _)| *v != s.version) {
+            let step = tree.stars.len().div_ceil(FIBRES).max(1);
+            self.fibres = Some((s.version, (0..tree.stars.len() as u32).step_by(step).map(|n| (n, tree.fibre(n))).collect()));
+        }
         let mut m = Mesh::with_texture(texture);
-        m.reserve_vertices(4 * (tree.wood.len() + tree.threads.len()) + 8 * tree.stars.len());
-        m.reserve_triangles(2 * (tree.wood.len() + tree.threads.len()) + 4 * tree.stars.len());
-        let dark = pal.bg.intensity() < 0.5;
         let colours: Vec<Color32> = (0..tree.topics.len()).map(|t| colour(t, pal)).collect();
-        let of = |topic: Option<u16>| topic.map_or(pal.text, |t| colours[t as usize]);
+        let of = |topic: Option<u16>| topic.map_or(Color32::from_rgb(226, 240, 190), |t| colours[t as usize]);
         // what stands out: the note under the pointer, else the open one, with what it is linked with
         let lit = self.pointed.or(s.open);
         let near: HashSet<u32> = lit.map(|l| tree.stars[l as usize].with.iter().copied().chain([l]).collect()).unwrap_or_default();
         let quiet = if lit.is_some() || s.found.is_some() { 0.45 } else { 1.0 };
 
-        let bark = pal.bg.lerp_to_gamma(pal.text, if dark { 0.34 } else { 0.42 }).lerp_to_gamma(pal.accent, 0.15);
-        for w in &tree.wood {
-            if let (Some((a, sa)), Some((b, sb))) = (view.see(w.a), view.see(w.b)) {
-                // (mixed with the page and not see-through: where two pieces meet they lie over each other)
-                let c = pal.bg.lerp_to_gamma(bark.lerp_to_gamma(of(w.topic), 0.25), 0.35 + 0.65 * quiet);
-                let thick = [w.thick[0] * view.scale * sa, w.thick[1] * view.scale * sb];
-                line(&mut m, a, b, thick, c, rect);
-                // (no gap on the outside of a bend)
-                if thick[1] > 3.0 && rect.expand(thick[1]).contains(b) {
-                    spot(&mut m, b, thick[1] * 0.5 + 0.2, DISC, c);
+        // the fibres: the fewer there are, the brighter is each
+        let fibres = &self.fibres.as_ref().expect("made above").1;
+        let each = (110.0 / fibres.len().max(1) as f32).powf(0.62).clamp(0.4, 1.6);
+        // (thicker from near, but never a rope)
+        let wide = self.eye.zoom.powf(0.4).clamp(0.9, 2.6);
+        for (k, (n, f)) in fibres.iter().enumerate() {
+            let c = of(tree.stars[*n as usize].topic);
+            // (every fifth has a wide and faint one below it: the light that the bundle gives)
+            if k % 5 == 0 {
+                fibre(&mut m, view, f, c, 0.075 * quiet * each, 11.0 * wide, rect);
+            }
+            fibre(&mut m, view, f, c, 0.62 * quiet * each, wide, rect);
+        }
+        // notes without a fibre of their own in the picture hang on their twig
+        if fibres.len() < tree.stars.len() {
+            for (i, star) in tree.stars.iter().enumerate() {
+                if let (Some((a, _)), Some((b, _))) = (seen[i], star.on.and_then(|on| seen[on as usize])) {
+                    line(&mut m, a, b, [0.8; 2], glow(of(star.topic), 0.25 * quiet), rect);
                 }
             }
         }
-        // the more threads there are, the fainter each is, so that they never cover the tree; of very many only the bright ones are drawn
-        let faint = (30.0 / tree.threads.len() as f32).min(0.16) * quiet * if dark { 1.0 } else { 1.5 };
+
+        // the more links there are, the fainter each is, so that they never cover the tree; of very many only the bright ones are drawn
+        let faint = (26.0 / tree.threads.len() as f32).min(0.3) * quiet;
         for [a, b] in &tree.threads {
             let bright = lit.is_some_and(|l| l == *a || l == *b);
             if !bright && faint < 0.012 {
                 continue;
             }
-            if let (Some((pa, _)), Some((pb, _))) = (seen[*a as usize], seen[*b as usize]) {
-                let c = if bright { pal.accent } else { of(tree.stars[*a as usize].topic).gamma_multiply(faint) };
-                line(&mut m, pa, pb, [if bright { 1.6 } else { 0.8 }; 2], c, rect);
+            let (from, to) = (of(tree.stars[*a as usize].topic), of(tree.stars[*b as usize].topic));
+            let points = curve(tree.link(*a, *b)).map(|(at, t)| {
+                let c = if bright { pal.accent.lerp_to_gamma(Color32::WHITE, 0.3) } else { glow(from.lerp_to_gamma(to, t), faint) };
+                view.see(at).map(|(at, _)| (at, if bright { 1.6 } else { 0.9 } * wide, c))
+            });
+            ribbon(&mut m, &points.collect::<Vec<_>>(), rect);
+        }
+        // the light runs up the tree to the notes that Sarina looks at, and to the one pointed at
+        let gold = pal.highlight;
+        for (n, c) in s.used.iter().map(|n| (*n, gold)).chain(lit.filter(|l| !s.used.contains(l)).map(|l| (l, pal.accent))) {
+            if (n as usize) < tree.stars.len() {
+                let f = tree.fibre(n);
+                let points = |thick: f32, strong: f32| -> Vec<_> {
+                    let c = |p: &Point| glow(c.lerp_to_gamma(Color32::WHITE, 0.25), strong * soft(-0.7, 0.1, p.up));
+                    f.iter().map(|p| view.see(p.at).map(|(at, _)| (at, thick * wide, c(p)))).collect()
+                };
+                ribbon(&mut m, &points(9.0, 0.16), rect);
+                ribbon(&mut m, &points(1.8, 0.85), rect);
             }
         }
+
         let grown = view_size(tree.stars.len(), self.eye.zoom);
         for (i, at) in seen.iter().enumerate() {
             let (Some((at, size)), n) = (at, i as u32) else { continue };
             let star = &tree.stars[i];
             let r = radius(star.with.len()) * grown * size;
-            if !rect.expand(r * 4.0).contains(*at) {
+            if !rect.expand(r * 15.0).contains(*at) {
                 continue;
             }
             let used = s.used.contains(&n);
             let told = near.contains(&n) || used || s.found.is_some_and(|f| f.contains(&n));
             let strong = if told || (lit.is_none() && s.found.is_none()) { 1.0 } else { 0.28 };
-            let fresh = 0.35 + 0.65 * s.fresh[i];
-            let c = pal.bg.lerp_to_gamma(of(star.topic), fresh.max(if told { 0.9 } else { 0.0 }));
-            let (halo, glow) = if used { (pal.highlight, 0.9) } else { (c, if dark { 0.45 } else { 0.25 } * fresh) };
-            spot(&mut m, *at, r * if used { 6.5 } else { 4.0 }, HALO, halo.gamma_multiply(glow * strong));
-            let heart = if used { pal.highlight } else { c };
-            spot(&mut m, *at, r * 1.25, DISC, heart.lerp_to_gamma(pal.text, 0.25).gamma_multiply(strong));
+            let fresh = 0.45 + 0.55 * s.fresh[i];
+            let c = if used { gold } else { of(star.topic) };
+            // a wide light that fills the crown where many notes are, a halo, and the note itself
+            if !pal.high_contrast {
+                spot(&mut m, *at, r * 15.0, HALO, glow(c, 0.15 * fresh * strong * grown.powi(3).min(1.0)));
+            }
+            spot(&mut m, *at, r * if used { 7.0 } else { 4.5 }, HALO, glow(c, if used { 1.0 } else { 0.6 * fresh } * strong));
+            let shown = fresh.max(if told { 0.95 } else { 0.0 }) * strong;
+            spot(&mut m, *at, r * 1.15, DISC, c.lerp_to_gamma(Color32::WHITE, 0.45).gamma_multiply(shown));
             if s.open == Some(n) || self.pointed == Some(n) {
                 ring(&mut m, *at, r + 4.0, pal.accent, rect);
             }
@@ -335,7 +381,7 @@ impl Map {
                 return false;
             }
             taken.push(r);
-            p.rect_filled(r.expand2(vec2(4.0, 1.0)), 4.0, pal.bg.gamma_multiply(0.72));
+            p.rect_filled(r.expand2(vec2(5.0, 1.0)), 6.0, pal.bg.gamma_multiply(0.55));
             p.galley(r.min, g, ink);
             true
         };
@@ -369,7 +415,13 @@ impl Map {
         topics.sort_by_key(|t| std::cmp::Reverse(t.notes));
         for t in topics {
             if let Some((at, _)) = view.see(t.top) {
-                write(at - vec2(0.0, 6.0), Align2::CENTER_BOTTOM, &shorter(&t.name, 28), FontId::proportional(13.0), pal.dim);
+                write(
+                    at - vec2(0.0, 6.0),
+                    Align2::CENTER_BOTTOM,
+                    &shorter(&t.name, 28),
+                    FontId::proportional(13.0),
+                    pal.text.lerp_to_gamma(pal.dim, 0.35),
+                );
             }
         }
     }
@@ -409,8 +461,9 @@ fn nearest(seen: &[Option<(Pos2, f32)>], at: Pos2, found: Option<&HashSet<u32>>,
 /// The colour of the main folder N: hues around the circle, as light as reads on the page.
 pub fn colour(n: usize, pal: &Palette) -> Color32 {
     let dark = pal.bg.intensity() < 0.5;
-    // (the golden angle again: neighbours in the list are far from each other, however many there are)
-    let hue = 0.6 + n as f32 * 2.399_963;
+    // from green over blue to rose: gold is for what Sarina looks at. (The golden ratio: neighbours in the list are far from each other,
+    // however many there are.)
+    let hue = 2.75 + 3.4 * (0.35 + n as f32 * 0.618_034).fract();
     let (l, c) = match (dark, pal.high_contrast) {
         (true, false) => (0.80, 0.13),
         (true, true) => (0.88, 0.10),
@@ -433,6 +486,42 @@ fn oklch(l: f32, c: f32, hue: f32) -> Color32 {
         byte(-1.268_438 * x + 2.609_757_4 * y - 0.341_319_4 * z),
         byte(-0.004_196_086 * x - 0.703_418_6 * y + 1.707_614_7 * z),
     )
+}
+
+/// The colour C as light that is added to what is behind it, STRONG from 0 to 1.
+fn glow(c: Color32, strong: f32) -> Color32 {
+    let [r, g, b, _] = c.gamma_multiply(strong.clamp(0.0, 1.0)).to_array();
+    Color32::from_rgba_premultiplied(r, g, b, 0)
+}
+
+/// Draws the fibre F of a note with the colour C: that colour among the notes, green below them, and gold where the trunk faces the eye.
+fn fibre(m: &mut Mesh, view: &View, f: &[Point], c: Color32, strong: f32, wide: f32, rect: Rect) {
+    let (root, bark, gold) = (Color32::from_rgb(22, 112, 84), Color32::from_rgb(48, 176, 62), Color32::from_rgb(238, 196, 74));
+    let points = f.iter().map(|p| {
+        let facing = p.out[0] * view.near[0] + p.out[1] * view.near[1] + p.out[2] * view.near[2];
+        // (brightest half way up the trunk)
+        let light = soft(-0.1, 0.4, p.up) * soft(1.3, 0.6, p.up);
+        let wood = root.lerp_to_gamma(bark, soft(-0.5, 0.3, p.up)).lerp_to_gamma(gold, light * soft(0.1, 0.95, facing));
+        let c = wood.lerp_to_gamma(c, soft(0.9, 1.9, p.up));
+        // what is on the far side is darker, and a root ends in the dark
+        let front = if p.up < 2.0 { 0.35 + 0.65 * soft(-0.6, 0.7, facing) } else { 1.0 };
+        let (at, size) = view.see(p.at)?;
+        Some((at, wide * size, glow(c, strong * front * soft(-1.0, -0.35, p.up) * (0.55 + 0.45 * soft(3.0, 1.6, p.up)))))
+    });
+    ribbon(m, &points.collect::<Vec<_>>(), rect);
+}
+
+/// Points on the soft curve that P pulls (a B-spline from its first to its last), with how far along each is.
+fn curve(p: [P; 5]) -> impl Iterator<Item = (P, f32)> {
+    const EACH: usize = 4;
+    let at = move |i: isize| p[i.clamp(0, 4) as usize];
+    (0..=6 * EACH).map(move |k| {
+        let (i, t) = (k / EACH, (k % EACH) as f32 / EACH as f32);
+        let i = i as isize;
+        let (a, b, c) = ((1.0 - t).powi(3) / 6.0, (3.0 * t.powi(3) - 6.0 * t * t + 4.0) / 6.0, t.powi(3) / 6.0);
+        let sum = add(add(times(at(i - 2), a), times(at(i - 1), b)), add(times(at(i), 1.0 - a - b - c), times(at(i + 1), c)));
+        (sum, k as f32 / (6 * EACH) as f32)
+    })
 }
 
 /// The three pictures of the texture, beside each other, 64 pixels each: a soft halo, a disc with a smooth edge, and a line's side.
@@ -491,6 +580,30 @@ fn line(m: &mut Mesh, a: Pos2, b: Pos2, thick: [f32; 2], c: Color32, rect: Rect)
     }
     m.add_triangle(n, n + 1, n + 2);
     m.add_triangle(n, n + 2, n + 3);
+}
+
+/// A line through POINTS with a thickness and a colour at each, soft at its sides; broken where a point is behind the eye.
+fn ribbon(m: &mut Mesh, points: &[Option<(Pos2, f32, Color32)>], rect: Rect) {
+    let uv = uv(LINE);
+    let mut before: Option<u32> = None;
+    for (i, p) in points.iter().enumerate() {
+        let Some((at, thick, c)) = p else {
+            before = None;
+            continue;
+        };
+        let next = points.get(i + 1).copied().flatten().map_or(*at, |n| n.0);
+        let last = i.checked_sub(1).and_then(|i| points[i]).map_or(*at, |l| l.0);
+        let side = (next - last).normalized().rot90() * (thick.max(1.0) * 0.62 + 0.35);
+        let n = m.vertices.len() as u32;
+        for (pos, v) in [(*at - side, uv.top()), (*at + side, uv.bottom())] {
+            m.vertices.push(egui::epaint::Vertex { pos, uv: pos2(uv.center().x, v), color: *c });
+        }
+        if let Some(b) = before.filter(|_| rect.expand(*thick).intersects(Rect::from_two_pos(last, *at))) {
+            m.add_triangle(b, b + 1, n + 1);
+            m.add_triangle(b, n + 1, n);
+        }
+        before = Some(n);
+    }
 }
 
 fn ring(m: &mut Mesh, at: Pos2, r: f32, c: Color32, rect: Rect) {

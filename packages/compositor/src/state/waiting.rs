@@ -97,9 +97,9 @@ impl App {
         self.x11_taken(x) && !at.is_some_and(|at| self.x11_covered(x, at))
     }
 
-    /// Has input waited for the X server in vain, and it has not answered since?
+    /// Has input or the window manager waited for the X server in vain, and it has not answered since?
     pub fn x11_stands_still(&self) -> bool {
-        self.waiting.in_vain.is_some()
+        self.waiting.in_vain.is_some() || self.xwm.as_ref().is_some_and(|wm| wm.is_silent())
     }
 
     /// What hears the pointer's buttons and its wheel now: what is under it, and where that is, or what a grab gives them to
@@ -167,6 +167,10 @@ impl App {
             }
             if not_yet && !all {
                 self.waiting.in_vain = self.waiting.on.take();
+                // what goes out now may ask it something: that does not wait as well
+                if let Some(wm) = &self.xwm {
+                    wm.waited_in_vain();
+                }
             }
             let Some((until, go)) = self.waiting.input.pop_front() else { return };
             if std::mem::take(&mut self.waiting.held) && std::env::var_os("YGGDRASIL_COMPOSITOR_DEBUG").is_some() {
