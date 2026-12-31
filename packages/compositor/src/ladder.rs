@@ -11,9 +11,8 @@
 //!    for as long as frames fail.
 //!
 //! A page flip that never comes (the kernel or the GPU hung; a commit could then block the whole compositor) is not retried
-//! here at all: the stuck-flip watchdog (udev.rs, `watch_flips`) says it in the journal and leaves a note for a watchdog of
-//! its own process (`stuck_note`), which can offer or start the safe session, or restart the compositor, without waiting on
-//! this one.
+//! here at all: the stuck-flip watchdog (udev.rs, `watch_flips`) says it in the journal and leaves a note for a watcher of
+//! its own process (`StuckNote`), which writes down what stands still and tells the person, without waiting on this one.
 
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -87,26 +86,74 @@ impl Ladder {
     }
 }
 
-/// The note a stuck page flip leaves for a watchdog process: `$XDG_RUNTIME_DIR/yggdrasil-compositor-stuck`, one line a screen
-/// whose flip has not come (its name, a tab, the seconds since its frame was queued), written when the stuck-flip watchdog
-/// tells it, and removed when the flip comes. Writing it touches no GPU, so it works while the kernel's display side hangs.
-pub fn stuck_note_path() -> Option<PathBuf> {
-    std::env::var_os("XDG_RUNTIME_DIR").filter(|d| !d.is_empty()).map(|d| PathBuf::from(d).join("yggdrasil-compositor-stuck"))
+/// The note a stuck page flip leaves for a watcher of its own process (packages/screenwatch):
+/// `$XDG_RUNTIME_DIR/yggdrasil-compositor-stuck`. Its first line is "pid", a tab and this compositor's process number (another
+/// session of the same account may write one too), then comes one line a screen whose flip has not come: its name, a tab, and the
+/// seconds since its frame was queued. It is written when the stuck-flip watchdog tells of a screen, and when a screen is stuck no
+/// longer; with none stuck, and at the compositor's end, it is removed. Writing it touches no GPU, so it works while the kernel's display side hangs.
+pub struct StuckNote {
+    path: Option<PathBuf>,
+    /// the screens it names
+    names: Vec<String>,
 }
 
-/// Write the note (`stuck`: each screen whose flip is overdue, with how long) in `path`, whole (written beside it and moved
-/// into place); with nothing stuck it is removed.
-pub fn stuck_note(path: &Path, stuck: &[(String, Duration)]) -> std::io::Result<()> {
-    if stuck.is_empty() {
-        return match std::fs::remove_file(path) {
-            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
-            _ => Ok(()),
-        };
+impl StuckNote {
+    /// The note of this compositor. One left by a compositor that runs no more goes.
+    pub fn new() -> StuckNote {
+        let run = std::env::var_os("XDG_RUNTIME_DIR").filter(|d| !d.is_empty());
+        StuckNote::at(run.map(|d| PathBuf::from(d).join("yggdrasil-compositor-stuck")))
     }
-    let text: String = stuck.iter().map(|(name, waited)| format!("{name}\t{:.1}\n", waited.as_secs_f64())).collect();
-    let tmp = path.with_extension("new");
-    std::fs::write(&tmp, text)?;
+
+    fn at(path: Option<PathBuf>) -> StuckNote {
+        if let Some(p) = &path {
+            if !writer(p).is_some_and(|pid| pid != std::process::id() && is_compositor(pid)) {
+                let _ = std::fs::remove_file(p);
+            }
+        }
+        StuckNote { path, names: vec![] }
+    }
+
+    /// No screen is in it.
+    pub fn is_empty(&self) -> bool {
+        self.names.is_empty()
+    }
+
+    /// `stuck`: each screen whose flip is overdue, with how long. Written whole (beside it and moved into place) when they are
+    /// others than it names, or when `again`; not at each flip of a screen that works.
+    pub fn keep(&mut self, stuck: &[(String, Duration)], again: bool) {
+        if !again && stuck.iter().map(|(name, _)| name).eq(&self.names) {
+            return;
+        }
+        self.names = stuck.iter().map(|(name, _)| name.clone()).collect();
+        let Some(path) = &self.path else { return };
+        if let Err(e) = write_note(path, stuck) {
+            eprintln!("yggdrasil-compositor: the stuck-flip note {} was not written: {e}", path.display());
+        }
+    }
+}
+
+fn write_note(path: &Path, stuck: &[(String, Duration)]) -> std::io::Result<()> {
+    let me = std::process::id();
+    if stuck.is_empty() {
+        if writer(path) != Some(me) {
+            return Ok(()); // another session's by now, or gone
+        }
+        return std::fs::remove_file(path);
+    }
+    let lines: String = stuck.iter().map(|(name, waited)| format!("{name}\t{:.1}\n", waited.as_secs_f64())).collect();
+    let tmp = path.with_extension(format!("{me}.new"));
+    std::fs::write(&tmp, format!("pid\t{me}\n{lines}"))?;
     std::fs::rename(&tmp, path)
+}
+
+/// The process number in a note.
+fn writer(path: &Path) -> Option<u32> {
+    std::fs::read_to_string(path).ok()?.lines().next()?.strip_prefix("pid\t")?.parse().ok()
+}
+
+fn is_compositor(pid: u32) -> bool {
+    // (the kernel keeps 15 letters of a program's name)
+    std::fs::read_to_string(format!("/proc/{pid}/comm")).is_ok_and(|n| n.trim_end() == "yggdrasil-compo")
 }
 
 #[cfg(test)]
@@ -179,12 +226,37 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("ygg-stuck-note-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("yggdrasil-compositor-stuck");
-        stuck_note(&path, &[("DP-1".into(), Duration::from_millis(2100)), ("HDMI-A-1".into(), Duration::from_secs(12))]).unwrap();
-        assert_eq!(std::fs::read_to_string(&path).unwrap(), "DP-1\t2.1\nHDMI-A-1\t12.0\n");
-        assert!(!path.with_extension("new").exists(), "written beside it and moved into place");
-        stuck_note(&path, &[]).unwrap();
-        assert!(!path.exists());
-        stuck_note(&path, &[]).unwrap();
+        let read = || std::fs::read_to_string(&path).ok();
+        let me = std::process::id();
+        let two = |a: f64, b: f64| [("DP-1".to_string(), Duration::from_secs_f64(a)), ("HDMI-A-1".to_string(), Duration::from_secs_f64(b))];
+
+        // what a compositor that was killed left goes at the start (no process has the number 0; one from before said none)
+        for old in ["pid\t0\nDP-1\t12.0\n", "DP-1\t12.0\n"] {
+            std::fs::write(&path, old).unwrap();
+            assert!(StuckNote::at(Some(path.clone())).is_empty());
+            assert_eq!(read(), None);
+        }
+
+        let mut note = StuckNote::at(Some(path.clone()));
+        note.keep(&two(2.1, 12.0), true);
+        let first = format!("pid\t{me}\nDP-1\t2.1\nHDMI-A-1\t12.0\n");
+        assert_eq!(read().as_ref(), Some(&first));
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1, "written beside it and moved into place");
+        // a flip of a third screen changes nothing in it; the watchdog's next word does, and a screen that works again
+        note.keep(&two(2.2, 12.1), false);
+        assert_eq!(read().as_ref(), Some(&first));
+        note.keep(&two(12.1, 22.0), true);
+        assert_eq!(read(), Some(format!("pid\t{me}\nDP-1\t12.1\nHDMI-A-1\t22.0\n")));
+        note.keep(&two(13.0, 23.0)[1..], false);
+        assert_eq!(read(), Some(format!("pid\t{me}\nHDMI-A-1\t23.0\n")));
+        note.keep(&[], false);
+        assert_eq!(read(), None);
+
+        // another session's stays
+        note.keep(&two(2.0, 2.0), true);
+        std::fs::write(&path, "pid\t1\nDP-9\t2.0\n").unwrap();
+        note.keep(&[], false);
+        assert_eq!(read().as_deref(), Some("pid\t1\nDP-9\t2.0\n"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

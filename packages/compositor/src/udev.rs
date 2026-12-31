@@ -437,8 +437,8 @@ pub struct Udev {
     hold_timer: Option<(Instant, RegistrationToken)>,
     /// the watchdog for page flips that do not come (`watch_flips`) runs
     flip_watch: bool,
-    /// the note for a watchdog process names a stuck screen (`note_stuck`)
-    stuck_noted: bool,
+    /// the note that names the stuck screens (`note_stuck`)
+    stuck: crate::ladder::StuckNote,
     /// the timer for screens whose frame waits for their full screen game's next one (`vrr_flip`): when it fires, and its source
     vrr_timer: Option<(Instant, RegistrationToken)>,
     /// the virtual screens (virtuals.rs), and the timer for their next vblank: when it fires, and its source
@@ -498,7 +498,7 @@ pub fn run(run: Vec<Vec<String>>) -> Result<(), Box<dyn std::error::Error>> {
         latched: vec![],
         hold_timer: None,
         flip_watch: false,
-        stuck_noted: false,
+        stuck: crate::ladder::StuckNote::new(),
         vrr_timer: None,
         virtuals: vec![],
         virtual_timer: None,
@@ -827,6 +827,8 @@ pub fn run(run: Vec<Vec<String>>) -> Result<(), Box<dyn std::error::Error>> {
     for (_, d) in b.devices.drain() {
         event_loop.handle().remove(d.token);
     }
+    // only now: letting a GPU go waits for a screen that is stuck, and until then the note is true
+    b.stuck.keep(&[], false);
     eprintln!("yggdrasil-compositor: ended");
     Ok(())
 }
@@ -1717,6 +1719,8 @@ fn device_changed(udev: &Rc<RefCell<Udev>>, app: &mut App, node: DrmNode) {
     let off = lid_plan(udev, app);
     let (came, gone, again) = scan(udev, node, &off, &app.leaving_outputs(), true);
     app.connectors_changed(with_scale(came), &gone, &off);
+    // (also after waking and after another terminal: the screens were reset, and those unplugged are gone)
+    note_stuck(&mut udev.borrow_mut(), Instant::now(), false);
     // a screen settling: looked at again when it has (one timer at a time)
     let pending = udev.borrow().devices.get(&node).is_none_or(|d| d.rescan_pending);
     if let (Some(d), false) = (again, pending) {
@@ -1956,6 +1960,7 @@ fn command(udev: &Rc<RefCell<Udev>>, words: &[&str], app: &mut App) -> Option<Re
 /// A GPU went: its screens go with it, at once.
 fn device_removed(udev: &Rc<RefCell<Udev>>, app: &mut App, node: DrmNode) {
     let Some(dev) = udev.borrow_mut().devices.remove(&node) else { return };
+    note_stuck(&mut udev.borrow_mut(), Instant::now(), false);
     app.loop_handle.remove(dev.token);
     let gone: Vec<Output> = dev.screens.values().map(|s| s.output.clone()).collect();
     app.connectors_changed(vec![], &gone, &gone.iter().map(Output::name).collect::<Vec<_>>());
@@ -2241,9 +2246,9 @@ fn watch_flips(udev: &Rc<RefCell<Udev>>, app: &App) {
                 }
             }
         }
-        // the note for a watchdog process (ladder.rs, stuck_note): nothing is retried here, a commit could block on a hung kernel
+        // the note for a watchdog process (ladder.rs, StuckNote): nothing is retried here, a commit could block on a hung kernel
         if told {
-            note_stuck(&mut b, now);
+            note_stuck(&mut b, now, true);
         }
         if b.devices.values().any(|d| d.screens.values().any(|s| s.queued)) {
             TimeoutAction::ToDuration(FLIP_WATCH_EVERY)
@@ -2257,21 +2262,18 @@ fn watch_flips(udev: &Rc<RefCell<Udev>>, app: &App) {
     }
 }
 
-/// Write the note for a watchdog process (ladder.rs, `stuck_note`): every screen whose page flip is overdue and was told.
-fn note_stuck(b: &mut Udev, now: Instant) {
-    let stuck: Vec<(String, Duration)> = b
+/// Keep the note for a watchdog process (ladder.rs, `StuckNote`): every screen whose page flip is overdue and was told. `again`:
+/// written anew though they are the same.
+fn note_stuck(b: &mut Udev, now: Instant, again: bool) {
+    let mut stuck: Vec<(String, Duration)> = b
         .devices
         .values()
         .flat_map(|d| d.screens.values())
         .filter(|s| s.queued && s.stuck_told.is_some())
         .filter_map(|s| Some((s.output.name(), now.saturating_duration_since(s.queued_at?))))
         .collect();
-    b.stuck_noted = !stuck.is_empty();
-    if let Some(path) = crate::ladder::stuck_note_path() {
-        if let Err(e) = crate::ladder::stuck_note(&path, &stuck) {
-            eprintln!("yggdrasil-compositor: the stuck-flip note {} was not written: {e}", path.display());
-        }
-    }
+    stuck.sort_by(|a, b| a.0.cmp(&b.0));
+    b.stuck.keep(&stuck, again);
 }
 
 /// What follows a pass that drew: the window list and the menus are brought up to date, an animation asks for its next frame.
@@ -3124,8 +3126,8 @@ fn frame_shown(udev: &Rc<RefCell<Udev>>, app: &mut App, node: DrmNode, crtc: crt
         screen.callbacks_due = false;
         let shown = (screen.dirty, screen.output.clone(), record, lock);
         // a screen in the watchdog's note is taken out of it once its flip came (or it was reset meanwhile)
-        if b.stuck_noted {
-            note_stuck(&mut b, Instant::now());
+        if !b.stuck.is_empty() {
+            note_stuck(&mut b, Instant::now(), false);
         }
         shown
     };
