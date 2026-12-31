@@ -163,6 +163,9 @@ show() {
         walk --states > "$W/$page.tree" 2>> "$W/walk.log" && grep -qE '^ +(button "Close"|label "Installing")' "$W/$page.tree" && break
         sleep 0.2
     done
+    # a reader is told only what is in sight: the page with the hint, both disks and the partitions is longer than the usual window
+    [ "$page" != disk-manual-full ] ||
+        ctl place "$(ctl clients | awk -F'\t' '$2 == "yggdrasil-installer" { print $1; exit }')" 100 20 1100 860 > /dev/null
     sleep 1
     walk --states > "$W/$page.tree" 2>> "$W/walk.log"
     [ -z "$keep" ] || cp "$W/$page.tree" "$keep/$page.tree"

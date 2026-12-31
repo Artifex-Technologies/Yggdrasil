@@ -1149,6 +1149,8 @@ impl App {
             self.shrink_to = shrink.then_some(325 << 30);
         }
         self.disk = Some("/dev/nvme0n1".into());
+        // (as a click on the disk does)
+        self.manual = partitions::Layout::new(self.boot_loader, "/dev/nvme0n1");
         if what == "disk-none" {
             // a computer whose drive the firmware keeps behind RAID, Intel RST or VMD: the list is read and empty
             self.disks.clear();
@@ -6995,6 +6997,10 @@ mod tests {
             let bars: Vec<_> = nodes.iter().filter(|(_, n)| n.role() == Role::ScrollBar).filter_map(|(_, n)| n.bounds()).collect();
             assert!(scrolls.is_none_or(|s| s != bars.is_empty()), "{page}: {} scroll bars", bars.len());
             for bar in bars {
+                // (a list further down the page: its bar comes into sight with it)
+                if bar.y0 >= 560.0 {
+                    continue;
+                }
                 let bar = egui::Rect::from_min_max(egui::pos2(bar.x0 as f32, bar.y0 as f32), egui::pos2(bar.x1 as f32, bar.y1 as f32));
                 let seen = out.shapes.iter().any(|s| match &s.shape {
                     egui::Shape::Rect(r) => bar.expand(1.0).contains_rect(r.rect) && r.rect.width() >= 5.0 && r.fill.a() >= 128,
