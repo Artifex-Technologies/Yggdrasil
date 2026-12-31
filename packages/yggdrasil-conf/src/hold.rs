@@ -50,7 +50,7 @@ impl Hold {
     /// What is going on, as a sentence or two.
     pub fn says(&self) -> String {
         match (self.update, self.who.as_str(), self.why.as_str()) {
-            (true, ..) => ["Programs are being updated.", &self.how_far()].join(" ").trim_end().to_string(),
+            (true, ..) => ["Updates in progress.", &self.how_far()].join(" ").trim_end().to_string(),
             (_, "", "") => "A program keeps the computer on.".into(),
             (_, who, "") => format!("{who} keeps the computer on."),
             (_, "", why) => format!("A program keeps the computer on: \"{why}\"."),
@@ -87,7 +87,7 @@ pub fn others(held: &[Hold]) -> String {
 /// What holds, for a box: its title, and what stands under that.
 pub fn titled(held: &[Hold]) -> (&'static str, String) {
     match held {
-        [h, ..] if h.update => ("Programs are being updated", [h.how_far(), others(held)].join(" ").trim().to_string()),
+        [h, ..] if h.update => ("Updates in progress", [h.how_far(), others(held)].join(" ").trim().to_string()),
         [_, _, ..] => ("Programs are still busy", says(held)),
         _ => ("A program is still busy", says(held)),
     }
@@ -501,7 +501,7 @@ mod tests {
         let held = shutdown(&[copy, UPDATING]);
         assert_eq!(held.len(), 2);
         assert!(held[0].update && !held[1].update);
-        assert_eq!(held[0].says(), "Programs are being updated. 61 of 290 are done.");
+        assert_eq!(held[0].says(), "Updates in progress. 61 of 290 are done.");
         assert_eq!(held[1].says(), "Minos keeps the computer on: \"Copying 3 files\".");
         assert_eq!(held[1].far, None, "how far the update is says nothing about a copy");
         // another account's program may call itself the same: it is not the update
@@ -509,7 +509,7 @@ mod tests {
         assert!(!same[0].update && same[0].uid == 1000);
         // for sleep too, and nothing held is nothing
         let sleep = holds(&list(&[UPDATING, copy]), What::Sleep, || None).unwrap();
-        assert!(sleep.iter().map(|h| h.says()).eq(["Programs are being updated."]));
+        assert!(sleep.iter().map(|h| h.says()).eq(["Updates in progress."]));
         assert!(shutdown(&[]).is_empty());
     }
 
@@ -579,7 +579,7 @@ mod tests {
         // the same name from another account is another program
         let same = r#""shutdown" "Minos" "Copying" "block" 1001 98"#;
         let held = shutdown(&[copy, backup, same, UPDATING]);
-        assert_eq!(says(&held), "Programs are being updated. 61 of 290 are done. 3 other programs keep the computer on too.");
+        assert_eq!(says(&held), "Updates in progress. 61 of 290 are done. 3 other programs keep the computer on too.");
         assert_eq!(when_done("reboot", held.len() > 1), "The computer restarts when all of that is done.");
         assert_eq!(when_done("logout", false), "You are logged out when it is done.");
     }
@@ -690,7 +690,7 @@ mod tests {
             assert_eq!(far(odd), None, "{odd}");
         }
         let says = |far| Hold { who: UPDATE.into(), why: String::new(), uid: 0, update: true, far }.says();
-        assert_eq!(says(Some((3, 3))), "Programs are being updated. The last steps are left.");
-        assert_eq!(says(None), "Programs are being updated.");
+        assert_eq!(says(Some((3, 3))), "Updates in progress. The last steps are left.");
+        assert_eq!(says(None), "Updates in progress.");
     }
 }

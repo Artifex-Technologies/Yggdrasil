@@ -1247,6 +1247,21 @@ pub fn window_size(w: &Window) -> smithay::utils::Size<i32, Logical> {
     }
 }
 
+/// Does the window say that it has one size only (its least size is its greatest)?
+fn one_size(w: &Window) -> bool {
+    let (least, most) = if let Some(x) = w.x11_surface() {
+        let (Some(least), Some(most)) = (x.min_size(), x.max_size()) else { return false };
+        (least, most)
+    } else {
+        let Some(s) = surface_of(w) else { return false };
+        with_states(&s, |st| {
+            let mut sizes = st.cached_state.get::<smithay::wayland::shell::xdg::SurfaceCachedState>();
+            (sizes.current().min_size, sizes.current().max_size)
+        })
+    };
+    least == most && least.w > 0 && least.h > 0
+}
+
 /// The widest client-side shadow believed, on any side: GTK's are about 25 pixels. A program may write anything there (our
 /// Smithay fork takes each side as 0 to 65535), and its X window was made that much bigger than the window (before the fork
 /// did, a window's place plus such a side overflowed: a debug build ended).
@@ -1943,6 +1958,19 @@ impl App {
         self.place_at(w, r);
     }
 
+    /// A floating window of one size that made itself larger (a question with more to say): moved so that all of it is in the free
+    /// room, and asked to be as large as that where there is less.
+    fn keep_on_screen(&mut self, w: &Window) {
+        if !one_size(w) || !self.floating_shown().contains(w) || !self.free_floating(w) {
+            return;
+        }
+        let Some(loc) = self.space.element_location(w) else { return };
+        let (o, now) = (self.window_output(w), Rectangle::new(loc, window_size(w)));
+        if let Some(r) = crate::placement::inside(now, output_rect(&o), self.free_area(&o), self.look.gaps_out) {
+            self.place_at(w, r);
+        }
+    }
+
     /// Another window of the same program is open: one of the same class or of the same process (VS Code's dialogs are "code",
     /// its main window "com.microsoft.VSCode"), as the session's window places count them.
     fn program_has_another(&self, w: &Window, class: &str) -> bool {
@@ -1951,12 +1979,18 @@ impl App {
     }
 
     /// Where a new window goes back to (places.rs), kept clear of the bar and the dock and no bigger than its screen now (the
-    /// scale may have changed since); None: it opens as any other.
+    /// scale may have changed since); None: it opens as any other. One that cannot be resized keeps its own size, around the same
+    /// middle.
     pub fn remembered_place(&self, w: &Window) -> Option<Rectangle<i32, Logical>> {
         let class = title_app(w).1;
-        let p = *self.places.get(&class)?;
+        let mut p = *self.places.get(&class)?;
         if self.program_has_another(w, &class) {
             return None;
+        }
+        if one_size(w) {
+            // (the password box: as high as what it asks)
+            let size = window_size(w);
+            p = Rectangle::new(p.loc + Point::from(((p.size.w - size.w) / 2, (p.size.h - size.h) / 2)), size);
         }
         let mid = Point::<f64, Logical>::from(((p.loc.x + p.size.w / 2) as f64, (p.loc.y + p.size.h / 2) as f64));
         if !self.space.outputs().any(|o| output_rect(o).to_f64().contains(mid)) {
@@ -4975,6 +5009,7 @@ impl CompositorHandler for App {
             let found = self.space.elements().find(|w| is_window_of(w, &root)).cloned();
             if let Some(w) = found {
                 let before = self.space.element_bbox(&w);
+                let size_before = window_size(&w);
                 w.on_commit();
                 if win_has(&w, xdg_toplevel::State::Fullscreen) {
                     self.count_game_commit(&w);
@@ -4985,6 +5020,8 @@ impl CompositorHandler for App {
                     if size.w > 0 && size.h > 0 {
                         self.place_new(&w);
                     }
+                } else if size_before.h > 0 && size_before != window_size(&w) {
+                    self.keep_on_screen(&w);
                 }
                 // an X11 window is left out: Smithay's Space may count it on the wrong screen (docs/COMPOSITOR.md), and its
                 // own screen would then never be drawn

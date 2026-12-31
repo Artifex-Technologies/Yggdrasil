@@ -326,7 +326,7 @@ mod tests {
 
     fn hold() -> Notice {
         let text = "61 of 290 are done. The computer can restart once it is done.".into();
-        Notice { title: "Programs are being updated".into(), text, command: String::new(), answer: String::new(), broken: false }
+        Notice { title: "Updates in progress".into(), text, command: String::new(), answer: String::new(), broken: false }
     }
 
     /// What Labyrinth OS's labyrinth-package-hold writes.

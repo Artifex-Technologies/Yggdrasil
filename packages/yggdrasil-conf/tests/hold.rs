@@ -37,13 +37,13 @@ fn a_made_up_logind_is_asked_and_a_silent_one_is_not_waited_for() {
     // an update, how far it is, and the same with a damaged file, a folder and no file in the progress file's place
     tool("busctl", r#"echo 'a(ssssuu) 1 "shutdown:sleep" "Software update" "Programs are being updated" "block" 0 5'"#);
     std::fs::write(dir.join("state.json"), r#"{"packages":290,"done":61}"#).unwrap();
-    assert_eq!(held(ask(What::Shutdown)).says(), "Programs are being updated. 61 of 290 are done.");
+    assert_eq!(held(ask(What::Shutdown)).says(), "Updates in progress. 61 of 290 are done.");
     assert_eq!(
         calls(),
         "busctl --system call org.freedesktop.login1 /org/freedesktop/login1 org.freedesktop.login1.Manager ListInhibitors\n"
     );
     std::fs::write(dir.join("state.json"), [0xff, b'{', 0]).unwrap();
-    assert_eq!(held(ask(What::Sleep)).says(), "Programs are being updated.");
+    assert_eq!(held(ask(What::Sleep)).says(), "Updates in progress.");
     std::fs::write(dir.join("state.json"), format!("{{\"packages\":290,\"done\":61{}}}", " ".repeat(100_000))).unwrap();
     assert_eq!(held(ask(What::Shutdown)).far, None, "longer than a bar item's file may be");
     std::fs::remove_file(dir.join("state.json")).unwrap();
@@ -64,7 +64,7 @@ fn a_made_up_logind_is_asked_and_a_silent_one_is_not_waited_for() {
     tool("systemctl", "");
     assert_eq!(sleep("suspend"), Ok(()));
     tool("systemctl", "exit 1");
-    assert_eq!(sleep("hibernate").unwrap_err(), "Programs are being updated.");
+    assert_eq!(sleep("hibernate").unwrap_err(), "Updates in progress.");
     assert!(calls().contains("\nsystemctl suspend\n") && calls().contains("\nsystemctl hibernate\n"));
 
     // nothing holds; a logind that refuses to answer; one that answers too late, with a child that keeps the pipe open

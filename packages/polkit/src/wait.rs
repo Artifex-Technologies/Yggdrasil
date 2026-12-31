@@ -41,11 +41,15 @@ fn parse(line: &str) -> Option<Shown> {
     Some(Shown { title, text, command, warning, button, part })
 }
 
-/// The box's size, in points: more pixels where Settings > Accessibility makes the text larger.
-const SIZE: egui::Vec2 = vec2(480.0, 284.0);
-const MARGIN: Margin = Margin { left: 26, right: 26, top: 24, bottom: 20 };
+/// The box's width, and the most it is high, in points: more pixels where Settings > Accessibility makes the text larger. It is as
+/// high as its words; with more of them the text can be scrolled.
+const WIDTH: f32 = 480.0;
+const HIGHEST: f32 = 340.0;
+const MARGIN: Margin = Margin { left: 24, right: 24, top: 24, bottom: 20 };
 /// How long the box says something new, in seconds, before its button counts.
 const READ: f64 = 0.7;
+/// By when the window has the height it was asked to have, in seconds, or as much of it as there is room for.
+const SOON: f64 = 1.0;
 
 struct Wait {
     rx: Receiver<Shown>,
@@ -55,6 +59,39 @@ struct Wait {
     /// The text size, and what the box is drawn at: less on a screen without that much room.
     text: f32,
     drawn: f32,
+    /// Where its height is measured, how high the window was asked to be, and when that changed last.
+    unseen: egui::Context,
+    high: f32,
+    asked: f64,
+}
+
+/// A context to measure in (`high_for`), drawn nowhere.
+fn unseen() -> egui::Context {
+    let ctx = egui::Context::default();
+    yggdrasil_ui::fonts::install(&ctx);
+    theme::apply(&ctx, true, None);
+    ctx
+}
+
+/// How high the box is that shows `s` whole.
+fn high_for(ctx: &egui::Context, s: &Shown) -> f32 {
+    let pal = theme::palette_with(true, None, false);
+    let screen_rect = Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(WIDTH, HIGHEST)));
+    let mut high = HIGHEST;
+    // (the fonts are there from the second time on)
+    for _ in 0..3 {
+        let mut out = ctx.run_ui(egui::RawInput { screen_rect, ..Default::default() }, |ui| {
+            let frame = egui::Frame::new().inner_margin(MARGIN);
+            egui::CentralPanel::default().frame(frame).show(ui, |ui| high = needed(HIGHEST, draw(ui, s, &pal).1));
+        });
+        out.textures_delta.clear();
+    }
+    high
+}
+
+/// The height for a box that is `now` high and has `spare` room (less than none when its text is cut off).
+fn needed(now: f32, spare: f32) -> f32 {
+    (now - spare).ceil().min(HIGHEST)
 }
 
 pub fn run() -> eframe::Result {
@@ -76,10 +113,12 @@ pub fn run() -> eframe::Result {
     let title = shown.title.clone();
     // opened at the size it stays at: the compositor centres it by that, and a window that grows later grows off the screen
     let text = f32::from(PanelConf::load().text_scale) / 100.0;
+    let unseen = unseen();
+    let high = high_for(&unseen, &shown);
     let options = eframe::NativeOptions {
         // a name of its own: the dock blinks for yggdrasil-polkit's, which waits for an answer; this one needs none
         viewport: egui::ViewportBuilder::default()
-            .with_inner_size(SIZE * text)
+            .with_inner_size(vec2(WIDTH, high) * text)
             .with_resizable(false)
             .with_decorations(false)
             .with_title(&title)
@@ -96,7 +135,7 @@ pub fn run() -> eframe::Result {
             // before the first frame: set in it, it holds from the second one on, and the window changes its size for a moment
             cc.egui_ctx.set_zoom_factor(text);
             let _ = ctx.set(cc.egui_ctx.clone());
-            Ok(Box::new(Wait { rx, shown, new: f64::NEG_INFINITY, text, drawn: text }))
+            Ok(Box::new(Wait { rx, shown, new: f64::NEG_INFINITY, text, drawn: text, unseen, high, asked: f64::NEG_INFINITY }))
         }),
     )
 }
@@ -128,19 +167,20 @@ impl eframe::App for Wait {
         theme::apply_accessibility(ui.ctx());
         let ctx = ui.ctx().clone();
         let now = ctx.zoom_factor();
+        let time = ctx.input(|i| i.time);
+        let size = vec2(WIDTH, self.high);
         if now != self.text && now != self.drawn {
             // the text size was changed while the box is open
             self.text = now;
-            ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(SIZE));
-        } else {
+            ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(size));
+        } else if time - self.asked > SOON {
             // a small screen gives the window less than it asked for: then all of it is smaller, and no button is out of sight
-            let fits = (ctx.viewport_rect().size() * now / SIZE).min_elem().clamp(0.5, self.text);
+            let fits = (ctx.viewport_rect().size() * now / size).min_elem().clamp(0.5, self.text);
             if (fits - now).abs() > 0.01 {
                 self.drawn = fits;
                 ctx.set_zoom_factor(fits);
             }
         }
-        let time = ctx.input(|i| i.time);
         self.begins(time);
         if let Some(s) = self.rx.try_iter().last() {
             // the dock and Alt+Tab name the window by its title
@@ -148,13 +188,19 @@ impl eframe::App for Wait {
                 ctx.send_viewport_cmd(egui::ViewportCommand::Title(s.title.clone()));
             }
             self.say(s, time);
+            let high = high_for(&self.unseen, &self.shown);
+            if high != self.high {
+                (self.high, self.asked) = (high, time);
+                ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(vec2(WIDTH, high) * (self.text / now)));
+                ctx.request_repaint_after(std::time::Duration::from_secs_f64(SOON + 0.05));
+            }
         }
         let (dark, accent) = (theme::system_dark(), theme::system_accent());
         theme::apply(&ctx, dark, accent);
         let pal = theme::palette_for(dark, accent);
         let answer = egui::CentralPanel::default()
             .frame(egui::Frame::new().fill(pal.bg).inner_margin(MARGIN))
-            .show(ui, |ui| draw(ui, &self.shown, &pal))
+            .show(ui, |ui| draw(ui, &self.shown, &pal).0)
             .inner;
         chrome::outline(&ctx, &pal);
         if let Some(a) = answer.filter(|a| self.counts(a, time)) {
@@ -164,8 +210,9 @@ impl eframe::App for Wait {
     }
 }
 
-fn draw(ui: &mut egui::Ui, s: &Shown, pal: &theme::Palette) -> Option<&'static str> {
-    let mut answer = None;
+/// The box: what was answered, and how much room its text leaves.
+fn draw(ui: &mut egui::Ui, s: &Shown, pal: &theme::Palette) -> (Option<&'static str>, f32) {
+    let (mut answer, mut spare) = (None, 0.0);
     if ground(ui) || ui.input(|i| i.key_pressed(Key::Escape)) {
         answer = Some("cancel");
     }
@@ -194,21 +241,23 @@ fn draw(ui: &mut egui::Ui, s: &Shown, pal: &theme::Palette) -> Option<&'static s
         }
         ui.add_space(8.0);
         ui.with_layout(Layout::left_to_right(Align::Min), |ui| {
-            ring(ui, s.part, pal);
+            let high = ring(ui, s.part, pal);
             ui.add_space(10.0);
-            egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
+            // (of itself it says it is 64 points high at least, also where it is not)
+            let text = egui::ScrollArea::vertical().auto_shrink(false).min_scrolled_height(0.0).show(ui, |ui| {
                 ui.vertical(|ui| {
                     ui.add(egui::Label::new(RichText::new(&s.title).size(19.0).strong()).wrap());
                     ui.add(egui::Label::new(RichText::new(&s.text).size(14.0)).wrap());
                 });
             });
+            spare = text.inner_rect.height() - text.content_size.y.max(high);
         });
     });
-    answer
+    (answer, spare)
 }
 
-/// How far it is: a ring that fills up with the percentage in it, or three dots while that is not known.
-fn ring(ui: &mut egui::Ui, part: Option<f32>, pal: &theme::Palette) {
+/// How far it is: a ring that fills up with the percentage in it, or three dots while that is not known. Its height.
+fn ring(ui: &mut egui::Ui, part: Option<f32>, pal: &theme::Palette) -> f32 {
     let (r, _) = ui.allocate_exact_size(vec2(56.0, 56.0), Sense::hover());
     let (p, c, rad) = (ui.painter(), r.center(), 24.0);
     p.circle_stroke(c, rad, Stroke::new(5.0, pal.border));
@@ -216,7 +265,7 @@ fn ring(ui: &mut egui::Ui, part: Option<f32>, pal: &theme::Palette) {
         for x in [-9.0, 0.0, 9.0] {
             p.circle_filled(c + vec2(x, 0.0), 2.6, pal.accent);
         }
-        return;
+        return r.height();
     };
     let steps = (64.0 * part).ceil() as usize;
     let at = |k: usize| {
@@ -227,6 +276,7 @@ fn ring(ui: &mut egui::Ui, part: Option<f32>, pal: &theme::Palette) {
         p.add(egui::Shape::line((0..=steps).map(at).collect(), Stroke::new(5.0, pal.accent)));
     }
     p.text(c, Align2::CENTER_CENTER, format!("{:.0} %", (part * 100.0).floor()), FontId::proportional(13.0), pal.text);
+    r.height()
 }
 
 #[cfg(test)]
@@ -235,8 +285,8 @@ mod tests {
 
     #[test]
     fn a_line_says_what_the_box_shows() {
-        let s = parse("Programs are being updated\t61 of 290 are done.\t\tCareful.\tRestart anyway\t210").unwrap();
-        assert_eq!((s.title.as_str(), s.button.as_str(), s.part), ("Programs are being updated", "Restart anyway", Some(0.21)));
+        let s = parse("Updates in progress\t61 of 290 are done.\t\tCareful.\tRestart anyway\t210").unwrap();
+        assert_eq!((s.title.as_str(), s.button.as_str(), s.part), ("Updates in progress", "Restart anyway", Some(0.21)));
         assert_eq!((s.command.as_str(), s.warning.as_str()), ("", "Careful."));
         let left = parse("a\tb\trun0 repair\td\te\t").unwrap();
         assert_eq!((left.command.as_str(), left.part), ("run0 repair", None), "not known");
@@ -249,14 +299,23 @@ mod tests {
     fn the_button_counts_once_new_words_can_have_been_read() {
         let line = |text: &str| parse(text).unwrap();
         let shown = line("A program is still busy\tMinos\t\tCan stop it.\tRestart anyway\t");
-        let mut w = Wait { rx: channel().1, shown, new: f64::NEG_INFINITY, text: 1.0, drawn: 1.0 };
+        let mut w = Wait {
+            rx: channel().1,
+            shown,
+            new: f64::NEG_INFINITY,
+            text: 1.0,
+            drawn: 1.0,
+            unseen: egui::Context::default(),
+            high: HIGHEST,
+            asked: 0.0,
+        };
         w.begins(20.0);
         assert!(!w.counts("anyway", 20.0) && !w.counts("anyway", 20.6) && w.counts("cancel", 20.0), "a box that has just come");
         w.begins(20.7);
         assert!(w.counts("anyway", 20.8), "only the first frame begins it");
-        w.say(line("Programs are being updated\t1 of 9\t\tCareful.\tRestart anyway\t111"), 60.0);
+        w.say(line("Updates in progress\t1 of 9\t\tCareful.\tRestart anyway\t111"), 60.0);
         assert!(!w.counts("anyway", 60.0) && !w.counts("anyway", 60.5) && w.counts("cancel", 60.0));
-        w.say(line("Programs are being updated\t2 of 9\t\tCareful.\tRestart anyway\t222"), 61.0);
+        w.say(line("Updates in progress\t2 of 9\t\tCareful.\tRestart anyway\t222"), 61.0);
         assert!(w.counts("anyway", 61.0), "only how far it is");
         // another program, and another note, with the same title and warning
         for (one, other) in [
@@ -275,13 +334,42 @@ mod tests {
         }
     }
 
+    /// As high as its words, up to a height from which on they are scrolled.
+    #[test]
+    fn the_box_is_as_high_as_its_words() {
+        let ctx = unseen();
+        let line = |text: &str, command: &str| {
+            high_for(&ctx, &parse(&format!("Updates in progress\t{text}\t{command}\tCareful.\tRestart anyway\t210")).unwrap())
+        };
+        let short = line("61 of 290 are done.", "");
+        assert!((150.0..200.0).contains(&short), "{short}");
+        let lines = line(&"Another program keeps the computer on too. ".repeat(4), "");
+        assert!(short + 10.0 < lines && lines < HIGHEST, "{lines}");
+        assert!(line("61 of 290 are done.", "run0 repair") > short + 30.0);
+        assert_eq!(line(&"word ".repeat(400), ""), HIGHEST);
+        // drawn that high it wants no other height, and the ring beside a single line keeps clear of the warning
+        let s = parse("Updates in progress\tShort.\t\tCareful.\tRestart anyway\t").unwrap();
+        let high = high_for(&ctx, &s);
+        let screen_rect = Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(WIDTH, high)));
+        let mut wants = 0.0;
+        for _ in 0..3 {
+            let mut out = ctx.run_ui(egui::RawInput { screen_rect, ..Default::default() }, |ui| {
+                egui::CentralPanel::default().frame(egui::Frame::new().inner_margin(MARGIN)).show(ui, |ui| {
+                    wants = needed(high, draw(ui, &s, &theme::palette_with(true, None, false)).1);
+                });
+            });
+            out.textures_delta.clear();
+        }
+        assert!((wants - high).abs() <= 1.0, "{wants} instead of {high}");
+    }
+
     /// One frame of the box: the texts in it with where they are, and the answer.
     fn frame(ctx: &egui::Context, s: &Shown, events: Vec<egui::Event>) -> (Vec<(String, egui::Rect)>, Option<&'static str>) {
         let pal = theme::palette_with(true, None, false);
-        let screen_rect = Some(egui::Rect::from_min_size(egui::Pos2::ZERO, SIZE));
+        let screen_rect = Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(WIDTH, HIGHEST)));
         let mut answer = None;
         let mut out = ctx.run_ui(egui::RawInput { screen_rect, events, ..Default::default() }, |ui| {
-            egui::CentralPanel::default().frame(egui::Frame::new().inner_margin(MARGIN)).show(ui, |ui| answer = draw(ui, s, &pal));
+            egui::CentralPanel::default().frame(egui::Frame::new().inner_margin(MARGIN)).show(ui, |ui| answer = draw(ui, s, &pal).0);
         });
         out.textures_delta.clear();
         let text = |c: egui::epaint::ClippedShape| match c.shape {
@@ -315,7 +403,7 @@ mod tests {
             for (above, below) in order.iter().zip(&order[1..]) {
                 assert!(above.bottom() <= below.top() + 1.0, "{texts:?}");
             }
-            assert!(order.iter().all(|r| r.left() >= 0.0 && r.right() <= SIZE.x && r.bottom() <= SIZE.y), "{texts:?}");
+            assert!(order.iter().all(|r| r.left() >= 0.0 && r.right() <= WIDTH && r.bottom() <= HIGHEST), "{texts:?}");
             assert!(order[1].height() >= 14.0, "the text: {texts:?}");
             // each answers where it is
             for (button, answer) in [(s.button.as_str(), "anyway"), ("Cancel", "cancel")] {
