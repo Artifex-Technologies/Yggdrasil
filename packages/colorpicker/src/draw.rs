@@ -69,6 +69,18 @@ pub fn draw_text(pix: &mut Pixmap, font: &FontVec, size: f32, x: f32, cy: f32, c
     }
 }
 
+pub fn text_width(font: &FontVec, size: f32, s: &str) -> f32 {
+    let f = font.as_scaled(PxScale::from(size));
+    let mut prev = None;
+    s.chars()
+        .map(|c| {
+            let id = f.glyph_id(c);
+            let kern = prev.replace(id).map_or(0.0, |p| f.kern(p, id));
+            kern + f.h_advance(id)
+        })
+        .sum()
+}
+
 pub fn fill_rounded(pix: &mut Pixmap, x: f32, y: f32, w: f32, h: f32, r: f32, c: Rgba) {
     let r = r.min(w / 2.0).min(h / 2.0).max(0.0);
     let mut pb = PathBuilder::new();

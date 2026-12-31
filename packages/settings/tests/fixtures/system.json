@@ -79,6 +79,8 @@
     "cat /proc/self/mountinfo": "25 1 0:22 / / rw,relatime - btrfs /dev/example rw\n99 25 0:77 / /home/example/Cloud/GoogleDrive rw,nosuid,nodev,relatime - fuse.rclone GoogleDrive: rw,user_id=1000,group_id=1000\n"
   },
   "tools": [
+    "yggdrasil-shot",
+    "yggdrasil-colorpicker",
     "yggdrasil-weather",
     "lpstat",
     "ufw",

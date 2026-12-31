@@ -117,6 +117,8 @@
     }
   ],
   "tools": [
+    "yggdrasil-shot",
+    "yggdrasil-colorpicker",
     "lpstat",
     "ufw",
     "snapper",

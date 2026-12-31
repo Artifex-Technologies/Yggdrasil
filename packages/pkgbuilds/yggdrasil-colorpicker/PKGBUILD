@@ -1,8 +1,9 @@
-# Yggdrasil's Color Picker: pick a colour anywhere on the screen (Win + Shift + C) and copy it: packages/colorpicker.
+# Yggdrasil's Color Picker (Win + Shift + C: a colour anywhere on the screen, copied) and Screen Ruler (Win + Ctrl + Shift + M):
+# packages/colorpicker.
 pkgname=yggdrasil-colorpicker
 pkgver=1.0.0
 pkgrel=1
-pkgdesc="Yggdrasil Color Picker: a frozen screen with a loupe, the colour copied in the chosen format"
+pkgdesc="Yggdrasil Color Picker and Screen Ruler: a color or a size from the frozen screen, copied"
 arch=('x86_64')
 url="https://github.com/Artifex-Technologies/Yggdrasil"
 license=('MPL-2.0')
