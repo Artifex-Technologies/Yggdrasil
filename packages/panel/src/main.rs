@@ -5461,9 +5461,10 @@ impl State {
         }
     }
 
-    /// Whether the open list draws this button, and a press at `at` on it counts (`notify::Seen`).
+    /// Whether the open list draws this button, and a press at `at` on it counts (`notify::Seen`). None does while a question that is
+    /// gone is still in the picture: the next one takes its place, and that picture may wait for the screen or for a buffer.
     fn shows(&self, button: &notify::NAct, at: Instant) -> bool {
-        let list = self.surfs.iter().position(|s| s.kind == Kind::Popup);
+        let list = self.surfs.iter().position(|s| s.kind == Kind::Popup && s.seen.all_wait(&self.model.notifs));
         self.list_hits().iter().any(|(_, a)| a == button) && list.is_some_and(|i| self.takes(i, button, at))
     }
 

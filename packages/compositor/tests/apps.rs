@@ -6164,6 +6164,24 @@ fn a_question_is_answered_in_the_notchs_list() {
     t.wait(5, "the one that slid up, the ring on its first button", |t| t.lists(NOTCH, 1));
     t.keys(&["Return"]);
     firewall.answered(below, "yes");
+    // the same while the list's last picture, another button lit in it, is still on its way to the screen
+    let [below, above] = ["Below again", "Above again"].map(|q| firewall.asks(0, q, q, &YES_OR_NO));
+    t.wait(5, "both again", |t| t.lists(NOTCH, 4));
+    let [yes, no] = [t.buttons(NOTCH.area)[0], t.buttons(NOTCH.area)[1]];
+    t.comp.must(&format!("pointer {} {}", yes.0, yes.1));
+    std::thread::sleep(2 * SEEN);
+    t.comp.must("flips HEADLESS-1 stop");
+    t.comp.must(&format!("pointer {} {}", no.0, no.1));
+    std::thread::sleep(Duration::from_millis(30));
+    while_stopped(t.p.child.id(), || drop(["click", "key Down", "key Return"].map(|c| t.comp.must(c))));
+    firewall.answered(above, "no");
+    std::thread::sleep(Duration::from_millis(300));
+    t.comp.must("flips HEADLESS-1 run");
+    assert_eq!(firewall.heard(), [], "Enter was not for the one that slid up, whose new place is not drawn yet");
+    t.comp.must("pointer 100 300");
+    t.wait(5, "the one that slid up again, the ring on its first button", |t| t.lists(NOTCH, 1));
+    t.keys(&["Return"]);
+    firewall.answered(below, "yes");
 
     // its program ends while the list is open
     let ended = t.ask("Stand-in", "Not answered in time", &YES_OR_NO);
