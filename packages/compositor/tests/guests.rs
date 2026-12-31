@@ -6,12 +6,13 @@ mod common;
 use std::os::fd::AsFd;
 use std::os::unix::net::UnixListener;
 
-use common::dnd::{start_drag, MAGENTA, MIME, RGB_MAGENTA};
+use common::dnd::{data_device, id_of, log, start_drag, text, until, Dragged, MAGENTA, MIME, RGB_MAGENTA, URI_MIME};
 use common::*;
 use wayland_client::globals::{registry_queue_init, GlobalListContents};
+use wayland_client::protocol::wl_data_device_manager::WlDataDeviceManager;
 use wayland_client::protocol::wl_registry::{self, WlRegistry};
 use wayland_client::protocol::wl_surface::WlSurface;
-use wayland_client::{Connection, Dispatch, QueueHandle};
+use wayland_client::{Connection, Dispatch, Proxy, QueueHandle};
 use wayland_protocols::wp::security_context::v1::client::wp_security_context_manager_v1::WpSecurityContextManagerV1;
 use wayland_protocols::wp::security_context::v1::client::wp_security_context_v1::WpSecurityContextV1;
 use wayland_protocols::xdg::shell::client::xdg_popup::{self, XdgPopup};
@@ -289,4 +290,139 @@ fn the_tag_goes_in_full_screen_with_a_second_screen_too() {
         comp.screenshot("HEADLESS-2");
     }
     comp.wait(5, "no tag after its time", |c| tag(&shot(c), all, GREEN) == 0 && framed_inside(&shot(c), all, GREEN));
+}
+
+/// A throwaway guest's window (YGG-770), and one of a program of this computer beside it.
+struct Beside {
+    comp: Compositor,
+    thrown: Client,
+    thrown_window: Window,
+    own: Client,
+    own_window: Window,
+    _open: std::io::PipeWriter,
+}
+
+/// Where the two windows are.
+const THROWN: (i32, i32) = (100, 200);
+const OWN: (i32, i32) = (700, 200);
+
+fn beside() -> Beside {
+    let comp = start();
+    let (mut thrown, _open) = guest(&comp, "guest/lab/red/throwaway");
+    let _ = thrown.input();
+    let thrown_window = thrown.window("test.thrown", "Files");
+    thrown.draw(&thrown_window, (300, 200), WHITE);
+    let mut own = comp.connect();
+    let _ = own.input();
+    let own_window = own.window("test.own", "Text");
+    own.draw(&own_window, (300, 200), WHITE);
+    comp.wait(10, "both windows", |c| c.window("test.thrown").is_some() && c.window("test.own").is_some());
+    for (app, (x, y)) in [("test.thrown", THROWN), ("test.own", OWN)] {
+        comp.must(&format!("place {} {x} {y} 300 200", id_of(&comp, app)));
+    }
+    Beside { comp, thrown, thrown_window, own, own_window, _open }
+}
+
+/// Gives the window `w` of the program `c` the keyboard, by a click.
+fn to(comp: &Compositor, c: &mut Client, w: &Window, (x, y): (i32, i32)) {
+    comp.must(&format!("pointer {} {}", x + 150, y + 100));
+    comp.must("click");
+    c.until("the keyboard", |s| s.kb_focus == Some(w.surface.id()));
+}
+
+fn manager(c: &Client) -> WlDataDeviceManager {
+    c.globals.bind(&c.qh, 3..=3, ()).expect("GTK gives a program no mouse and keyboard without it")
+}
+
+#[test]
+fn a_throwaway_guest_sees_the_sign_and_no_primary_selection() {
+    let _l = limit(60, "a throwaway guest's globals");
+    let comp = start();
+    let offers = |c: &Client, what: &str| c.globals.contents().clone_list().iter().any(|g| g.interface == what);
+    let thrown = guest(&comp, "guest/lab/red/throwaway");
+    let kept = guest(&comp, "guest/lab/red");
+    for (c, closed) in [(&thrown.0, true), (&kept.0, false), (&comp.connect(), false)] {
+        assert!(offers(c, "wl_data_device_manager"));
+        assert_eq!(offers(c, "yggdrasil_closed_selection_v1"), closed);
+        assert_eq!(offers(c, "zwp_primary_selection_device_manager_v1"), !closed);
+    }
+}
+
+#[test]
+fn what_a_throwaway_guest_copies_reaches_nobody_and_it_is_told_of_nothing() {
+    let _l = limit(60, "a throwaway guest's clipboard");
+    let mut b = beside();
+    let copies = |c: &mut Client, mime: &str| {
+        let (m, device) = (manager(c), data_device(c));
+        let source = m.create_data_source(&c.qh, Dragged);
+        source.offer(mime.into());
+        device.set_selection(Some(&source), 0);
+        c.roundtrip();
+        device
+    };
+    to(&b.comp, &mut b.own, &b.own_window, OWN);
+    let _own_device = copies(&mut b.own, MIME);
+    until(&mut [&mut b.own], "its own copy is offered to it", |l| l.mimes.iter().any(|m| m == MIME));
+
+    // the guest has the keyboard: it is offered nothing, and what it copies changes nothing
+    log(|l| (l.mimes.clear(), l.clipboard = None));
+    to(&b.comp, &mut b.thrown, &b.thrown_window, THROWN);
+    let _thrown_device = copies(&mut b.thrown, URI_MIME);
+    b.thrown.roundtrip();
+    assert!(
+        log(|l| l.clipboard.is_none() && l.mimes.is_empty() && !l.cancelled),
+        "neither offered anything, nor told that its own is gone"
+    );
+
+    to(&b.comp, &mut b.own, &b.own_window, OWN);
+    until(&mut [&mut b.own], "the clipboard is offered again", |l| l.clipboard.is_some() && !l.mimes.is_empty());
+    assert_eq!(log(|l| l.mimes.clone()), [MIME], "as it was before the guest copied");
+
+    // a guest that is kept has the clipboard
+    let (mut kept, _open) = guest(&b.comp, "guest/kept/blue");
+    let _ = kept.input();
+    log(|l| (l.mimes.clear(), l.clipboard = None));
+    let _kept_device = data_device(&mut kept);
+    let w = kept.window("test.kept", "Files");
+    kept.draw(&w, (300, 200), WHITE);
+    until(&mut [&mut kept], "it is offered the clipboard", |l| l.clipboard.is_some() && l.mimes == [MIME]);
+}
+
+#[test]
+fn nothing_is_dragged_into_a_throwaway_guest_or_out_of_it() {
+    let _l = limit(60, "a throwaway guest's drags");
+    let mut b = beside();
+    let presses = |comp: &Compositor, c: &mut Client, w: &Window, (x, y): (i32, i32)| {
+        comp.must(&format!("pointer {} {}", x + 100, y + 100));
+        c.until("the pointer", |s| s.pointer_on == Some(w.surface.id()));
+        comp.must("press");
+        c.until("the press", |s| s.button_serial != 0);
+        c.state.button_serial
+    };
+    // out of it: the drag ends as it starts, and is not shown
+    let _own_device = data_device(&mut b.own);
+    let serial = presses(&b.comp, &mut b.thrown, &b.thrown_window, THROWN);
+    let look = b.comp.must("pointer-look");
+    start_drag(&mut b.thrown, &b.thrown_window, MIME, serial, None);
+    until(&mut [&mut b.thrown], "it is told that the drag is cancelled", |l| l.cancelled);
+    b.comp.must(&format!("pointer {} {}", OWN.0 + 100, OWN.1 + 100));
+    b.own.roundtrip();
+    assert!(log(|l| l.entered.is_none() && l.mimes.is_empty()), "nothing comes to the window beside it");
+    assert_eq!(b.comp.must("pointer-look"), look, "no closed hand");
+    b.comp.must("release");
+
+    // into it: it is not told of the drag, and what is let go there is not dropped
+    log(|l| (l.cancelled = false, l.entered = None));
+    let _thrown_device = data_device(&mut b.thrown);
+    let serial = presses(&b.comp, &mut b.own, &b.own_window, OWN);
+    let (m, device) = (manager(&b.own), data_device(&mut b.own));
+    device.start_drag(Some(&text(&b.own, &m)), &b.own_window.surface, None, serial);
+    b.own.roundtrip();
+    b.comp.must(&format!("pointer {} {}", THROWN.0 + 150, THROWN.1 + 100));
+    b.comp.must(&format!("pointer {} {}", THROWN.0 + 160, THROWN.1 + 100));
+    b.thrown.roundtrip();
+    assert!(log(|l| l.entered.is_none() && !l.cancelled), "the guest is told of nothing while the drag goes on");
+    b.comp.must("release");
+    until(&mut [&mut b.own, &mut b.thrown], "the program is told that nobody took it", |l| l.cancelled);
+    assert!(log(|l| !l.dropped && l.sent == 0));
 }

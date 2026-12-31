@@ -20,6 +20,7 @@
 
 mod accesskeys;
 mod capture;
+mod closed;
 mod configs;
 mod constraints;
 mod control;

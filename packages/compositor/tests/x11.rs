@@ -5472,3 +5472,263 @@ fn a_click_right_after_the_order_changed_goes_to_the_window_that_is_seen() {
     });
     assert!(told.iter().all(|n| *n > 0), "every click of a kind waited as long as it may: {told:?}");
 }
+
+/// How long the desktop leaves a Wayland program without an answer, over and over `for_` this time: a frame for its picture and a
+/// typed key. The longest comes last. (`c` has the keyboard with `w`.)
+fn waits(comp: &Compositor, c: &mut Client, w: &Window, for_: Duration) -> Vec<Duration> {
+    let (start, mut waits) = (Instant::now(), vec![]);
+    while start.elapsed() < for_ {
+        let asked = Instant::now();
+        c.state.keys.clear();
+        let frames = c.frames(w);
+        comp.must("key a");
+        c.frame(w);
+        while c.state.keys.is_empty() || c.frames(w) == frames {
+            assert!(asked.elapsed() < Duration::from_secs(15), "no frame or no key for 15 s\n{}", comp.log_tail(20));
+            c.roundtrip();
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        waits.push(asked.elapsed());
+    }
+    waits.sort();
+    waits
+}
+
+/// Fails if the desktop left the program waiting: 9 of 10 times for longer than `usual` milliseconds, or once for ten times as long.
+/// (Without the work on this, it had no answer for 15 s: these limits leave room for a computer that is busy with other things.)
+fn goes_on(comp: &Compositor, waits: &[Duration], limit: u64, what: &str) {
+    let (usual, longest) = (waits[waits.len() * 9 / 10], waits[waits.len() - 1]);
+    let fine = usual < Duration::from_millis(limit) && longest < Duration::from_millis(10 * limit);
+    assert!(fine, "{what}: 9 of 10 waits up to {usual:?}, the longest {longest:?}\n{}", comp.log_tail(20));
+}
+
+/// A Wayland program with the keyboard on a desktop with XWayland, for the tests that hold XWayland up.
+fn a_wayland_program_beside_xwayland(screen: &str) -> (Compositor, String, Client, Window) {
+    let (comp, display) = with_xwayland_env(&["--size", screen], &[("YGGDRASIL_COMPOSITOR_DEBUG", "1")], |_| {});
+    let mut c = comp.connect();
+    c.input();
+    let w = c.window("typed", "Typed");
+    c.draw(&w, (200, 150), 0xff0000ff);
+    comp.wait(10, "the Wayland window", |c| c.window("typed").is_some());
+    (comp, display, c, w)
+}
+
+/// XWayland hangs while an X11 program changes its window's properties: its title, its size hints, its icon's name. What it changed
+/// cannot be asked for then, and the desktop goes on without: a Wayland program gets its frames and what is typed. When XWayland goes
+/// on, the window has the title it was given last.
+#[test]
+fn a_wayland_program_gets_its_frames_and_keys_while_xwayland_hangs() {
+    if !xwayland_installed() {
+        eprintln!("skipped: XWayland is not installed");
+        return;
+    }
+    let _l = limit(90, "a Wayland program while XWayland hangs");
+    let (comp, display, mut c, w) = a_wayland_program_beside_xwayland("1000x600");
+    let prog = Game::open(&comp, &display, "Prog", (300, 200));
+    let id = client_of(&comp, "typed");
+    comp.must(&format!("activate {id}"));
+    c.until("the keyboard", |s| s.kb_focus.is_some());
+    let xwayland = xwayland_of(&comp).expect("an Xwayland");
+    let hints = prog.atom("WM_NORMAL_HINTS");
+    for round in 0..5 {
+        let over = AtomicBool::new(false);
+        let told = std::thread::scope(|threads| {
+            let _end = Over(&over);
+            threads.spawn(|| {
+                for n in 0u32.. {
+                    if over.load(Ordering::Relaxed) {
+                        break;
+                    }
+                    let name = format!("title {n}");
+                    let _ = prog.conn.change_property8(PropMode::REPLACE, prog.win, AtomEnum::WM_NAME, AtomEnum::STRING, name.as_bytes());
+                    let sizes = [16u32, 0, 0, 0, 0, 100 + n % 50, 80, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+                    let _ = prog.conn.change_property32(PropMode::REPLACE, prog.win, hints, AtomEnum::WM_SIZE_HINTS, &sizes);
+                    let _ = prog.conn.flush();
+                    std::thread::sleep(Duration::from_micros(200));
+                }
+            });
+            std::thread::sleep(Duration::from_millis(200));
+            let mut told = vec![];
+            while_stopped(xwayland, || {
+                over.store(true, Ordering::Relaxed);
+                told = waits(&comp, &mut c, &w, Duration::from_secs(1));
+            });
+            told
+        });
+        goes_on(&comp, &told, 100, &format!("round {round}"));
+        let last = format!("last of round {round}");
+        prog.conn.change_property8(PropMode::REPLACE, prog.win, AtomEnum::WM_NAME, AtomEnum::STRING, last.as_bytes()).unwrap();
+        prog.conn.flush().unwrap();
+        comp.wait(10, "the last title", |c| c.window("Prog").is_some_and(|w| w.title == last));
+    }
+}
+
+/// An X11 program that switches full screen on and off 500 times a second does not hold the desktop up,
+/// on a large screen too: XWayland needs far longer for each of these sizes than the program takes to ask for the next. When it
+/// stops, XWayland has soon done all of it.
+#[test]
+fn a_storm_of_full_screen_requests_does_not_hold_up_the_desktop() {
+    if !xwayland_installed() {
+        eprintln!("skipped: XWayland is not installed");
+        return;
+    }
+    let _l = limit(120, "a storm of full screen requests");
+    let (comp, display, mut c, w) = a_wayland_program_beside_xwayland("3840x2160");
+    let prog = Game::open(&comp, &display, "Prog", (1280, 720));
+    let id = client_of(&comp, "typed");
+    comp.must(&format!("activate {id}"));
+    c.until("the keyboard", |s| s.kb_focus.is_some());
+    let (on, off) = (prog.wants_full_screen(true), prog.wants_full_screen(false));
+    let over = AtomicBool::new(false);
+    let told = std::thread::scope(|threads| {
+        let _end = Over(&over);
+        threads.spawn(|| {
+            let start = Instant::now();
+            for n in 0u32.. {
+                if over.load(Ordering::Relaxed) {
+                    break;
+                }
+                prog.ask(if n % 2 == 0 { on } else { off });
+                std::thread::sleep((start + Duration::from_millis(2) * n).saturating_duration_since(Instant::now()));
+            }
+            prog.ask(off);
+        });
+        waits(&comp, &mut c, &w, Duration::from_secs(8))
+    });
+    // (a screen of this size is a lot to draw without a graphics card; on my computer the longest is some 20 ms)
+    goes_on(&comp, &told, 500, "the storm");
+    let settled = |c: &Compositor| c.window("Prog").is_some_and(|w| !w.has("fullscreen") && (w.size.0, w.size.1) == (1280, 720));
+    comp.wait(20, "the window at its own size again", |c| settled(c) && prog.x_window().2 == 1280);
+}
+
+/// An X11 window is moved over and over while XWayland hangs: the desktop goes on, and XWayland has the window at its last place when
+/// it goes on too.
+#[test]
+fn an_x11_window_can_be_moved_while_xwayland_hangs() {
+    if !xwayland_installed() {
+        eprintln!("skipped: XWayland is not installed");
+        return;
+    }
+    let _l = limit(60, "moving a window while XWayland hangs");
+    let (comp, display, mut c, w) = a_wayland_program_beside_xwayland("1000x600");
+    let prog = Game::open(&comp, &display, "Prog", (300, 200));
+    let [id, typed] = ["Prog", "typed"].map(|class| client_of(&comp, class));
+    comp.must(&format!("activate {typed}"));
+    c.until("the keyboard", |s| s.kb_focus.is_some());
+    while_stopped(xwayland_of(&comp).expect("an Xwayland"), || {
+        for n in 0..2000 {
+            let asked = Instant::now();
+            comp.must(&format!("place {id} {} {} 300 200", 100 + n % 50, 100 + n % 30));
+            assert!(asked.elapsed() < Duration::from_secs(1), "place {n} took {:?}", asked.elapsed());
+        }
+        comp.must(&format!("place {id} 210 170 320 210"));
+        goes_on(&comp, &waits(&comp, &mut c, &w, Duration::from_millis(500)), 100, "while XWayland hangs");
+    });
+    comp.wait(10, "the window's last place", |_| prog.x_window() == (210, 170, 320, 210));
+}
+
+/// XWayland hangs in the middle of an X11 program's changes and is then killed: its windows go, the desktop goes on, and the next X11
+/// program gets a new XWayland.
+#[test]
+fn an_xwayland_that_hung_and_was_killed_is_started_again() {
+    if !xwayland_installed() {
+        eprintln!("skipped: XWayland is not installed");
+        return;
+    }
+    let _l = limit(90, "a killed XWayland");
+    let (comp, display, mut c, w) = a_wayland_program_beside_xwayland("1000x600");
+    for round in 0..3 {
+        let prog = Game::open(&comp, &display, "Prog", (300, 200));
+        let id = client_of(&comp, "typed");
+        comp.must(&format!("activate {id}"));
+        c.until("the keyboard", |s| s.kb_focus.is_some());
+        let xwayland = xwayland_of(&comp).expect("an Xwayland");
+        for n in 0..500 {
+            let name = format!("title {n}");
+            prog.conn.change_property8(PropMode::REPLACE, prog.win, AtomEnum::WM_NAME, AtomEnum::STRING, name.as_bytes()).unwrap();
+        }
+        prog.conn.flush().unwrap();
+        // SAFETY: signals to the test's own XWayland
+        unsafe { libc::kill(xwayland as i32, libc::SIGSTOP) };
+        let prog_id = client_of(&comp, "Prog");
+        for n in 0..100 {
+            comp.must(&format!("place {prog_id} {} 100 300 200", 100 + n));
+        }
+        unsafe { libc::kill(xwayland as i32, libc::SIGKILL) };
+        comp.wait(10, "its window to go", |c| c.window("Prog").is_none());
+        goes_on(&comp, &waits(&comp, &mut c, &w, Duration::from_millis(300)), 100, &format!("round {round}"));
+        comp.wait(10, "the old XWayland to go", |c| xwayland_of(c) != Some(xwayland));
+    }
+}
+
+/// A full screen X11 program leaves full screen, hides its window and shows it again, all at once: the window is shown as it asked for
+/// last, not full screen again. (The window manager has to look at the window's state after it has done what was asked before.)
+#[test]
+fn a_window_that_leaves_full_screen_and_is_shown_again_at_once_is_not_full_screen() {
+    if !xwayland_installed() {
+        eprintln!("skipped: XWayland is not installed");
+        return;
+    }
+    let _l = limit(60, "full screen left and the window shown again");
+    let (comp, display) = with_xwayland_on(&["--size", "1000x600"], |_| {});
+    let prog = Game::open(&comp, &display, "Prog", (300, 200));
+    let (on, off, state) = (prog.wants_full_screen(true), prog.wants_full_screen(false), prog.atom("_NET_WM_STATE"));
+    let to = EventMask::SUBSTRUCTURE_REDIRECT | EventMask::SUBSTRUCTURE_NOTIFY;
+    for round in 0..20 {
+        prog.ask(on);
+        comp.wait(10, "full screen", |c| c.window("Prog").is_some_and(|w| w.has("fullscreen") && w.size == (1000, 600)));
+        prog.conn.send_event(false, prog.root, to, off).unwrap();
+        prog.conn.unmap_window(prog.win).unwrap();
+        prog.map();
+        // (the window manager took all three once it has answered what is asked after them)
+        prog.conn
+            .change_property8(PropMode::REPLACE, prog.win, AtomEnum::WM_NAME, AtomEnum::STRING, format!("{round}").as_bytes())
+            .unwrap();
+        prog.conn.flush().unwrap();
+        comp.wait(10, "the window shown again", |c| c.window("Prog").is_some_and(|w| w.title == format!("{round}")));
+        let shown = comp.window("Prog").unwrap();
+        assert!(!shown.has("fullscreen"), "round {round}: {shown:?}");
+        let says = prog.conn.get_property(false, prog.win, state, AtomEnum::ATOM, 0, 64).unwrap().reply().unwrap();
+        let full = prog.atom("_NET_WM_STATE_FULLSCREEN");
+        assert!(!says.value32().is_some_and(|mut s| s.any(|a| a == full)), "round {round}: its property says full screen");
+    }
+}
+
+/// An X11 program names its sync counter and right after it says that it can be asked to close: the desktop takes both, and closing it
+/// asks it. (The window manager reads both at the first change, and does not ask again for the second.)
+#[test]
+fn a_program_that_changes_two_things_at_once_is_understood() {
+    if !xwayland_installed() {
+        eprintln!("skipped: XWayland is not installed");
+        return;
+    }
+    let _l = limit(60, "two changes at once");
+    let (comp, display) = with_xwayland_on(&["--size", "1000x600"], |_| {});
+    let prog = Game::open(&comp, &display, "Prog", (300, 200));
+    let [counter, protocols, delete] = ["_NET_WM_SYNC_REQUEST_COUNTER", "WM_PROTOCOLS", "WM_DELETE_WINDOW"].map(|a| prog.atom(a));
+    // (the desktop takes changes in their order: once it has a new title, it has what came before)
+    let taken = |title: String| {
+        prog.conn.change_property8(PropMode::REPLACE, prog.win, AtomEnum::WM_NAME, AtomEnum::STRING, title.as_bytes()).unwrap();
+        prog.conn.flush().unwrap();
+        comp.wait(10, "the title", |c| c.window("Prog").is_some_and(|w| w.title == title));
+    };
+    for round in 0..20 {
+        prog.conn.change_property32(PropMode::REPLACE, prog.win, protocols, AtomEnum::ATOM, &[]).unwrap();
+        taken(format!("{round} before"));
+        prog.conn.change_property32(PropMode::REPLACE, prog.win, counter, AtomEnum::CARDINAL, &[1]).unwrap();
+        prog.conn.change_property32(PropMode::REPLACE, prog.win, protocols, AtomEnum::ATOM, &[delete]).unwrap();
+        prog.conn.flush().unwrap();
+        taken(format!("{round} after"));
+        comp.must(&format!("close {}", client_of(&comp, "Prog")));
+        let start = Instant::now();
+        loop {
+            // (a program that is not asked is ended: its connection breaks)
+            match prog.conn.poll_for_event().expect("the program is asked to close, not ended") {
+                Some(x11rb::protocol::Event::ClientMessage(m)) if m.type_ == protocols && m.data.as_data32()[0] == delete => break,
+                Some(_) => {}
+                None => std::thread::sleep(Duration::from_millis(1)),
+            }
+            assert!(start.elapsed() < Duration::from_secs(10), "not asked to close");
+        }
+    }
+}
