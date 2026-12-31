@@ -138,6 +138,8 @@ pub struct Progress {
     pub total_files: AtomicU64,
     pub done_bytes: AtomicU64,
     pub done_files: AtomicU64,
+    /// Whole folders that were moved in one step. How many files are in them nobody knows: the count may have come too late.
+    pub done_folders: AtomicU64,
     /// The counting of everything to copy is still going, so the totals are not final.
     pub scanning: AtomicBool,
     /// Set by the Cancel button; the transfer stops at the next chunk.
@@ -1788,7 +1790,9 @@ impl<'a> Run<'a> {
             _ => {}
         }
         let done = matches!(state, FileState::Done | FileState::Replaced | FileState::KeptBoth);
-        if done && !matches!(m.how, How::Renamed { folder: true }) {
+        if done && matches!(m.how, How::Renamed { folder: true }) {
+            self.prog.done_folders.fetch_add(1, Ordering::Relaxed);
+        } else if done {
             self.prog.file_done();
         }
         // a copy that may not be written yet is there all the same; of a move the original still is

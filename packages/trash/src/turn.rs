@@ -100,21 +100,37 @@ fn no_lock(path: &Path, e: &io::Error) -> io::Error {
 }
 
 /// The folder of the locks, which only this user may use. All of this user's programs have to find the same one: where there is no
-/// folder for what runs, it is in /tmp.
+/// folder for what runs, it is in the home folder. In /tmp, where another user could have made it first, only without a home folder
+/// that can be written to.
 fn locks() -> io::Result<PathBuf> {
-    let user = uid();
-    let given = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from).filter(|d| d.is_absolute());
-    let runtime = given.into_iter().chain([format!("/run/user/{user}").into()]).find(|d| d.is_dir());
-    let locks = runtime.map_or_else(|| format!("/tmp/minos-drives-{user}").into(), |d| d.join("minos-drives"));
-    match DirBuilder::new().mode(0o700).create(&locks) {
-        Err(e) if e.kind() != io::ErrorKind::AlreadyExists => return Err(no_lock(&locks, &e)),
+    let dir = |name| std::env::var_os(name).map(PathBuf::from).filter(|d| d.is_absolute());
+    let runtime = dir("XDG_RUNTIME_DIR").into_iter().chain([format!("/run/user/{}", uid()).into()]).find(|d| d.is_dir());
+    locks_in(runtime.as_deref(), dir("HOME").as_deref(), Path::new("/tmp"))
+}
+
+fn locks_in(runtime: Option<&Path>, home: Option<&Path>, tmp: &Path) -> io::Result<PathBuf> {
+    if let Some(d) = runtime {
+        return own_folder(d.join("minos-drives"));
+    }
+    let name = format!("minos-drives-{}", uid());
+    let cache = home.filter(|d| d.is_dir()).map(|d| d.join(".cache"));
+    if let Some(locks) = cache.filter(|d| std::fs::create_dir_all(d).is_ok()).and_then(|d| own_folder(d.join(&name)).ok()) {
+        return Ok(locks);
+    }
+    own_folder(tmp.join(name))
+}
+
+/// The folder at `path`, made if it is not there, if only this user may use it.
+fn own_folder(path: PathBuf) -> io::Result<PathBuf> {
+    match DirBuilder::new().mode(0o700).create(&path) {
+        Err(e) if e.kind() != io::ErrorKind::AlreadyExists => return Err(no_lock(&path, &e)),
         _ => {}
     }
-    let m = std::fs::symlink_metadata(&locks)?;
-    if !m.is_dir() || m.uid() != user || m.mode() & 0o077 != 0 {
-        return Err(no_lock(&locks, &io::Error::other("others may use it")));
+    let m = std::fs::symlink_metadata(&path)?;
+    if !m.is_dir() || m.uid() != uid() || m.mode() & 0o077 != 0 {
+        return Err(no_lock(&path, &io::Error::other("others may use it")));
     }
-    Ok(locks)
+    Ok(path)
 }
 
 #[cfg(test)]
@@ -228,5 +244,27 @@ mod tests {
     #[test]
     fn the_locks_are_for_this_user_only() {
         assert_eq!(std::fs::metadata(locks().unwrap()).unwrap().mode() & 0o777, 0o700);
+    }
+
+    /// Without a folder for what runs: whoever made the one in /tmp first kept Minos from moving anything.
+    #[test]
+    fn without_a_runtime_folder_the_locks_are_where_nobody_else_can_make_them() {
+        let d = std::env::temp_dir().join(format!("trash-locks-{}", std::process::id()));
+        let (run, home, tmp) = (d.join("run"), d.join("home"), d.join("tmp"));
+        let name = format!("minos-drives-{}", uid());
+        for dir in [&run, &home, &tmp] {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        // one that others may use, as another user's would be
+        std::fs::create_dir(tmp.join(&name)).unwrap();
+        std::fs::set_permissions(tmp.join(&name), std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        assert_eq!(locks_in(Some(&run), Some(&home), &tmp).unwrap(), run.join("minos-drives"));
+        assert_eq!(locks_in(None, Some(&home), &tmp).unwrap(), home.join(".cache").join(&name));
+        assert!(locks_in(None, None, &tmp).is_err(), "never one that others may use");
+        std::fs::remove_dir(tmp.join(&name)).unwrap();
+        for no_home in [None, Some(d.join("none"))] {
+            assert_eq!(locks_in(None, no_home.as_deref(), &tmp).unwrap(), tmp.join(&name));
+        }
+        std::fs::remove_dir_all(&d).unwrap();
     }
 }

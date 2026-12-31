@@ -119,6 +119,16 @@ pub(crate) fn clean(dir: &Path) {
     }
 }
 
+/// Writes `text` to `path`, whose folder is made if it is not there: the old file stays until the new one is whole, and of two windows
+/// that write at once the last has it.
+pub(crate) fn write_whole(path: &Path, text: &[u8]) -> io::Result<()> {
+    let dir = path.parent().unwrap_or(Path::new("/"));
+    std::fs::create_dir_all(dir)?;
+    clean(dir);
+    let new = self::path(dir, None)?;
+    std::fs::write(&new, text).and_then(|()| std::fs::rename(&new, path)).inspect_err(|_| drop(std::fs::remove_file(&new)))
+}
+
 /// A new file that another program writes for Minos: it has a hidden name until it is whole. Dropped before that it is deleted, and
 /// nothing else is.
 pub struct Draft(PathBuf);
@@ -161,6 +171,33 @@ pub(crate) mod tests {
     /// A hidden file in `dir` that a Minos left before this computer was started again.
     pub(crate) fn left_behind(dir: &Path) {
         std::fs::write(dir.join(Maker { boot: 1, ..Maker::me().unwrap().clone() }.name(0)), "half").unwrap();
+    }
+
+    /// Two windows that are closed together: both wrote to one name, so one put the other's half file in place, or found none.
+    #[test]
+    fn what_several_write_at_once_is_whole() {
+        let d = std::env::temp_dir().join(format!("minos-whole-{}", std::process::id()));
+        let file = d.join("made/state.json");
+        write_whole(&file, b"").unwrap();
+        left_behind(&d.join("made"));
+        std::thread::scope(|s| {
+            for n in 0..8 {
+                let (file, text) = (&file, vec![b'a' + n; 200_000]);
+                s.spawn(move || {
+                    for _ in 0..40 {
+                        write_whole(file, &text).unwrap();
+                        let now = std::fs::read(file).unwrap();
+                        assert!(now.len() == text.len() && now.iter().all(|b| *b == now[0]), "a half one, or of two");
+                    }
+                });
+            }
+        });
+        assert_eq!(std::fs::read_dir(d.join("made")).unwrap().count(), 1, "nothing is left beside it");
+        // where it cannot go
+        std::fs::create_dir_all(d.join("folder/in it")).unwrap();
+        assert!(write_whole(&d.join("folder"), b"x").is_err());
+        assert_eq!(std::fs::read_dir(&d).unwrap().count(), 2);
+        std::fs::remove_dir_all(&d).unwrap();
     }
 
     #[test]

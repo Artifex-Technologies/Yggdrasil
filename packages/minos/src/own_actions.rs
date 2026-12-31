@@ -89,13 +89,7 @@ pub fn load(state: &Path) -> Vec<OwnAction> {
 }
 
 pub fn save(state: &Path, actions: &[OwnAction]) -> std::io::Result<()> {
-    let path = state.with_file_name(FILE);
-    if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir)?;
-    }
-    let tmp = path.with_extension("json.tmp");
-    std::fs::write(&tmp, serde_json::to_vec_pretty(actions).map_err(std::io::Error::other)?)?;
-    std::fs::rename(tmp, path)
+    crate::hidden::write_whole(&state.with_file_name(FILE), &serde_json::to_vec_pretty(actions).map_err(std::io::Error::other)?)
 }
 
 /// The words of a line; quotes of either kind keep one together, and a backslash takes the next character as it is.

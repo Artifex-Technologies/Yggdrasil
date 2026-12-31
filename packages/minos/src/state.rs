@@ -232,14 +232,9 @@ impl State {
         s
     }
 
-    /// Write atomically (temp file then rename) so a crash cannot leave half a file.
+    /// Written whole or not at all: other windows write it too.
     pub fn save_to(&self, path: &Path) -> std::io::Result<()> {
-        if let Some(dir) = path.parent() {
-            std::fs::create_dir_all(dir)?;
-        }
-        let tmp = path.with_extension("json.tmp");
-        std::fs::write(&tmp, serde_json::to_vec_pretty(self).map_err(std::io::Error::other)?)?;
-        std::fs::rename(tmp, path)
+        crate::hidden::write_whole(path, &serde_json::to_vec_pretty(self).map_err(std::io::Error::other)?)
     }
 
     pub fn toggle_favorite(&mut self, p: &Path) {
