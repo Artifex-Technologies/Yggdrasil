@@ -1,0 +1,27 @@
+[package]
+name = "yggdrasil-screenwatch"
+version = "0.1.0"
+edition = "2021"
+description = "Yggdrasil's screen watch: when a screen stands still because its graphics driver no longer answers, it writes down which one and since when, and offers a restart. It ends nothing by itself."
+license = "MPL-2.0"
+
+[lib]
+name = "yggdrasil_screenwatch"
+path = "src/lib.rs"
+
+[[bin]]
+name = "yggdrasil-screenwatch"
+path = "src/main.rs"
+
+[dependencies]
+libc = "0.2"
+yggdrasil-conf = { path = "../yggdrasil-conf" }
+# the compositor's control socket: which windows are open, which screen is the main one, whether the session is locked
+yggdrasil-wm = { path = "../wm" }
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true
