@@ -455,8 +455,8 @@ enum Action {
     CloudUnmount(String),
     /// Settings > Cloud Storage.
     ManageCloud,
-    /// In a guest that is gone with its window (throwaway.rs), with the internet or without.
-    OpenThrowaway(PathBuf, bool),
+    /// To a throwaway guest of Limbo's (throwaway.rs).
+    ToGuest(PathBuf, throwaway::Way),
     /// One's own action (own_actions.rs) with these files.
     Own(OwnAction, Vec<PathBuf>),
     /// The left pane's trash (foot.rs).
@@ -1284,14 +1284,27 @@ pub(crate) fn file_entries(
         // one file at a time, on this computer (not inside an archive, not a cloud file not downloaded yet)
         let local = !matches!(drive_avail(cx.st, e), Some(cloud::Avail::Cloud | cloud::Avail::Partial));
         let one = targets.len() == 1 && e.usage.is_none() && !archive::inside(&e.path) && local;
-        if one && throwaway::opens(&e.name) {
-            let what = "For a file you do not trust: it opens in a sealed guest that is gone when you close it";
-            if ui.entry_if(true, "Open in a throwaway guest", what) {
-                actions.push(Action::OpenThrowaway(e.path.clone(), false));
-            }
-            let what = "The same, and the file may load what it wants from the internet. Asks for your password";
-            if ui.entry_if(true, "Open in a throwaway guest with internet", what) {
-                actions.push(Action::OpenThrowaway(e.path.clone(), true));
+        for (way, name, what) in [
+            (
+                throwaway::Way::Open,
+                "Open in a throwaway guest",
+                "For a file you do not trust: it opens in a sealed guest that is gone when you close it",
+            ),
+            (
+                throwaway::Way::OpenWithInternet,
+                "Open in a throwaway guest with internet",
+                "The same, and the file may load what it wants from the internet. Asks for your password",
+            ),
+            (
+                throwaway::Way::HarmlessCopy,
+                "Make a harmless copy",
+                "For a file you do not trust: a copy beside it with pictures of its pages and nothing else, safe to keep and to send on",
+            ),
+        ] {
+            // (in the Trash there is no room for a copy)
+            let fits = one && !(in_bin && way == throwaway::Way::HarmlessCopy);
+            if fits && throwaway::offers(&e.name, way) && ui.entry_if(true, name, what) {
+                actions.push(Action::ToGuest(e.path.clone(), way));
             }
         }
         if one && !in_bin {
@@ -4612,9 +4625,9 @@ impl App {
                         self.status = e;
                     }
                 }
-                Action::OpenThrowaway(file, internet) => {
+                Action::ToGuest(file, way) => {
                     // (what happens from here on Limbo says itself, in a notification)
-                    if let Err(e) = throwaway::open(&file, internet) {
+                    if let Err(e) = throwaway::ask(&file, way) {
                         self.status = format!("Limbo could not be started: {e}");
                     }
                 }
