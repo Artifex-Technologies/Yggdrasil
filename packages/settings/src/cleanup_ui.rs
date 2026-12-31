@@ -2,7 +2,8 @@
 //! says it may. packages/cleanup counts and removes; this is the page.
 //!
 //! - Quick cleanup is what programs make again by themselves: ticked from the start, but for the game shaders. Yours to decide (the
-//!   trash, old downloads) is never ticked from the start; its lists have a tick for each thing.
+//!   trash, build folders, old downloads, big old files, duplicates) is never ticked from the start; its lists have a tick for each
+//!   thing.
 //! - The bar at the bottom says what is gained. Clean up asks with the whole list first, and exactly that list goes; afterwards the
 //!   page says what was freed, and what stayed and why.
 //! - A tick is for one thing, not for its name: another thing that gets the name is not ticked. A cleaning takes the ticks of
@@ -38,7 +39,7 @@ const LIST_STEP: usize = 200;
 const FAILED_SHOWN: usize = 50;
 
 const QUICK: [Kind; 3] = [Kind::Caches, Kind::Previews, Kind::Shaders];
-const YOURS: [Kind; 2] = [Kind::Trash, Kind::Downloads];
+const YOURS: [Kind; 5] = [Kind::Trash, Kind::Builds, Kind::Downloads, Kind::Big, Kind::Duplicates];
 /// Ticked from the start. (The shaders and the last two of the system's have a price.)
 const STARTED: [Kind; 5] = [Kind::Caches, Kind::Previews, Kind::OldPackages, Kind::Logs, Kind::Crashes];
 /// How many past cleanups are shown.
@@ -52,13 +53,21 @@ fn title(kind: Kind) -> &'static str {
         Kind::Previews => "Picture previews",
         Kind::Shaders => "Game shaders",
         Kind::Trash => "Trash",
+        Kind::Builds => "Build folders",
         Kind::Downloads => "Old downloads",
+        Kind::Big => "Big old files",
+        Kind::Duplicates => "Duplicate files",
         Kind::OldPackages => "Old packages",
         Kind::Logs => "Old logs",
         Kind::Crashes => "Crash reports",
         Kind::CurrentPackages => "Current packages",
         Kind::RestorePoints => "Old restore points",
     }
+}
+
+/// The things of this kind lie all over the home folder, each named by its way from there.
+fn all_over(kind: Kind) -> bool {
+    matches!(kind, Kind::Builds | Kind::Big | Kind::Duplicates)
 }
 
 fn of_system(kind: Kind) -> bool {
@@ -147,6 +156,7 @@ fn made_up(list: &[crate::fixture::CleanupFixture]) -> Vec<Found> {
             let item = |i: &crate::fixture::CleanupFixture| {
                 let mut item = Item::new(&i.name, i.bytes, &i.folder);
                 (item.day, item.open, item.parts) = (i.day.clone(), i.open, i.parts);
+                item.note.clone_from(&i.note);
                 item.partial = kind == Kind::RestorePoints;
                 item
             };
@@ -496,7 +506,7 @@ impl Panel {
         let chosen = self.chosen();
         let mut lines = Vec::new();
         for (kind, items) in &chosen {
-            let how = if *kind == Kind::Downloads { "to the trash" } else { "deleted" };
+            let how = if kind.to_trash() { "to the trash" } else { "deleted" };
             let much = match items.first() {
                 Some(i) if *kind == Kind::RestorePoints => i.name(),
                 _ => amount(items.iter().copied()),
@@ -617,9 +627,13 @@ impl Panel {
         let yours = YOURS.contains(&kind);
         ui::group(ui, pal, None, |ui| {
             if yours {
-                // the folder is the same for all of them, so it is opened from here
-                let about = about(kind, items);
-                let row = Row { name: "All of them", about, size: amount(items), link: "View" };
+                let mut about = about(kind, items);
+                if kind == Kind::Big {
+                    about += &format!(" Disc images and virtual machines' disks are here after {} days.", cleanup::IMAGE_DAYS);
+                }
+                // where the folder is the same for all of them, it is opened from here
+                let link = if all_over(kind) { "" } else { "View" };
+                let row = Row { name: "All of them", about, size: amount(items), link };
                 let (ticked, opened) = tick_row(ui, pal, true, &row, self.tick(kind));
                 flip_all = ticked;
                 view = opened.then(|| items[0].folder.clone());
@@ -628,13 +642,15 @@ impl Panel {
                 let about = match (&item.day, kind) {
                     _ if item.open => "Open now, so it is left out".to_string(),
                     (Some(d), Kind::Trash) => format!("Put in the trash on {}", day(d)),
-                    (Some(d), _) => format!("Not changed since {}", day(d)),
+                    _ if kind == Kind::Duplicates => item.note.clone(),
+                    (Some(d), _) if item.note.is_empty() => format!("Not changed since {}", day(d)),
+                    (Some(d), _) => format!("{}. Not changed since {}", item.note, day(d)),
                     (None, Kind::Trash) => String::new(),
                     (None, _) if item.parts => format!("Only the cache in {}", self.short(&item.folder)),
                     (None, _) => self.short(&item.folder),
                 };
                 let name = item.name();
-                let link = if yours { "" } else { "View" };
+                let link = if yours && !all_over(kind) { "" } else { "View" };
                 let row = Row { name: &name, about, size: amount([item]), link };
                 let tick = match (item.open, self.is_ticked(kind, item)) {
                     (true, _) => Tick::Never,
@@ -726,6 +742,9 @@ impl Panel {
             };
             if !for_good.is_empty() {
                 say(for_good);
+            }
+            if goes(Kind::Builds) {
+                say("Making a build folder again takes time, and often the internet.");
             }
             if goes(Kind::CurrentPackages) {
                 say("Installing one of the current packages again then needs the internet.");
@@ -877,7 +896,7 @@ fn things(n: u64) -> String {
 
 /// The bar's two lines for what is ticked. What goes to the trash gives no room back yet, so it is no gain.
 fn gain(chosen: &[(Kind, Vec<&Item>)]) -> (String, String) {
-    let (trash, gone): (Vec<_>, Vec<_>) = chosen.iter().partition(|(k, _)| *k == Kind::Downloads);
+    let (trash, gone): (Vec<_>, Vec<_>) = chosen.iter().partition(|(k, _)| k.to_trash());
     let all = |of: &[&(Kind, Vec<&Item>)]| cleanup::sum(of.iter().flat_map(|(_, items)| items.iter().copied()));
     let trashed = || format!("{} go to the trash", least(all(&trash)));
     let gained = || match all(&gone) {
@@ -935,7 +954,12 @@ fn about(kind: Kind, items: &[Item]) -> String {
                 None => count,
             }
         }
+        Kind::Builds => format!("What a project's tools make again. Not changed for {} days", cleanup::BUILD_DAYS),
         Kind::Downloads => format!("Not changed for {} days. They go to the trash first.", cleanup::OLD_DAYS),
+        Kind::Big => {
+            format!("Over {} GB, not changed for {} days. They go to the trash first.", cleanup::BIG / 1_000_000_000, cleanup::OLD_DAYS)
+        }
+        Kind::Duplicates => "The same content is there twice. One of each stays, the others go to the trash first.".into(),
         Kind::OldPackages => "Downloaded earlier. The newest version of each stays".into(),
         Kind::Logs => format!("The last {} days stay", system::LOG_DAYS),
         Kind::Crashes => "What was in memory when a program crashed".into(),
@@ -1224,8 +1248,16 @@ mod tests {
             "Trash",
             "6 items, the oldest from 3 December",
             "14.4 GB",
+            "Build folders",
+            "What a project's tools make again. Not changed for 7 days",
+            "18.7 GB",
             "Old downloads",
             "Not changed for 90 days. They go to the trash first.",
+            "Big old files",
+            "Over 1 GB, not changed for 90 days. They go to the trash first.",
+            "98.9 GB",
+            "Duplicate files",
+            "The same content is there twice. One of each stays, the others go to the trash first.",
             "System files \u{b7} cleaning them asks for a password",
             "Old packages",
             "2.3 GB",
@@ -1244,20 +1276,20 @@ mod tests {
         assert!(!has(&t, "Counting\u{2026}") && !has(&t, "There is nothing to clean up here."));
         // ticked from the start: what makes itself again, but not the shaders, and nothing that is the person's own
         let ticks = Kind::ALL.map(|k| r.panel.tick(k));
-        let home = [Tick::On, Tick::On, Tick::Off, Tick::Off, Tick::Off];
+        let home = [Tick::On, Tick::On, Tick::Off, Tick::Off, Tick::Off, Tick::Off, Tick::Off, Tick::Off];
         let system = [Tick::On, Tick::On, Tick::On, Tick::Off, Tick::Off];
-        assert_eq!((&ticks[..5], &ticks[5..]), (&home[..], &system[..]));
+        assert_eq!(ticks.split_at(Kind::HOME.len()), (&home[..], &system[..]));
     }
 
     #[test]
     fn a_kind_with_nothing_in_it_is_not_shown_and_nothing_at_all_is_one_sentence() {
-        let mut r = Rig::made_up(without(&[Kind::Trash, Kind::Downloads, Kind::Shaders]));
+        let mut r = Rig::made_up(without(&[Kind::Trash, Kind::Builds, Kind::Downloads, Kind::Big, Kind::Duplicates, Kind::Shaders]));
         let t = r.frame(vec![]);
         assert!(has(&t, "Picture previews"));
         for gone in ["Trash", "Old downloads", "Game shaders", "Yours to decide \u{b7} nothing here is ticked for you"] {
             assert!(!has(&t, gone), "{gone}");
         }
-        // what is not built is not hinted at
+        // what is not there is not hinted at
         assert!(!t.iter().any(|(x, _)| ["Crash", "System", "Build", "Big", "Duplicate"].iter().any(|w| x.contains(w))), "{t:?}");
         let mut empty = Found { kind: Kind::Caches, items: vec![], refused: vec!["~/.cache is left alone: why".into()] };
         let t = Rig::made_up(vec![empty.clone()]).frame(vec![]);
@@ -1398,6 +1430,46 @@ mod tests {
         assert_eq!(r.panel.question().lines.len(), 451);
     }
 
+    /// What lies all over the home folder says where it is and what it is; each is ticked and looked at on its own.
+    #[test]
+    fn build_folders_big_files_and_duplicates_one_by_one() {
+        let mut r = Rig::made_up(example());
+        r.panel.open = Some(Kind::Builds);
+        let t = r.frame(vec![]);
+        assert!(
+            has(&t, "Projects/example-app/target")
+                && t.iter().any(|(x, _)| x.starts_with("Cargo builds it again. Not changed since 21 Nov")),
+            "{t:?}"
+        );
+        let named = |r: &mut Rig, what: &str| r.tree().into_iter().filter(|n| n.0 == Role::Button && n.1.starts_with(what)).count();
+        assert_eq!(named(&mut r, "View "), 2, "each has a folder of its own");
+        r.click(at(&t, "Projects/example-app/target"));
+        r.panel.open = Some(Kind::Big);
+        let t = r.frame(vec![]);
+        assert!(t.iter().any(|(x, _)| x.starts_with("A virtual machine's disk. Not changed since")), "{t:?}");
+        assert!(t.iter().any(|(x, _)| x.starts_with("Not changed since 17 May")), "{t:?}");
+        r.click(at(&t, "Virtual machines/windows-11.qcow2"));
+        r.panel.open = Some(Kind::Duplicates);
+        let t = r.frame(vec![]);
+        assert!(has(&t, "The same as Pictures/2026/coast.jpg, which stays"), "{t:?}");
+        r.panel.open = None;
+        assert_eq!([Kind::Builds, Kind::Big, Kind::Duplicates].map(|k| r.panel.tick(k)), [Tick::Some, Tick::Some, Tick::Off]);
+        let t = r.frame(vec![]);
+        assert!(has(&t, "You gain about 29.6 GB, and 74.0 GB go to the trash"), "{t:?}");
+        r.click(at(&t, "Clean up"));
+        let t = r.frame(vec![]);
+        for line in [
+            "Build folders, deleted: 18.0 GB",
+            "Projects/example-app/target",
+            "Big old files, to the trash: 74.0 GB",
+            "Virtual machines/windows-11.qcow2",
+            "Making a build folder again takes time, and often the internet.",
+        ] {
+            assert!(has(&t, line), "{line}: {t:?}");
+        }
+        assert!(!t.iter().any(|(x, _)| x.contains("cannot be brought back")), "{t:?}");
+    }
+
     #[test]
     fn every_row_tick_and_button_has_a_name() {
         let mut r = Rig::made_up(example());
@@ -1405,7 +1477,10 @@ mod tests {
         let mut boxes: Vec<_> = r.tree().into_iter().filter(|n| n.0 == Role::CheckBox).map(|n| (n.1, n.3)).collect();
         boxes.sort_by(|a, b| a.0.cmp(&b.0));
         let want = [
+            ("Big old files", Toggled::False),
             ("Browser and app caches", Toggled::True),
+            ("Build folders", Toggled::False),
+            ("Duplicate files", Toggled::False),
             ("Game shaders", Toggled::False),
             ("Old downloads", Toggled::False),
             ("Picture previews", Toggled::True),
@@ -1426,7 +1501,7 @@ mod tests {
         ] {
             assert!(buttons.contains(&b), "{b}: {buttons:?}");
         }
-        for open in [Kind::Caches, Kind::Shaders, Kind::Trash, Kind::Downloads] {
+        for open in Kind::HOME {
             r.panel.open = Some(open);
             let tree = r.tree();
             assert!(tree.iter().filter(|n| matches!(n.0, Role::Button | Role::CheckBox)).all(|n| !n.1.is_empty()), "{tree:?}");
@@ -1475,7 +1550,7 @@ mod tests {
             let mut r = Rig::made_up(example());
             r.width = width;
             let mut pages = vec![r.frame(vec![])];
-            for k in [Kind::Caches, Kind::Trash] {
+            for k in [Kind::Caches, Kind::Trash, Kind::Builds, Kind::Big, Kind::Duplicates] {
                 r.panel.open = Some(k);
                 pages.push(r.frame(vec![]));
             }

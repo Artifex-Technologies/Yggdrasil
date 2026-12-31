@@ -1,6 +1,9 @@
 //! Free up space: what of a person's home folder can go, how much room each part takes, and removing what was chosen. The system's
 //! own part (old packages, logs, ...) is in system.rs, with rules of its own.
 //!
+//! Build folders, big files and duplicates are found by rules of their own (projects.rs, files.rs), and looked at again by the same
+//! rules before they go.
+//!
 //! No user interface, and nothing read from the environment: the caller says where the home folder and its caches are
 //! ([`Places`]) and how to tell what runs ([`Computer`]), so a test's made-up home is the only one it can reach.
 //!
@@ -14,7 +17,9 @@
 //! is (way.rs). The second looks at what is in a folder before it is emptied (`beside_a_cache`).
 
 mod apps;
+mod files;
 pub mod map;
+mod projects;
 mod running;
 pub mod system;
 mod way;
@@ -31,6 +36,11 @@ pub use apps::App;
 use apps::{Base, Place, CACHES, SHADERS};
 use yggdrasil_trash::dir::{leads_down, why, Dir, FileId, Keep, Meta, Names, Sweep, Tally};
 use yggdrasil_trash::{local, Bin};
+
+use files::{Ground, Thing, Twice, Walk};
+pub use files::{BIG, IMAGE_DAYS};
+pub use projects::BUILD_DAYS;
+use projects::{build_folder, InUse, Starters};
 
 /// A download is old when nothing about it changed for this long.
 pub const OLD_DAYS: i64 = 90;
@@ -49,8 +59,15 @@ pub enum Kind {
     Shaders,
     /// What lies in the trash: an item for each.
     Trash,
+    /// What a project's tools make again from its files (projects.rs): an item for each folder, named by its way from the home folder.
+    Builds,
     /// Files and folders in Downloads that did not change for [`OLD_DAYS`]: an item for each. They go to the trash.
     Downloads,
+    /// Big files that did not change for long (files.rs), but for those that are old downloads: an item for each, named by its way from the
+    /// home folder. They go to the trash.
+    Big,
+    /// Files whose content is there twice: an item for each that can go, as another one stays. They go to the trash.
+    Duplicates,
     /// Packages of which a newer version is kept too. This and the kinds after it are the system's (system.rs): one item each,
     /// named by how many there are.
     OldPackages,
@@ -62,12 +79,13 @@ pub enum Kind {
 }
 
 impl Kind {
-    pub const ALL: [Kind; 10] = {
-        let ([a, b, c, d, e], [f, g, h, i, j]) = (Kind::HOME, Kind::SYSTEM);
-        [a, b, c, d, e, f, g, h, i, j]
+    pub const ALL: [Kind; 13] = {
+        let ([a, b, c, d, e, f, g, h], [i, j, k, l, m]) = (Kind::HOME, Kind::SYSTEM);
+        [a, b, c, d, e, f, g, h, i, j, k, l, m]
     };
     /// The person's own.
-    pub const HOME: [Kind; 5] = [Kind::Caches, Kind::Previews, Kind::Shaders, Kind::Trash, Kind::Downloads];
+    pub const HOME: [Kind; 8] =
+        [Kind::Caches, Kind::Previews, Kind::Shaders, Kind::Trash, Kind::Builds, Kind::Downloads, Kind::Big, Kind::Duplicates];
     /// The system's: cleaning them needs an administrator.
     pub const SYSTEM: [Kind; 5] = [Kind::OldPackages, Kind::Logs, Kind::Crashes, Kind::CurrentPackages, Kind::RestorePoints];
 
@@ -78,13 +96,21 @@ impl Kind {
             Kind::Previews => "previews",
             Kind::Shaders => "shaders",
             Kind::Trash => "trash",
+            Kind::Builds => "build-folders",
             Kind::Downloads => "downloads",
+            Kind::Big => "big-files",
+            Kind::Duplicates => "duplicates",
             Kind::OldPackages => "old-packages",
             Kind::Logs => "logs",
             Kind::Crashes => "crash-reports",
             Kind::CurrentPackages => "current-packages",
             Kind::RestorePoints => "restore-points",
         }
+    }
+
+    /// It goes to the trash, so its room comes back when that is emptied.
+    pub fn to_trash(self) -> bool {
+        matches!(self, Kind::Downloads | Kind::Big | Kind::Duplicates)
     }
 
     fn apps(self) -> &'static [App] {
@@ -104,6 +130,8 @@ pub struct Places {
     pub config: PathBuf,
     pub data: PathBuf,
     pub downloads: Option<PathBuf>,
+    /// The desktop's folder, when the person named one.
+    desktop: Option<PathBuf>,
     /// The folders that hold more than caches, wherever the variables point.
     held: Vec<(PathBuf, Holds)>,
     /// A `user-dirs.dirs` that is there and cannot be read as a whole, and why: some of the person's own folders are not known then.
@@ -167,8 +195,10 @@ impl Places {
         let downloads = match &unread {
             // a line that is not understood may name another
             Some(_) => None,
-            None => downloads_of(&named).or_else(|| usual_unread.is_none().then(|| home.join("Downloads"))),
+            None => named_folder(&named, "DOWNLOAD").or_else(|| usual_unread.is_none().then(|| home.join("Downloads"))),
         };
+
+        let desktop = named_folder(&named, "DESKTOP").filter(|d| !is_home(d));
 
         let mut held = vec![(config.clone(), Holds::Settings), (home.join(".config"), Holds::Settings)];
         held.extend([data.clone(), xdg("XDG_STATE_HOME", ".local/state")].map(|p| (p, Holds::Data)));
@@ -182,6 +212,7 @@ impl Places {
             cache: xdg("XDG_CACHE_HOME", ".cache"),
             // the home folder itself there means that there is no such folder
             downloads: downloads.filter(|d| !is_home(d)),
+            desktop,
             config,
             data,
             held,
@@ -298,8 +329,8 @@ fn own_folder(line: &[u8], home: &Path) -> Option<(String, PathBuf)> {
     ((rest.is_empty() || comment) && path.is_absolute()).then(|| (String::from_utf8_lossy(name).into_owned(), path))
 }
 
-fn downloads_of(named: &OwnFolders) -> Option<PathBuf> {
-    named.iter().rev().find(|(name, _)| name == "DOWNLOAD").map(|(_, path)| path.clone())
+fn named_folder(named: &OwnFolders, which: &str) -> Option<PathBuf> {
+    named.iter().rev().find(|(name, _)| name == which).map(|(_, path)| path.clone())
 }
 
 /// Files that only a browser's profile has. Beside a profile in the settings folder Chromium's kin have a folder of the same name
@@ -438,11 +469,15 @@ pub struct Item {
     pub day: Option<String>,
     /// Its app runs now, so it is left out.
     pub open: bool,
+    /// What else there is to say about it: "Cargo builds it again".
+    pub note: String,
     /// What it was when it was counted: something else of the same name is not removed for it.
     seen: Option<Meta>,
     /// The files it has with other items of its list, all of their names in that list: their room comes back when all of these
     /// items go ([`sum`]).
     shares: Vec<(FileId, Names)>,
+    /// The file with the same content that stays, by its way from the home folder, as it was when the two were compared.
+    twin: Option<(PathBuf, Meta)>,
 }
 
 impl Item {
@@ -455,8 +490,10 @@ impl Item {
             parts: false,
             day: None,
             open: false,
+            note: String::new(),
             seen: None,
             shares: Vec::new(),
+            twin: None,
         }
     }
 
@@ -468,6 +505,11 @@ impl Item {
             (is, was) => is.is_none() && was.is_none(),
         };
         what && self.id == other.id
+    }
+
+    /// The way to the folder it is in, when it is named by its way from the home folder.
+    fn at(&self) -> &Path {
+        Path::new(&self.id).parent().unwrap_or(Path::new(""))
     }
 
     /// Its name to read (never to open it by).
@@ -568,12 +610,24 @@ struct Home<'a> {
     /// Why nothing in the cache folder counts as a cache.
     no_cache: Option<String>,
     refused: BTreeSet<String>,
+    /// The walk through the person's own files, when it was made, and the names of the old downloads, which are not told twice.
+    walk: Option<Walk>,
+    old: HashSet<OsString>,
 }
 
 impl<'a> Home<'a> {
     fn open(at: &'a Places) -> io::Result<Home<'a>> {
-        let mut home = Home { dir: Dir::root(&at.home)?, at, held: Vec::new(), no_cache: None, refused: BTreeSet::new() };
-        let remote = way::remote_mounts(&std::fs::read("/proc/self/mountinfo").unwrap_or_default(), &at.home.canonicalize()?);
+        let mut home = Home {
+            dir: Dir::root(&at.home)?,
+            at,
+            held: Vec::new(),
+            no_cache: None,
+            refused: BTreeSet::new(),
+            walk: None,
+            old: HashSet::new(),
+        };
+        at.home.canonicalize()?;
+        let remote = remote_now(&at.home);
         let held = |(p, what): &(PathBuf, Holds)| Held { path: resolved(p), way: way::way(p, &remote), what: *what };
         home.held = at.held.iter().map(held).collect();
         home.no_cache = home.cache_holds().map(|what| home.also(&at.cache, "it is the cache folder, but ", what));
@@ -767,8 +821,52 @@ impl<'a> Home<'a> {
                     if let Some((seen, sum)) = old_download(dir, &name, pc.now, &HashSet::new(), go)? {
                         let day = Some(local(sum.newest)[..10].to_string());
                         shares.push(sum.elsewhere().collect());
+                        self.old.insert(name.clone());
                         items.push(Item { day, seen: Some(seen), ..Item::new(name, sum.bytes, &path) });
                     }
+                }
+            }
+            Kind::Builds => {
+                let (starters, used) = (Starters::look(self.at, &remote_now(&self.at.home)), InUse::look(pc.proc));
+                if let Some((path, why)) = &starters.unread {
+                    let line = format!(
+                        "Build folders are not looked for: {} may start a program in one, but cannot be read ({why})",
+                        self.short(path)
+                    );
+                    self.refused.insert(line);
+                    return Ok(items);
+                }
+                let found: Vec<_> = self.walk(pc.now, go)?.builds.iter().map(|(t, again)| (t.clone(), *again)).collect();
+                for (t, again) in found {
+                    if let Ok((seen, sum)) = self.build(&t.at, &t.name, pc.now, &starters, &used, go)? {
+                        let day = Some(local(sum.newest)[..10].to_string());
+                        shares.push(sum.elsewhere().collect());
+                        let folder = self.at.home.join(&t.at);
+                        items.push(Item { day, note: again.into(), seen: Some(seen), ..Item::new(t.path(), sum.bytes, folder) });
+                    }
+                }
+            }
+            Kind::Big => {
+                let used = InUse::look(pc.proc);
+                let found: Vec<_> = self.walk(pc.now, go)?.big.iter().map(|(t, what)| (t.clone(), *what)).collect();
+                for (t, what) in found.into_iter().filter(|(t, _)| !self.is_old_download(t) && !used.has(&self.homes(), &t.path())) {
+                    items.push(Item { note: what.into(), ..self.file(&t) });
+                }
+            }
+            Kind::Duplicates => {
+                let used = InUse::look(pc.proc);
+                let below = |p: &PathBuf| p.strip_prefix(&self.at.home).map(PathBuf::from).ok();
+                let mut passing: Vec<PathBuf> = [&self.at.downloads, &self.at.desktop].into_iter().flatten().filter_map(below).collect();
+                passing.push("Desktop".into());
+                self.walk(pc.now, go)?;
+                let mut walk = self.walk.take().unwrap_or_default();
+                let big: HashSet<PathBuf> = walk.big.iter().map(|(t, _)| t.path()).collect();
+                let all = files::twice(&self.dir, &self.at.home, &mut walk, &passing, go)?;
+                // what another list has is not told again
+                let told = |t: &Thing| big.contains(&t.path()) || self.is_old_download(t) || used.has(&self.homes(), &t.path());
+                for Twice { copy, stays } in all.into_iter().filter(|t| !told(&t.copy)) {
+                    let note = format!("The same as {}, which stays", plain(&stays.path().to_string_lossy()));
+                    items.push(Item { note, twin: Some((stays.path(), stays.meta)), ..self.file(&copy) });
                 }
             }
             // the system's: system.rs
@@ -778,6 +876,70 @@ impl<'a> Home<'a> {
         items.sort_by(|a, b| b.bytes.cmp(&a.bytes).then_with(|| a.id.cmp(&b.id)));
         Ok(items)
     }
+}
+
+impl Home<'_> {
+    /// The walk through the person's own files, made once.
+    fn walk(&mut self, now: i64, go: &mut dyn FnMut() -> bool) -> Result<&Walk, Stopped> {
+        if self.walk.is_none() {
+            let held = |own: bool| self.at.held.iter().filter(move |(_, what)| (*what == Holds::Own) == own).map(|(p, _)| p.as_path());
+            let programs: Vec<&Path> = held(false).chain([self.at.cache.as_path()]).collect();
+            let (own, remote): (Vec<&Path>, _) = (held(true).collect(), remote_now(&self.at.home));
+            let ground = Ground { home: &self.at.home, programs: &programs, data: &self.at.data, own: &own, remote: &remote, now };
+            self.walk = Some(files::walk(&self.dir, &ground, go)?);
+        }
+        Ok(self.walk.get_or_insert_default())
+    }
+
+    /// The home folder as it is named, and where it is.
+    fn homes(&self) -> Vec<PathBuf> {
+        [Some(self.at.home.clone()), self.at.home.canonicalize().ok()].into_iter().flatten().collect()
+    }
+
+    fn is_old_download(&self, t: &Thing) -> bool {
+        let below = self.at.downloads.as_ref().and_then(|d| d.strip_prefix(&self.at.home).ok());
+        let path = t.path();
+        below.and_then(|d| path.strip_prefix(d).ok()).and_then(|p| p.iter().next()).is_some_and(|top| self.old.contains(top))
+    }
+
+    fn file(&self, t: &Thing) -> Item {
+        let day = Some(local(t.meta.changed)[..10].to_string());
+        Item { day, seen: Some(t.meta), ..Item::new(t.path(), t.meta.bytes, self.at.home.join(&t.at)) }
+    }
+
+    /// The build folder `name` in the project `at` with what is in it, or why it is none that may go now.
+    fn build(
+        &self,
+        at: &Path,
+        name: &OsStr,
+        now: i64,
+        starters: &Starters,
+        used: &InUse,
+        go: &mut dyn FnMut() -> bool,
+    ) -> Result<Result<(Meta, Tally), String>, Stopped> {
+        let looked = files::folder(&self.dir, &self.at.home, at).and_then(|d| Ok((d.names()?.into_iter().collect(), d)));
+        let (names, dir) = match looked {
+            Ok((names, dir)) => (names, dir),
+            Err(e) => return Ok(Err(why(&e))),
+        };
+        if build_folder(&dir, &names, name).is_none() {
+            return Ok(Err(CHANGED.into()));
+        }
+        if starters.start_from(at, name, dir.meta(name).ok().map(|m| m.id)) {
+            return Ok(Err("a menu entry, a link, a script or a service starts something from it, so it stays".into()));
+        }
+        if used.has(&self.homes(), &at.join(name)) {
+            return Ok(Err("a program that runs now uses it, so it stays".into()));
+        }
+        let fits = |(_, sum): &(Meta, Tally)| !sum.partial && now - sum.newest >= BUILD_DAYS * 86_400;
+        Ok(measure(&dir, name, &HashSet::new(), go)?.filter(fits).ok_or_else(|| CHANGED.into()))
+    }
+}
+
+/// The network drives now ([`way::remote_mounts`]).
+fn remote_now(home: &Path) -> Vec<PathBuf> {
+    let home = home.canonicalize().unwrap_or_else(|_| home.to_path_buf());
+    way::remote_mounts(&std::fs::read("/proc/self/mountinfo").unwrap_or_default(), &home)
 }
 
 /// Gives the items the files they share with each other and with nothing else.
@@ -881,8 +1043,8 @@ const CHANGED: &str = "it changed since it was shown, so it stays";
 
 /// Removes what was chosen (items a [`count`] told of) and says how it went, kind by kind. Each folder is opened and looked at
 /// again, whether an app runs is looked at again just before its cache goes, and an item that is not what was counted any more
-/// stays. Nothing but a download's record in the trash needs room, so all the rest also works on a full drive; downloads come last.
-/// Downloads go to the trash, and after it: what is trashed here is not deleted by the same cleaning.
+/// stays. Nothing but a record in the trash needs room, so all the rest also works on a full drive; what goes to the trash (downloads, big files,
+/// duplicates) comes last, and after the trash: it is not deleted by the same cleaning.
 /// Stopped, it ends where it is.
 pub fn clean(at: &Places, pc: &Computer, chosen: &[(Kind, Vec<Item>)], stop: &Stop) -> Vec<Outcome> {
     let mut chosen: Vec<&(Kind, Vec<Item>)> = chosen.iter().filter(|(k, items)| !items.is_empty() && Kind::HOME.contains(k)).collect();
@@ -906,7 +1068,9 @@ pub fn clean(at: &Places, pc: &Computer, chosen: &[(Kind, Vec<Item>)], stop: &St
                     home.refused.into_iter().for_each(|l| o.fail(l));
                 }
                 Kind::Trash => clean_trash(&mut home, items, &mut touched, &mut o, &mut go),
+                Kind::Builds => clean_builds(&mut home, pc, items, &mut touched, &mut o, &mut go),
                 Kind::Downloads => trash_downloads(&mut home, pc.now, items, &mut touched, &mut o, &mut go),
+                Kind::Big | Kind::Duplicates => trash_files(&mut home, pc, items, &mut touched, &mut o, &mut go),
                 _ => {}
             },
             Err(e) => o.fail(format!("{}: {}", at.home.display(), why(&e))),
@@ -966,15 +1130,107 @@ fn clean_trash(home: &mut Home, items: &[Item], touched: &mut HashSet<FileId>, o
     bin.tidy();
 }
 
-/// Why a download could not go to the trash.
+fn clean_builds(
+    home: &mut Home,
+    pc: &Computer,
+    items: &[Item],
+    touched: &mut HashSet<FileId>,
+    o: &mut Outcome,
+    go: &mut dyn FnMut() -> bool,
+) {
+    let (starters, used) = (Starters::look(home.at, &remote_now(&home.at.home)), InUse::look(pc.proc));
+    if let Some((path, why)) = &starters.unread {
+        return o
+            .fail(format!("{} may start a program in a build folder, but cannot be read ({why}), so all of them stay", home.short(path)));
+    }
+    for item in items {
+        let (at, Some(name)) = (item.at(), Path::new(&item.id).file_name()) else { continue };
+        let dir = files::folder(&home.dir, &home.at.home, at);
+        let there = dir.as_ref().map(|d| d.meta(name).err().map(|e| e.kind()));
+        // gone meanwhile: nothing to do
+        if matches!(there, Ok(Some(io::ErrorKind::NotFound))) {
+            continue;
+        }
+        match home.build(at, name, pc.now, &starters, &used, go) {
+            Err(Stopped) => break,
+            Ok(Ok((is, _))) if item.seen.is_some_and(|was| is.same(&was)) => {
+                let Ok(dir) = dir else { continue };
+                let mut s = Sweep::new(go);
+                s.remove(&dir, name);
+                o.took(&s, &home.short(&home.at.home.join(at)));
+                touched.extend(s.shared);
+            }
+            Ok(is) => o.fail(format!("{}: {}", item.name(), is.err().unwrap_or_else(|| CHANGED.into()))),
+        }
+    }
+}
+
+/// Why a file could not go to the trash.
 fn not_trashed(e: &io::Error) -> String {
     match e.raw_os_error() {
-        Some(libc::EXDEV) => "Downloads and the trash are in separate parts of the drive (such as btrfs subvolumes), so it stays".into(),
+        Some(libc::EXDEV) => "its folder and the trash are in separate parts of the drive (such as btrfs subvolumes), so it stays".into(),
         Some(libc::ENOSPC | libc::EDQUOT) => {
             "the drive is full, and the trash needs a little room to note where it was. Empty the trash or clear a cache first".into()
         }
         _ => why(e),
     }
+}
+
+/// The trash, made when there is none.
+fn trash_of(home: &Home) -> Result<Bin, String> {
+    let trash = home.at.trash();
+    home.below(&trash).and_then(|rel| {
+        let made = home.dir.make(rel).and_then(Bin::make);
+        made.map_err(|e| format!("The trash cannot be used, so nothing was moved to it. {}", home.refusal(rel, &e)))
+    })
+}
+
+/// Big files, and files that are there twice.
+fn trash_files(
+    home: &mut Home,
+    pc: &Computer,
+    items: &[Item],
+    touched: &mut HashSet<FileId>,
+    o: &mut Outcome,
+    go: &mut dyn FnMut() -> bool,
+) {
+    let (used, bin) = (InUse::look(pc.proc), trash_of(home));
+    let bin = match bin {
+        Ok(b) => b,
+        Err(line) => return o.fail(line),
+    };
+    let folder = |at: &Path| files::folder(&home.dir, &home.at.home, at);
+    let is = |path: &Path| folder(path.parent().unwrap_or(Path::new(""))).and_then(|d| d.meta(path.file_name().unwrap_or_default()));
+    let mut gone: Vec<&Item> = Vec::new();
+    for item in items {
+        if !go() {
+            break;
+        }
+        let path = Path::new(&item.id);
+        // another name of the same file has gone before it: that is no change, but one of its content is
+        let still = |is: &Meta, was: &Meta| is == was || touched.contains(&is.id) && is.same_content(was);
+        let moved = match is(path) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+            Err(e) => Err(e),
+            Ok(now) if !item.seen.is_some_and(|was| still(&now, &was)) => Err(io::Error::other(CHANGED)),
+            Ok(_) if used.has(&home.homes(), path) => Err(io::Error::other("a program that runs now has it open, so it stays")),
+            Ok(_) if item.twin.as_ref().is_some_and(|(p, was)| !is(p).is_ok_and(|now| still(&now, was))) => {
+                Err(io::Error::other("the other one with this content changed or is gone, so it stays"))
+            }
+            Ok(now) => folder(item.at()).and_then(|from| {
+                bin.put(&from, path.file_name().unwrap_or_default(), &home.at.home.join(path))?;
+                if now.shared() {
+                    touched.insert(now.id);
+                }
+                Ok(())
+            }),
+        };
+        match moved {
+            Ok(()) => gone.push(item),
+            Err(e) => o.fail(format!("{}: {}", item.name(), not_trashed(&e))),
+        }
+    }
+    (o.moved, o.trashed) = (gone.len(), sum(gone).0);
 }
 
 fn trash_downloads(
@@ -987,11 +1243,7 @@ fn trash_downloads(
 ) {
     let Some(downloads) = &home.at.downloads else { return };
     let from = home.folder(downloads);
-    let trash = home.at.trash();
-    let bin = home.below(&trash).and_then(|rel| {
-        let made = home.dir.make(rel).and_then(Bin::make);
-        made.map_err(|e| format!("The trash cannot be used, so nothing was moved to it. {}", home.refusal(rel, &e)))
-    });
+    let bin = trash_of(home);
     std::mem::take(&mut home.refused).into_iter().for_each(|l| o.fail(l));
     let Some(from) = from else { return };
     let bin = match bin {

@@ -650,9 +650,25 @@ settings (where it opens, hidden items, the see-through window) are in Minos its
 - **Free up space** (General > Storage; `yggdrasil-settings storage:cleanup`): what can go and how much room it takes, in three
   groups, each kind a row with a tick, its size and View or Choose. **Quick cleanup** is what programs make again by themselves:
   browser and app caches and picture previews, ticked from the start, and game shaders, not ticked ("Games may stutter the first
-  time after this"). **Yours to decide** is the trash and old downloads (files and folders in Downloads with nothing changed in
-  them for 90 days; hidden files and links are left out), never ticked from the start; their lists have a tick for each thing.
-  View shows the caches app by app, and opens a folder in Minos. A kind with nothing in it is not there.
+  time after this"). **Yours to decide** is never ticked from the start, and its lists have a tick for each thing. View shows the
+  caches app by app, and opens a folder in Minos. A kind with nothing in it is not there.
+
+    | Yours to decide | What is listed | How it goes |
+    | --- | --- | --- |
+    | Trash | what lies in it | deleted |
+    | Build folders | what a project's tools make again, with nothing changed in it for 7 days: Cargo's and Maven's `target`, CMake's folders, `node_modules` beside a lock file, a Python project's `.venv` | deleted |
+    | Old downloads | files and folders in Downloads with nothing changed in them for 90 days, but no hidden files and no links | to the trash |
+    | Big old files | files over 1 GB that did not change for 90 days; disc images and virtual machines' disks after 7 days | to the trash |
+    | Duplicate files | files from 1 MB up in Documents, Pictures, Downloads and my other own folders whose content is there twice, byte for byte | to the trash; one of each stays |
+
+  - **A build folder that something is started from stays**: one that the app menu, sign-in, the desktop, a link or a script in
+    `~/.local/bin`, a service of mine, a shortcut or the shell's start files name, and one that a running program uses.
+  - **What belongs to a program is left out**, however big it is: hidden folders, games and other programs with their libraries beside
+    them, Steam's library, Wine's folders, and a virtual machine's disk that another disk is built on. A file that is open in a
+    program is left out too.
+  - **Of two equal files** the one stays that looks like the first: not the one in Downloads or on the desktop, not "photo (1).jpg", not
+    the later one. It is looked at again before the other goes. Copies that share their room on the disk, as btrfs makes them, are
+    not listed, as nothing would be gained. In a project files may be there twice, so those are not listed either.
   - **System files** belong to the administrator: their sizes are shown like the others', and Clean up asks for the password once for
     all that are ticked, before anything goes. Without the password they stay, and the rest goes on.
 
@@ -672,13 +688,13 @@ settings (where it opens, hidden items, the see-through window) are in Minos its
   - **An app that is open is left out and named**: when the page counts, when its window comes to the front again, and once more
     right before its cache goes. An app counts as open when a systemd scope of its own runs or a program of its name does, also
     one that goes under another name (`npm install x`, `python3 -m pip`).
-  - **The bar at the bottom** says what is gained. Old downloads are not part of that: they go to the trash, and their room comes
-    back when the trash is emptied. Clean up asks first, with every app and file by name, and only what is in that list goes. A
-    download that changed since it was shown stays. In the trash a thing goes also when something in it changed since, but another
+  - **The bar at the bottom** says what is gained. What goes to the trash is not part of that: its room comes back when the trash
+    is emptied. Clean up asks first, with every app and file by name, and only what is in that list goes. A
+    file or a build folder that changed since it was shown stays. In the trash a thing goes also when something in it changed since, but another
     thing that got its name stays. An app's cache goes as it is when its turn comes. Then the page says what was freed, how many
     things were moved to the trash, what was left out, and what could not be removed and why.
   - **A tick is for one thing**, not for its name: another thing that gets the name is not ticked. A cleaning takes all ticks of
-    the trash and the old downloads away.
+    Yours to decide away.
   - **Counting** runs in the background at the lowest priority, waits while a game runs ([GAME_TIME.md](GAME_TIME.md)) and ends
     when the page is left. A cleaning that was confirmed goes on when the page is left, and its result is there when the page is
     opened again. Settings has to stay open until it is done: closing the window ends the cleaning half way. Sizes are what the
@@ -865,6 +881,7 @@ About only when switched on, have no picture.
 | **General > Software Update > Update History**: pacman's log (made up), one transaction open. | ![Settings > Software Update > Update History](../assets/screenshots/settings-software-update-history.png) |
 | **General > Storage**: each disk's use (`system.json`'s made-up disks). | ![Settings > General > Storage](../assets/screenshots/settings-storage.png) |
 | **General > Storage > Free up space**: what can go, with its size; an open app is left out (`system.json`'s made-up list). | ![Settings > General > Storage > Free up space](../assets/screenshots/settings-storage-cleanup.png) |
+| **General > Storage > Free up space > Big old files**: each file is ticked on its own. | ![Settings > Free up space, big old files](../assets/screenshots/settings-storage-cleanup-big.png) |
 | **General > Storage > Free up space**, further down: the system files, which ask for the password, and past cleanups. | ![Settings > Free up space, the system files](../assets/screenshots/settings-storage-cleanup-system.png) |
 | **General > Storage > Free up space, Clean up**: the question, with everything that goes. | ![Settings > Free up space, the question](../assets/screenshots/settings-storage-cleanup-ask.png) |
 | **General > Language & Region**: the system's language, a separate region for dates and times. | ![Settings > General > Language & Region](../assets/screenshots/settings-language.png) |
