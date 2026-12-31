@@ -311,7 +311,8 @@ fn session(network: bool) -> i32 {
     });
 
     let (mut status, mut ran) = compositor(&me);
-    if status != 0 && ran < EARLY_SECS {
+    // (a restart or shut-down that was chosen by then is done below, not after another session)
+    if status != 0 && ran < EARLY_SECS && !after_file.exists() {
         say(&format!("the compositor could not start with software drawing (status {status}): once more with the graphics driver"));
         for k in SOFTWARE {
             std::env::remove_var(k);
