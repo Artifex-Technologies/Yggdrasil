@@ -210,6 +210,11 @@ impl Win {
         }
     }
 
+    /// The guest of Limbo's it belongs to, and the guest's colour.
+    pub fn guest(&self) -> Option<(&str, [u8; 3])> {
+        yggdrasil_conf::guest::of(&self.app_id)
+    }
+
     /// Ask, once per app id, which Steam game the window's program is when no desktop entry matches its app id.
     pub fn look_up_game(&mut self, apps_list: &[App]) {
         if self.app_id.is_empty() || self.steam_for == self.app_id {
@@ -217,10 +222,18 @@ impl Win {
         }
         self.steam_for = self.app_id.clone();
         self.steam = None;
+        if self.guest().is_some() {
+            return;
+        }
         if apps::for_app_id(apps_list, &self.app_id).is_none() && apps::steam_game(&self.app_id).is_none() {
             self.steam = crate::wm::steam_game_of(&self.app_id);
         }
     }
+}
+
+/// What a window that belongs to no app here is called: its guest's name, else its app id.
+pub fn name_of(w: &Win) -> String {
+    w.guest().map_or(w.app_id.as_str(), |(name, _)| name).to_string()
 }
 
 /// A window's desktop entry: by its app id, else by the Steam game its program is.
@@ -383,6 +396,8 @@ pub struct DockItem {
     pub app_id: String,
     pub name: String,
     pub icon: String,
+    /// The colour of the guest of Limbo's whose windows these are: it has a picture of its own in place of an icon (`paint_guest`).
+    pub guest: Option<[u8; 3]>,
     /// Indices into Model::wins.
     pub wins: Vec<usize>,
     pub part: Part,
@@ -423,6 +438,7 @@ pub fn dock_items(m: &Model) -> Vec<DockItem> {
             app_id: app.id.clone(),
             name: app.name.clone(),
             icon: app.icon.clone(),
+            guest: None,
             wins: vec![],
             part: Part::Pinned,
             active: false,
@@ -435,8 +451,9 @@ pub fn dock_items(m: &Model) -> Vec<DockItem> {
         let pos = items.iter().position(|it| it.app_id == id).unwrap_or_else(|| {
             items.push(DockItem {
                 app_id: id.clone(),
-                name: app.map(|a| a.name.clone()).unwrap_or_else(|| w.app_id.clone()),
+                name: app.map(|a| a.name.clone()).unwrap_or_else(|| name_of(w)),
                 icon: app.map(|a| a.icon.clone()).unwrap_or_else(|| apps::fallback_icon(&w.match_id())),
+                guest: w.guest().map(|(_, colour)| colour),
                 wins: vec![],
                 part: Part::Open,
                 active: false,
@@ -454,6 +471,7 @@ pub fn dock_items(m: &Model) -> Vec<DockItem> {
         app_id: TRASH_ID.into(),
         name: "Trash".into(),
         icon: if m.trash_full { "user-trash-full" } else { "user-trash" }.into(),
+        guest: None,
         wins: vec![],
         part: Part::Trash,
         active: false,
@@ -528,7 +546,7 @@ pub fn dock_peeks(edge: TaskbarEdge, out: (f32, f32, f32, f32), reach: f32, (px,
 
 pub fn app_name_for_bar(m: &Model) -> String {
     match m.wins.iter().find(|w| w.listed() && w.active()) {
-        Some(w) => app_of(&m.apps, w).map(|a| a.name.clone()).unwrap_or_else(|| w.app_id.clone()),
+        Some(w) => app_of(&m.apps, w).map(|a| a.name.clone()).unwrap_or_else(|| name_of(w)),
         None => "Desktop".to_string(),
     }
 }
@@ -2192,6 +2210,20 @@ fn clipped(r: dock::Rect, of: dock::Rect) -> dock::Rect {
     (x, y, ((r.0 + r.2).min(of.0 + of.2) - x).max(0.0), ((r.1 + r.3).min(of.1 + of.3) - y).max(0.0))
 }
 
+/// The picture that stands for a guest of Limbo's (yggdrasil_conf::guest): a small window in its frame, its letter in it.
+pub fn paint_guest(pix: &mut Pixmap, fonts: &Fonts, (x, y, side): (f32, f32, f32), name: &str, colour: [u8; 3]) {
+    use yggdrasil_conf::guest::{GROUND, INSIDE, LETTER};
+    let solid = |[r, g, b]: [u8; 3]| (r, g, b, 255);
+    let (edge, top, round) = (side * INSIDE.0, side * INSIDE.1, side * 0.25);
+    let (w, h) = (side - 2.0 * edge, side - top - edge);
+    paint::fill_rounded(pix, x, y, side, side, round, solid(colour));
+    paint::fill_rounded(pix, x + edge, y + top, w, h, round - edge, solid(GROUND));
+    let letter: String = name.chars().next().map(|c| c.to_uppercase().to_string()).unwrap_or_default();
+    let size = side * 0.5;
+    let lx = x + (side - paint::text_width(&fonts.bold, size, &letter)) / 2.0;
+    paint::draw_text(pix, &fonts.bold, size, lx, y + top + h / 2.0, solid(LETTER), &letter);
+}
+
 /// Draws the dock's `items` where the `layout` has them.
 #[allow(clippy::too_many_arguments)] // drawing: the pixmap, scale, fonts and icons, then what to draw and where
 pub fn paint_dock(
@@ -2239,11 +2271,12 @@ pub fn paint_dock(
         if let Some(ground) = ground.or(lit.then_some(lk.hover)) {
             paint::fill_rounded(pix, tile.0, tile.1, tile.2, tile.3, tile_round, ground);
         }
-        match icons.get_app(&it.icon, isz) {
+        match (it.guest, icons.get_app(&it.icon, isz)) {
+            (Some(colour), _) => paint_guest(pix, fonts, (x, y, side), &it.name, colour),
             // while icons are grown, all of them are made from their picture at its largest: a size for each step would be drawn anew
-            Some(p) if grown => paint::draw_sized(pix, p, x, y, side),
-            Some(p) => paint::draw_pixmap(pix, p, x.round() as i32, y.round() as i32),
-            None => {
+            (_, Some(p)) if grown => paint::draw_sized(pix, p, x, y, side),
+            (_, Some(p)) => paint::draw_pixmap(pix, p, x.round() as i32, y.round() as i32),
+            _ => {
                 // No icon in the theme: a tile in a deep shade of the accent with the app's first letter.
                 let (tile, ink) = paint::letter_tile();
                 paint::fill_rounded(pix, x, y, side, side, letter_round * side / (icon * s), tile);

@@ -3,53 +3,17 @@
 //! program of this computer by its title, its pointer or what it drags.
 mod common;
 
-use std::os::fd::AsFd;
-use std::os::unix::net::UnixListener;
-
 use common::dnd::{data_device, id_of, log, start_drag, text, until, Dragged, MAGENTA, MIME, RGB_MAGENTA, URI_MIME};
+use common::guest::guest;
 use common::*;
-use wayland_client::globals::{registry_queue_init, GlobalListContents};
 use wayland_client::protocol::wl_data_device_manager::WlDataDeviceManager;
-use wayland_client::protocol::wl_registry::{self, WlRegistry};
 use wayland_client::protocol::wl_surface::WlSurface;
 use wayland_client::{Connection, Dispatch, Proxy, QueueHandle};
-use wayland_protocols::wp::security_context::v1::client::wp_security_context_manager_v1::WpSecurityContextManagerV1;
-use wayland_protocols::wp::security_context::v1::client::wp_security_context_v1::WpSecurityContextV1;
 use wayland_protocols::xdg::shell::client::xdg_popup::{self, XdgPopup};
 use wayland_protocols::xdg::shell::client::xdg_positioner::{Anchor, Gravity, XdgPositioner};
 
 impl Dispatch<XdgPopup, usize> for State {
     fn event(_: &mut Self, _: &XdgPopup, _: xdg_popup::Event, _: &usize, _: &Connection, _: &QueueHandle<Self>) {}
-}
-
-struct Plain;
-
-impl Dispatch<WlRegistry, GlobalListContents> for Plain {
-    fn event(_: &mut Self, _: &WlRegistry, _: wl_registry::Event, _: &GlobalListContents, _: &Connection, _: &QueueHandle<Self>) {}
-}
-macro_rules! says_nothing {
-    ($($t:ty),*) => {$(impl Dispatch<$t, ()> for Plain {
-        fn event(_: &mut Self, _: &$t, _: <$t as wayland_client::Proxy>::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {}
-    })*};
-}
-says_nothing!(WpSecurityContextManagerV1, WpSecurityContextV1);
-
-/// A program behind a socket made as Limbo makes it for a guest; it lives as long as what comes with it.
-fn guest(comp: &Compositor, app_id: &str) -> (Client, std::io::PipeWriter) {
-    let path = comp.dir.join(format!("{}.sock", app_id.replace('/', "-")));
-    let listener = UnixListener::bind(&path).unwrap();
-    let (close_read, close_write) = std::io::pipe().unwrap();
-    let conn = Connection::from_socket(std::os::unix::net::UnixStream::connect(&comp.wayland).unwrap()).unwrap();
-    let (globals, mut queue) = registry_queue_init::<Plain>(&conn).unwrap();
-    let qh = queue.handle();
-    let mgr: WpSecurityContextManagerV1 = globals.bind(&qh, 1..=1, ()).unwrap();
-    let ctx = mgr.create_listener(listener.as_fd(), close_read.as_fd(), &qh, ());
-    ctx.set_sandbox_engine("io.github.artifex_technologies.limbo".into());
-    ctx.set_app_id(app_id.into());
-    ctx.set_instance_id("1".into());
-    ctx.commit();
-    queue.roundtrip(&mut Plain).unwrap();
-    (Client::connect(&path), close_write)
 }
 
 /// The tag is a word: without a font on the computer (a bare one in CI) there is none, and what is about it is not looked at.
@@ -68,6 +32,9 @@ const RGB_WHITE: (u8, u8, u8) = (255, 255, 255);
 /// The colours "green" and "red" of a guest.
 const GREEN: (u8, u8, u8) = (52, 168, 83);
 const RED: (u8, u8, u8) = (224, 60, 70);
+/// What the lists of windows call every window of those two guests, whatever its program says (YGG-747).
+const LAB: &str = "guest/lab/green";
+const LAB_RED: &str = "guest/lab/red";
 
 /// Whether a frame of three pixels in `colour` goes all the way round just outside `rect` (its corners apart, which are round).
 fn framed(pic: &Picture, (x, y, w, h): (i32, i32, i32, i32), colour: (u8, u8, u8)) -> bool {
@@ -114,12 +81,13 @@ fn a_guests_window_has_its_frame_and_name_whatever_it_does() {
     let here = own.window("test.own", "Files");
     own.draw(&here, (300, 200), WHITE);
     let (mut c, _open) = guest(&comp, "guest/lab/green");
-    let w = c.window("test.guest", "Files");
+    // (one that calls itself what a program of this computer is called)
+    let w = c.window("test.own", "Files");
     c.draw(&w, (500, 300), WHITE);
-    comp.wait(10, "both windows", |c| c.window("test.own").is_some() && c.window("test.guest").is_some());
+    comp.wait(10, "both windows", |c| c.window("test.own").is_some() && c.window(LAB).is_some());
     comp.must(&format!("place {} 40 80 300 200", common::dnd::id_of(&comp, "test.own")));
-    comp.must(&format!("place {} 500 100 500 300", common::dnd::id_of(&comp, "test.guest")));
-    let r = rect(&comp, "test.guest");
+    comp.must(&format!("place {} 500 100 500 300", common::dnd::id_of(&comp, LAB)));
+    let r = rect(&comp, LAB);
     let pic = shows(&comp, "the guest's frame", |p| framed(p, r, GREEN));
     let had = tag(&pic, r, GREEN);
     assert!(had > 100, "the tag: {had}");
@@ -150,8 +118,8 @@ fn a_guests_window_has_its_frame_and_name_whatever_it_does() {
     w.toplevel.set_maximized();
     c.until("its new size", |s| s.wins[w.index].size.0 > 1000);
     c.draw(&w, (0, 0), WHITE);
-    comp.wait(5, "maximized", |c| c.window("test.guest").is_some_and(|w| w.has("maximized")));
-    let r = rect(&comp, "test.guest");
+    comp.wait(5, "maximized", |c| c.window(LAB).is_some_and(|w| w.has("maximized")));
+    let r = rect(&comp, LAB);
     shows(&comp, "the frame of the maximized window", |p| framed_inside(p, r, GREEN) && tag(p, r, GREEN) > 100);
 
     // full screen: the frame stays, the tag goes after its time
@@ -161,7 +129,7 @@ fn a_guests_window_has_its_frame_and_name_whatever_it_does() {
     c.roundtrip();
     c.until("the whole screen", |s| s.wins[w.index].size == (1280, 720));
     c.draw(&w, (0, 0), WHITE);
-    comp.wait(5, "full screen", |c| c.window("test.guest").is_some_and(|w| w.has("fullscreen")));
+    comp.wait(5, "full screen", |c| c.window(LAB).is_some_and(|w| w.has("fullscreen")));
     comp.must("clock +1000");
     let all = (0, 0, 1280, 720);
     shows(&comp, "the frame and the tag in full screen", |p| framed_inside(p, all, GREEN) && tag(p, all, GREEN) > 100);
@@ -178,8 +146,8 @@ fn a_guests_menu_is_framed_and_cut_to_its_size() {
     let (mut c, _open) = guest(&comp, "guest/lab/red");
     let w = c.window("test.guest", "Files");
     c.draw(&w, (400, 300), WHITE);
-    comp.wait(10, "the window", |c| c.window("test.guest").is_some());
-    comp.must(&format!("place {} 200 100 400 300", common::dnd::id_of(&comp, "test.guest")));
+    comp.wait(10, "the window", |c| c.window(LAB_RED).is_some());
+    comp.must(&format!("place {} 200 100 400 300", common::dnd::id_of(&comp, LAB_RED)));
     shows(&comp, "the window's frame", |p| framed(p, (200, 100, 400, 300), RED));
 
     let index = c.state.wins.len();
@@ -226,8 +194,8 @@ fn a_guests_pointer_and_what_it_drags_cannot_cover_the_screen() {
     let (mut c, _open) = guest(&comp, "guest/lab/red");
     let w = c.window("test.guest", "Files");
     c.draw(&w, (400, 300), WHITE);
-    comp.wait(10, "the window", |c| c.window("test.guest").is_some());
-    comp.must(&format!("place {} 200 100 400 300", common::dnd::id_of(&comp, "test.guest")));
+    comp.wait(10, "the window", |c| c.window(LAB_RED).is_some());
+    comp.must(&format!("place {} 200 100 400 300", common::dnd::id_of(&comp, LAB_RED)));
     let (_k, p) = c.input();
     comp.must("pointer 300 250");
     c.until("the pointer", |s| s.pointer_serial != 0);
@@ -272,14 +240,14 @@ fn the_tag_goes_in_full_screen_with_a_second_screen_too() {
     let (mut c, _open) = guest(&comp, "guest/lab/green");
     let w = c.window("test.guest", "Files");
     c.draw(&w, (500, 300), WHITE);
-    comp.wait(10, "the window", |c| c.window("test.guest").is_some());
+    comp.wait(10, "the window", |c| c.window(LAB).is_some());
     comp.must("clock stop");
     w.toplevel.set_fullscreen(None);
     c.roundtrip();
     c.until("the whole screen", |s| s.wins[w.index].size.0 >= 800);
     let (sw, sh) = c.draw(&w, (0, 0), WHITE);
-    comp.wait(5, "full screen", |c| c.window("test.guest").is_some_and(|w| w.has("fullscreen")));
-    let on = comp.window("test.guest").unwrap().at;
+    comp.wait(5, "full screen", |c| c.window(LAB).is_some_and(|w| w.has("fullscreen")));
+    let on = comp.window(LAB).unwrap().at;
     let all = (0, 0, sw, sh);
     comp.must("clock +1000");
     let shot = |c: &Compositor| c.screenshot(SCREEN);
@@ -316,8 +284,8 @@ fn beside() -> Beside {
     let _ = own.input();
     let own_window = own.window("test.own", "Text");
     own.draw(&own_window, (300, 200), WHITE);
-    comp.wait(10, "both windows", |c| c.window("test.thrown").is_some() && c.window("test.own").is_some());
-    for (app, (x, y)) in [("test.thrown", THROWN), ("test.own", OWN)] {
+    comp.wait(10, "both windows", |c| c.window(LAB_RED).is_some() && c.window("test.own").is_some());
+    for (app, (x, y)) in [(LAB_RED, THROWN), ("test.own", OWN)] {
         comp.must(&format!("place {} {x} {y} 300 200", id_of(&comp, app)));
     }
     Beside { comp, thrown, thrown_window, own, own_window, _open }
@@ -425,4 +393,35 @@ fn nothing_is_dragged_into_a_throwaway_guest_or_out_of_it() {
     b.comp.must("release");
     until(&mut [&mut b.own, &mut b.thrown], "the program is told that nobody took it", |l| l.cancelled);
     assert!(log(|l| !l.dropped && l.sent == 0));
+}
+
+#[test]
+fn the_switcher_has_the_guest_and_a_program_here_cannot_pose_as_one() {
+    let _l = limit(60, "the switcher with a guest");
+    let comp = start();
+    let mut own = comp.connect();
+    let here = own.window(LAB, "Files");
+    own.draw(&here, (300, 200), WHITE);
+    comp.wait(10, "the window of this computer", |c| c.window("guest-lab-green").is_some());
+    let (mut c, _open) = guest(&comp, LAB);
+    let w = c.window("guest-lab-green", "Files");
+    c.draw(&w, (500, 300), WHITE);
+    comp.wait(10, "the guest's window", |c| c.window(LAB).is_some());
+    comp.must("key-down alt");
+    comp.must("key tab");
+    comp.wait(5, "the switcher", |c| c.must("switcher").len() == 2);
+    let cards = comp.must("switcher").join("\n");
+    assert!(cards.contains("\tguest/lab/green\t") && cards.contains("\tguest-lab-green\t"), "{cards}");
+    if has_font() {
+        // the guest's picture in its card, in its colour (the frame round the window is wider than this)
+        let pic = comp.screenshot(SCREEN);
+        if let Some(dir) = std::env::var_os("YGGDRASIL_TEST_SHOTS") {
+            pic.save(&std::path::Path::new(&dir).join("guest-switcher.png"));
+        }
+        let line = comp.must("switcher").into_iter().find(|l| l.contains(LAB)).unwrap();
+        let at: Vec<i32> = line.split('\t').nth(2).unwrap().split(',').map(|n| n.parse().unwrap()).collect();
+        let seen = pic.count((at[0], at[1], 40, 34), GREEN);
+        assert!(seen > 60, "the picture of the guest in its card: {seen}");
+    }
+    comp.must("key-up alt");
 }

@@ -410,9 +410,9 @@ pub fn folders(apps: &[App]) -> Vec<(&'static str, Vec<&App>)> {
     out
 }
 
-/// The app that goes with a window's app id.
+/// The app that goes with a window's app id; none with a guest's (yggdrasil_conf::guest).
 pub fn for_app_id<'a>(apps: &'a [App], app_id: &str) -> Option<&'a App> {
-    if app_id.is_empty() {
+    if app_id.is_empty() || yggdrasil_conf::guest::of(app_id).is_some() {
         return None;
     }
     let lower = app_id.to_lowercase();
@@ -875,6 +875,7 @@ Path=/home/me/.wine/dosdevices/c:/Program\sFiles",
         assert_eq!(fallback_icon("steam_app_x"), "steam_app_x");
         assert_eq!(fallback_icon("xterm"), "xterm");
         assert!(for_app_id(&apps, "").is_none());
+        assert!(for_app_id(&apps, "guest/lab/green").is_none(), "a guest of Limbo's");
     }
 
     #[test]

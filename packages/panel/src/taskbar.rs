@@ -425,9 +425,10 @@ pub fn paint(
         }
         let (cx, cy) = (r.0 + r.2 / 2.0, r.1 + r.3 / 2.0);
         let (ix, iy) = ((cx * s - isz as f32 / 2.0).round() as i32, (cy * s - isz as f32 / 2.0).round() as i32);
-        match icons.get_app(&it.icon, isz) {
-            Some(p) => paint::draw_pixmap(pix, p, ix, iy),
-            None => {
+        match (it.guest, icons.get_app(&it.icon, isz)) {
+            (Some(colour), _) => shell::paint_guest(pix, fonts, (ix as f32, iy as f32, ICON * s), &it.name, colour),
+            (_, Some(p)) => paint::draw_pixmap(pix, p, ix, iy),
+            _ => {
                 // no icon in the theme: a tile in a deep shade of the accent with the app's first letter, as the dock draws it
                 let (tile, ink) = paint::letter_tile();
                 paint::fill_rounded(pix, ix as f32, iy as f32, ICON * s, ICON * s, 6.0 * s, tile);
