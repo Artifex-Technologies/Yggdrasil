@@ -2237,6 +2237,7 @@ dependencies = [
  "yggdrasil-tags",
  "yggdrasil-trash",
  "yggdrasil-ui",
+ "yggdrasil-wm",
  "zeroize",
 ]
 

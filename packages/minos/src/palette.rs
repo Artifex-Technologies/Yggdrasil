@@ -155,6 +155,7 @@ impl App {
             || self.tag_ask.is_some()
             || self.trash_ask.is_some()
             || self.disk_ask.is_some()
+            || self.used_by.is_some()
             || self.unlock_ask.is_some()
             || self.format_form.is_some()
             || self.props.is_some()

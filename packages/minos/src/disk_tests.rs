@@ -43,7 +43,8 @@ for p in sdb sdb1 sdb2 sdb3 sdb4 sdb5 sdb6 sdc1 sdc2 sdc3; do at $p; has=; [ -e 
             "udisksctl",
             "echo \"udisksctl $*\" >> calls; for dev; do :; done; name=${dev##*/}; at=\"$PWD/media/$name\"
 case $1 in
-unmount) /usr/bin/sed -i \"\\|$dev |d\" mountinfo; exec /usr/bin/rmdir \"$at\";;
+unmount) [ -e busy ] && echo \"Error unmounting $dev: GDBus.Error:org.freedesktop.UDisks2.Error.DeviceBusy: Error unmounting $dev: target is busy\" >&2 && exit 1
+/usr/bin/sed -i \"\\|$dev |d\" mountinfo; exec /usr/bin/rmdir \"$at\";;
 power-off) exit 1;;
 lock) exec /usr/bin/rm -r block/dm-7 open-$name;;
 unlock) IFS= read -r given; [ \"$given\" = \"$(/usr/bin/cat password)\" ] || { echo \"Error unlocking $dev: GDBus.Error:org.freedesktop.UDisks2.Error.Failed: Error unlocking $dev: Failed to activate device: Incorrect passphrase\" >&2; exit 1; }
@@ -805,6 +806,70 @@ fn an_encrypted_drive_is_opened_with_its_password_and_locked_by_eject() {
         let ends = ["udisksctl unmount --no-user-interaction -b /dev/dm-7", LOCK, "udisksctl power-off --no-user-interaction -b /dev/sdb"];
         assert_eq!(w.calls()[4..], ends);
         w.until("it is locked", |w| w.says("locked, click to open"));
+    });
+}
+
+/// YGG-61: a drive that is still in use is not taken out; the programs that use it are listed, and once they have ended it is.
+#[test]
+fn a_drive_in_use_says_by_whom() {
+    apart("a_drive_in_use_says_by_whom", |d| {
+        plug(d, "sdb", &["DATA"]);
+        answer(d, "sdb1", "echo other");
+        let mut w = Desk::new(d);
+        w.click("DATA", 1);
+        w.until("it is open", |w| w.dir() == d.join("media/sdb1"));
+        std::fs::write(d.join("media/sdb1/song.mp3"), "la").unwrap();
+        let song = std::fs::File::open(d.join("media/sdb1/song.mp3")).unwrap();
+        let mut plays = std::process::Command::new("/usr/bin/sleep").arg("100").stdin(song).spawn().unwrap();
+        std::fs::write(d.join("busy"), "").unwrap();
+        w.app.apply(&w.ctx, vec![Action::Eject("sdb".into())]);
+        w.until("it says who has it", |w| w.says("Still in use") && w.says("sleep"));
+        assert!(w.says("Has song.mp3 open") && w.says("DATA (sdb1) is still in use"), "{:?}", w.words);
+
+        // ended only by the second click
+        let named = |w: &Desk, name: &str| w.tree.nodes.iter().any(|(_, n)| n.label() == Some(name));
+        assert!(named(&w, "End sleep"), "for a screen reader");
+        // Tab goes round in it and nowhere else
+        let mut at = vec![];
+        for _ in 0..6 {
+            w.press(egui::Key::Tab);
+            w.draw(vec![]);
+            at.push(w.tree.nodes.iter().find(|(id, _)| *id == w.tree.focus).and_then(|(_, n)| n.label()).unwrap_or("nothing").to_string());
+        }
+        assert_eq!(at, ["Eject again", "End sleep", "Close", "Eject again", "End sleep", "Close"]);
+        w.click("End", 1);
+        assert!(named(&w, "End for good: sleep") && w.says("What is not saved in it is lost") && plays.try_wait().unwrap().is_none());
+        w.click("Keep it", 1);
+        assert!(w.says("Has song.mp3 open"));
+        w.click("End", 1);
+        w.click("End it", 1);
+        w.until("nobody has it", |w| w.says("None of your programs uses it any more."));
+        plays.wait().unwrap();
+        std::fs::remove_file(d.join("busy")).unwrap();
+        std::fs::remove_file(d.join("media/sdb1/song.mp3")).unwrap();
+        w.click("Eject again", 1);
+        w.until("it can be taken out", |w| w.says("can be removed safely"));
+        assert!(!w.says("Still in use"));
+    });
+}
+
+#[test]
+fn the_list_of_a_busy_drive_goes_with_the_drive() {
+    apart("the_list_of_a_busy_drive_goes_with_the_drive", |d| {
+        plug(d, "sdb", &["DATA"]);
+        answer(d, "sdb1", "echo other");
+        let mut w = Desk::new(d);
+        w.click("DATA", 1);
+        w.until("it is open", |w| w.dir() == d.join("media/sdb1"));
+        std::fs::write(d.join("busy"), "").unwrap();
+        w.app.apply(&w.ctx, vec![Action::Eject("sdb".into())]);
+        w.until("it is there", |w| w.says("Still in use"));
+        // nothing else opens over it, and nothing behind it takes a click
+        assert!(!w.app.finder_may_open(&w.ctx));
+        // pulled out, and another one has its name by now
+        std::fs::write(d.join("devices/sdb/diskseq"), "8\n").unwrap();
+        w.until("it is gone", |w| !w.says("Still in use") && w.says("DATA was taken out"));
+        assert!(!w.calls().iter().any(|c| c.contains("power-off")));
     });
 }
 

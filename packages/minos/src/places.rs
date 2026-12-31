@@ -502,7 +502,8 @@ pub(crate) fn space(m: &Path) -> Option<(u64, u64)> {
 /// The mount table: /proc/self/mountinfo, or the copy `MINOS_MOUNTINFO` names (the tests' stand-in for one).
 pub fn mountinfo() -> String {
     let file = std::env::var_os("MINOS_MOUNTINFO").unwrap_or_else(|| "/proc/self/mountinfo".into());
-    std::fs::read_to_string(file).unwrap_or_default()
+    // (one name in it that is no UTF-8 does not take the others along)
+    std::fs::read(file).map(|t| String::from_utf8_lossy(&t).into_owned()).unwrap_or_default()
 }
 
 /// Whether `p` is on a file system that can take seconds to answer, or never when its line is down: FUSE (Proton Drive through
@@ -528,7 +529,18 @@ pub fn drive_of(p: &Path) -> Option<(PathBuf, bool)> {
     drive_in(&mountinfo(), p)
 }
 
+/// `p` without links in it, as /proc writes the names of open files. Links on a file system that may stall are not followed: `p`
+/// is taken as it is from there on.
+pub fn without_links(p: &Path) -> PathBuf {
+    way(&mountinfo(), p).map_or_else(|| p.to_path_buf(), |(_, _, to)| to)
+}
+
 fn drive_in(mountinfo: &str, p: &Path) -> Option<(PathBuf, bool)> {
+    way(mountinfo, p).map(|(point, stalls, _)| (point, stalls))
+}
+
+/// Where the file system that has `p` is mounted, whether it may stall, and `p` with the links on the way followed.
+fn way(mountinfo: &str, p: &Path) -> Option<(PathBuf, bool, PathBuf)> {
     let mounts: Vec<Mount> = mounts(mountinfo).collect();
     let on = |p: &Path| mounts.iter().filter(|m| p.starts_with(&m.point)).max_by_key(|m| m.point.as_os_str().len());
     let mut path = p.to_path_buf();
@@ -541,7 +553,7 @@ fn drive_in(mountinfo: &str, p: &Path) -> Option<(PathBuf, bool)> {
         loop {
             let drive = on(&at)?;
             if slow_fs(drive.fstype) {
-                return Some((drive.point.clone(), true));
+                return Some((drive.point.clone(), true, at.join(parts.as_path())));
             }
             if let Ok(to) = std::fs::read_link(&at) {
                 at.pop();
@@ -551,7 +563,7 @@ fn drive_in(mountinfo: &str, p: &Path) -> Option<(PathBuf, bool)> {
             match parts.next() {
                 Some(std::path::Component::ParentDir) => _ = at.pop(),
                 Some(part) => at.push(part),
-                None => return Some((drive.point.clone(), false)),
+                None => return Some((drive.point.clone(), false, at)),
             }
         }
     }
@@ -562,6 +574,8 @@ fn drive_in(mountinfo: &str, p: &Path) -> Option<(PathBuf, bool)> {
 #[derive(Debug, PartialEq)]
 pub struct Mount<'a> {
     pub point: PathBuf,
+    /// Which folder of the file system is there: `/`, or a btrfs subvolume, or what was bound.
+    pub root: PathBuf,
     pub fstype: &'a str,
     /// What is mounted there: `/dev/sdb1`, `server:/x`, or a name of the file system's own.
     pub source: &'a str,
@@ -585,6 +599,7 @@ pub fn mounts(mountinfo: &str) -> impl Iterator<Item = Mount<'_>> {
         let sep = f.iter().position(|x| *x == "-")?;
         Some(Mount {
             point: unescape_mount(f.get(4)?).into(),
+            root: unescape_mount(f.get(3)?).into(),
             fstype: f.get(sep + 1)?,
             source: f.get(sep + 2).copied().unwrap_or(""),
             dev: f.get(2)?,
@@ -957,7 +972,7 @@ mod mount_tests {
         assert!(mounted_at(&mounted(&d.join("link"), "fuse.rclone", "proton:"), &d.join("link")).is_some());
         // the mount on top counts, and files are marked only in rclone's mount of the whole remote
         let over = format!("{proton}{}", mounted(&real, "ext4", "/dev/sdb1"));
-        let top = Mount { point: real.clone(), fstype: "ext4", source: "/dev/sdb1", dev: "0:40", user: Some(1000) };
+        let top = Mount { point: real.clone(), root: "/".into(), fstype: "ext4", source: "/dev/sdb1", dev: "0:40", user: Some(1000) };
         assert_eq!(mounted_at(&over, &real), Some(top));
         for (fs, source) in [("ext4", "/dev/sdb1"), ("fuse.rclone", "proton:Documents"), ("fuse.rclone", "GoogleDrive:")] {
             assert!(!mounted_at(&mounted(&real, fs, source), &real).unwrap().is_proton(), "{fs} {source}");
