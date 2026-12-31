@@ -246,6 +246,33 @@ pub struct FileEntry {
 /// How many lines of each kind a transfer keeps (the files done before them are only counted).
 pub const LOG_CAP: usize = 5000;
 
+/// How many of what comes next a transfer tells of each folder it is in.
+pub const AHEAD: usize = 100;
+
+/// Something a transfer has not reached yet.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Waiting {
+    pub path: PathBuf,
+    pub is_dir: bool,
+}
+
+/// What comes next in one folder (or of the items asked for), the next one first: never more than [`AHEAD`].
+#[derive(Default, Debug)]
+pub struct Level {
+    pub next: VecDeque<Waiting>,
+    /// More comes after these.
+    pub more: bool,
+}
+
+/// One line of the transfer panel.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Line<'a> {
+    File(&'a FileEntry),
+    Waiting(&'a Waiting),
+    /// More comes than is listed.
+    More,
+}
+
 /// The files a transfer has reached, newest last. A copy of millions of files keeps only the last [`LOG_CAP`] (and every
 /// failure up to [`LOG_CAP`] of them, however long ago it happened), with a count of the rest.
 #[derive(Default, Debug)]
@@ -265,6 +292,8 @@ pub struct FileLog {
     pub unscanned: u64,
     /// What the file guard did not unpack of it (all of that).
     pub left_out: u64,
+    /// What it has not reached yet: of the items asked for, then of each folder it is in, the innermost last.
+    pub ahead: Vec<Level>,
 }
 
 impl FileLog {
@@ -277,7 +306,36 @@ impl FileLog {
         self.len() == 0
     }
 
-    /// The `i`th line as the panel lists them: the failures first (newest first), then the others, newest first.
+    /// How many of what waits are listed, the innermost folder's first, and whether more comes than those.
+    fn waiting(&self) -> (usize, bool) {
+        let all: usize = self.ahead.iter().map(|l| l.next.len()).sum();
+        (all.min(AHEAD), all > AHEAD || self.ahead.iter().any(|l| l.more))
+    }
+
+    /// How many lines the panel has for it.
+    pub fn lines(&self) -> usize {
+        let (waiting, more) = self.waiting();
+        self.len() + waiting + usize::from(more)
+    }
+
+    /// The `i`th line of the panel: the failures (newest first), the file reached last, what comes next in its order, and then the
+    /// files before that one, newest first.
+    pub fn line(&self, i: usize) -> Option<Line<'_>> {
+        let (waiting, more) = self.waiting();
+        let first = self.failed.len() + usize::from(!self.recent.is_empty());
+        if i < first {
+            return self.row(i).map(Line::File);
+        }
+        if i < first + waiting {
+            return self.ahead.iter().rev().flat_map(|l| &l.next).nth(i - first).map(Line::Waiting);
+        }
+        if more && i == first + waiting {
+            return Some(Line::More);
+        }
+        self.row(i - waiting - usize::from(more)).map(Line::File)
+    }
+
+    /// The `i`th file as the panel lists them: the failures first (newest first), then the others, newest first.
     pub fn row(&self, i: usize) -> Option<&FileEntry> {
         let nf = self.failed.len();
         if i < nf {
@@ -361,7 +419,56 @@ impl FileLog {
     }
 }
 
-fn name_of(p: &Path) -> String {
+/// Goes through `rest` and tells the panel what comes next of it, up to [`AHEAD`] at a time.
+struct Ahead<'a, I: Iterator<Item = io::Result<Waiting>>> {
+    rest: std::iter::Peekable<I>,
+    held: VecDeque<I::Item>,
+    prog: &'a Progress,
+}
+
+impl<'a, I: Iterator<Item = io::Result<Waiting>>> Ahead<'a, I> {
+    fn new(prog: &'a Progress, rest: I) -> Self {
+        let mut rest = rest.peekable();
+        let held: VecDeque<_> = rest.by_ref().take(AHEAD).collect();
+        let next = held.iter().filter_map(|w| w.as_ref().ok()).cloned().collect();
+        let more = rest.peek().is_some();
+        if let Ok(mut log) = prog.log.lock() {
+            log.ahead.push(Level { next, more });
+        }
+        Ahead { rest, held, prog }
+    }
+}
+
+impl<I: Iterator<Item = io::Result<Waiting>>> Iterator for Ahead<'_, I> {
+    type Item = I::Item;
+
+    fn next(&mut self) -> Option<I::Item> {
+        let now = self.held.pop_front()?;
+        let one_more = self.rest.next();
+        let more = self.rest.peek().is_some();
+        if let Ok(mut log) = self.prog.log.lock() {
+            if let Some(level) = log.ahead.last_mut() {
+                if now.is_ok() {
+                    level.next.pop_front();
+                }
+                level.next.extend(one_more.iter().filter_map(|w| w.as_ref().ok()).cloned());
+                level.more = more;
+            }
+        }
+        self.held.extend(one_more);
+        Some(now)
+    }
+}
+
+impl<I: Iterator<Item = io::Result<Waiting>>> Drop for Ahead<'_, I> {
+    fn drop(&mut self) {
+        if let Ok(mut log) = self.prog.log.lock() {
+            log.ahead.pop();
+        }
+    }
+}
+
+pub fn name_of(p: &Path) -> String {
     p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| p.display().to_string())
 }
 
@@ -886,7 +993,7 @@ pub fn transfer(
     prog: &Progress,
     drive: Arc<dyn Drive>,
 ) -> Outcome {
-    Run::new(dest, mv, ask, prog, drive).all(srcs, |run, src| (src, run.bring(src)))
+    Run::new(dest, mv, ask, prog, drive).all(srcs, |src| src, |run, src| run.bring(src))
 }
 
 /// Moves each of `ways` from where it is to the very place named with it, by the rules of [`transfer`]: what has that place by now is
@@ -901,7 +1008,7 @@ pub fn put_back_at(
 ) -> Outcome {
     let mut run = Run::new(Path::new("/"), true, ask, prog, drive);
     run.emptied = made.to_vec();
-    run.all(ways, |run, way| (&way.from, run.bring_to(&way.from, &way.to)))
+    run.all(ways, |way| &way.from, |run, way| run.bring_to(&way.from, &way.to))
 }
 
 /// What a small file, a folder or a name counts for when it is time to flush: more than its bytes, which are the least of it.
@@ -1159,17 +1266,28 @@ impl<'a> Run<'a> {
         }
     }
 
-    /// `bring`s each of `items`, which says what it was and where it went, and ends the run.
-    fn all<T>(mut self, items: &'a [T], bring: impl Fn(&mut Self, &'a T) -> (&'a PathBuf, io::Result<PathBuf>)) -> Outcome {
+    /// `bring`s each of `items`, which says where it went, and ends the run. `src` says where one is now.
+    fn all<T>(
+        mut self,
+        items: &'a [T],
+        src: impl Fn(&'a T) -> &'a PathBuf,
+        bring: impl Fn(&mut Self, &'a T) -> io::Result<PathBuf>,
+    ) -> Outcome {
         let mut out = Outcome::default();
-        for item in items {
+        // (what waited in the panel's list before it began is the same)
+        if let Ok(mut log) = self.prog.log.lock() {
+            log.ahead.clear();
+        }
+        let is_dir = |p: &Path| std::fs::symlink_metadata(p).is_ok_and(|m| m.is_dir());
+        let told = Ahead::new(self.prog, items.iter().map(|i| Ok(Waiting { path: src(i).clone(), is_dir: is_dir(src(i)) })));
+        for (item, _told) in items.iter().zip(told) {
             match bring(&mut self, item) {
-                (src, Ok(new)) => out.done.push((src.clone(), new)),
-                (_, Err(e)) if e.kind() == io::ErrorKind::Interrupted => {
+                Ok(new) => out.done.push((src(item).clone(), new)),
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => {
                     out.stopped = true;
                     break;
                 }
-                (src, Err(e)) => self.stats.errors.push(format!("{}: {e}", src.display())),
+                Err(e) => self.stats.errors.push(format!("{}: {e}", src(item).display())),
             }
         }
         self.left.append(&mut self.emptied);
@@ -1464,9 +1582,11 @@ impl<'a> Run<'a> {
 
     /// What is in the folder `src` into the folder `dst`.
     fn contents(&mut self, src: &Path, dst: &Path, t: usize) -> io::Result<()> {
-        for e in std::fs::read_dir(src).inspect_err(|err| self.refused(src, dst, err))? {
-            let e = e.inspect_err(|err| self.refused(src, dst, err))?;
-            let (from, to) = (e.path(), dst.join(e.file_name()));
+        let within = std::fs::read_dir(src).inspect_err(|err| self.refused(src, dst, err))?;
+        let within = within.map(|e| e.map(|e| Waiting { path: e.path(), is_dir: e.file_type().is_ok_and(|t| t.is_dir()) }));
+        for e in Ahead::new(self.prog, within) {
+            let from = e.inspect_err(|err| self.refused(src, dst, err))?.path;
+            let to = dst.join(from.file_name().unwrap_or_default());
             match self.merge(&from, &to, t) {
                 Err(err) if err.kind() == io::ErrorKind::Interrupted => return Err(err),
                 Err(err) => self.stats.errors.push(format!("{}: {err}", from.display())),
@@ -2743,6 +2863,60 @@ mod tests {
     fn rows(prog: &Progress) -> Vec<(String, FileState)> {
         let log = prog.log.lock().unwrap();
         (0..log.len()).map(|i| log.row(i).unwrap()).map(|e| (e.name.clone(), e.state.clone())).collect()
+    }
+
+    fn waits(prog: &Progress) -> Vec<String> {
+        let log = prog.log.lock().unwrap();
+        let line = |l| match l {
+            Line::File(e) => format!("{} {:?}", e.name, e.state),
+            Line::Waiting(w) => format!("{}{} waits", name_of(&w.path), if w.is_dir { "/" } else { "" }),
+            Line::More => "more".into(),
+        };
+        let all = (0..log.lines()).map(|i| line(log.line(i).unwrap())).collect();
+        assert_eq!(log.line(log.lines()), None);
+        all
+    }
+
+    /// What a transfer has not reached yet is in the panel's list (YGG-171): in the order it is taken, the innermost folder's
+    /// first, never more than AHEAD of a folder, and nothing of it once the transfer ends, also when it is stopped.
+    #[test]
+    fn what_comes_next_is_listed() {
+        let d = tmp("ahead");
+        std::fs::create_dir_all(d.join("many")).unwrap();
+        std::fs::create_dir_all(d.join("dest/many")).unwrap();
+        for i in 0..AHEAD + 20 {
+            std::fs::write(d.join(format!("many/f{i:03}")), "new").unwrap();
+            std::fs::write(d.join(format!("dest/many/f{i:03}")), "another").unwrap();
+        }
+        std::fs::write(d.join("last.txt"), "x").unwrap();
+        std::fs::create_dir(d.join("folder")).unwrap();
+        let prog = Progress::default();
+        let srcs = ["many", "last.txt", "folder"].map(|n| d.join(n));
+        // asked about each file: a look at the list each time
+        let mut seen: Vec<Vec<String>> = vec![];
+        let mut ask = |_: &Path, _: &Path| {
+            seen.push(waits(&prog));
+            Some(Decision::Skip)
+        };
+        super::transfer(&srcs, &d.join("dest"), false, &mut ask, &prog, Arc::new(flush::Drives));
+        assert_eq!(seen.len(), AHEAD + 20);
+        // the first: 100 more of its folder are listed, and that more comes
+        assert_eq!(seen[0].len(), 1 + AHEAD + 1);
+        assert!(seen[0][0].ends_with("Copying") && seen[0][AHEAD + 1] == "more", "{:?}", seen[0]);
+        // each one after it was the next that was listed
+        for (now, then) in seen.iter().zip(&seen[1..]) {
+            assert_eq!(now[1].strip_suffix(" waits"), then[0].strip_suffix(" Copying"));
+        }
+        // the last of the folder: then the other items, then what was done, the newest first
+        let last = &seen[AHEAD + 19];
+        assert_eq!(last[1..3], ["last.txt waits", "folder/ waits"]);
+        assert_eq!((last.len(), last[3].ends_with("Skipped")), (AHEAD + 20 + 2, true));
+        assert!(prog.log.lock().unwrap().ahead.is_empty());
+        // stopped at the first question
+        let prog = Progress::default();
+        let mut stop = |_: &Path, _: &Path| None;
+        assert!(super::transfer(&srcs, &d.join("dest"), false, &mut stop, &prog, Arc::new(flush::Drives)).stopped);
+        assert!(prog.log.lock().unwrap().ahead.is_empty());
     }
 
     #[test]
