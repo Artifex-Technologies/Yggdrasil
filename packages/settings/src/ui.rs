@@ -108,6 +108,9 @@ const ROW_TEXT: f32 = 180.0;
 /// A row this wide (the usual window's) always has its control beside the text.
 const ROW_WIDE: f32 = 700.0;
 
+/// The room above and below a row's text, at least.
+const AROUND: f32 = 9.0;
+
 /// A row with anything as its title (a text box, for a name the person types), laid out as `row`.
 pub fn row_with(
     ui: &mut egui::Ui,
@@ -118,17 +121,33 @@ pub fn row_with(
     control: impl FnOnce(&mut egui::Ui),
 ) {
     if !first {
+        // in the middle of the room between two rows, so both have the same around them
         let r = ui.available_rect_before_wrap();
-        ui.painter().hline(r.left()..=r.right(), r.top(), Stroke::new(1.0, pal.border));
+        ui.painter().hline(r.left()..=r.right(), r.top() - ui.spacing().item_spacing.y / 2.0, Stroke::new(1.0, pal.border));
     }
-    let min_h = if subtitle.is_some() { 50.0 } else { 40.0 };
-    let text = |ui: &mut egui::Ui| {
-        ui.add_space(if subtitle.is_some() { 6.0 } else { 10.0 });
+    // the text stands in the middle of the row: as tall as it was the frame before, else as one line of each; drawn again when
+    // it is another height (a line that wraps)
+    let text_id = ui.auto_id_with("text");
+    let lines = |ui: &egui::Ui| {
+        let line = |size: f32| ui.ctx().fonts_mut(|f| f.row_height(&egui::FontId::proportional(size)));
+        line(14.0) + subtitle.map_or(0.0, |_| ui.spacing().item_spacing.y + line(12.0))
+    };
+    let tall: f32 = ui.data(|d| d.get_temp(text_id)).unwrap_or_else(|| lines(ui));
+    let min_h = (tall + 2.0 * AROUND).max(40.0);
+    let text = |ui: &mut egui::Ui, room: f32| {
+        ui.add_space(((room - tall) / 2.0).max(AROUND));
+        let from = ui.cursor().top();
         title(ui);
         if let Some(s) = subtitle {
             ui.add(egui::Label::new(RichText::new(s).size(12.0).color(pal.dim)).wrap());
         }
-        ui.add_space(6.0);
+        let now = ui.min_rect().bottom() - from;
+        if (now - tall).abs() > 0.5 {
+            ui.data_mut(|d| d.insert_temp(text_id, now));
+            ui.ctx().request_discard("a row's text moves");
+        }
+        // (egui puts its own space before this one)
+        ui.add_space((((room - now) / 2.0).max(AROUND) - ui.spacing().item_spacing.y).max(0.0));
     };
     // how wide the control is shows once it is drawn: remembered from the frame before, and this one drawn again when that
     // moves the control
@@ -156,12 +175,12 @@ pub fn row_with(
             ui.set_min_height(min_h);
             control(ui);
             ui.add_space(12.0);
-            ui.with_layout(egui::Layout::top_down(egui::Align::Min), text);
+            ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| text(ui, min_h));
         });
     } else {
         // (one part of the page, as above: what follows stays the same thing to egui when a row changes)
         ui.scope(|ui| {
-            ui.with_layout(egui::Layout::top_down(egui::Align::Min), text);
+            ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| text(ui, 0.0));
             let line = egui::Layout::right_to_left(egui::Align::Center).with_main_wrap(known > room);
             let height = ui.spacing().interact_size.y;
             ui.allocate_ui_with_layout(vec2(room, height), line, control);
@@ -375,8 +394,13 @@ pub fn segmented(ui: &mut egui::Ui, pal: &Palette, options: &[&str], selected: u
             clicked = Some(i);
         }
     };
-    egui::Frame::new().fill(pal.hover).corner_radius(CornerRadius::same(9)).inner_margin(Margin::same(3)).show(ui, |ui| {
-        draw_lines(ui, &lines, GAP, rtl, &mut draw);
+    let words = ui.fonts_mut(|f| f.row_height(&font)) + 2.0 * ui.spacing().button_padding.y;
+    let height = words.max(26.0).max(ui.spacing().interact_size.y);
+    ui.allocate_ui_with_layout(lines_size(&lines, &widths, height, GAP) + vec2(6.0, 6.0), *ui.layout(), |ui| {
+        ui.spacing_mut().interact_size.y = height;
+        egui::Frame::new().fill(pal.hover).corner_radius(CornerRadius::same(9)).inner_margin(Margin::same(3)).show(ui, |ui| {
+            draw_lines(ui, &lines, GAP, rtl, &mut draw);
+        });
     });
     clicked
 }
@@ -388,7 +412,18 @@ pub fn spots(ui: &mut egui::Ui, count: usize, side: f32, mut draw: impl FnMut(&m
     let widths = vec![side + gap; count];
     own_line(ui, widths.iter().sum());
     let (lines, rtl) = (lines(&widths, ui.available_width(), gap), ui.layout().prefer_right_to_left());
-    egui::Frame::new().show(ui, |ui| draw_lines(ui, &lines, gap, rtl, &mut draw));
+    let height = side.max(ui.spacing().interact_size.y);
+    ui.allocate_ui_with_layout(lines_size(&lines, &widths, height, gap), *ui.layout(), |ui| {
+        ui.spacing_mut().interact_size.y = height;
+        draw_lines(ui, &lines, gap, rtl, &mut draw);
+    });
+}
+
+/// The room `lines` of things take, each line `height` high. Asked for before they are drawn, and each line starts at its height:
+/// egui puts what is nested in the middle by the height of one control and lets it grow downwards, below the row's middle.
+fn lines_size(lines: &[Vec<usize>], widths: &[f32], height: f32, gap: f32) -> egui::Vec2 {
+    let wide = lines.iter().map(|l| l.iter().map(|i| widths[*i]).sum::<f32>() - gap).fold(0.0, f32::max);
+    vec2(wide, lines.len() as f32 * (height + gap) - gap)
 }
 
 /// Which of the things of these widths, each with the `gap` after it, go on which line.
@@ -907,10 +942,16 @@ pub mod headless {
         texts
     }
 
-    /// Notes what opens a page (a row, an (i)) while it is drawn: the test of every page follows them (sizes.rs).
+    /// Notes what opens a page (a row, an (i)) while it is drawn: the test of every page follows them (sizes.rs). Once each, also
+    /// where egui draws a frame a second time.
     pub fn opens(resp: &egui::Response, name: &str) {
         let (id, name) = (resp.id, name.to_string());
-        resp.ctx.data_mut(|d| d.get_temp_mut_or_default::<Vec<(egui::Id, String)>>(egui::Id::unique("opens")).push((id, name)));
+        resp.ctx.data_mut(|d| {
+            let noted = d.get_temp_mut_or_default::<Vec<(egui::Id, String)>>(egui::Id::unique("opens"));
+            if !noted.iter().any(|(at, _)| *at == id) {
+                noted.push((id, name));
+            }
+        });
     }
 
     /// What was noted since the last time this was asked.
@@ -1000,6 +1041,46 @@ mod tests {
             frame(events, &mut colour, &mut text, &mut changed);
         }
         assert_eq!(text, "#ff0000");
+    }
+
+    /// A row's text and its control stand at one height, in the middle between the lines above and below the row, whatever the
+    /// control is and also where the text wraps.
+    #[test]
+    fn a_rows_text_and_control_stand_in_its_middle() {
+        let pal = yggdrasil_ui::theme::palette(true);
+        let long = "A description that goes on for so long that it does not fit in one line beside the control. ".repeat(3);
+        for (width, about) in [(1100.0, None), (1100.0, Some("One line")), (900.0, Some(long.as_str()))] {
+            let (mut rects, mut ends) = (vec![], vec![]);
+            let texts = headless::frame_in(&egui::Context::default(), vec2(width, 900.0), vec![], |ui| {
+                rects.clear();
+                ends.clear();
+                for i in 0..4 {
+                    row(ui, &pal, i == 0, "Title", about, |ui| match i {
+                        0 => rects.push(switch(ui, &pal, &mut true).rect),
+                        1 => drop(segmented(ui, &pal, &["Slow", "Fast"], 0)),
+                        2 => {
+                            let mut last = egui::Rect::NOTHING;
+                            spots(ui, 3, 22.0, |ui, _| last = ui.allocate_exact_size(vec2(22.0, 22.0), Sense::hover()).0);
+                            rects.push(last);
+                        }
+                        _ => rects.push(action(ui, &pal, "Do it").rect),
+                    });
+                    // (where the line between this row and the next is)
+                    ends.push(ui.cursor().top() - ui.spacing().item_spacing.y / 2.0);
+                }
+            });
+            let titles: Vec<_> = texts.iter().filter(|(t, _)| t == "Title").map(|t| t.1).collect();
+            let abouts: Vec<_> = texts.iter().filter(|(t, _)| Some(t.as_str()) == about).map(|t| t.1).collect();
+            assert_eq!((titles.len(), abouts.len()), (4, if about.is_some() { 4 } else { 0 }), "{texts:?}");
+            rects.insert(1, texts.iter().find(|(t, _)| t == "Slow").unwrap().1);
+            for i in 1..4 {
+                let middle = (ends[i - 1] + ends[i]) / 2.0;
+                let text = (titles[i].top() + abouts.get(i).unwrap_or(&titles[i]).bottom()) / 2.0;
+                assert!((text - middle).abs() <= 1.5, "row {i} at {width}: its text's middle is {text}, the row's {middle}");
+                let control = rects[i].center().y;
+                assert!((control - middle).abs() <= 1.5, "row {i} at {width}: its control's middle is {control}, the row's {middle}");
+            }
+        }
     }
 
     /// A row's control is beside its text while that has room, and on a line of its own under it in a narrow window, from the
