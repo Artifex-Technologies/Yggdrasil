@@ -41,36 +41,55 @@ impl Default for Sort {
     }
 }
 
+/// Does `f` to each, very many of them in parts side by side: a folder's files are asked for one by one, and each answer is waited
+/// for (YGG-366).
+pub(crate) fn side_by_side<T: Send>(items: &mut [T], f: impl Fn(&mut T) + Sync) {
+    /// Fewer are done sooner than a thread starts.
+    const PART: usize = 256;
+    let ways = std::thread::available_parallelism().map_or(1, |n| n.get()).min(8).min(items.len() / PART);
+    if ways < 2 {
+        return items.iter_mut().for_each(f);
+    }
+    let part = items.len().div_ceil(ways);
+    std::thread::scope(|s| {
+        for items in items.chunks_mut(part) {
+            s.spawn(|| items.iter_mut().for_each(&f));
+        }
+    });
+}
+
+fn entry(item: &std::fs::DirEntry) -> Option<Entry> {
+    let meta = item.metadata().ok()?;
+    let name = item.file_name().to_string_lossy().into_owned();
+    Some(Entry {
+        hidden: name.starts_with('.'),
+        name,
+        path: item.path(),
+        is_dir: meta.is_dir(),
+        size: if meta.is_dir() { 0 } else { meta.len() },
+        modified: meta.modified().ok(),
+        created: meta.created().ok(),
+        usage: None,
+        tags: vec![],
+    })
+}
+
 /// Read one directory. Entries that cannot be stat'ed are skipped, not fatal.
 pub fn read_dir(dir: &Path) -> io::Result<Vec<Entry>> {
-    let mut out = Vec::new();
-    for item in std::fs::read_dir(dir)? {
-        let Ok(item) = item else { continue };
-        let Ok(meta) = item.metadata() else { continue };
-        let name = item.file_name().to_string_lossy().into_owned();
-        out.push(Entry {
-            hidden: name.starts_with('.'),
-            name,
-            path: item.path(),
-            is_dir: meta.is_dir(),
-            size: if meta.is_dir() { 0 } else { meta.len() },
-            modified: meta.modified().ok(),
-            created: meta.created().ok(),
-            usage: None,
-            tags: vec![],
-        });
-    }
-    Ok(out)
+    let mut items: Vec<_> = std::fs::read_dir(dir)?.filter_map(|item| Some((item.ok()?, None))).collect();
+    side_by_side(&mut items, |(item, about)| *about = entry(item));
+    Ok(items.into_iter().filter_map(|(_, about)| about).collect())
 }
 
 /// Folders first, then by `sort`. Name comparison is case-insensitive.
-pub fn sort_entries(entries: &mut [Entry], sort: Sort) {
-    entries.sort_by(|a, b| {
+pub fn sort_entries(entries: &mut Vec<Entry>, sort: Sort) {
+    let mut all: Vec<(String, Entry)> = entries.drain(..).map(|e| (e.name.to_lowercase(), e)).collect();
+    all.sort_by(|(a_name, a), (b_name, b)| {
         let dirs = b.is_dir.cmp(&a.is_dir);
         if dirs != Ordering::Equal {
             return dirs;
         }
-        let by_name = a.name.to_lowercase().cmp(&b.name.to_lowercase());
+        let by_name = a_name.cmp(b_name);
         let ord = match sort.key {
             SortKey::Name => by_name,
             SortKey::Size => a.size.cmp(&b.size).then(by_name),
@@ -83,6 +102,7 @@ pub fn sort_entries(entries: &mut [Entry], sort: Sort) {
             ord
         }
     });
+    entries.extend(all.into_iter().map(|(_, e)| e));
 }
 
 /// Indices of entries that match `query` (a part of the name, `tag:Red`) and the
@@ -204,6 +224,21 @@ mod tests {
             usage: None,
             tags: vec![],
         }
+    }
+
+    #[test]
+    fn a_folder_of_very_many_files_is_listed_whole() {
+        let d = std::env::temp_dir().join(format!("minos-listing-{}", std::process::id()));
+        std::fs::create_dir_all(d.join("a folder")).unwrap();
+        for n in 0..1500 {
+            std::fs::write(d.join(format!("{n}.txt")), vec![b'x'; n]).unwrap();
+        }
+        let mut all = read_dir(&d).unwrap();
+        std::fs::remove_dir_all(&d).unwrap();
+        sort_entries(&mut all, Sort { key: SortKey::Size, descending: false });
+        assert_eq!(all.len(), 1501);
+        assert!(all[0].is_dir);
+        assert!(all[1..].iter().enumerate().all(|(n, e)| (e.size, &e.name) == (n as u64, &format!("{n}.txt"))));
     }
 
     #[test]

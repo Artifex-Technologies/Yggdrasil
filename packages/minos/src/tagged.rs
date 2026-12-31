@@ -49,9 +49,11 @@ impl Reader {
     }
 
     pub fn fill(&self, entries: &mut [Entry]) {
-        for e in entries.iter_mut().filter(|e| e.usage.is_none()) {
-            e.tags = self.tags(&e.path);
-        }
+        crate::listing::side_by_side(entries, |e| {
+            if e.usage.is_none() {
+                e.tags = self.tags(&e.path);
+            }
+        });
     }
 }
 
