@@ -640,7 +640,7 @@ pub fn main(argv: &[String]) -> i32 {
             Ok(pycompat::json::Value::Object(m)) => {
                 m.into_iter().map(|(k, v)| (k, v.as_str().map(str::to_string).unwrap_or_default())).collect()
             }
-            _ => crate::crash("liki-build", format!("{}: not a JSON object of colours", colors_path.display())),
+            _ => crate::crash("liki-build", format!("{}: not a JSON object of colors", colors_path.display())),
         },
         Ok(Err(e)) => crate::crash("liki-build", e),
         Err(e) => crate::crash("liki-build", format!("{}: {e}", colors_path.display())),

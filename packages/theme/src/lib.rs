@@ -116,7 +116,7 @@ fn dispatch(argv: &[String]) -> files::R<i32> {
                 Some(Ok(s)) => Some(s.id),
                 Some(Err(id)) => {
                     let all: Vec<_> = SCHEMES.iter().map(|s| s.id).collect();
-                    eprintln!("ygg-theme: no colour scheme is called {}; there are {}", pycompat::repr(id), all.join(", "));
+                    eprintln!("ygg-theme: no color scheme is called {}; there are {}", pycompat::repr(id), all.join(", "));
                     return Ok(1);
                 }
             };

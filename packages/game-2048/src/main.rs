@@ -556,10 +556,10 @@ impl App {
     }
 
     fn page_settings(&mut self, ui: &mut egui::Ui, pal: &Palette) {
-        ui.label(RichText::new("Tile colours").strong());
+        ui.label(RichText::new("Tile colors").strong());
         let before = self.saved.settings.colors;
-        ui.radio_value(&mut self.saved.settings.colors, Colors::Accent, "Shades of the accent colour");
-        ui.radio_value(&mut self.saved.settings.colors, Colors::Original, "The original 2048 colours");
+        ui.radio_value(&mut self.saved.settings.colors, Colors::Accent, "Shades of the accent color");
+        ui.radio_value(&mut self.saved.settings.colors, Colors::Original, "The original 2048 colors");
         if before != self.saved.settings.colors {
             save(&self.saved);
         }

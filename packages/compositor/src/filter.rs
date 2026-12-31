@@ -189,7 +189,7 @@ impl Screen {
         match self.filtered(renderer, output, m, &elements, clear) {
             Ok(e) => vec![Elem::Filter(e)],
             Err(e) => {
-                eprintln!("yggdrasil-compositor: {}: no colour filter: {e}", output.name());
+                eprintln!("yggdrasil-compositor: {}: no color filter: {e}", output.name());
                 self.broken = true;
                 self.pass = None;
                 elements

@@ -30,7 +30,7 @@ impl Mode {
     pub fn about(self) -> &'static str {
         match self {
             Mode::Classic => "The original.",
-            Mode::Fibonacci => "Tiles are 1, 2, 3, 5, 8, ... and neighbours in the sequence merge (3 + 5 = 8, 1 + 1 = 2).",
+            Mode::Fibonacci => "Tiles are 1, 2, 3, 5, 8, ... and neighbors in the sequence merge (3 + 5 = 8, 1 + 1 = 2).",
             Mode::Evil => "Each new tile lands where it leaves your best next move worst. The first two are random.",
             Mode::Daily => "Classic, but everyone gets the same game for the date and board size.",
         }

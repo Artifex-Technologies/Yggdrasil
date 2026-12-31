@@ -941,8 +941,8 @@ fn colours(dev: &mut Device, crtc: crtc::Handle, app: &App) -> Option<[f64; 9]> 
             }
             Err(e) => {
                 eprintln!(
-                    "yggdrasil-compositor: {name}: its colour matrix (CTM) was refused ({e}): Night Light in the gamma table and a \
-                     colour filter through a shader from now on"
+                    "yggdrasil-compositor: {name}: its color matrix (CTM) was refused ({e}): Night Light in the gamma table and a \
+                     color filter through a shader from now on"
                 );
                 let _ = drm.set_property(crtc, prop, 0);
                 s.ctm = None;
@@ -970,9 +970,9 @@ fn set_ctm(drm: &DrmDevice, crtc: crtc::Handle, prop: property::Handle, m: &[f64
 /// What the log says of a screen's colours when it is set up (`colours`).
 fn colour_way(ctm: bool, gles: bool) -> &'static str {
     match (ctm, gles) {
-        (true, _) => "Night Light and a colour filter through its CRTC's colour matrix (CTM)",
-        (false, true) => "no colour matrix (CTM) on its CRTC: Night Light in its gamma table, a colour filter drawn through a shader",
-        (false, false) => "drawn in software: Night Light in its gamma table, no colour filter",
+        (true, _) => "Night Light and a color filter through its CRTC's color matrix (CTM)",
+        (false, true) => "no color matrix (CTM) on its CRTC: Night Light in its gamma table, a color filter drawn through a shader",
+        (false, false) => "drawn in software: Night Light in its gamma table, no color filter",
     }
 }
 

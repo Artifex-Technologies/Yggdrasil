@@ -877,7 +877,7 @@ headless tests run in CI the whole time.
 Debugging: `YGGDRASIL_COMPOSITOR_DEBUG=1` prints pointer positions, button presses and move requests. To drive it from a script, move the host pointer
 with `ydotool` in small steps (the host accelerates movement by about 1.7x) and read the positions it prints.
 
-## Colour filters
+## Color filters
 
 Settings > Accessibility's colour filters are done by
 this compositor (`packages/compositor/src/filter.rs`): greyscale, protanopia, deuteranopia and tritanopia, chosen in Settings

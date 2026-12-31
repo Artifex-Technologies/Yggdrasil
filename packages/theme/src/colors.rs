@@ -177,7 +177,7 @@ pub fn scheme(of: &Scheme, dark: bool, accent: Rgb) -> String {
         ("Window", block(p.bg, p.alt, None, None, None)),
     ];
     let mut out: Vec<String> =
-        vec!["# Yggdrasil colour scheme (written by ygg-theme from the palette Yggdrasil's own programs use)".into(), String::new()];
+        vec!["# Yggdrasil color scheme (written by ygg-theme from the palette Yggdrasil's own programs use)".into(), String::new()];
     out.extend(
         [
             "[ColorEffects:Disabled]",
@@ -313,14 +313,14 @@ pub fn gtk_colors(of: &Scheme, dark: bool, accent: Rgb) -> String {
         ("wm_bg_b", p.strip),
     ];
     let mut lines =
-        vec!["/* Yggdrasil colours (written by ygg-theme from the palette Yggdrasil's own programs use, with the accent) */".to_string()];
+        vec!["/* Yggdrasil colors (written by ygg-theme from the palette Yggdrasil's own programs use, with the accent) */".to_string()];
     lines.extend(d.iter().map(|(k, v)| format!("@define-color {k} {};", css(*v))));
     lines.join("\n") + "\n"
 }
 
 pub fn gtk3_theme_css(dark: bool) -> String {
     format!(
-        "/* Yggdrasil for GTK 3: GTK's own Adwaita with Yggdrasil's colours (the accent is written to ~/.config/gtk-3.0/gtk.css by ygg-theme). */\n@import url(\"resource:///org/gtk/libgtk/theme/Adwaita/gtk-contained{}.css\");\n{}",
+        "/* Yggdrasil for GTK 3: GTK's own Adwaita with Yggdrasil's colors (the accent is written to ~/.config/gtk-3.0/gtk.css by ygg-theme). */\n@import url(\"resource:///org/gtk/libgtk/theme/Adwaita/gtk-contained{}.css\");\n{}",
         if dark { "-dark" } else { "" },
         gtk_colors(&SCHEMES[0], dark, DEFAULT_ACCENT)
     )
@@ -491,7 +491,7 @@ pub fn scope_gtk4(rules: &str) -> String {
 /// The system GTK 4 theme: GTK's own with Yggdrasil's colours, or (without libgtk-4) GTK's own underneath and Yggdrasil's
 /// surfaces on top.
 pub fn gtk4_theme_css(dark: bool) -> String {
-    let head = "/* Yggdrasil for GTK 4: GTK's own theme with its colours replaced by Yggdrasil's (the accent is written to ~/.config/gtk-4.0/gtk.css by ygg-theme). */\n";
+    let head = "/* Yggdrasil for GTK 4: GTK's own theme with its colors replaced by Yggdrasil's (the accent is written to ~/.config/gtk-4.0/gtk.css by ygg-theme). */\n";
     let body = match gtk_own_css(dark) {
         Some(own) => retint_css(&own, dark, DEFAULT_ACCENT) + GTK4_FIXES,
         None => format!(

@@ -411,7 +411,7 @@ settings (where it opens, hidden items, the see-through window) are in Minos its
   Background and Color it shares with the dock; then the Taskbar add-ons, the Start button (its picture: the system's logo or one's own),
   the Start menu and the Clipboard. The taskbar's
   "Taskbar settings" runs `yggdrasil-settings appearance:taskbar`, which opens that page (also when Settings is already open).
-  Notifications' "Notification Center pane" switch is the macOS-style layout's only (the notification centre is in its place).
+  Notifications' "Notification Center pane" switch is the macOS-style layout's only (the notification center is in its place).
   To screen readers the layouts are radio buttons named after them, the edges and alignments radio buttons, the lock and
   auto-hide switches named after their rows (`tests/a11y/settings_a11y.sh` chooses Windows-style and opens the Taskbar page
   the way a reader does).

@@ -238,9 +238,9 @@ pub fn request(args: &[String]) -> Result<Request, String> {
             "--colours" => {
                 let list = value()?;
                 let c: Option<Vec<[u8; 3]>> = list.split(',').map(colour).collect();
-                let c = c.ok_or_else(|| format!("colours are RRGGBB, with commas between: {list}"))?;
+                let c = c.ok_or_else(|| format!("colors are RRGGBB, with commas between: {list}"))?;
                 if off || c.len() > effect.mode.colours() {
-                    return Err(format!("{name} takes {} colour(s) at most", if off { 0 } else { effect.mode.colours() }));
+                    return Err(format!("{name} takes {} color(s) at most", if off { 0 } else { effect.mode.colours() }));
                 }
                 effect.colours = c;
             }
@@ -274,7 +274,7 @@ pub fn ask(args: &[String]) -> Result<Ask, String> {
                 _ => return Err("the channel is 1 or 2".into()),
             };
             let leds = leds.parse::<u8>().ok().filter(|n| (1..=MAX_LEDS).contains(n)).ok_or("the number of LEDs is 1 to 204")?;
-            Ok(Ask::Flash(channel, leds, colour(hex).ok_or_else(|| format!("the colour is RRGGBB: {hex}"))?))
+            Ok(Ask::Flash(channel, leds, colour(hex).ok_or_else(|| format!("the color is RRGGBB: {hex}"))?))
         }
         _ => request(args).map(Ask::Effect),
     }

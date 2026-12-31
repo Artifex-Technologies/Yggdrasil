@@ -1197,7 +1197,7 @@ fn air_sections(ui: &mut egui::Ui, pal: &Palette, n: &sys::Network, a: &scan::Ne
         fact(ui, pal, &mut first, "WPS", &wps, Some(wps_sub));
         let mut roam = Vec::new();
         if info.rrm {
-            roam.push(if info.neighbor_report { "802.11k neighbour reports" } else { "802.11k" });
+            roam.push(if info.neighbor_report { "802.11k neighbor reports" } else { "802.11k" });
         }
         if info.bss_transition {
             roam.push("802.11v transitions");

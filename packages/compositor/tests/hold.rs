@@ -442,7 +442,7 @@ fn a_cancel_counts_for_as_long_as_there_is_a_box() {
         w.holds(&[]);
         assert_eq!(w.ends(30, &mut child), 1, "{}", w.read("calls"));
         assert!(w.window.is_some() && w.after_session().is_empty(), "{late}");
-        assert!(w.read("calls").contains("[reboot cancelled while it waited]"), "{}", w.read("calls"));
+        assert!(w.read("calls").contains("[reboot canceled while it waited]"), "{}", w.read("calls"));
     }
 }
 

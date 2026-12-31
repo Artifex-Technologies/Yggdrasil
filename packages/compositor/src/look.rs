@@ -768,7 +768,7 @@ impl std::fmt::Display for Change {
             Change::Faded => "the compositor fades it (an animation)",
             Change::Rounded => "the compositor rounds its corners",
             Change::Cut => "the compositor cuts off what the program draws outside its window",
-            Change::Filtered => "a colour filter is on and the screen's CRTC has no colour matrix: the screen is drawn through a shader",
+            Change::Filtered => "a color filter is on and the screen's CRTC has no color matrix: the screen is drawn through a shader",
         })
     }
 }

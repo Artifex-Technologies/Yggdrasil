@@ -402,7 +402,7 @@ impl State {
             if ui::nav_row(ui, pal, false, "Keyboard", Some(keys), |_| {}) {
                 go = Some(Sub::Keyboard);
             }
-            if ui::nav_row(ui, pal, false, "Lighting", Some("The colour and effect of keyboard, mouse and other lights"), |_| {}) {
+            if ui::nav_row(ui, pal, false, "Lighting", Some("The color and effect of keyboard, mouse and other lights"), |_| {}) {
                 go = Some(Sub::Lighting);
             }
         });
@@ -800,8 +800,8 @@ impl State {
                 ui,
                 pal,
                 true,
-                "Match the desktop's colour",
-                Some("The lights take the accent colour chosen in Appearance. Off: a colour of your own"),
+                "Match the desktop's color",
+                Some("The lights take the accent color chosen in Appearance. Off: a color of your own"),
                 |ui| {
                     ui::switch(ui, pal, &mut conf.match_accent);
                 },
@@ -1066,7 +1066,7 @@ fn together_note(devices: &[razer::Device], l: &Light) -> Option<String> {
         shown != Colours::One && lights::plan::can_show(d, l.effect) && !lights::plan::colours_offered(d, l.effect).contains(&shown)
     });
     if !one_only.is_empty() {
-        lines.push(format!("{} {} it in one colour", one_only.join(", "), plural(&one_only, "shows", "show")));
+        lines.push(format!("{} {} it in one color", one_only.join(", "), plural(&one_only, "shows", "show")));
     }
     let drawn = names(&|d| lights::plan::drawn_effect(d, l.effect).is_some());
     if !drawn.is_empty() {
@@ -1138,9 +1138,9 @@ fn light_rows(
                     LightEffect::Flame => "The first in the flames' core, the second at their tips",
                     _ => "Each light in one of them",
                 }),
-                Colours::Random => Some("A new colour each time"),
+                Colours::Random => Some("A new color each time"),
             };
-            ui::row(ui, pal, false, "Colours", sub, |ui| {
+            ui::row(ui, pal, false, "Colors", sub, |ui| {
                 let labels: Vec<&str> = row.colours.iter().map(|c| c.label()).collect();
                 let now = row.colours.iter().position(|c| *c == shown).unwrap_or(0);
                 if let Some(i) = ui::segmented(ui, pal, &labels, now) {
@@ -1152,9 +1152,9 @@ fn light_rows(
             let sub = if own_colour {
                 "A code works too: #7c54d6, 124,84,214, rgb(124 84 214), hsl(258 62% 59%)"
             } else {
-                "The desktop's accent colour"
+                "The desktop's accent color"
             };
-            let title = if shown == Colours::Two { "First colour" } else { "Colour" };
+            let title = if shown == Colours::Two { "First color" } else { "Color" };
             ui::row(ui, pal, false, title, Some(sub), |ui| {
                 if !own_colour {
                     ui::swatch(ui, accent, 22.0);
@@ -1166,7 +1166,7 @@ fn light_rows(
             });
         }
         if l.effect.coloured() && shown == Colours::Two {
-            ui::row(ui, pal, false, "Second colour", None, |ui| {
+            ui::row(ui, pal, false, "Second color", None, |ui| {
                 let text = texts.entry((salt.to_string(), true)).or_default();
                 ui::colour_picker(ui, ("light-colour2", salt), &mut l.colour2, text, recent);
             });
@@ -1343,7 +1343,7 @@ mod tests {
         let note = together_note(&devices, &Light { effect: LightEffect::Stars, colours: Colours::Two, ..Light::of([1, 2, 3]) });
         assert_eq!(
             note.unwrap(),
-            "Razer Mouse (example) has no such effect and shows the nearest; Razer Keyboard (example) shows it in one colour"
+            "Razer Mouse (example) has no such effect and shows the nearest; Razer Keyboard (example) shows it in one color"
         );
     }
 
@@ -1366,21 +1366,21 @@ mod tests {
         let mut l = Light { effect: LightEffect::Breathing, colours: Colours::Two, colour2: [0, 0, 255], ..Light::of([0, 255, 0]) };
         let texts = rows(&row(&Colours::ALL, true), &mut l);
         let has = |t: &str| texts.iter().any(|x| x == t);
-        assert!(has("Colours") && has("Two") && has("Random") && has("A breath in each by turns"), "{texts:?}");
-        assert!(has("First colour") && has("Second colour") && !has("Colour"));
+        assert!(has("Colors") && has("Two") && has("Random") && has("A breath in each by turns"), "{texts:?}");
+        assert!(has("First color") && has("Second color") && !has("Color"));
         assert!(has("#00ff00") && has("#0000ff"), "each colour's code in its field: {texts:?}");
         // following the desktop: the accent first, the second still my own
         let texts = rows(&row(&Colours::ALL, false), &mut l);
-        assert!(texts.iter().any(|t| t == "#7c54d6") && texts.iter().any(|t| t == "Second colour"), "{texts:?}");
+        assert!(texts.iter().any(|t| t == "#7c54d6") && texts.iter().any(|t| t == "Second color"), "{texts:?}");
         // random: no colour to pick
         l.colours = Colours::Random;
         let texts = rows(&row(&Colours::ALL, true), &mut l);
-        assert!(texts.iter().any(|t| t == "A new colour each time"));
-        assert!(!texts.iter().any(|t| t.ends_with("olour") && t != "Colours" && t != "One colour"), "{texts:?}");
+        assert!(texts.iter().any(|t| t == "A new color each time"));
+        assert!(!texts.iter().any(|t| t.ends_with("olor") && t != "Colors" && t != "One color"), "{texts:?}");
         // a device whose breathing has one colour only: no choice, one colour, though two were chosen for every device
         l.colours = Colours::Two;
         let texts = rows(&row(&[Colours::One], true), &mut l);
-        assert!(!texts.iter().any(|t| t == "Colours" || t == "Second colour") && texts.iter().any(|t| t == "Colour"), "{texts:?}");
+        assert!(!texts.iter().any(|t| t == "Colors" || t == "Second color") && texts.iter().any(|t| t == "Color"), "{texts:?}");
         // a flame's two colours: its core and its tips
         l.effect = LightEffect::Flame;
         let texts = rows(&row(LightEffect::Flame.colours(), true), &mut l);
@@ -1389,7 +1389,7 @@ mod tests {
         // reactive has one colour: no such row
         l.effect = LightEffect::Reactive;
         let texts = rows(&row(LightEffect::Reactive.colours(), true), &mut l);
-        assert!(!texts.iter().any(|t| t == "Colours") && texts.iter().any(|t| t == "Colour"), "{texts:?}");
+        assert!(!texts.iter().any(|t| t == "Colors") && texts.iter().any(|t| t == "Color"), "{texts:?}");
     }
 
     /// The desktop fixture's device offers: one to install, one answered "Don't ask again"; junk is no offer.

@@ -272,7 +272,7 @@ pub fn manage(args: &[&str], stdin: Option<&str>) -> Result<String, String> {
     let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
     match out.status.code() {
         Some(0) => Ok(text),
-        Some(126) | Some(127) => Err("The administrator question was cancelled or refused.".into()),
+        Some(126) | Some(127) => Err("The administrator question was canceled or refused.".into()),
         _ => {
             let msg: String = err.trim_start_matches("account: ").chars().take(300).collect();
             Err(if msg.is_empty() { "That did not work.".to_string() } else { msg })

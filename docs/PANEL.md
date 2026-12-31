@@ -560,7 +560,7 @@ size.
   and its state, the add-ons, the arrow and how many are behind it, the tray, the clock); an open menu (the taskbar's, an app's, a
   tray icon's, the arrow's list) is a menu of its entries, the edges radio buttons with the current one checked and "Lock the taskbar" a check box with its state, each a reader
   can choose. The date and time button reads the time, the date and the unread count (and "Do not disturb on"); the
-  notification centre is a dialog, "Notification centre", whose buttons all have names: each notification by its app and title,
+  notification centre is a dialog, "Notification center", whose buttons all have names: each notification by its app and title,
   its caret ("Whole text, hidden"), a question's buttons by their labels, a group's "+N notifications" or "show fewer", Do not
   disturb with its state,
   Notification settings, the month's arrows, the minutes, "Focus for 30 minutes" and "End focus, 24 min left". Quick settings is a dialog, "Quick settings": each tile named

@@ -84,7 +84,7 @@ click on Wi-Fi & Network opens that page. An idle egui app stays idle: Calculato
 accessibility bus, voluntary context switches of all its threads over a minute: 0 with no screen reader, 4 with one switched on
 (at-spi2-registryd pings every application it lists every 30 seconds). Not heard with Orca on a real session yet.
 
-**Colour filters** in Settings > Accessibility, done by Yggdrasil's compositor:
+**Color filters** in Settings > Accessibility, done by Yggdrasil's compositor:
 greyscale, and red-green (protanopia), green-red (deuteranopia) and blue-yellow (tritanopia), the Daltonize corrections,
 each one colour matrix (`packages/compositor/src/filter.rs`). Settings
 writes panel.conf's `color_filter`; the compositor reads it as the file is written, so a choice is in force at once and again

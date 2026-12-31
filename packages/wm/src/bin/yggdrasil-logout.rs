@@ -382,7 +382,7 @@ impl Call {
     }
 
     fn cancelled(&self) -> Option<Go> {
-        journal(&format!("{} cancelled while it waited", self.what));
+        journal(&format!("{} canceled while it waited", self.what));
         None
     }
 

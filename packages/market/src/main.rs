@@ -843,7 +843,7 @@ impl App {
                 install::Status::Done if !j.note.is_empty() => format!("{name} {}, but {}", op.done(), j.note),
                 install::Status::Done => format!("{name} {}", op.done()),
                 install::Status::Failed(why) => format!("{name}: {why}"),
-                install::Status::Cancelled => format!("{name}: cancelled, {}", j.cancelled()),
+                install::Status::Cancelled => format!("{name}: canceled, {}", j.cancelled()),
                 install::Status::Running | install::Status::Queued => String::new(),
             };
             // only a finished install goes in the history: not a cancelled or failed one, and not a removal or an update
@@ -1001,7 +1001,7 @@ impl App {
         if self.installs.is_empty() {
             ui.label(
                 RichText::new(
-                    "Apps you install through Agora appear here once the installation has finished. Cancelled installs are not listed.",
+                    "Apps you install through Agora appear here once the installation has finished. Canceled installs are not listed.",
                 )
                 .color(self.pal.dim),
             );
@@ -2533,8 +2533,8 @@ fn card_head(j: &install::Job) -> String {
         install::Status::Failed(_) if j.cut && j.op == install::Op::UpdateAll => "The update was cut off".into(),
         install::Status::Failed(_) if j.cut => format!("{} {} was cut off", j.op.verb(), j.title),
         install::Status::Failed(_) => format!("{} could not be {}", j.title, j.op.done()),
-        install::Status::Cancelled if j.op == install::Op::UpdateAll => "The update was cancelled".into(),
-        install::Status::Cancelled => format!("{} was cancelled", j.title),
+        install::Status::Cancelled if j.op == install::Op::UpdateAll => "The update was canceled".into(),
+        install::Status::Cancelled => format!("{} was canceled", j.title),
     }
 }
 
@@ -3068,9 +3068,9 @@ mod tests {
             card_head(&j)
         };
         assert_eq!(head(Op::UpdateAll, "All updates", Status::Running), "Updating everything");
-        assert_eq!(head(Op::UpdateAll, "All updates", Status::Cancelled), "The update was cancelled");
+        assert_eq!(head(Op::UpdateAll, "All updates", Status::Cancelled), "The update was canceled");
         assert_eq!(head(Op::Install, "Vivaldi", Status::Running), "Installing Vivaldi");
-        assert_eq!(head(Op::Install, "Vivaldi", Status::Cancelled), "Vivaldi was cancelled");
+        assert_eq!(head(Op::Install, "Vivaldi", Status::Cancelled), "Vivaldi was canceled");
     }
 
     /// YGG-542: the number beside Updates in the sidebar is the page's own, with a package that replaces another in it.

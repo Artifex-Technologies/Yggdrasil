@@ -444,7 +444,7 @@ impl App {
         ui::footnote(
             ui,
             pal,
-            "Drawn in your wallpaper, style, accent colour, icons and lock screen design; made again when one of them changes.",
+            "Drawn in your wallpaper, style, accent color, icons and lock screen design; made again when one of them changes.",
         );
     }
 }

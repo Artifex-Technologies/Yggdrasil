@@ -10,7 +10,7 @@ const USAGE: &str = "\
 #
 #   start            open or close the start menu         (bind to Super)
 #   calendar         open or close the calendar (and the notification pane when it is on)
-#   notifications    Fylgja on its Notifications section (the notification centre in the Windows-style layout)
+#   notifications    Fylgja on its Notifications section (the notification center in the Windows-style layout)
 #   quick-settings   open or close quick settings (the Windows-style layout; Fylgja on Controls in the macOS-style one)
 #                    (bind to Super+A)
 #   fylgja [N]       Fylgja on section N (0 Controls, 1 Today, 2 Stats, 3 Notifications, 4 Wallpaper, 5 Power)

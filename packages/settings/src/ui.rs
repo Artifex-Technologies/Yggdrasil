@@ -827,7 +827,7 @@ pub fn colour_picker(
     let before = *colour;
     let mut typing = false;
     ui.push_id(salt, |ui| {
-        if colour_button(ui, colour).on_hover_text("Pick a colour").changed() {
+        if colour_button(ui, colour).on_hover_text("Pick a color").changed() {
             *text = hex(*colour);
         }
         if text.is_empty() {
@@ -835,7 +835,7 @@ pub fn colour_picker(
         }
         let field = ui.add(egui::TextEdit::singleline(text).desired_width(150.0).hint_text("#7c54d6"));
         // named for what goes in it: egui leaves a text field without a name for screen readers
-        field.ctx.accesskit_node_builder(field.id, |node| node.set_label("Colour code"));
+        field.ctx.accesskit_node_builder(field.id, |node| node.set_label("Color code"));
         if field.changed() {
             if let Some(c) = parse_colour(text) {
                 *colour = c;
