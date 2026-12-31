@@ -357,6 +357,8 @@ pub struct Approval {
     pub plan: bool,
     pub run_id: String,
     pub tool: String,
+    /// the call it holds up; empty for a plan, and from a host older than 2026-12-11
+    pub call: String,
     pub effect: Effect,
     pub arguments: Value,
     pub summary: String,
@@ -374,6 +376,7 @@ impl Approval {
             plan: s(v, "kind") == "plan",
             run_id: s(v, "run_id"),
             tool: s(v, "tool_name"),
+            call: s(v, "tool_call_id"),
             effect: Effect::parse(&s(v, "effect")),
             arguments: v.get("arguments").cloned().unwrap_or(Value::Null),
             summary: s(v, "summary"),
