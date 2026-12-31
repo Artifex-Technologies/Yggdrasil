@@ -124,8 +124,14 @@
     {"kind": "downloads", "name": "example-distro-1.0.iso", "bytes": 940000000, "folder": "~/Downloads", "day": "2026-06-11"},
     {"kind": "downloads", "name": "printer-driver.zip", "bytes": 180000000, "folder": "~/Downloads", "day": "2026-04-02"},
     {"kind": "downloads", "name": "Manual.pdf", "bytes": 62000000, "folder": "~/Downloads", "day": "2026-08-19"},
-    {"kind": "downloads", "name": "fonts", "bytes": 18000000, "folder": "~/Downloads", "day": "2026-07-30"}
+    {"kind": "downloads", "name": "fonts", "bytes": 18000000, "folder": "~/Downloads", "day": "2026-07-30"},
+    {"kind": "old-packages", "name": "237", "bytes": 2300000000, "folder": "/var/cache/pacman/pkg"},
+    {"kind": "logs", "name": "31", "bytes": 1900000000, "folder": "/var/log/journal"},
+    {"kind": "crash-reports", "name": "3", "bytes": 84000000, "folder": "/var/lib/systemd/coredump"},
+    {"kind": "current-packages", "name": "1412", "bytes": 5600000000, "folder": "/var/cache/pacman/pkg"},
+    {"kind": "restore-points", "name": "29", "bytes": 0, "folder": "/.snapshots"}
   ],
+  "cleanups": ["2026-12-02 14200000000 caches,previews,old-packages,logs", "2026-11-08 3100000000 trash"],
   "map": [
     ["home/example/.local/share/Steam/steamapps/common/Starfall Odyssey/data.pak", 142000000000],
     ["home/example/.local/share/Steam/steamapps/common/Neon Harbor/world.pak", 88000000000],

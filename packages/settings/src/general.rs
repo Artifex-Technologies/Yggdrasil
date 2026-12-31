@@ -340,7 +340,7 @@ impl App {
         }
         let mut open: Option<Page> = None;
         ui::group(ui, pal, None, |ui| {
-            if ui::nav_row(ui, pal, true, crate::cleanup_ui::TITLE, Some("App caches, the trash and old downloads"), |_| {}) {
+            if ui::nav_row(ui, pal, true, crate::cleanup_ui::TITLE, Some("App caches, the trash, old packages and logs"), |_| {}) {
                 self.free_up = true;
             }
             if ui::nav_row(ui, pal, false, "Apps", Some("How much space each app and its data take"), |_| {}) {

@@ -10,6 +10,7 @@ mod appmgr;
 mod apps_ui;
 mod battery;
 mod bluetooth_ui;
+mod cleanup_past;
 mod cleanup_ui;
 mod clouddrives_ui;
 mod controls;
@@ -262,7 +263,7 @@ const PAGES: [(Page, &str, Icon, &str, &str); 29] = [
         "Storage",
         Icon::Gear,
         "General",
-        "disk space free used free up space disk cleanup clean up cache caches trash temporary old downloads shaders storage analyzer what takes the space map drive biggest folders files treemap",
+        "disk space free used free up space disk cleanup clean up cache caches trash temporary old downloads shaders system files old packages pacman logs journal crash reports restore points storage analyzer what takes the space map drive biggest folders files treemap",
     ),
     (Page::SoftwareUpdate, "Software Update", Icon::Gear, "General", "updates upgrade packages pacman version firmware bios fwupd lvfs"),
     (Page::Language, "Language & Region", Icon::Keyboard, "General", "locale formats country"),

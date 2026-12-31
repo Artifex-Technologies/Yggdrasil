@@ -642,12 +642,28 @@ settings (where it opens, hidden items, the see-through window) are in Minos its
   the install command (an offer); the providers, rclone's remotes and Mounting are not there, so the drop-down has a sync
   app's folder alone. The drives appear in Minos under Cloud Storage. Code: `src/clouddrives_ui.rs` and packages/clouddrives
   ([README](../packages/clouddrives/README.md)).
-- **Free up space** (General > Storage; `yggdrasil-settings storage:cleanup`): what can go and how much room it takes, in two
+- **Free up space** (General > Storage; `yggdrasil-settings storage:cleanup`): what can go and how much room it takes, in three
   groups, each kind a row with a tick, its size and View or Choose. **Quick cleanup** is what programs make again by themselves:
   browser and app caches and picture previews, ticked from the start, and game shaders, not ticked ("Games may stutter the first
   time after this"). **Yours to decide** is the trash and old downloads (files and folders in Downloads with nothing changed in
   them for 90 days; hidden files and links are left out), never ticked from the start; their lists have a tick for each thing.
   View shows the caches app by app, and opens a folder in Minos. A kind with nothing in it is not there.
+  - **System files** belong to the administrator: their sizes are shown like the others', and Clean up asks for the password once for
+    all that are ticked, before anything goes. Without the password they stay, and the rest goes on.
+
+    | Kind | What goes | Ticked |
+    | --- | --- | --- |
+    | Old packages | pacman's downloaded packages of which a newer one is there too (`paccache`); not while an update runs | yes |
+    | Old logs | the journal's closed files whose last line is older than 14 days | yes |
+    | Crash reports | the core files systemd keeps of programs that crashed, mine and the system's | yes |
+    | Current packages | the other downloaded packages, and the old ones with them. Going back to one, or installing it again, then needs the internet | no |
+    | Old restore points | those the system made by itself, through snapper, so that the boot menu follows. The newest five stay, as do the newest five from before an update, my own, and the one that is running. Their size is not shown: btrfs knows it only after a long count | no |
+
+    A small helper removes them (`/usr/lib/yggdrasil/cleanup`, packages/cleanup). It takes the kinds by a fixed word each and never
+    a path, and finds again by itself what goes. Old packages need `pacman-contrib`, restore points `snapper`; without them those
+    rows are not there. When snapper does not show me its list, the page says so.
+  - **Past cleanups** at the end of the page: the day, what was freed and the kinds, never a file's name. The last 50 are kept in
+    `~/.local/state/yggdrasil/cleanups`, readable only by me; the last five are shown.
   - **An app that is open is left out and named**: when the page counts, when its window comes to the front again, and once more
     right before its cache goes. An app counts as open when a systemd scope of its own runs or a program of its name does, also
     one that goes under another name (`npm install x`, `python3 -m pip`).
@@ -844,6 +860,7 @@ About only when switched on, have no picture.
 | **General > Software Update > Update History**: pacman's log (made up), one transaction open. | ![Settings > Software Update > Update History](../assets/screenshots/settings-software-update-history.png) |
 | **General > Storage**: each disk's use (`system.json`'s made-up disks). | ![Settings > General > Storage](../assets/screenshots/settings-storage.png) |
 | **General > Storage > Free up space**: what can go, with its size; an open app is left out (`system.json`'s made-up list). | ![Settings > General > Storage > Free up space](../assets/screenshots/settings-storage-cleanup.png) |
+| **General > Storage > Free up space**, further down: the system files, which ask for the password, and past cleanups. | ![Settings > Free up space, the system files](../assets/screenshots/settings-storage-cleanup-system.png) |
 | **General > Storage > Free up space, Clean up**: the question, with everything that goes. | ![Settings > Free up space, the question](../assets/screenshots/settings-storage-cleanup-ask.png) |
 | **General > Language & Region**: the system's language, a separate region for dates and times. | ![Settings > General > Language & Region](../assets/screenshots/settings-language.png) |
 | **General > Weather** (only with the weather installed): whether it follows this computer's location, the place, the units, official warnings, and the Kp index in the top bar. | ![Settings > General > Weather](../assets/screenshots/settings-weather.png) |
