@@ -16,6 +16,8 @@ mod drivetrash;
 mod foot;
 #[cfg(test)]
 mod foot_tests;
+#[cfg(test)]
+mod gallery_tests;
 mod icons;
 mod look;
 #[cfg(test)]
@@ -29,6 +31,8 @@ mod settings_win;
 #[cfg(test)]
 mod slow_tests;
 #[cfg(test)]
+mod speed_tests;
+#[cfg(test)]
 mod spring_tests;
 mod springs;
 mod statusbar;
@@ -38,6 +42,7 @@ mod stop_tests;
 mod tagging;
 #[cfg(test)]
 mod tagging_tests;
+mod thumbs;
 mod topbar;
 mod transfers;
 mod trashask;
@@ -73,6 +78,7 @@ use minos_core::preview::{self, Body, PreviewData};
 use minos_core::privacy;
 use minos_core::run;
 use minos_core::search::{display_relative, Found, Search};
+use minos_core::small;
 use minos_core::state::{
     preview_width_for, sidebar_width_for, SavedTab, State, ViewMode, GALLERY_SIZES, PREVIEW_MAX, PREVIEW_MIN, SIDEBAR_MAX, SIDEBAR_MIN,
 };
@@ -1061,15 +1067,6 @@ fn is_image(p: &Path) -> bool {
     matches!(p.extension().map(|e| e.to_string_lossy().to_lowercase()).as_deref(), Some("png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp"))
 }
 
-fn file_uri(p: &Path) -> String {
-    let s = p.to_string_lossy().replace('\\', "/");
-    if s.starts_with('/') {
-        format!("file://{s}")
-    } else {
-        format!("file:///{s}")
-    }
-}
-
 /// Opens a file with its default app, through the operating system's app launcher where it has one (opener.rs).
 fn open_with_system(path: &Path) {
     // a test only notes what would open
@@ -1970,6 +1967,29 @@ fn breadcrumb(ui: &mut egui::Ui, pal: &Palette, t: &mut TabView, pi: usize, widt
     }
 }
 
+/// The lines of the gallery: the items of each, `per_row` at most. A group begins with the empty one of its heading.
+fn gallery_lines(items: usize, heads: &[usize], per_row: usize) -> Vec<std::ops::Range<usize>> {
+    let mut out = vec![];
+    let mut starts: Vec<usize> = heads.to_vec();
+    if starts.first() != Some(&0) {
+        starts.insert(0, 0);
+    }
+    for (n, &from) in starts.iter().enumerate() {
+        if heads.contains(&from) {
+            out.push(from..from);
+        }
+        let end = starts.get(n + 1).copied().unwrap_or(items);
+        out.extend((from..end).step_by(per_row).map(|a| a..(a + per_row).min(end)));
+    }
+    out
+}
+
+/// Where a photo of this size is drawn in its place: in the middle, with its own shape, and not blown up.
+fn photo_place(place: Rect, photo: egui::Vec2) -> Rect {
+    let scale = (place.size() / photo).min_elem().min(1.0);
+    Rect::from_center_size(place.center(), photo * scale)
+}
+
 /// A group's heading in the list (Group by): its name, and a line to the right.
 fn group_heading(ui: &mut egui::Ui, pal: &Palette, title: &str) {
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 26.0), Sense::hover());
@@ -2486,24 +2506,54 @@ fn draw_pane(
             let size = GALLERY_SIZES[st.gallery_size.min(GALLERY_SIZES.len() - 1)];
             let per_row = (ui.available_width() / (size + 12.0 + ui.spacing().item_spacing.x)).floor().max(1.0) as usize;
             ui.ctx().data_mut(|d| d.insert_temp(egui::Id::unique("minos-cols"), per_row));
+            // Only the lines in sight are drawn (YGG-366): each group's heading, then its items.
+            let gap = ui.spacing().item_spacing;
+            let (cell, head_high) = (vec2(size + 12.0, size + 34.0), 28.0);
+            let lines = gallery_lines(order.len(), &heads.iter().map(|(p, _)| *p).collect::<Vec<_>>(), per_row);
+            let mut tops = Vec::with_capacity(lines.len() + 1);
+            let mut high = 0.0;
+            for line in &lines {
+                tops.push(high);
+                high += gap.y + if line.is_empty() { head_high } else { cell.y };
+            }
+            tops.push(high);
+            let px = (size * ui.pixels_per_point()).ceil() as u32;
+            let photo = |e: &Entry| {
+                (!e.is_dir && !in_archive && is_image(&e.path)).then(|| small::Key {
+                    path: e.path.clone(),
+                    modified: e.modified,
+                    bytes: e.size,
+                    px,
+                })
+            };
             egui::ScrollArea::vertical()
                 .auto_shrink([false, false])
                 .scroll_source(egui::containers::scroll_area::ScrollSource { drag: drag_scroll, ..Default::default() })
-                .show(ui, |ui| {
-                    ui.horizontal_wrapped(|ui| {
-                        files_for_readers(ui);
-                        for (pos, &i) in order.iter().enumerate() {
-                            if let Some((_, title)) = heads.iter().find(|(p, _)| *p == pos) {
-                                // a group starts on a line of its own, under its heading
-                                if pos > 0 {
-                                    ui.end_row();
-                                }
-                                ui.allocate_ui(vec2(ui.max_rect().width(), 28.0), |ui| group_heading(ui, &pal, title));
-                                ui.end_row();
-                            }
-                            let e = &shown[i];
-                            let cell = vec2(size + 12.0, size + 34.0);
-                            let (rect, _) = ui.allocate_exact_size(cell, Sense::hover());
+                .show_viewport(ui, |ui, view| {
+                    files_for_readers(ui);
+                    let (all, _) = ui.allocate_exact_size(vec2(ui.available_width(), high), Sense::hover());
+                    // the lines that touch what lies between these two heights
+                    let between = |from: f32, to: f32| {
+                        let first = tops.partition_point(|t| *t <= from).saturating_sub(1);
+                        first..tops.partition_point(|t| *t < to).min(lines.len()).max(first)
+                    };
+                    if let Some((n, line)) = want_row.and_then(|w| lines.iter().enumerate().find(|(_, l)| l.contains(&w))) {
+                        let at = pos2(all.left(), all.top() + tops[n]);
+                        ui.scroll_to_rect(Rect::from_min_size(at, vec2(line.len() as f32 * cell.x, cell.y)), None);
+                    }
+                    let in_sight = between(view.top(), view.bottom());
+                    for n in in_sight.clone() {
+                        let (line, top) = (lines[n].clone(), all.top() + tops[n]);
+                        if line.is_empty() {
+                            let title = heads.iter().find(|(p, _)| *p == line.start).map(|(_, h)| h.as_str()).unwrap_or_default();
+                            let place = Rect::from_min_size(pos2(all.left(), top), vec2(all.width(), head_high));
+                            group_heading(&mut ui.new_child(UiBuilder::new().max_rect(place)), &pal, title);
+                            continue;
+                        }
+                        for pos in line.clone() {
+                            let e = &shown[order[pos]];
+                            let left = all.left() + (pos - line.start) as f32 * (cell.x + gap.x);
+                            let rect = Rect::from_min_size(pos2(left, top), cell);
                             let r = ui.interact(rect, ui.scope_id().with(("cell", pos)), Sense::CLICK | Sense::DRAG);
                             item_for_readers(&r, e, selected.contains(&e.path));
                             if selected.contains(&e.path) {
@@ -2514,13 +2564,14 @@ fn draw_pane(
                             let img_rect = Rect::from_min_size(rect.min + vec2(6.0, 4.0), vec2(size, size));
                             let tint = st.color_for(&e.path).map(rgb);
                             let cut = is_cut(ui.ctx(), &e.path);
-                            if !e.is_dir && !in_archive && is_image(&e.path) && ui.is_rect_visible(rect) {
+                            let photo = photo(e).and_then(|key| thumbs::with(ui.ctx(), |t| t.get(key)));
+                            if let Some(photo) = photo {
                                 let alpha = if cut { (255.0 * CUT_OPACITY) as u8 } else { 255 };
-                                egui::Image::new(file_uri(&e.path))
-                                    .fit_to_exact_size(img_rect.size())
+                                let full = photo.resolution_vec2() / ui.pixels_per_point();
+                                egui::Image::new((photo.id(), full))
                                     .corner_radius(6)
                                     .tint(Color32::from_white_alpha(alpha))
-                                    .paint_at(ui, img_rect);
+                                    .paint_at(ui, photo_place(img_rect, full));
                             } else {
                                 let mut painter = ui.painter().clone();
                                 if cut {
@@ -2547,7 +2598,6 @@ fn draw_pane(
                                 pos2(rect.right() - 2.0, rect.bottom() - 4.0),
                             );
                             ui.ctx().data_mut(|d| d.insert_temp(egui::Id::unique(("minos-name-rect", e.path.clone())), name_rect));
-                            // a child that takes no room in the wrapping row: a scope would, and push the next cell down
                             let mut name_ui = ui.new_child(UiBuilder::new().max_rect(name_rect));
                             let editing = inline_rename(&mut name_ui, &pal, e);
                             if !editing {
@@ -2560,14 +2610,24 @@ fn draw_pane(
                                 );
                             }
                             let r = r.on_hover_text(&e.name);
-                            if want_row == Some(pos) {
-                                r.scroll_to_me(None);
-                            }
                             record_item(ui.ctx(), cx.pi, rect, &e.path);
                             if on.as_ref() == Some(&e.path) {
                                 on_at = Some((rect, r.id));
                             }
                             entry_interact(ui.ctx(), &r, e, pos, &order, shown, selected, anchor, &cx, actions);
+                        }
+                    }
+                    // the photos of the next screen, then of the one before (those of a cloud drive would have to be fetched)
+                    let (after, before) =
+                        (between(view.bottom(), view.bottom() + view.height()), between(view.top() - view.height(), view.top()));
+                    thumbs::with(ui.ctx(), |t| {
+                        for pos in after.chain(before.rev()).filter(|n| !in_sight.contains(n)).flat_map(|n| lines[n].clone()) {
+                            let e = &shown[order[pos]];
+                            if drive_avail(cx.st, e).is_none() {
+                                if let Some(key) = photo(e) {
+                                    t.soon(key);
+                                }
+                            }
                         }
                     });
                 });
@@ -6123,6 +6183,7 @@ impl eframe::App for App {
             }
         }
 
+        thumbs::settle(&ctx);
         stop::ring(&ctx, &pal);
         chrome::outline(&ctx, &pal);
         self.apply(&ctx, actions);
@@ -6863,7 +6924,6 @@ fn main() -> eframe::Result {
         Box::new(|cc| {
             yggdrasil_ui::fonts::install(&cc.egui_ctx);
             since_start("window and renderer ready");
-            egui_extras::install_image_loaders(&cc.egui_ctx);
             let mut st = State::config_path().as_deref().map(State::load_from).unwrap_or_default();
             st.dark = theme::system_dark();
             st.follow_accent = true;

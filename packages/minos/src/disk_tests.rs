@@ -152,7 +152,6 @@ impl<'a> Desk<'a> {
             app.show_disk(disk.into());
         }
         let ctx = egui::Context::default();
-        egui_extras::install_image_loaders(&ctx);
         theme::apply(&ctx, true, None);
         ctx.enable_accesskit();
         let mut blank = ctx.run_ui(Default::default(), |_| {});
