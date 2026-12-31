@@ -91,8 +91,26 @@ pub fn follow(ui: &egui::Ui) {
 /// The same without Page Up and Down: for a scroll area beside others (a side bar), where they are not for this one.
 pub fn show(ui: &egui::Ui) {
     if let Some(at) = arrived(ui) {
-        ui.scroll_to_rect(at, None);
+        bring(ui, at);
     }
+}
+
+/// Moves the page `ui`, a scroll area's, until `r` is in sight. egui keeps the room between two controls on both sides of it: for one
+/// that is nearly as high as the page there is no such room, and the page would stay where it is or go the other way.
+fn bring(ui: &egui::Ui, r: Rect) {
+    let (seen, gap) = (ui.clip_rect(), ui.spacing().item_spacing.y);
+    let spare = seen.height() - r.height();
+    if !(0.0..2.0 * gap).contains(&spare) {
+        return ui.scroll_to_rect(r, None);
+    }
+    let room = spare / 2.0;
+    let by = match (r.top() < seen.top(), r.bottom() > seen.bottom()) {
+        (true, _) => r.top() - room - seen.top(),
+        (_, true) => r.bottom() + room - seen.bottom(),
+        _ => return,
+    };
+    // (what is to be in the middle goes there exactly, without the gap)
+    ui.scroll_to_rect(Rect::from_center_size(seen.center() + vec2(0.0, by), egui::Vec2::ZERO), Some(egui::Align::Center));
 }
 
 /// Where what has just got the keyboard is, with its ring, when it was drawn in `ui` (which `ui`'s own rectangle does not tell:
@@ -136,7 +154,7 @@ pub fn list(ui: &mut egui::Ui, area: egui::ScrollArea, lines: impl FnOnce(&mut e
     });
     if let Some(line) = shown.inner {
         let whole = shown.inner_rect.height() <= ui.clip_rect().height();
-        ui.scroll_to_rect(if whole { shown.inner_rect } else { line }, None);
+        bring(ui, if whole { shown.inner_rect } else { line });
     }
 }
 
@@ -521,6 +539,43 @@ mod tests {
             }
             let r = ctx.memory(|m| m.focused()).and_then(|id| ctx.read_response(id)).expect("a button has the keyboard");
             assert_eq!(r.interact_rect, r.rect, "after {tabs}, {seconds} s apart");
+        }
+    }
+
+    /// A list as high as the page, or nearly: from below and from above it the page goes to all of it.
+    #[test]
+    fn a_list_as_high_as_the_page_is_wholly_in_sight() {
+        for high in (144..=150).map(|h| h as f32) {
+            let ctx = egui::Context::default();
+            let mut spots = vec![];
+            let mut frames = |keep: usize| {
+                for n in 0..40 {
+                    draw(&ctx, vec![], |ui| {
+                        egui::ScrollArea::vertical().max_height(150.0).show(ui, |ui| {
+                            // (less than the gap: that much of the list is out of sight at first)
+                            ui.spacing_mut().item_spacing.y = 8.0;
+                            ui.add_space(6.0);
+                            // (as the time zones are: one that takes only the room it finds is never cut off)
+                            let (place, _) = ui.allocate_exact_size(vec2(200.0, high), Sense::hover());
+                            let mut place = ui.new_child(egui::UiBuilder::new().max_rect(place));
+                            list(&mut place, egui::ScrollArea::vertical().id_salt("list"), |ui, _| {
+                                spots = (0..20).map(|_| ui.button("A line")).collect();
+                                None
+                            });
+                            ui.add_space(6.0);
+                            follow(ui);
+                        });
+                        if n == 0 {
+                            spots[keep].request_focus();
+                        }
+                        watch(ui.ctx());
+                    });
+                }
+                assert_eq!(spots[keep].interact_rect, spots[keep].rect, "line {keep} of a list {high} high");
+            };
+            for line in [19, 0, 19, 10, 0] {
+                frames(line);
+            }
         }
     }
 
