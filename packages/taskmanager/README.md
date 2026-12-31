@@ -12,6 +12,7 @@ from Settings). Ctrl+Shift+Esc opens it; pressing it again brings the open one t
 |:--|:--|
 | Processes | On top a tile each for the processor, memory, disk, network and every graphics card, with the last minute in it; a click opens its page. Beside a card, the processor's own graphics are called iGPU. Below, apps (a window's process with all its helpers), background processes and the system's, with CPU, memory, disk, network and graphics (GPU, GPU engine, GPU memory) shaded by how busy they are, and what each section uses together. At the right (in a window from about 920 points wide) this computer's parts, or the chosen program with its shares and what can be done with it. End task, force it to end, suspend and resume, Efficiency mode, bring to front, close its windows, properties, search online |
 | Performance | Live graphs over a minute: CPU (overall or each logical processor, and its temperature), memory, each disk (with its temperature, its health, how much of its rated life is used and how long it has run), each network adapter, each graphics card (its engines, memory, sensors and link; the AI models Ollama has loaded) |
+| Connections | What every program is connected to (address, port, protocol, status, and what went over it), and below it the open ports: which program waits at which port, and whether only this computer or the network can reach it. A double click, or Go to details, leads to the process |
 | App history | Processor time and disk read and written for each app since it started |
 | Startup apps | Autostart entries and the background services switched on in your account: enable or disable them |
 | Users | Who is signed in, with their processor and memory use and apps |
@@ -23,16 +24,32 @@ Run new task starts a program, opens a folder or a web address, with administrat
 How it reads: a background thread looks at /proc once a second (twice, every 4 seconds or paused, at the foot of the window),
 so the window stays smooth; about 3 % of one processor core while it is open, nothing when closed. The graphics cards are asked
 only while Processes, Details or Performance shows (see below), the network per process only while Processes shows in a window
-that is drawn (not while it is minimized or covered), services and sign-ins only while their tab does. Memory is a process's own (resident minus shared), so an app's helper processes add up without counting shared
+that is drawn (not while it is minimized or covered), the connections, services and
+sign-ins only while their tab does. Memory is a process's own (resident minus shared), so an app's helper processes add up without counting shared
 libraries twice. Another account's processes are ended through polkit (it asks for your password), and ending one that
 belongs to the system or the desktop session asks first.
 
-Ideas from [task-manager-for-mac](https://github.com/yatindma/task-manager-for-mac) (MIT, Swift): the seven tabs and the
+Ideas from [task-manager-for-mac](https://github.com/yatindma/task-manager-for-mac) (MIT, Swift): most of the tabs and the
 heat shading; and from [Argus](https://github.com/Ray-lea/Argus) (AGPL-3.0): the tiles over the list and the pane beside it. No
 code from either.
 
 `yggdrasil-taskmanager --demo` opens the window with a made-up computer and made-up programs, for pictures; it does nothing to a
 program.
+
+## Connections
+
+The kernel's own list: the TCP sockets with the same request as below, waiting ones included, and the UDP ones from /proc/net/udp
+and udp6. No address is looked up and nothing is sent anywhere, so an address stays a number; the usual use of a well-known port
+stands behind it. The Port column says what a connection is for: the other end's port, or, with "here", the port of this computer that the
+other end connected to. A port that a program opened for IPv4 and for IPv6 is one line.
+
+- "The network" says that the program takes connections from outside; a firewall may still keep them out.
+- Linux tells which program holds a socket only for your own programs. Another account's reads "A program of root", without a PID, and so does one of yours that hides its files, with
+  your name.
+- Not seen: what a program does in a network namespace of its own (some sandboxes, containers and Limbo's guests), and how much
+  went over UDP.
+
+Measured like the graphics below, the page takes 6.6 % of one core with its drawing, and Processes 7.7 % in the same runs.
 
 ## Network per process
 

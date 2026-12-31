@@ -55,6 +55,23 @@ fn data() -> Data {
     d.services = vec![service("box.service", Scope::System), service("box.service", Scope::User), service("clock.service", Scope::User)];
     let item = |id: &str, enabled| startup::Item { id: id.into(), name: format!("Starts {id}"), enabled, ..Default::default() };
     d.startup = vec![item("a", true), item("b", false)];
+    let link = |inode, pid, state, own: &str, far: &str| connections::Link {
+        inode,
+        uid: if pid == 0 { uid + 1 } else { uid },
+        pid: (pid != 0).then_some(pid),
+        tcp: true,
+        state,
+        own: own.parse().unwrap(),
+        far: far.parse().unwrap(),
+        bytes: Some((3_000_000, 2_000)),
+    };
+    use connections::State::{Connected, Waiting};
+    d.links = Some(vec![
+        link(1, 101, Connected, "192.0.2.7:50000", "203.0.113.9:443"),
+        link(2, 230, Connected, "192.0.2.7:50001", "198.51.100.4:22"),
+        link(3, 230, Waiting, "0.0.0.0:8080", "0.0.0.0:0"),
+        link(4, 0, Waiting, "127.0.0.1:631", "0.0.0.0:0"),
+    ]);
     (d.services_at, d.startup_at, d.sessions_at) = (Some(Instant::now()), Some(Instant::now()), Some(Instant::now()));
     d.sys.disks = vec![sys::Disk { name: "sda".into(), ..Default::default() }];
     d.sys.mem.total = 16 << 30;
@@ -155,7 +172,7 @@ fn a_lines_menu_opens_with_the_keyboard_and_gives_it_back() {
     }
 }
 
-/// The chosen process ends: the keyboard stays in the table, with nothing chosen.
+/// The chosen process ends: the keyboard stays at its place in the table, with nothing chosen (another Delete ends nobody).
 #[test]
 fn the_keyboard_stays_in_the_table_when_a_program_ends() {
     let mut w = open(Tab::Details);
@@ -165,7 +182,9 @@ fn the_keyboard_stays_in_the_table_when_a_program_ends() {
     w.app.shared.data.lock().unwrap().procs.retain(|p| p.pid != 259);
     w.rest();
     w.rest();
-    assert_eq!((w.at(), chosen(&w)), ("paint (100)".into(), vec![]));
+    assert_eq!((w.at(), chosen(&w)), ("tool-58 (258)".into(), vec![]));
+    w.press(Key::Delete);
+    assert!(w.app.confirm.is_none());
 }
 
 /// The system's service and one of yours with the same name are two lines, and Stop is about the chosen one.
@@ -364,7 +383,7 @@ fn the_keyboard_is_never_lost() {
     }
     w.rest();
     w.rest();
-    assert_eq!((w.at(), w.app.sel_pid), ("Paint (3)".into(), None));
+    assert_eq!((w.at(), w.app.sel_pid), ("tool-01".into(), None));
 }
 
 /// Tab goes down the window: the strip, the page, the foot.
@@ -534,4 +553,90 @@ fn a_disk_says_how_it_is() {
     w.app.perf = PerfItem::Disk(1);
     w.rest();
     assert!(!says(&w, "41 °C") && w.app.shared.refresh_now.load(Ordering::Relaxed));
+}
+
+/// Connections: what a screen reader hears, and the way to the program from the keyboard, also when an address was looked for.
+#[test]
+fn a_connection_leads_to_its_program() {
+    let mut w = open(Tab::Connections);
+    let line = |w: &Window<App>, name: &str| {
+        w.nodes().filter(|n| n.label() == Some(name)).filter_map(|n| n.description().map(str::to_string)).collect::<Vec<_>>()
+    };
+    assert_eq!(line(&w, "Paint"), ["Connected, 203.0.113.9, port 443 (HTTPS), TCP, 3.0 MB received, 2 KB sent"], "its helper's");
+    let mut both = line(&w, "tool-30");
+    both.sort();
+    assert_eq!(
+        both,
+        ["Connected, 198.51.100.4, port 22 (SSH), TCP, 3.0 MB received, 2 KB sent", "Waiting, open to The network, port 8080, TCP"]
+    );
+    let foreign = w.nodes().filter_map(|n| n.label()).filter(|l| l.starts_with("A program of")).count();
+    assert_eq!(foreign, 1);
+    let can = |w: &Window<App>| !w.nodes().find(|n| n.label() == Some("Go to details")).expect("the button").is_disabled();
+    assert!(!can(&w), "nothing is chosen");
+
+    w.app.search = "203.0.113".into();
+    w.rest();
+    assert!(line(&w, "tool-30").is_empty());
+    w.tab_to("Paint");
+    w.press(Key::Space);
+    assert!(can(&w));
+    w.tab_to("Go to details");
+    w.press(Key::Enter);
+    assert_eq!((w.app.tab, w.app.sel_pid, w.at()), (Tab::Details, Some(101), "paint-help (101)".into()));
+
+    // another account's: Linux does not say which program it is
+    let mut w = open(Tab::Connections);
+    let foreign = w.app.shared.data.lock().unwrap().links.as_ref().unwrap()[3];
+    w.app.sel_link = Some(foreign.id());
+    w.rest();
+    assert!(!can(&w));
+}
+
+/// The connection that has the keyboard closes, as they do all the time: the keyboard stays where it was in the list, and nothing else
+/// is chosen in its place.
+#[test]
+fn a_closed_connection_leaves_the_keyboard_in_its_place() {
+    let mut w = open(Tab::Connections);
+    let many = |gone: u64| {
+        let one = |i: u64| connections::Link {
+            inode: 1000 + i,
+            uid: 0,
+            pid: Some(230),
+            tcp: true,
+            state: connections::State::Connected,
+            own: format!("192.0.2.7:{}", 40_000 + i).parse().unwrap(),
+            far: format!("203.0.113.{i}:443").parse().unwrap(),
+            bytes: None,
+        };
+        (1..=60).filter(|i| *i != gone).map(one).collect::<Vec<_>>()
+    };
+    w.app.link_sort = (Col::Far, false);
+    w.app.shared.data.lock().unwrap().links = Some(many(0));
+    w.rest();
+    w.tab_to("tool-30");
+    for _ in 0..29 {
+        w.press(Key::ArrowDown);
+    }
+    assert_eq!(w.app.sel_link, Some(1030));
+    let line = |inode: u64| Some(egui::Id::unique(("table", "Connections")).with(inode));
+    let with_keyboard = |w: &Window<App>| w.ctx.memory(|m| m.focused());
+    assert_eq!(with_keyboard(&w), line(1030));
+    w.app.shared.data.lock().unwrap().links = Some(many(30));
+    w.rest();
+    assert_eq!(with_keyboard(&w), line(1031));
+    assert!(!w.app.sel_shown);
+}
+
+/// Before the first look, and where Linux gives no list, the page says so.
+#[test]
+fn no_list_of_connections_is_said() {
+    let mut w = open(Tab::Connections);
+    for (refused, words) in [(false, "Reading..."), (true, "Linux does not list the connections here.")] {
+        {
+            let mut d = w.app.shared.data.lock().unwrap();
+            (d.links, d.links_refused) = (None, refused);
+        }
+        w.rest();
+        assert!(w.nodes().any(|n| n.value() == Some(words) || n.label() == Some(words)), "{words}");
+    }
 }

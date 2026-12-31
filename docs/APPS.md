@@ -63,11 +63,13 @@ In a wider window it has the scientific keys and the history beside them.
 ## Task Manager
 
 Ctrl + Shift + Esc: the whole computer in live tiles over the list of programs (beside a card, the processor's
-own graphics are iGPU), the chosen program beside it, network and GPU columns, Efficiency mode, a Performance page for every graphics card, startup apps, users, details and services: [packages/taskmanager](../packages/taskmanager/README.md).
+own graphics are iGPU), the chosen program beside it, network and GPU columns, Efficiency mode, a Performance page for every graphics card, every program's connections and open ports, startup apps, users, details and services: [packages/taskmanager](../packages/taskmanager/README.md).
 
 ![The Task Manager: Performance, a graphics card's page](../assets/screenshots/taskmanager.png)
 
 ![The Task Manager: Processes](../assets/screenshots/taskmanager-processes.png)
+
+![The Task Manager: Connections](../assets/screenshots/taskmanager-connections.png)
 
 ![The Task Manager: Performance, a disk's page](../assets/screenshots/taskmanager-disk.png)
 

@@ -445,6 +445,12 @@ impl App {
                     acts.push(Act::Signal { pids: vec![p.pid], sig: libc::SIGTERM, what: format!("End {}", p.name) });
                 }
             }
+            if self.tab == Tab::Connections && ui.add_enabled(self.sel_shown, button("Go to details")).clicked() {
+                let link = data.links.iter().flatten().find(|l| Some(l.inode) == self.sel_link);
+                if let Some(pid) = link.and_then(|l| l.pid) {
+                    self.show_in_details(ui.ctx(), pid);
+                }
+            }
             if self.tab == Tab::Details {
                 ui.add_space(4.0);
                 let tree = widgets::switch(ui, pal, &mut self.tree).accessible_name("Tree");

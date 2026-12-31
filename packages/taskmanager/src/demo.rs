@@ -159,7 +159,46 @@ fn data() -> Data {
     for (key, n, middle, swing) in [("card", 8, 42.0, 30.0), ("chip", 9, 7.0, 6.0)] {
         h.gpus.insert(key.into(), GpuHistory { util: wave(n, middle, swing), ..Default::default() });
     }
+    d.links = Some(links(&d));
     d
+}
+
+/// What the made-up programs are connected to (addresses that are kept for examples, RFC 5737 and 3849).
+fn links(d: &Data) -> Vec<connections::Link> {
+    use connections::{Link, State};
+    let uid = unsafe { libc::getuid() };
+    // the program and which of its processes ("": the system's), TCP, its state, both ends, and what went over it (KB in and out)
+    let of = [
+        ("Vivaldi", 1, true, State::Connected, "192.0.2.20:50112", "203.0.113.24:443", (18_420, 912)),
+        ("Vivaldi", 1, true, State::Connected, "192.0.2.20:50126", "198.51.100.7:443", (2_204, 148)),
+        ("Vivaldi", 1, true, State::Connected, "[2001:db8:20::14]:50140", "[2001:db8:51::7]:443", (640, 96)),
+        ("Vivaldi", 1, false, State::Connected, "192.0.2.20:41922", "203.0.113.90:443", (0, 0)),
+        ("Steam", 2, true, State::Connected, "192.0.2.20:50208", "198.51.100.144:443", (4_812_000, 21_400)),
+        ("Steam", 0, true, State::Connected, "192.0.2.20:50190", "203.0.113.160:27017", (310, 88)),
+        ("Spotify", 1, true, State::Connected, "192.0.2.20:50304", "203.0.113.77:4070", (9_730, 204)),
+        ("Ghostty", 1, true, State::Connected, "10.0.0.20:50410", "10.0.0.9:22", (84, 31)),
+        ("syncthing", 0, true, State::Connected, "10.0.0.20:22000", "10.0.0.31:51544", (128_000, 7_300)),
+        ("cargo", 1, true, State::Connecting, "192.0.2.20:50422", "198.51.100.61:443", (0, 0)),
+        ("Steam", 0, true, State::Waiting, "127.0.0.1:27060", "0.0.0.0:0", (0, 0)),
+        ("Spotify", 0, false, State::Waiting, "0.0.0.0:57621", "0.0.0.0:0", (0, 0)),
+        ("syncthing", 0, true, State::Waiting, "[::]:22000", "[::]:0", (0, 0)),
+        ("syncthing", 0, true, State::Waiting, "127.0.0.1:8384", "0.0.0.0:0", (0, 0)),
+        ("sunshine", 0, true, State::Waiting, "[::]:47989", "[::]:0", (0, 0)),
+        ("", 0, true, State::Waiting, "127.0.0.1:631", "0.0.0.0:0", (0, 0)),
+        ("", 0, false, State::Waiting, "0.0.0.0:5353", "0.0.0.0:0", (0, 0)),
+    ];
+    type Made<'a> = (&'a str, usize, bool, State, &'a str, &'a str, (u64, u64));
+    let one = |(i, (name, which, tcp, state, own, far, (received, sent))): (usize, Made)| Link {
+        inode: 90_000 + i as u64,
+        uid: if name.is_empty() { 0 } else { uid },
+        pid: d.groups.iter().find(|g| g.name == name).map(|g| g.pids[which]),
+        tcp,
+        state,
+        own: own.parse().unwrap(),
+        far: far.parse().unwrap(),
+        bytes: tcp.then_some((received << 10, sent << 10)),
+    };
+    of.into_iter().enumerate().map(one).collect()
 }
 
 pub fn app(tab: Tab, perf: PerfItem) -> App {

@@ -1,11 +1,13 @@
-//! Task Manager: what runs on the computer and what it uses, laid out like Windows' Task Manager (Processes, Performance,
-//! App history, Startup apps, Users, Details, Services) in the Yggdrasil look, light or dark like the rest of the desktop.
+//! Task Manager: what runs on the computer and what it uses (Processes, Performance, Connections, App history, Startup apps, Users,
+//! Details, Services) in the Yggdrasil look, light or dark like the rest of the desktop.
 //!
 //! The numbers are read in a background thread (once a second by default; the speed can be changed or paused), so the window
 //! stays smooth; the graphics cards are asked only while a tab that shows them is open (Processes, Details, Performance),
-//! the network per process only while Processes shows in a window that is drawn, and services only while their tab does.
+//! the network per process only while Processes shows in a window that is drawn, the connections and services only
+//! while their tab does.
 //! Ctrl+Shift+Esc opens it, or brings an open one to the front.
 
+mod connections;
 mod demo;
 mod desk;
 mod drm;
@@ -41,6 +43,7 @@ const ROW_H: f32 = 26.0;
 enum Tab {
     Processes,
     Performance,
+    Connections,
     History,
     Startup,
     Users,
@@ -48,9 +51,10 @@ enum Tab {
     Services,
 }
 
-const TABS: [(Tab, &str); 7] = [
+const TABS: [(Tab, &str); 8] = [
     (Tab::Processes, "Processes"),
     (Tab::Performance, "Performance"),
+    (Tab::Connections, "Connections"),
     (Tab::History, "App history"),
     (Tab::Startup, "Startup apps"),
     (Tab::Users, "Users"),
@@ -154,6 +158,9 @@ struct Data {
     startup_at: Option<Instant>,
     sessions: Vec<Session>,
     sessions_at: Option<Instant>,
+    /// Who is connected to what (connections.rs), once it was looked at; and whether Linux refused to say.
+    links: Option<Vec<connections::Link>>,
+    links_refused: bool,
     /// The processor's temperature, that of the disk whose page is open, and what the disks say of themselves (sensors.rs).
     cpu_temp: Option<f32>,
     disk_temp: Option<(String, f32)>,
@@ -257,7 +264,8 @@ fn sampler(shared: Arc<Shared>, ctx: egui::Context) {
                 p.net = rates.get(&p.pid).copied().flatten();
             }
         }
-        let wins = if matches!(tab, Tab::Processes | Tab::History | Tab::Users) { desk::windows() } else { vec![] };
+        let links = (tab == Tab::Connections && shared.drawn_lately()).then(|| connections::read(&mut ns, &procs, me));
+        let wins = if matches!(tab, Tab::Processes | Tab::Connections | Tab::History | Tab::Users) { desk::windows() } else { vec![] };
         let groups = procs::group(&procs, &wins, me, &|c, t, e| apps.name(c, t, e));
         let snap = ss.sample();
         let now = Instant::now();
@@ -352,6 +360,9 @@ fn sampler(shared: Arc<Shared>, ctx: egui::Context) {
             (d.cpu_temp, d.disk_temp) = (cpu_temp, disk_temp);
             if want.devices || want.procs {
                 d.gpu = gsnap;
+            }
+            if let Some(links) = links {
+                (d.links_refused, d.links) = (links.is_none(), links);
             }
             if let Some(s) = svcs {
                 d.services = s;
@@ -512,6 +523,8 @@ enum Col {
     GpuMem,
     GpuShared,
     Net,
+    Far,
+    Port,
 }
 
 #[derive(Clone, Copy)]
@@ -565,7 +578,16 @@ fn header(ui: &mut egui::Ui, pal: &Palette, cols: &[Column], mut sort: Option<&m
                     col.col,
                     !matches!(
                         col.col,
-                        Col::Name | Col::User | Col::Status | Col::Cmd | Col::Desc | Col::Kind | Col::Startup | Col::GpuEngine
+                        Col::Name
+                            | Col::User
+                            | Col::Status
+                            | Col::Cmd
+                            | Col::Desc
+                            | Col::Kind
+                            | Col::Startup
+                            | Col::GpuEngine
+                            | Col::Far
+                            | Col::Port
                     ),
                 );
             }
@@ -628,6 +650,17 @@ fn written(ui: &egui::Ui, pal: &Palette, rect: Rect, text: &str, right: bool, co
         (pos2(rect.left() + 8.0, rect.center().y), Align2::LEFT_CENTER)
     };
     p.text(pos, al, text, FontId::proportional(13.0), color.unwrap_or(pal.text)).right().min(rect.right())
+}
+
+/// A heading in a table: its words, and how many lines stand under it.
+fn section(ui: &egui::Ui, pal: &Palette, rect: Rect, resp: &egui::Response, title: &str, n: usize) {
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, format!("{title} ({n})")));
+    let p = ui.painter();
+    let named = p.text(rect.left_center() + vec2(8.0, 2.0), Align2::LEFT_CENTER, title, FontId::proportional(13.5), pal.text);
+    let n = p.layout_no_wrap(n.to_string(), FontId::proportional(11.5), pal.dim);
+    let chip = Rect::from_min_size(pos2(named.right() + 8.0, named.center().y - 8.0), vec2(n.size().x + 12.0, 16.0));
+    p.rect_filled(chip, CornerRadius::same(8), pal.hover);
+    p.galley(chip.center() - n.size() / 2.0, n, pal.dim);
 }
 
 fn triangle(ui: &egui::Ui, pal: &Palette, center: egui::Pos2, open: bool) {
@@ -784,6 +817,7 @@ struct App {
     detail_sort: (Col, bool),
     hist_sort: (Col, bool),
     svc_sort: (Col, bool),
+    link_sort: (Col, bool),
     startup_sort: (Col, bool),
     expanded: HashSet<u32>,
     /// Details: each process under the one that started it, and the ones that keep theirs to themselves.
@@ -800,6 +834,8 @@ struct App {
     /// The system and an account can have a service of the same name.
     sel_service: Option<(services::Scope, String)>,
     sel_startup: Option<String>,
+    /// A connection, by its socket.
+    sel_link: Option<u64>,
     /// An app of App history (its first process), and a line of Users (the account, and an app of theirs).
     sel_hist: Option<u32>,
     sel_user: Option<(u32, Option<u32>)>,
@@ -839,6 +875,7 @@ impl App {
             detail_sort: (Col::Name, false),
             hist_sort: (Col::CpuTime, true),
             svc_sort: (Col::Name, false),
+            link_sort: (Col::Name, false),
             startup_sort: (Col::Name, false),
             expanded: HashSet::new(),
             tree: false,
@@ -850,6 +887,7 @@ impl App {
             foot_high: 36.0,
             sel_service: None,
             sel_startup: None,
+            sel_link: None,
             sel_hist: None,
             sel_user: None,
             perf,
@@ -905,7 +943,7 @@ impl App {
 
     fn search_box(&mut self, ui: &mut egui::Ui, wide: f32) {
         let hint = egui::TextEdit::singleline(&mut self.search)
-            .hint_text("Search by name or PID")
+            .hint_text(if self.tab == Tab::Connections { "Search by name or address" } else { "Search by name or PID" })
             .margin(Margin::symmetric(8, 5))
             .desired_width(wide - 16.0);
         ui.add(hint).accessible_name("Search");
@@ -1240,6 +1278,7 @@ impl eframe::App for App {
             match self.tab {
                 Tab::Processes => self.front(ui, &pal, &data, &mut acts),
                 Tab::Performance => self.performance(ui, &pal, &data, &mut acts),
+                Tab::Connections => self.connections(ui, &pal, &data),
                 Tab::History => self.history(ui, &pal, &data),
                 Tab::Startup => self.startup(ui, &pal, &data, &mut acts),
                 Tab::Users => self.users(ui, &pal, &data),
@@ -1780,22 +1819,9 @@ impl App {
                     let cells = cells(&w, rect);
                     match row {
                         Row::Section(title, all) => {
-                            resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, format!("{title} ({})", all.n)));
+                            section(ui, pal, rect, resp, title, all.n);
                             let uses = || uses(all.cpu, all.mem, all.disk, all.net, all.gpu, all.gpu_mem);
                             resp.ctx.accesskit_node_builder(resp.id, |node| node.set_description(uses()));
-                            let p = ui.painter();
-                            let named = p.text(
-                                rect.left_center() + vec2(8.0, 2.0),
-                                Align2::LEFT_CENTER,
-                                title,
-                                FontId::proportional(13.5),
-                                pal.text,
-                            );
-                            let n = p.layout_no_wrap(all.n.to_string(), FontId::proportional(11.5), pal.dim);
-                            let chip =
-                                Rect::from_min_size(pos2(named.right() + 8.0, named.center().y - 8.0), vec2(n.size().x + 12.0, 16.0));
-                            p.rect_filled(chip, CornerRadius::same(8), pal.hover);
-                            p.galley(chip.center() - n.size() / 2.0, n, pal.dim);
                             let low = |r: Rect| r.translate(vec2(0.0, 2.0));
                             cell_text(ui, pal, low(cells[1]), &format!("{:.1}%", all.cpu), true, Some(pal.dim));
                             cell_text(ui, pal, low(cells[2]), &mb(all.mem), true, Some(pal.dim));
@@ -3117,7 +3143,7 @@ fn already_open() -> bool {
     true
 }
 
-/// `--tab performance` (or processes, history, startup, users, details, services; `gpu` is Performance on the first
+/// `--tab performance` (or processes, connections, history, startup, users, details, services; `gpu` is Performance on the first
 /// graphics card): the tab it opens on.
 fn start_tab(args: &[String]) -> Tab {
     let want = args.iter().position(|a| a == "--tab").and_then(|i| args.get(i + 1)).map(|s| s.to_lowercase()).unwrap_or_default();

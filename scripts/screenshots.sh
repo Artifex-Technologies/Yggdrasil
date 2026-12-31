@@ -218,6 +218,7 @@ shots() {
     shot taskmanager                    desktop app yggdrasil-taskmanager --tab gpu
     shot taskmanager-tree               desktop app yggdrasil-taskmanager --demo --tab details
     shot taskmanager-disk               desktop app yggdrasil-taskmanager --demo --tab performance
+    shot taskmanager-connections        desktop app yggdrasil-taskmanager --demo --tab connections
     shot events                         desktop app yggdrasil-events --demo
     shot events-security                desktop app yggdrasil-events --demo security
     shot events-setup-light             desktop app yggdrasil-events --demo setup
