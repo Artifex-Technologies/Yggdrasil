@@ -551,7 +551,7 @@ impl Column {
 fn widths(cols: &[Column], total: f32) -> Vec<f32> {
     let fixed: f32 = cols.iter().map(|c| c.width).sum();
     let flex = cols.iter().filter(|c| c.width == 0.0).count().max(1) as f32;
-    cols.iter().map(|c| if c.width == 0.0 { ((total - fixed) / flex).max(120.0) } else { c.width }).collect()
+    cols.iter().map(|c| if c.width == 0.0 { ((total - fixed) / flex).max(FLEX_LEAST) } else { c.width }).collect()
 }
 
 /// The header row: titles that sort when clicked, where there is a `sort`.
@@ -828,6 +828,12 @@ struct App {
     sel_child: bool,
     /// The chosen process has a line on this tab now (not when the search hides it, say).
     sel_shown: bool,
+    /// A program was clicked: in a narrow window its pane is over the list, until it is closed.
+    pane_open: bool,
+    /// When it came there, in the window's own time.
+    pane_at: f64,
+    /// The tab that was last moved into sight, and the room there was.
+    tab_seen: Option<(Tab, i32)>,
     /// A tile was opened with the keyboard: the entry of the page's list has it next.
     to_entry: bool,
     foot_high: f32,
@@ -883,6 +889,9 @@ impl App {
             sel_pid: None,
             sel_child: false,
             sel_shown: false,
+            pane_open: false,
+            pane_at: 0.0,
+            tab_seen: None,
             to_entry: false,
             foot_high: 36.0,
             sel_service: None,
@@ -925,7 +934,21 @@ impl App {
         self.shared.tab.store(tab.code(), Ordering::Relaxed);
     }
 
-    fn tabs(&mut self, ui: &mut egui::Ui, pal: &Palette) {
+    fn page(&mut self, ui: &mut egui::Ui, pal: &Palette, data: &Data, acts: &mut Vec<Act>) {
+        match self.tab {
+            Tab::Processes => self.front(ui, pal, data, acts),
+            Tab::Performance => self.performance(ui, pal, data, acts),
+            Tab::Connections => self.connections(ui, pal, data),
+            Tab::History => self.history(ui, pal, data),
+            Tab::Startup => self.startup(ui, pal, data, acts),
+            Tab::Users => self.users(ui, pal, data),
+            Tab::Details => self.details(ui, pal, data, acts),
+            Tab::Services => self.services(ui, pal, data, acts),
+        }
+    }
+
+    /// The tabs; with the `room` they have where they do not all fit and go sideways.
+    fn tabs(&mut self, ui: &mut egui::Ui, pal: &Palette, room: Option<i32>) {
         for (t, name) in TABS {
             let sel = self.tab == t;
             let words = tab_words(ui, name, if sel { pal.text } else { pal.dim });
@@ -935,6 +958,11 @@ impl App {
             }
             ui.painter().galley(rect.center() - words.size() / 2.0, words, pal.text);
             table::one_of(&resp, egui::Role::Tab, sel, name);
+            // (opened from elsewhere, by a tile say, it may be out of sight)
+            if sel && room.is_some() && self.tab_seen != room.map(|r| (t, r)) {
+                ui.scroll_to_rect(rect.expand2(vec2(front::FADE, 0.0)), None);
+                self.tab_seen = room.map(|r| (t, r));
+            }
             if resp.clicked() {
                 self.open(t);
             }
@@ -1192,7 +1220,12 @@ fn run_task(cmd: &str, admin: bool) -> Result<(), String> {
 
 // ---------------------------------------------------------------- the window
 
-const SIZES: winsize::Sizes = winsize::Sizes { usual: [1100.0, 720.0], least: [760.0, 480.0] };
+const SIZES: winsize::Sizes = winsize::Sizes { usual: [1100.0, 720.0], least: [600.0, 480.0] };
+
+/// What the tables of Connections, App history, Startup apps and Services need to show all of their columns.
+const TABLE_LEAST: f32 = 736.0;
+/// The same of a column that takes what is left.
+const FLEX_LEAST: f32 = 120.0;
 
 fn tab_words(ui: &egui::Ui, name: &str, color: Color32) -> Arc<egui::Galley> {
     ui.painter().layout_no_wrap(name.into(), FontId::proportional(13.5), color)
@@ -1228,21 +1261,30 @@ impl eframe::App for App {
         let mut acts: Vec<Act> = vec![];
         // the chosen process ended: its number may be another one's later
         if self.sel_pid.is_some_and(|pid| !data.procs.iter().any(|p| p.pid == pid)) {
-            self.sel_pid = None;
+            (self.sel_pid, self.pane_open) = (None, false);
         }
 
-        // the search stands at the strip's end, or over the page where the tabs leave no room; tabs that do not fit either (large
-        // text, a wide font) stand under the strip
+        // the search stands at the strip's end, or over the page where the tabs leave no room; tabs that do not fit either go
+        // sideways in the strip
         let mut below = false;
         egui::Panel::top("strip").frame(egui::Frame::new().fill(pal.strip).inner_margin(Margin::symmetric(12, 5))).show(ui, |ui| {
-            let mut fit = true;
             ui.horizontal(|ui| {
                 ui.set_min_height(30.0);
                 chrome::strip_start(ui, &pal);
                 ui.spacing_mut().item_spacing.x = 4.0;
-                fit = tabs_width(ui) <= ui.available_width() - chrome::end_width(ui) - 40.0;
+                // (the 40 points: some of the strip stays free, to move the window by)
+                let (wide, room) = (tabs_width(ui), ui.available_width() - chrome::end_width(ui) - 40.0);
+                let fit = wide <= room;
                 if fit {
-                    self.tabs(ui, &pal);
+                    self.tabs(ui, &pal, None);
+                } else {
+                    // (level with the window buttons: a tab is 28 points high)
+                    let (row, _) = ui.allocate_exact_size(vec2(room.max(60.0), 28.0), Sense::hover());
+                    ui.scope_builder(egui::UiBuilder::new().max_rect(row).layout(egui::Layout::top_down(egui::Align::Min)), |ui| {
+                        front::sideways(ui, "tabs", pal.strip, wide, |ui| {
+                            ui.horizontal(|ui| self.tabs(ui, &pal, Some(room as i32)));
+                        });
+                    });
                 }
                 let room = ui.available_width() - chrome::end_width(ui) - 8.0;
                 if self.tab != Tab::Performance {
@@ -1256,12 +1298,6 @@ impl eframe::App for App {
                 }
                 chrome::strip_end(ui, &pal);
             });
-            if !fit {
-                ui.horizontal_wrapped(|ui| {
-                    ui.spacing_mut().item_spacing = vec2(4.0, 2.0);
-                    self.tabs(ui, &pal);
-                });
-            }
         });
 
         // the page, then the foot under it: Tab goes through them in this order (egui's is the order they are drawn in)
@@ -1275,15 +1311,21 @@ impl eframe::App for App {
                 self.search_box(ui, ui.available_width());
                 ui.add_space(4.0);
             }
-            match self.tab {
-                Tab::Processes => self.front(ui, &pal, &data, &mut acts),
-                Tab::Performance => self.performance(ui, &pal, &data, &mut acts),
-                Tab::Connections => self.connections(ui, &pal, &data),
-                Tab::History => self.history(ui, &pal, &data),
-                Tab::Startup => self.startup(ui, &pal, &data, &mut acts),
-                Tab::Users => self.users(ui, &pal, &data),
-                Tab::Details => self.details(ui, &pal, &data, &mut acts),
-                Tab::Services => self.services(ui, &pal, &data, &mut acts),
+            // a table that needs more room than there is goes sideways
+            let least = match self.tab {
+                Tab::Processes | Tab::Performance => 0.0,
+                Tab::Users => 520.0,
+                Tab::Details => self.detail_columns(&data, ui.available_width()).iter().map(|c| c.width).sum::<f32>() + FLEX_LEAST,
+                _ => TABLE_LEAST,
+            };
+            if ui.available_width() < least {
+                egui::ScrollArea::horizontal().id_salt(self.tab as u8).auto_shrink([false, false]).show(ui, |ui| {
+                    ui.set_width(least);
+                    self.page(ui, &pal, &data, &mut acts);
+                    focus::show(ui);
+                });
+            } else {
+                self.page(ui, &pal, &data, &mut acts);
             }
         });
         ui.painter().rect_filled(foot, CornerRadius::ZERO, pal.strip);
@@ -1457,9 +1499,11 @@ impl eframe::App for App {
         if let Some((msg, at)) = &self.note {
             if at.elapsed() < Duration::from_secs(5) {
                 let r = ctx.content_rect();
-                let galley = ctx.fonts_mut(|f| f.layout_no_wrap(msg.clone(), FontId::proportional(13.0), pal.text));
-                let w = galley.size().x + 28.0;
-                let rect = Rect::from_center_size(pos2(r.center().x + 100.0, r.bottom() - 30.0), vec2(w, 30.0));
+                // (a long one takes a second line)
+                let galley = ctx.fonts_mut(|f| f.layout(msg.clone(), FontId::proportional(13.0), pal.text, r.width() - 44.0));
+                let size = vec2(galley.size().x + 28.0, (galley.size().y + 14.0).max(30.0));
+                let x = (r.center().x + 100.0).min(r.right() - 8.0 - size.x / 2.0);
+                let rect = Rect::from_center_size(pos2(x, r.bottom() - 15.0 - size.y / 2.0), size);
                 let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::unique("note")));
                 painter.rect(rect, CornerRadius::same(8), pal.field, Stroke::new(1.0, pal.border), StrokeKind::Inside);
                 painter.galley(rect.center() - galley.size() / 2.0, galley, pal.text);
@@ -1576,10 +1620,12 @@ fn gpu_columns(data: &Data, width: f32, details: bool) -> Vec<Column> {
         return vec![];
     }
     let mut v = vec![c(Col::Gpu, "GPU", 70.0, true)];
-    if width >= if details { 1100.0 } else { 930.0 } {
+    if width >= if details { 1330.0 } else { 930.0 } {
         v.push(c(Col::GpuEngine, "GPU engine", 150.0, false));
     }
-    v.push(c(Col::GpuMem, "GPU memory", 100.0, true));
+    if details || width >= 700.0 {
+        v.push(c(Col::GpuMem, "GPU memory", 100.0, true));
+    }
     if details && data.procs.iter().any(|p| p.gpu.as_ref().is_some_and(|g| g.shared.is_some())) {
         v.push(c(Col::GpuShared, "Shared GPU", 100.0, true));
     }
@@ -1909,6 +1955,7 @@ impl App {
                             });
                             if resp.clicked() {
                                 (self.sel_pid, self.sel_child) = (Some(g.root), false);
+                                self.pane_open |= !on_triangle;
                             }
                             if resp.double_clicked() && !on_triangle {
                                 if let Some(w) = g.windows.first() {
@@ -1980,6 +2027,7 @@ impl App {
                             }
                             if resp.clicked() {
                                 (self.sel_pid, self.sel_child) = (Some(p.pid), p.pid == *root);
+                                self.pane_open = true;
                             }
                             let p2 = (*p).clone();
                             table::menu(resp, |ui| {
@@ -1996,8 +2044,7 @@ impl App {
         }
     }
 
-    fn details(&mut self, ui: &mut egui::Ui, pal: &Palette, data: &Data, acts: &mut Vec<Act>) {
-        let kids = procs::children(&data.procs);
+    fn detail_columns(&self, data: &Data, wide: f32) -> Vec<Column> {
         let mut cols = vec![
             c(Col::Name, "Name", if self.tree { 230.0 } else { 190.0 }, false),
             c(Col::Pid, "PID", 64.0, true),
@@ -2008,8 +2055,14 @@ impl App {
             c(Col::Threads, "Threads", 70.0, true),
             c(Col::Priority, "Priority", 100.0, false),
         ];
-        cols.extend(gpu_columns(data, ui.available_width(), true));
+        cols.extend(gpu_columns(data, wide, true));
         cols.push(c(Col::Cmd, "Command line", 0.0, false));
+        cols
+    }
+
+    fn details(&mut self, ui: &mut egui::Ui, pal: &Palette, data: &Data, acts: &mut Vec<Act>) {
+        let kids = procs::children(&data.procs);
+        let cols = self.detail_columns(data, ui.available_width());
         let vram: u64 = data.gpu.devices.iter().filter_map(|d| d.dedicated_total).sum();
         header(ui, pal, &cols, Some(&mut self.detail_sort));
         let searching = !self.search.trim().is_empty();

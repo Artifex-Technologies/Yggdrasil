@@ -223,13 +223,13 @@ fn a_tile_opens_its_page_and_the_pane_ends_a_program() {
 /// In a narrow window the pane goes and "End task" stands in the foot; the search is under the strip, and nothing is lost.
 #[test]
 fn a_narrow_window_has_everything_too() {
-    for wide in [760.0, 900.0, 1100.0] {
+    for wide in [600.0, 760.0, 900.0, 1100.0] {
         let app = App::showing(Arc::new(Shared::new(data(), Tab::Processes, PerfItem::Cpu)), Tab::Processes, PerfItem::Cpu);
         let w = Window::open(app, vec2(wide, 480.0));
         let end = w.nodes().filter(|n| n.label() == Some("End task")).count();
         assert_eq!(end, usize::from(wide < 1000.0), "{wide}");
         for (name, role) in
-            [("Search", Role::TextInput), ("Services", Role::Tab), ("Run new task", Role::Button), ("Update speed", Role::ComboBox)]
+            [("Search", Role::TextInput), ("Processes", Role::Tab), ("Run new task", Role::Button), ("Update speed", Role::ComboBox)]
         {
             let at = w
                 .nodes()
@@ -239,6 +239,152 @@ fn a_narrow_window_has_everything_too() {
             assert!(at.x0 >= 0.0 && at.x1 <= wide as f64 && at.x1 - at.x0 > 40.0, "{wide}: {name} at {at:?}");
         }
     }
+}
+
+fn narrow() -> Window<App> {
+    let app = App::showing(Arc::new(Shared::new(data(), Tab::Processes, PerfItem::Cpu)), Tab::Processes, PerfItem::Cpu);
+    Window::open(app, vec2(600.0, 520.0))
+}
+
+/// Where a control is; None where there is none.
+fn spot(w: &Window<App>, name: &str, role: Role) -> Option<egui::Rect> {
+    let b = w.nodes().find(|n| n.label() == Some(name) && n.role() == role)?.bounds()?;
+    Some(egui::Rect::from_min_max(egui::pos2(b.x0 as f32, b.y0 as f32), egui::pos2(b.x1 as f32, b.y1 as f32)))
+}
+
+fn button(pos: egui::Pos2, pressed: bool) -> egui::Event {
+    egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::NONE }
+}
+
+/// Tiles that do not fit stand in one row that goes sideways: by the wheel, by a drag and with the keyboard.
+#[test]
+fn the_tiles_of_a_narrow_window_go_sideways() {
+    // (the made-up system has two graphics chips: six tiles)
+    let many = || Window::open(demo::app(Tab::Processes, PerfItem::Cpu), vec2(600.0, 520.0));
+    let left = |w: &Window<App>| spot(w, "Memory", Role::Button).map(|r| r.left());
+    let mut w = many();
+    let (first, at) = (left(&w).unwrap(), spot(&w, "Memory", Role::Button).unwrap().center());
+    let went = |w: &Window<App>| left(w).is_none_or(|x| x < first - 40.0);
+    w.frame(vec![egui::Event::PointerMoved(at)]);
+    let wheel = egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Line,
+        delta: vec2(0.0, -3.0),
+        phase: egui::TouchPhase::Move,
+        modifiers: Modifiers::NONE,
+        source: egui::MouseWheelSource::Wheel,
+    };
+    w.frame(vec![wheel]);
+    (0..5).for_each(|_| w.rest());
+    assert!(went(&w), "the wheel: {first} {:?}", left(&w));
+
+    let mut w = many();
+    w.frame(vec![egui::Event::PointerMoved(at)]);
+    w.frame(vec![button(at, true)]);
+    for i in 1..=6 {
+        w.frame(vec![egui::Event::PointerMoved(at - vec2(20.0 * i as f32, 0.0))]);
+    }
+    w.frame(vec![button(at - vec2(120.0, 0.0), false)]);
+    w.rest();
+    assert!(went(&w), "a drag: {first} {:?}", left(&w));
+    assert_eq!(w.app.tab, Tab::Processes, "a drag is no click");
+
+    let mut w = many();
+    let last = spot(&w, "GPU", Role::Button);
+    assert!(last.is_none_or(|r| r.right() > 600.0), "all of them fit: {last:?}");
+    w.tab_to("GPU");
+    (0..10).for_each(|_| w.rest());
+    let r = spot(&w, "GPU", Role::Button).expect("in sight");
+    assert!(r.left() >= 0.0 && r.right() <= 600.0, "{r:?}");
+}
+
+/// In a narrow window a click on a program brings its pane over the list; Escape and its button put it away.
+#[test]
+fn the_pane_comes_over_the_list_of_a_narrow_window() {
+    let mut w = narrow();
+    let shown = |w: &Window<App>| w.nodes().any(|n| n.label() == Some("Suspend"));
+    let ends = |w: &Window<App>| w.nodes().filter(|n| n.label() == Some("End task")).count();
+    let line = spot(&w, "Paint (3)", Role::ListBoxOption).unwrap();
+    assert!(line.width() > 500.0, "the list has the whole width: {line:?}");
+    click_at(&mut w, egui::pos2(line.left() + 80.0, line.center().y));
+    // (it has slid in, and the time for a double click is over)
+    (0..8).for_each(|_| w.rest());
+    assert_eq!((w.app.sel_pid, shown(&w), ends(&w)), (Some(100), true, 1));
+    assert_eq!(spot(&w, "Paint (3)", Role::ListBoxOption).unwrap().width(), line.width(), "the list does not move");
+
+    // a click on the pane is none on the list below it
+    let close = spot(&w, "Close the pane", Role::Button).unwrap();
+    for y in [close.bottom() + 6.0, line.center().y + 34.0, line.center().y + 68.0] {
+        let at = egui::pos2(close.right() + 6.0, y);
+        click_at(&mut w, at);
+        assert_eq!((w.app.sel_pid, shown(&w)), (Some(100), true), "at {y}");
+    }
+    click_at(&mut w, close.center());
+    (0..5).for_each(|_| w.rest());
+    assert_eq!((w.app.sel_pid, shown(&w), ends(&w)), (Some(100), false, 1));
+
+    // with the keyboard, which is back in the list after it
+    w.tab_to("Paint (3)");
+    w.press(Key::ArrowDown);
+    assert!(!shown(&w), "the arrow keys only choose");
+    w.press(Key::Enter);
+    assert!(shown(&w));
+    let on = w.app.sel_pid;
+    w.tab_to("Suspend");
+    w.press(Key::Escape);
+    (0..5).for_each(|_| w.rest());
+    assert_eq!((w.app.sel_pid, shown(&w)), (on, false));
+    assert_eq!(vec![w.at().as_str()], chosen(&w));
+}
+
+/// Two quick clicks on a program are a double click on it, though the pane has come under the pointer between them.
+#[test]
+fn a_double_click_does_not_reach_the_pane() {
+    let mut w = narrow();
+    let line = spot(&w, "Paint (3)", Role::ListBoxOption).unwrap();
+    let end = {
+        let mut w = narrow();
+        click_at(&mut w, egui::pos2(line.left() + 80.0, line.center().y));
+        (0..8).for_each(|_| w.rest());
+        spot(&w, "End task", Role::Button).unwrap()
+    };
+    // on that program's line, and on the one that End task will lie on
+    let button = egui::pos2(end.center().x, end.top() + 5.0);
+    let lines: Vec<_> = w.nodes().filter(|n| n.role() == Role::ListBoxOption).filter_map(|n| n.bounds()).collect();
+    assert!(lines.iter().any(|b| (b.y0 as f32..b.y1 as f32).contains(&button.y)), "{button:?} {lines:?}");
+    for at in [egui::pos2(end.center().x, line.center().y), button] {
+        w = narrow();
+        click_at(&mut w, at);
+        click_at(&mut w, at);
+        assert!(w.app.confirm.is_none() && w.app.note.is_none(), "{:?}", w.app.note);
+        assert!(w.nodes().any(|n| n.label() == Some("Suspend")), "the pane is there");
+    }
+}
+
+/// A program that ends takes the pane with it: the next one chosen with the arrow keys has none.
+#[test]
+fn the_pane_goes_with_its_program() {
+    let mut w = narrow();
+    let line = spot(&w, "Paint (3)", Role::ListBoxOption).unwrap();
+    click_at(&mut w, egui::pos2(line.left() + 80.0, line.center().y));
+    (0..8).for_each(|_| w.rest());
+    w.app.shared.data.lock().unwrap().procs.retain(|p| p.pid != 100);
+    w.app.shared.data.lock().unwrap().groups.retain(|g| g.root != 100);
+    w.rest();
+    w.press(Key::ArrowDown);
+    (0..8).for_each(|_| w.rest());
+    assert!(w.app.sel_pid.is_some());
+    assert!(!w.nodes().any(|n| n.label() == Some("Suspend")));
+}
+
+/// Details in a narrow window: its last column can be brought into sight.
+#[test]
+fn details_goes_sideways_to_its_last_column() {
+    let app = App::showing(Arc::new(Shared::new(data(), Tab::Details, PerfItem::Cpu)), Tab::Details, PerfItem::Cpu);
+    let mut w = Window::open(app, vec2(600.0, 520.0));
+    w.tab_to("Command line");
+    (0..15).for_each(|_| w.rest());
+    let r = place(&w, "Command line");
+    assert!(r.x0 >= 0.0 && r.x1 <= 600.0 && r.x1 - r.x0 >= 100.0, "{r:?}");
 }
 
 /// `--demo` is for pictures: its processes' numbers may be those of real programs, so it does nothing to them.
@@ -285,7 +431,14 @@ fn click_triangle(w: &mut Window<App>, line: &str, from_left: f32) {
 fn going_ahead_ends_the_program_and_cancel_does_not() {
     use std::os::unix::process::ExitStatusExt;
     for (button, ends) in [("Cancel", false), ("Go ahead", true)] {
-        let mut child = std::process::Command::new("sleep").arg("30").spawn().unwrap();
+        // (in a box of its own its number could be that of a made-up process)
+        let sleep = || std::process::Command::new("sleep").arg("30").spawn().unwrap();
+        let mut child = sleep();
+        while data().procs.iter().any(|p| p.pid == child.id()) {
+            let _ = child.kill();
+            let _ = child.wait();
+            child = sleep();
+        }
         let mut d = data();
         let (pid, started) = shown(child.id());
         (d.procs[0].pid, d.procs[0].started) = (pid, started);
@@ -403,15 +556,33 @@ fn tab_goes_from_the_top_to_the_foot() {
     assert_eq!(met, order);
 }
 
-/// Text at 200 % leaves half the room: the tabs go under the strip, and they and the window buttons all stay in the window.
+/// The tabs are as high in the strip as the window buttons, whether they all fit or go sideways.
 #[test]
-fn tabs_that_do_not_fit_stand_under_the_strip() {
+fn the_tabs_stand_level_with_the_window_buttons() {
+    for wide in [600.0, 760.0, 1100.0, 1300.0] {
+        let app = App::showing(Arc::new(Shared::new(data(), Tab::Processes, PerfItem::Cpu)), Tab::Processes, PerfItem::Cpu);
+        let mut w = Window::open(app, vec2(wide, 520.0));
+        w.rest();
+        let middle = |name, role| spot(&w, name, role).unwrap().center().y;
+        let (tab, button) = (middle("Processes", Role::Tab), middle("Close", Role::Button));
+        assert!((tab - button).abs() <= 0.5, "{wide}: the tab at {tab}, the button at {button}");
+    }
+}
+
+/// Text at 200 % leaves half the room: the tabs go sideways beside the window buttons, which all stay in the window.
+#[test]
+fn tabs_that_do_not_fit_go_sideways_in_the_strip() {
     for wide in [380.0, 550.0, 700.0] {
         for tab in [Tab::Processes, Tab::Performance] {
             let app = App::showing(Arc::new(Shared::new(data(), tab, PerfItem::Cpu)), tab, PerfItem::Cpu);
             let mut w = Window::open(app, vec2(wide, 480.0));
             w.rest();
-            for name in TABS.iter().map(|t| t.1).chain(["Close", "Minimize", "Update speed"]) {
+            // (they go sideways there: each comes into sight with the keyboard)
+            for name in ["Close", "Minimize", "Update speed"].into_iter().chain(TABS.iter().map(|t| t.1)) {
+                if TABS.iter().any(|t| t.1 == name) {
+                    w.tab_to(name);
+                    (0..10).for_each(|_| w.rest());
+                }
                 let r = place(&w, name);
                 assert!(r.x0 >= 0.0 && r.x1 <= wide as f64 && r.y1 <= 480.0 && r.x1 - r.x0 > 5.0, "{wide} {tab:?}: {name} at {r:?}");
             }

@@ -84,6 +84,7 @@ declare -A ACTIONS=(
     [taskmanager-processes]="tap 700 503; wait 1"
     [taskmanager]="wait 3; tap 533 504; wait 5"
     [taskmanager-disk]="tap 520 360; pointer 960 940; wait 1"
+    [taskmanager-narrow]="window 640 220 640 680; wait 1; tap 700 503; wait 1"
     [taskmanager-tree]="tap 605 859; wait 1; tap 432 257; wait 1; tap 560 546; wait 1"
     [events-security]="tap 1100 395; wait 2"
     [events-problems]="pointer 960 820; wait 1"
@@ -215,6 +216,7 @@ shots() {
     shot minos-transfers-failed         desktop app minos /home/example/Documents --demo-transfers=failed
     shot minos-transfers-light          desktop app minos /home/example/Documents --demo-transfers
     shot taskmanager-processes          desktop app yggdrasil-taskmanager --demo
+    shot taskmanager-narrow             desktop app yggdrasil-taskmanager --demo
     shot taskmanager                    desktop app yggdrasil-taskmanager --tab gpu
     shot taskmanager-tree               desktop app yggdrasil-taskmanager --demo --tab details
     shot taskmanager-disk               desktop app yggdrasil-taskmanager --demo --tab performance

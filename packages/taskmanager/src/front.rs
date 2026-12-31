@@ -2,6 +2,7 @@
 //! the number, and beside them what the chosen program is and does, or what this computer has.
 
 use super::*;
+use egui::containers::scroll_area::{DragScroll, ScrollBarVisibility, ScrollSource};
 
 /// The colours of the computer's parts, the same on the tiles, behind the busy cells of the tables and on Performance.
 #[derive(Clone, Copy)]
@@ -172,15 +173,73 @@ fn minute(p: &egui::Painter, rect: Rect, past: &VecDeque<f32>, most: f32, color:
     p.add(egui::Shape::line(line, Stroke::new(1.5, color.gamma_multiply(0.85))));
 }
 
-/// How high the tiles are.
+/// How high the tiles are, and how wide at least.
 const TILE: f32 = 102.0;
+const TILE_LEAST: f32 = 150.0;
 const GAP: f32 = 8.0;
 
-/// The tiles, side by side over the whole width; the page of the one that was clicked, and whether with the keyboard.
+/// How long the ends of such a row take to fade out.
+pub const FADE: f32 = 28.0;
+
+/// A row that is wider than its place: the wheel, two fingers, a drag and the keyboard move it sideways, and it fades out where there
+/// is more of it.
+pub fn sideways(ui: &mut egui::Ui, name: &str, ground: Color32, wide: f32, row: impl FnOnce(&mut egui::Ui)) {
+    ui.scope(|ui| {
+        ui.style_mut().always_scroll_the_only_direction = true;
+        let how = ScrollSource { scroll_bar: false, drag: DragScroll::Always, mouse_wheel: true };
+        let area = egui::ScrollArea::horizontal().id_salt(name).auto_shrink([false, true]).scroll_source(how);
+        let hidden = ScrollBarVisibility::AlwaysHidden;
+        let out = area.scroll_bar_visibility(hidden).show(ui, |ui| {
+            ui.set_width(wide);
+            row(ui);
+            focus::beside(ui, FADE);
+        });
+        let (seen, at) = (out.inner_rect, out.state.clamped_offset().x);
+        let fade = |edge: f32, inner: f32| {
+            let mut m = egui::Mesh::default();
+            for (x, c) in [(edge, ground), (inner, Color32::TRANSPARENT)] {
+                m.colored_vertex(pos2(x, seen.top()), c);
+                m.colored_vertex(pos2(x, seen.bottom()), c);
+            }
+            m.add_triangle(0, 1, 2);
+            m.add_triangle(1, 2, 3);
+            ui.painter().add(m);
+        };
+        if at > 1.0 {
+            fade(seen.left(), seen.left() + FADE);
+        }
+        if at + seen.width() < wide - 1.0 {
+            fade(seen.right(), seen.right() - FADE);
+        }
+    });
+}
+
+/// How wide each of `n` tiles is in `room`. Where they do not all fit, the last one in sight is cut off: there is more to the right.
+fn tile_width(room: f32, n: usize) -> f32 {
+    let each = (room + GAP) / n as f32 - GAP;
+    if each >= TILE_LEAST {
+        return each;
+    }
+    let whole = ((room + GAP) / (TILE_LEAST + GAP) - 0.4).floor().max(1.0);
+    (room + GAP) / (whole + 0.4) - GAP
+}
+
+/// The tiles in a row; the page of the one that was clicked, and whether with the keyboard.
 pub fn overview(ui: &mut egui::Ui, pal: &Palette, data: &Data) -> Option<(PerfItem, bool)> {
     let all = tiles(data, &tones(pal));
-    let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), TILE), Sense::hover());
-    let wide = (row.width() - GAP * (all.len() - 1) as f32) / all.len() as f32;
+    let room = ui.available_width();
+    let wide = tile_width(room, all.len());
+    let row = (wide + GAP) * all.len() as f32 - GAP;
+    let mut to = None;
+    if row <= room + 0.5 {
+        return row_of(ui, pal, &all, wide);
+    }
+    sideways(ui, "tiles", pal.bg, row, |ui| to = row_of(ui, pal, &all, wide));
+    to
+}
+
+fn row_of(ui: &mut egui::Ui, pal: &Palette, all: &[Tile], wide: f32) -> Option<(PerfItem, bool)> {
+    let (row, _) = ui.allocate_exact_size(vec2((wide + GAP) * all.len() as f32 - GAP, TILE), Sense::hover());
     let mut to = None;
     for (i, t) in all.iter().enumerate() {
         let rect = Rect::from_min_size(pos2(row.left() + (wide + GAP) * i as f32, row.top()), vec2(wide, TILE));
@@ -266,23 +325,91 @@ impl App {
             self.open(Tab::Performance);
         }
         ui.add_space(6.0);
-        if ui.available_width() < WITH_PANE {
-            return self.processes(ui, pal, data, acts);
-        }
         let all = ui.available_rect_before_wrap();
         let side = Rect::from_min_max(pos2(all.right() - 262.0, all.top()), all.max);
+        if all.width() < WITH_PANE {
+            return self.over(ui, pal, data, (all, side), acts);
+        }
         let list = Rect::from_min_max(all.min, pos2(side.left() - 10.0, all.bottom()));
         ui.scope_builder(egui::UiBuilder::new().max_rect(list), |ui| self.processes(ui, pal, data, acts));
         ui.scope_builder(egui::UiBuilder::new().max_rect(side), |ui| {
             egui::Frame::new().fill(pal.field).corner_radius(CornerRadius::same(10)).inner_margin(Margin::same(14)).show(ui, |ui| {
                 ui.set_min_size(ui.available_size());
-                egui::ScrollArea::vertical().id_salt("pane").auto_shrink([false, false]).show(ui, |ui| self.pane(ui, pal, data, acts));
+                self.pane(ui, pal, data, acts);
             });
         });
     }
 
+    /// In a narrow window the programs have the whole width, and the pane slides over them when one is clicked.
+    fn over(&mut self, ui: &mut egui::Ui, pal: &Palette, data: &Data, (all, side): (Rect, Rect), acts: &mut Vec<Act>) {
+        let ctx = ui.ctx().clone();
+        let asked = self.props.is_some() || self.confirm.is_some() || self.run.is_some() || egui::Popup::is_any_open(&ctx);
+        let line = self.sel_pid.map(|pid| (pid, self.sel_child));
+        if self.pane_over() && !asked && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
+            self.pane_open = false;
+            line.inspect(|line| table::take(&ctx, "Processes", line));
+        }
+        let was = self.pane_over();
+        let least = if data.gpu.per_process { 540.0 } else { 470.0 };
+        ui.scope_builder(egui::UiBuilder::new().max_rect(all), |ui| {
+            if all.width() >= least {
+                return self.processes(ui, pal, data, acts);
+            }
+            egui::ScrollArea::horizontal().id_salt("programs").auto_shrink([false, false]).show(ui, |ui| {
+                ui.set_width(least);
+                self.processes(ui, pal, data, acts);
+                focus::show(ui);
+            });
+        });
+        // (what a scroll area needs at least, and its frame: lower down it would lie over the foot)
+        if all.height() < 100.0 {
+            self.pane_open = false;
+            return;
+        }
+        // a click in the list has just opened it. The second one of a double click is the list's as well, not for "End task", which
+        // may have come under the pointer meanwhile
+        let (now, wait) = (ctx.input(|i| i.time), ctx.options(|o| o.input_options.max_double_click_delay));
+        if !was && self.pane_over() {
+            self.pane_at = now;
+        }
+        let left = self.pane_at + wait - now;
+        if left > 0.0 {
+            ctx.request_repaint_after(Duration::from_secs_f64(left));
+        }
+        let x = ctx.animate_bool(egui::Id::unique("pane-over"), self.pane_over());
+        if x <= 0.0 || self.sel_pid.is_none() {
+            return;
+        }
+        let side = side.translate(vec2((1.0 - x) * (side.width() + 12.0), 0.0));
+        // a layer of its own: neither a click nor the wheel gets through to the list
+        let layer = egui::Area::new(egui::Id::unique("pane-layer")).order(egui::Order::Middle).interactable(left <= 0.0);
+        layer.fixed_pos(side.min).constrain(false).show(&ctx, |ui| {
+            ui.set_clip_rect(all.expand2(vec2(12.0, 0.0)));
+            let shadow = egui::Shadow { offset: [-4, 0], blur: 18, spread: 0, color: Color32::from_black_alpha(90) };
+            let frame = egui::Frame::new().fill(pal.field).corner_radius(CornerRadius::same(10)).inner_margin(Margin::same(14));
+            frame.stroke(Stroke::new(1.0, pal.border)).shadow(shadow).show(ui, |ui| {
+                // (the line around it is part of its size)
+                ui.set_min_size(side.size() - vec2(30.0, 30.0));
+                ui.set_max_size(side.size() - vec2(30.0, 30.0));
+                self.pane(ui, pal, data, acts);
+            });
+        });
+    }
+
+    /// Whether the pane is over the programs, where there is no room for it beside them.
+    fn pane_over(&self) -> bool {
+        self.pane_open && self.sel_pid.is_some() && self.sel_shown
+    }
+
     /// The pane beside the programs.
     pub fn pane(&mut self, ui: &mut egui::Ui, pal: &Palette, data: &Data, acts: &mut Vec<Act>) {
+        egui::ScrollArea::vertical().id_salt("pane").auto_shrink([false, false]).show(ui, |ui| {
+            self.about(ui, pal, data, acts);
+            focus::show(ui);
+        });
+    }
+
+    fn about(&mut self, ui: &mut egui::Ui, pal: &Palette, data: &Data, acts: &mut Vec<Act>) {
         ui.spacing_mut().item_spacing.y = 4.0;
         let by_pid = |pid: u32| data.procs.iter().find(|p| p.pid == pid);
         let group = self.sel_pid.filter(|_| !self.sel_child).and_then(|pid| data.groups.iter().find(|g| g.root == pid));
@@ -344,12 +471,15 @@ impl App {
 
     fn program(&mut self, ui: &mut egui::Ui, pal: &Palette, data: &Data, (g, first): (Group, &Proc), acts: &mut Vec<Act>) {
         let t = tones(pal);
+        // (over the list it can be closed)
+        let over = ui.layer_id().order == egui::Order::Middle;
         ui.horizontal(|ui| {
             let (r, _) = ui.allocate_exact_size(vec2(36.0, 36.0), Sense::hover());
             let info = self.apps.find_for(&g.class, &first.exe);
             let names: Vec<&str> = info.map(|i| i.icon.as_str()).into_iter().chain(["application-x-executable"]).collect();
             sysicon::paint_app(ui.painter(), r, &names);
-            let room = ui.available_width() - 24.0 - ui.spacing().item_spacing.x;
+            let buttons = if over { 2.0 } else { 1.0 };
+            let room = ui.available_width() - buttons * (24.0 + ui.spacing().item_spacing.x);
             ui.vertical(|ui| {
                 ui.set_width(room);
                 ui.spacing_mut().item_spacing.y = 0.0;
@@ -359,6 +489,15 @@ impl App {
             });
             if widgets::icon_button(ui, pal, widgets::Glyph::Info, "Properties", "Properties").clicked() {
                 self.props = Some(g.root);
+            }
+            if over {
+                let close = widgets::icon_button(ui, pal, widgets::Glyph::Close, "Close the pane", "Close (Escape)");
+                if close.clicked() {
+                    self.pane_open = false;
+                    if close.has_focus() {
+                        table::take(ui.ctx(), "Processes", (g.root, self.sel_child));
+                    }
+                }
             }
         });
         ui.add_space(10.0);
@@ -412,16 +551,38 @@ impl App {
             ("Threads", g.threads.to_string()),
             ("Program", first.exe.clone()),
         ];
-        for (k, v) in facts.iter().filter(|(_, v)| !v.is_empty()) {
-            ui.label(RichText::new(*k).size(11.5).color(pal.dim));
-            ui.add(egui::Label::new(RichText::new(v).size(12.5)).wrap());
+        // two beside each other, as the buttons above them
+        let half = (ui.available_width() - 8.0) / 2.0;
+        for pair in facts.chunks(2) {
+            ui.horizontal_top(|ui| {
+                ui.spacing_mut().item_spacing.x = 8.0;
+                for (k, v) in pair {
+                    ui.vertical(|ui| {
+                        ui.set_width(half);
+                        if v.is_empty() {
+                            return;
+                        }
+                        ui.label(RichText::new(*k).size(11.5).color(pal.dim));
+                        // (a long path takes a second line, and is whole under the pointer and in Properties)
+                        let mut words = egui::text::LayoutJob::simple(v.clone(), FontId::proportional(12.5), pal.text, half);
+                        words.wrap.max_rows = 2;
+                        words.wrap.break_anywhere = true;
+                        let words = ui.painter().layout_job(words);
+                        let cut = words.elided;
+                        let shown = ui.label(words);
+                        if cut {
+                            shown.on_hover_text(v).accessible_name(v);
+                        }
+                    });
+                }
+            });
             ui.add_space(4.0);
         }
     }
 
     /// The line at the window's foot: what can be done, how much runs, and how often it is read.
     pub fn foot(&mut self, ui: &mut egui::Ui, pal: &Palette, data: &Data, acts: &mut Vec<Act>) {
-        let pane = ui.available_width() >= WITH_PANE;
+        let pane = ui.available_width() >= WITH_PANE || self.pane_over();
         ui.horizontal(|ui| {
             ui.set_min_height(24.0);
             ui.spacing_mut().item_spacing.x = 8.0;
@@ -454,7 +615,7 @@ impl App {
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let before = self.speed;
-                let speeds = egui::ComboBox::from_id_salt("speed").selected_text(self.speed.label());
+                let speeds = egui::ComboBox::from_id_salt("speed").selected_text(self.speed.label()).truncate();
                 let speeds = speeds.show_ui(ui, |ui| {
                     for s in [Speed::High, Speed::Normal, Speed::Low, Speed::Paused] {
                         ui.selectable_value(&mut self.speed, s, s.label());
