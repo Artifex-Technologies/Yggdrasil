@@ -36,6 +36,7 @@ mod folders;
 mod foldlist;
 mod follow;
 mod fylgja;
+mod glide;
 mod iconwork;
 mod letters;
 mod lowspace;
@@ -495,6 +496,8 @@ struct State {
     /// Over a full-screen window the dock is away; the pointer at the screen's edge brings it back over the window (this
     /// screen), until the pointer has left it for a moment (since then).
     dock_peek: Option<(u32, Option<Instant>)>,
+    /// It slides out from its edge or back into it (glide.rs); None: it is in its place, or away.
+    glide: Option<glide::Glide>,
     /// The surfaces are made anew for that alone (`peek`).
     only_peek: bool,
     /// The windows changed since `covered` was worked out.
@@ -1219,6 +1222,7 @@ impl State {
         };
         if !active {
             if self.dock_peek.take().is_some() {
+                self.glide = None;
                 self.built_for = None;
             }
             return;
@@ -1236,13 +1240,23 @@ impl State {
             (false, true) if !self.list_open() => {
                 self.peek(Some((out, None)));
             }
-            (true, true) => self.dock_peek = Some((out, None)),
+            (true, true) => {
+                self.dock_peek = Some((out, None));
+                // it was on its way back
+                if self.glide.is_some_and(|g| !g.out) {
+                    self.turn(true);
+                }
+            }
+            (true, false) if self.glide.is_some_and(|g| !g.out) => {}
             (true, false) => {
                 let since = self.dock_peek.and_then(|(_, t)| t).unwrap_or_else(Instant::now);
-                if since.elapsed() >= Duration::from_millis(400) {
+                if since.elapsed() < Duration::from_millis(400) {
+                    self.dock_peek = Some((out, Some(since)));
+                } else if self.model.conf.still() || self.hider().is_none() {
                     self.peek(None);
                 } else {
-                    self.dock_peek = Some((out, Some(since)));
+                    // it goes once it is behind the edge (`run_deadlines`)
+                    self.turn(false);
                 }
             }
             (false, _) => {}
@@ -1251,8 +1265,90 @@ impl State {
 
     /// The auto-hidden taskbar or dock comes out (`to`: `dock_peek`) or goes: the surfaces are made anew, but for the pop-ups.
     fn peek(&mut self, to: Option<(u32, Option<Instant>)>) {
-        self.dock_peek = to;
+        self.slides_out(to);
         self.only_peek = self.built_for.take().is_some();
+    }
+
+    /// `dock_peek` is `to` for the surfaces made next: what comes out slides out.
+    fn slides_out(&mut self, to: Option<(u32, Option<Instant>)>) {
+        let comes = to.is_some() && self.dock_peek.is_none() && !self.model.conf.still();
+        self.dock_peek = to;
+        self.glide = comes.then(glide::Glide::out);
+    }
+
+    /// The surface of the dock or taskbar that comes and goes.
+    fn hider(&self) -> Option<usize> {
+        self.surfs.iter().position(|s| matches!(s.kind, Kind::Dock | Kind::Taskbar))
+    }
+
+    /// The dock or taskbar that is out, or on its way, slides back behind its edge, or out again.
+    fn turn(&mut self, out: bool) {
+        let now = Instant::now();
+        self.glide = Some(glide::Glide::turned(self.glide, out, now));
+        if let Some(i) = self.hider() {
+            self.surfs[i].drawn.wants(now);
+        }
+    }
+
+    /// Its distance from the edge at this moment, for something `thick` that stands `gap` away from it when it is out.
+    fn edge_distance(&self, thick: i32, gap: i32) -> i32 {
+        self.glide.map_or(gap, |g| glide::margin(thick, gap, g.share(self.now.at)))
+    }
+
+    /// With its next commit, surface `i` is where it is to be on its way out or back.
+    fn glides(&mut self, i: usize) {
+        let kind = self.surfs[i].kind;
+        if !matches!(kind, Kind::Dock | Kind::Taskbar) {
+            return;
+        }
+        let at = self.now.at;
+        let Some(g) = self.glide.as_mut() else { return };
+        g.begin(at);
+        self.place_hider(i);
+    }
+
+    /// Tells surface `i`, the dock or the taskbar, its distance from the edge as it is now.
+    fn place_hider(&self, i: usize) {
+        let s = &self.surfs[i];
+        let Some(layer) = &s.layer else { return };
+        let m = if s.kind == Kind::Dock { self.dock_margin() } else { self.taskbar_margin() };
+        layer.set_margin(m.0, m.1, m.2, m.3);
+    }
+
+    /// (Top, right, bottom, left, as the protocol has them.)
+    fn dock_margin(&self) -> (i32, i32, i32, i32) {
+        let c = &self.model.conf;
+        Self::edge_margin(c.dock_pos.edge(), self.edge_distance(dock::thickness(c.dock_icon) as i32, c.dock_gap as i32))
+    }
+
+    fn taskbar_margin(&self) -> (i32, i32, i32, i32) {
+        let c = &self.model.conf;
+        Self::edge_margin(c.taskbar_edge, self.edge_distance(taskbar::thickness(c) as i32, 0))
+    }
+
+    fn edge_margin(edge: TaskbarEdge, m: i32) -> (i32, i32, i32, i32) {
+        match edge {
+            TaskbarEdge::Top => (m, 0, 0, 0),
+            TaskbarEdge::Right => (0, m, 0, 0),
+            TaskbarEdge::Bottom => (0, 0, m, 0),
+            TaskbarEdge::Left => (0, 0, 0, m),
+        }
+    }
+
+    /// The slide's end: in its place, or gone.
+    fn end_glide(&mut self) {
+        // a card or the keyboard came to it at the last moment: it stays
+        if self.glide.is_some_and(|g| !g.out) && (self.popup.is_some() || self.keys.is_some()) {
+            self.turn(true);
+            return;
+        }
+        let Some(g) = self.glide.take() else { return };
+        if !g.out {
+            self.peek(None);
+        } else if let Some(i) = self.hider() {
+            self.place_hider(i);
+            self.surfs[i].wl.commit();
+        }
     }
 
     /// A full-screen window (a game, a video) has the focus, on whichever screen it is: its sound is heard, and a pop-up seen,
@@ -1589,6 +1685,8 @@ impl State {
         layer.set_anchor(Self::edge_anchor(edge));
         layer.set_size(want.0, want.1);
         layer.set_exclusive_zone(self.taskbar_zone());
+        let m = self.taskbar_margin();
+        layer.set_margin(m.0, m.1, m.2, m.3);
         layer.set_keyboard_interactivity(KeyboardInteractivity::None);
         wl.commit();
         self.surfs.push(Surf {
@@ -1761,12 +1859,12 @@ impl State {
 
     /// The edge, size, reserved room (of the dock at rest) and distance from the edge of a layer-shell dock.
     fn configure_layer_dock(&self, layer: &ZwlrLayerSurfaceV1, want: (u32, u32)) {
-        let gap = self.model.conf.dock_gap as i32;
-        let (anchor, margin) = match self.model.conf.dock_pos {
-            DockPos::Bottom => (Anchor::Bottom, (0, 0, gap, 0)),
-            DockPos::Left => (Anchor::Left, (0, 0, 0, gap)),
-            DockPos::Right => (Anchor::Right, (0, gap, 0, 0)),
+        let anchor = match self.model.conf.dock_pos {
+            DockPos::Bottom => Anchor::Bottom,
+            DockPos::Left => Anchor::Left,
+            DockPos::Right => Anchor::Right,
         };
+        let margin = self.dock_margin();
         // (the compositor adds the distance from the edge to the room itself, as the protocol says)
         let zone = dock::thickness(self.model.conf.dock_icon) as i32;
         layer.set_anchor(anchor);
@@ -1896,7 +1994,7 @@ impl State {
             && matches!(kind, PopupKind::Start(_) | PopupKind::Calendar { .. } | PopupKind::Quick(_) | PopupKind::Centre(_))
         {
             if let Some(out) = self.dock_output().filter(|o| !self.covered.contains(o)) {
-                self.dock_peek = Some((out, None));
+                self.slides_out(Some((out, None)));
                 self.build_surfaces();
             }
         }
@@ -3537,7 +3635,7 @@ impl State {
         let there = self.surfs.iter().any(|s| matches!(s.kind, Kind::Dock | Kind::Taskbar));
         let may = |o: &u32| !self.windows_layout() || !self.covered.contains(o);
         if let Some(out) = self.dock_output().filter(|o| !there && may(o)) {
-            self.dock_peek = Some((out, None));
+            self.slides_out(Some((out, None)));
             self.build_surfaces();
         }
         if let Some(i) = self.keys_parts().first() {
@@ -5708,7 +5806,8 @@ impl State {
         match self.surfs[i].kind {
             Kind::Popup | Kind::Bar { slim: false } => self.fy_anim.is_some(),
             Kind::Finder => self.finder.is_some(),
-            Kind::Dock => self.dock_growth.moves(self.now.at),
+            Kind::Dock => self.dock_growth.moves(self.now.at) || self.glide.is_some(),
+            Kind::Taskbar => self.glide.is_some(),
             _ => false,
         }
     }
@@ -5764,6 +5863,7 @@ impl State {
             return false;
         }
         self.scale_surface(i);
+        self.glides(i);
         // the buffer is `bs` times the surface; what is in it is drawn `s` times its own units (bigger with the text size)
         let bs = self.buffer_scale_of(&self.surfs[i]);
         let s = self.scale_of(&self.surfs[i]);
@@ -8154,6 +8254,7 @@ fn main() {
         pointer_surface: None,
         covered: vec![],
         dock_peek: None,
+        glide: None,
         only_peek: false,
         covered_stale: false,
         new_window: false,
@@ -8925,6 +9026,7 @@ impl State {
         let pictures = (0..self.surfs.len()).filter_map(|i| self.surfs[i].drawn.deadline(self.steps(i))).min();
         let slide = self.fy_anim.map(|(t, _)| t + SLIDE);
         let finder = self.finder.as_ref().map(|f| f.start + finder::LENGTH);
+        let glide = self.glide.and_then(|g| g.end());
         [
             self.repeat.map(|(_, at)| at),
             self.assist_after.as_ref().map(|(_, _, at)| *at),
@@ -8935,6 +9037,7 @@ impl State {
             pictures,
             slide,
             finder,
+            glide,
             self.viz_next(),
         ]
         .into_iter()
@@ -8993,6 +9096,9 @@ impl State {
         }
         if self.fy_anim.is_some_and(|(t, _)| now >= t + SLIDE) {
             self.end_slide();
+        }
+        if self.glide.is_some_and(|g| g.done(now)) {
+            self.end_glide();
         }
         if self.finder.as_ref().is_some_and(|f| f.done(now)) {
             self.end_finder();
