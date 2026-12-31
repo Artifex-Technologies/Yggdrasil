@@ -122,6 +122,9 @@ impl Apps {
 
     /// An app's name for its window class or program (the class itself, tidied, when no menu entry knows either).
     pub fn name(&self, class: &str, title: &str, exe: &str) -> String {
+        if let Some((guest, _)) = yggdrasil_conf::guest::of(class) {
+            return format!("{guest} (Limbo guest)");
+        }
         if let Some(a) = self.find_for(class, exe) {
             return a.name.clone();
         }
@@ -155,6 +158,8 @@ mod tests {
         assert_eq!(a.name("steam_app_377160", "Fallout4", "/x/Fallout4.exe"), "Fallout 4");
         assert_eq!(a.find("steam_app_377160").map(|i| i.icon.as_str()), Some("steam_icon_377160"));
         assert_eq!(a.name("steam_app_246620", "", ""), "Plague Inc: Evolved");
+        // a guest of Limbo's: whichever program shows its windows here
+        assert_eq!(a.name("guest/lab/green", "lab: Steam", "/usr/bin/steam"), "lab (Limbo guest)");
     }
 
     #[test]

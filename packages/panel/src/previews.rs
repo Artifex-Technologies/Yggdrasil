@@ -81,6 +81,9 @@ pub fn label(class: &str, app: &str, title: &str) -> String {
     if title.is_empty() {
         return app.to_string();
     }
+    if yggdrasil_conf::guest::of(class).is_some() {
+        return title.to_string();
+    }
     if let Some((_, names)) = BROWSERS.iter().find(|(k, _)| c.contains(k)) {
         return named(strip_suffix(title, names));
     }
@@ -309,7 +312,10 @@ pub fn paint(
         }
         // header: icon, name, and (only on this tile) the cross
         let isz = (18.0 * s) as u32;
-        if let Some(ic) = icons.get(&item.icon, isz) {
+        if let Some(colour) = item.guest {
+            let at = ((tile.0 + 6.0) * s, (tile.1 + HEAD_H / 2.0 - 9.0) * s, 18.0 * s);
+            crate::shell::paint_guest(pix, fonts, at, &item.name, colour);
+        } else if let Some(ic) = icons.get(&item.icon, isz) {
             paint::draw_pixmap(pix, ic, ((tile.0 + 6.0) * s) as i32, ((tile.1 + HEAD_H / 2.0 - 9.0) * s) as i32);
         }
         let name = label(&win.app_id, &item.name, &win.title);
@@ -359,7 +365,10 @@ pub fn paint(
                 }
             }
             None => {
-                if let Some(ic) = icons.get(&item.icon, (48.0 * s) as u32) {
+                if let Some(colour) = item.guest {
+                    let at = ((bx + THUMB_W / 2.0 - 24.0) * s, (by + THUMB_H / 2.0 - 24.0) * s, 48.0 * s);
+                    crate::shell::paint_guest(pix, fonts, at, &item.name, colour);
+                } else if let Some(ic) = icons.get(&item.icon, (48.0 * s) as u32) {
                     paint::draw_pixmap(pix, ic, ((bx + THUMB_W / 2.0 - 24.0) * s) as i32, ((by + THUMB_H / 2.0 - 24.0) * s) as i32);
                 }
             }

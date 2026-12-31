@@ -124,6 +124,9 @@ pub struct Job {
     /// Which of its steps it is on (from 0), and for each whether it has a share of the bar, all of them equal.
     pub step: usize,
     pub shares: Vec<bool>,
+    /// For each step whether it asks the root helper several times (yay, a component's command): a cancel takes back only the
+    /// request that runs.
+    pub parts: Vec<bool>,
     /// What a removal in several steps removed, and what it did not yet (YGG-407).
     pub names: Names,
     pub status: Status,
@@ -406,7 +409,7 @@ fn under_broker(cmd: Vec<String>) -> (String, Vec<String>) {
 }
 
 /// A stand-in for `sudo` that asks through the desktop's password box (pkexec), for yay and for an OS's component command (AGORA_SUDO).
-const SUDO_WRAPPER: &str = "/usr/lib/agora/sudo";
+pub const SUDO_WRAPPER: &str = "/usr/lib/agora/sudo";
 /// Runs one narrow pacman command as root and can cancel and clean it up (see packages/agora-helpers; the Python script it replaced is in git, packages/market/helpers/python/pkg-root until 2026-11-15).
 const ROOT_HELPER: &str = "/usr/lib/agora/pkg-root";
 /// Replaced by the job's cancel file when it starts.
@@ -716,6 +719,15 @@ fn update_aur(j: &Shared, system: &System, run: impl Fn(Step) -> Result<Option<i
     let mut g = j.lock().unwrap();
     g.aur_left = true;
     g.note = if g.note.is_empty() { left } else { format!("{}; {left}", g.note) };
+}
+
+/// What yay is asked to install in this step, by name; empty for any other step. The build tools that go with it are no app.
+pub fn aur_apps((prog, args): &Step) -> Vec<&str> {
+    if prog != "yay" {
+        return vec![];
+    }
+    let names = args.iter().map(String::as_str).filter(|a| !a.starts_with('-') && ![SUDO_WRAPPER, "base-devel"].contains(a));
+    names.collect()
 }
 
 /// yay's arguments for the update of the apps from the AUR alone: it refreshes no package list and updates nothing of the
@@ -1092,6 +1104,7 @@ pub fn queued(id: &str, title: &str, op: Op) -> Shared {
         frac: None,
         step: 0,
         shares: vec![true],
+        parts: vec![],
         names: Names::default(),
         status: Status::Queued,
         note: String::new(),
@@ -1136,6 +1149,7 @@ pub fn begin(g: &mut Job, steps: &[Step]) {
     g.moved = g.started;
     g.heard = g.started;
     g.step = 0;
+    g.parts = steps.iter().map(|(prog, _)| !["pkexec", "flatpak"].contains(&prog.as_str())).collect();
     // what a full update brings besides the repositories' has a share of the bar only when some is known by now
     g.shares = steps.iter().map(|(prog, known)| ![JOINED, AUR].contains(&prog.as_str()) || !known.is_empty()).collect();
     if !g.shares.contains(&true) {
@@ -1386,14 +1400,18 @@ impl Job {
     /// may have got anywhere, so what it removes is not said to be still there.
     pub fn cancelled(&self) -> String {
         if !self.names.partly() {
-            return match self.op {
-                // an install that began with the system's update (`steps`)
-                Op::Install | Op::Reinstall if self.shares.len() > 1 => match self.step {
-                    0 => Op::UpdateAll.cancelled().into(),
-                    _ => format!("{}, the update of the system before it stays", self.op.cancelled()),
-                },
-                op => op.cancelled().into(),
+            let install = matches!(self.op, Op::Install | Op::Reinstall);
+            // an install that began with the system's update (`steps`)
+            let after_update = install && self.shares.len() > 1;
+            if after_update && self.step == 0 {
+                return Op::UpdateAll.cancelled().into();
+            }
+            let undone = if install && self.parts.get(self.step) == Some(&true) {
+                "what it was downloading or installing was removed, what it had installed before that stays"
+            } else {
+                self.op.cancelled()
             };
+            return format!("{undone}{}", if after_update { ", the update of the system before it stays" } else { "" });
         }
         let (gone, many) = listed(&self.names.gone);
         let (were, stay) = if many { ("were", "stay") } else { ("was", "stays") };
@@ -1582,6 +1600,7 @@ mod tests {
             frac: None,
             step: 0,
             shares: vec![true],
+            parts: vec![],
             names: Names::default(),
             status: Status::Running,
             note: String::new(),
@@ -2662,6 +2681,30 @@ log '[ALPM] transaction started'
         assert_eq!(j.cancelled(), "what was already updated stays updated");
         j.step = 1;
         assert_eq!(j.cancelled(), "what it had downloaded or installed was removed, the update of the system before it stays");
+    }
+
+    /// YGG-583: yay and a component's command ask the helper several times, and a cancel takes back only the request that runs:
+    /// what the ones before it installed stays, and is not said to be gone.
+    #[test]
+    fn a_cancel_does_not_say_that_the_parts_before_it_are_gone() {
+        let stays = "what it was downloading or installing was removed, what it had installed before that stays";
+        let update = ("pkexec".to_string(), vec![]);
+        for (prog, op, first, words) in [
+            ("yay", Op::Install, false, stays.to_string()),
+            (SUDO_WRAPPER, Op::Install, false, stays.into()),
+            (SUDO_WRAPPER, Op::Remove, false, Op::Remove.cancelled().into()),
+            ("pkexec", Op::Install, false, Op::Install.cancelled().into()),
+            ("flatpak", Op::Reinstall, false, Op::Install.cancelled().into()),
+            ("yay", Op::Reinstall, true, format!("{stays}, the update of the system before it stays")),
+        ] {
+            let step = (prog.to_string(), vec![]);
+            let steps = if first { vec![update.clone(), step] } else { vec![step] };
+            let mut j = job();
+            j.op = op;
+            begin(&mut j, &steps);
+            j.step = steps.len() - 1;
+            assert_eq!(j.cancelled(), words, "{prog} {op:?}");
+        }
     }
 
     /// YGG-353: pacman's own short reason, from what the real one printed when an install failed: after a question on the same

@@ -169,8 +169,11 @@ pub fn paint(
                 );
             }
             let app = apps::for_app_id(apps_list, &win.class);
-            let (name, icon) =
-                app.map(|a| (a.name.clone(), a.icon.clone())).unwrap_or_else(|| (win.class.clone(), win.class.to_lowercase()));
+            let (name, icon) = match (app, yggdrasil_conf::guest::of(&win.class)) {
+                (Some(a), _) => (a.name.clone(), a.icon.clone()),
+                (None, Some((guest, _))) => (guest.to_string(), String::new()),
+                (None, None) => (win.class.clone(), win.class.to_lowercase()),
+            };
             crate::notify::draw_app_icon(
                 pix,
                 scale,

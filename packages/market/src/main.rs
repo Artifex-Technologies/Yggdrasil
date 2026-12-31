@@ -61,6 +61,8 @@ enum Msg {
     Fetched(usize, Result<String, String>),
     /// An install or remove finished (its entry id).
     Finished(String),
+    /// The helper does something more that nobody shows, after what was found.
+    Another(again::Place),
     /// More about an app arrived (None: nothing found), or a picture did.
     Details(String, Option<details::Details>),
     Image(String, Option<std::path::PathBuf>),
@@ -386,6 +388,7 @@ impl App {
                         }
                     }
                 }
+                Msg::Another(place) => self.find_again(ctx, &place),
                 Msg::Finished(id) => {
                     self.busy.remove(&id);
                     // a stalled job cancelled to run again (YGG-194)
@@ -794,6 +797,21 @@ impl App {
             self.last_cmd.insert(j.id, (j.title, j.op, f.steps.clone(), f.undo.clone()));
             self.jobs.push(f.job.clone());
             let (repaint, done) = self.follows(ctx, &f.job, f.ours);
+            let (tx, ctx, place, ours) = (self.tx.clone(), ctx.clone(), place.clone(), f.ours);
+            let done = move |status| {
+                let more = !ours && status == install::Status::Done;
+                done(status);
+                // a component's packages are one request and its setup is the next, moments later
+                let until = Instant::now() + Duration::from_secs(30);
+                while more && Instant::now() < until {
+                    if again::another(&place) {
+                        let _ = tx.send(Msg::Another(place));
+                        ctx.request_repaint();
+                        break;
+                    }
+                    std::thread::sleep(Duration::from_millis(250));
+                }
+            };
             again::run(f, install::System::here(), repaint, done);
         }
     }
@@ -3214,6 +3232,36 @@ mod tests {
         assert!(installed.contains(&(id.clone(), 2000)) && !installed.iter().any(|(id, _)| id == "1-2"), "{installed:?}");
         assert!(app.jobs.iter().any(|j| j.lock().unwrap().title == "the-tests-hunspell"), "it is shown");
         assert!(app.last_cmd.contains_key("1-2") && app.last_cmd.contains_key(&id), "Retry knows what it was");
+    }
+
+    /// YGG-583: a component's packages are one request to the helper and its setup is the next. An Agora opened during the first one
+    /// shows the second as well.
+    #[test]
+    fn the_setup_after_the_packages_that_were_found_is_shown_too() {
+        use super::*;
+        use again::tests::{cancel, World, INSTALL};
+        let (w, ctx) = (World::new("setup-follows"), egui::Context::default());
+        w.transaction("1-1", &cancel("sudo-7"), &INSTALL, None);
+        let service = w.runs("1-1");
+        let mut app = bare();
+        let until = Instant::now() + Duration::from_secs(20);
+        while app.jobs.is_empty() {
+            assert!(Instant::now() < until, "the packages");
+            app.find_again(&ctx, &w.place());
+        }
+        w.transaction("1-1", &cancel("sudo-7"), &INSTALL, Some(0));
+        drop(service);
+        while app.is_running("1-1") {
+            assert!(Instant::now() < until, "their end");
+            app.receive(&ctx);
+        }
+        w.transaction("1-2", &cancel("sudo-8"), &["component", "setup", "razer"], Some(0));
+        while app.job_snapshot("1-2").is_none_or(|j| j.status != install::Status::Done) {
+            assert!(Instant::now() < until, "the setup");
+            app.receive(&ctx);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!((app.jobs.len(), app.job_snapshot("1-2").unwrap().title.as_str()), (2, "razer"));
     }
 
     #[test]

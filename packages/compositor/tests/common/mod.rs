@@ -7,6 +7,7 @@
 #![allow(dead_code)] // each test file uses its own part
 
 pub mod dnd;
+pub mod guest;
 
 use std::collections::HashMap;
 use std::fs::File;

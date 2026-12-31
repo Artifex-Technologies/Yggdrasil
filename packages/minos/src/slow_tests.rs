@@ -275,7 +275,6 @@ impl Window {
     /// A window nothing was drawn in yet, its fonts read.
     fn look() -> egui::Context {
         let ctx = egui::Context::default();
-        egui_extras::install_image_loaders(&ctx);
         ctx.run_ui(Default::default(), |_| {}).textures_delta.clear();
         ctx
     }

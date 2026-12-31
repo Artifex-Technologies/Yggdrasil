@@ -1152,13 +1152,16 @@ fn in_px(p: Point<i32, Logical>, s: f64) -> Point<i32, smithay::utils::Physical>
 }
 
 /// A window's title and app id (for an X11 window: its WM_CLASS class, which is what desktop files match). The title of a guest's
-/// window begins with the guest's name (guests.rs).
+/// window begins with the guest's name, and its app id is the guest's own (guests.rs).
 pub fn title_app(w: &Window) -> (String, String) {
     match (w.x11_surface(), w.toplevel()) {
-        (Some(x), _) => (x.title(), x.class()),
+        (Some(x), _) => (x.title(), guests::own_app_id(x.class())),
         (_, Some(t)) => {
             let (title, app_id) = xdg_title_app(t.wl_surface());
-            (Guest::of(t.wl_surface()).map(|g| g.titled(&title)).unwrap_or(title), app_id)
+            match Guest::of(t.wl_surface()) {
+                Some(g) => (g.titled(&title), g.app_id()),
+                None => (title, guests::own_app_id(app_id)),
+            }
         }
         _ => Default::default(),
     }
@@ -1930,6 +1933,8 @@ impl App {
             || self.is_tiled(w, &s)
             || win_has(w, S::Maximized)
             || win_has(w, S::Fullscreen)
+            // (nothing of a throwaway guest is kept)
+            || s.client().is_some_and(|c| crate::guests::closed(&c))
         {
             return;
         }
@@ -3120,7 +3125,11 @@ impl App {
                 let (title, app_id) = windows.first().map(|(w, _)| title_app(w)).unwrap_or_default();
                 let title = if windows.len() > 1 { switcher::group_title(&title, windows.len() - 1) } else { title };
                 // a native Steam game names its window after itself: its program's SteamAppId says which game it is
-                let steam = windows.first().and_then(|(w, _)| self.window_pid(w)).and_then(crate::icons::steam_game_of);
+                let steam = windows
+                    .first()
+                    .filter(|_| yggdrasil_conf::guest::of(&app_id).is_none())
+                    .and_then(|(w, _)| self.window_pid(w))
+                    .and_then(crate::icons::steam_game_of);
                 switcher::Card { windows, title, app_id, steam }
             })
             .collect()
@@ -3783,10 +3792,10 @@ impl App {
         let fonts = self.fonts.as_ref()?;
         let at =
             Rectangle::new((rect.x.round() as i32, rect.y.round() as i32).into(), (rect.w.round() as i32, rect.h.round() as i32).into());
-        let r = guests::tag_rect(fonts, &guest.name, at);
+        let (r, place) = guests::tag_rect(fonts, &guest.name, at, full, self.tag_room(w));
         let s = cam.s();
         let px = switcher::art_px(r.size, s);
-        let buf = self.tags.picture(fonts, guest, s);
+        let buf = self.tags.picture(fonts, guest, place, s);
         let src = Rectangle::from_size((px.0 as f64, px.1 as f64).into());
         let size = if cam.zoom == 1.0 { r.size } else { r.size.to_f64().upscale(cam.zoom).to_i32_round() };
         switcher::picture_element(renderer, crate::look::RectF::of(r).seen(cam).loc, buf, src, size).map(R::Elem::from)
@@ -3797,13 +3806,31 @@ impl App {
         !full || guests::shown_since(surface).is_some_and(|t| now.saturating_sub(t) < guests::TAG_FULL)
     }
 
-    /// The guest's window whose tag is at `pos`, when nothing lies over it there.
+    /// What the tag of a guest's window may take above it: its screen without the bar, and nothing for a tile (another may be there)
+    /// or a maximized window.
+    fn tag_room(&self, w: &Window) -> Option<Rectangle<i32, Logical>> {
+        let tile = surface_of(w).is_none_or(|s| self.is_tiled(w, &s));
+        (!tile && !win_has(w, xdg_toplevel::State::Maximized)).then(|| self.free_area(&self.window_output(w)))
+    }
+
+    /// The guest's window whose tag is at `pos`, when no window lies over it there.
     fn tag_at(&self, pos: Point<f64, Logical>) -> Option<WlSurface> {
-        let w = self.under(pos)?.window()?.clone();
-        let guest = Guest::of_window(&w)?;
-        let shown =
-            Rectangle::new(self.space.element_location(&w)?, window_geometry(&w).size.to_f64().upscale(self.fit_scale(&w)).to_i32_round());
-        guests::tag_rect(self.fonts.as_ref()?, &guest.name, shown).to_f64().contains(pos).then(|| surface_of(&w)).flatten()
+        let fonts = self.fonts.as_ref()?;
+        for w in self.space.elements().rev() {
+            let Some(at) = self.space.element_location(w) else { continue };
+            let shown = Rectangle::new(at, window_geometry(w).size.to_f64().upscale(self.fit_scale(w)).to_i32_round());
+            if let Some(guest) = Guest::of_window(w) {
+                let full = win_has(w, xdg_toplevel::State::Fullscreen);
+                let (tag, _) = guests::tag_rect(fonts, &guest.name, shown, full, self.tag_room(w));
+                if tag.to_f64().contains(pos) {
+                    return surface_of(w);
+                }
+            }
+            if shown.to_f64().contains(pos) {
+                return None;
+            }
+        }
+        None
     }
 
     /// The window whose border shows the accent: the one with the keyboard, or, while a panel has it (the start menu), the one

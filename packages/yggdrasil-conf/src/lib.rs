@@ -27,6 +27,7 @@ pub mod encryption;
 pub mod fonts;
 #[cfg(unix)]
 pub mod greeter;
+pub mod guest;
 #[cfg(unix)]
 pub mod hold;
 pub mod integrations;
