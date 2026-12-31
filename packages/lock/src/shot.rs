@@ -8,6 +8,7 @@
 //!   Esc, right-click  nothing
 //! The picture goes to Pictures/Screenshots and to the clipboard (wl-copy), with a notification.
 //!
+//!   --text          the words in the choice instead of its picture: read by tesseract (words.rs) and copied, no file is made
 //!   --portal PATH   for yggdrasil-portal's Screenshot (a program asked): the picture goes to PATH only, with no copy and no
 //!                   notification; exits 1 when nothing was chosen
 
@@ -24,6 +25,7 @@ mod rain;
 mod readable;
 #[allow(dead_code)]
 mod state;
+mod words;
 
 use std::os::fd::AsFd;
 use std::process::{Command, Stdio};
@@ -128,6 +130,8 @@ struct App {
     at: Option<(usize, (f64, f64))>,
     press: Option<(usize, (f64, f64))>,
     accent: (u8, u8, u8),
+    /// The pointer's shape over the frozen picture.
+    shape: Shape,
     result: Option<Option<(usize, R)>>,
 }
 
@@ -199,7 +203,7 @@ impl Dispatch<WlPointer, ()> for App {
         match e {
             wl_pointer::Event::Enter { serial, surface, surface_x, surface_y } => {
                 if let Some(d) = &app.cursor_dev {
-                    d.set_shape(serial, Shape::Crosshair);
+                    d.set_shape(serial, app.shape);
                 }
                 if let Some(i) = app.screens.iter().position(|s| s.surface.as_ref() == Some(&surface)) {
                     app.at = Some((i, app.to_px(i, surface_x, surface_y)));
@@ -448,6 +452,69 @@ fn windows_on_screens(screens: &[yggdrasil_wm::Screen], windows: &[yggdrasil_wm:
     out
 }
 
+/// The words in the chosen part, on the clipboard, with a notification that shows their beginning. `scale`: the screen's.
+fn copy_text(img: &Img, r: R, scale: f64, languages: &str) {
+    let Some(r) = r.clamp(img.w, img.h) else { return };
+    let mut part = Vec::with_capacity((r.w * r.h * 4) as usize);
+    for y in r.y..r.y + r.h {
+        part.extend_from_slice(&img.bright[(y as u32 * img.w * 4 + r.x as u32 * 4) as usize..][..(r.w * 4) as usize]);
+    }
+    let mut note = Note::default();
+    let part = words::prepared(&part, r.w as u32, r.h as u32, scale);
+    match words::read(&part, languages, &mut || note.say("Reading the text…", "")) {
+        Ok(text) if text.is_empty() => note.say("No text found", "There was nothing to read in what you chose."),
+        Ok(text) if copied(&text) => note.say("Text copied", &words::beginning(&text)),
+        Ok(_) => note.say("The text could not be copied", ""),
+        Err(e) => {
+            eprintln!("yggdrasil-shot: {e}");
+            note.say("The text could not be read", &words::beginning(&e));
+        }
+    }
+}
+
+/// Puts the text on the clipboard; true when it is there.
+fn copied(text: &str) -> bool {
+    let copy =
+        Command::new("wl-copy").args(["--type", "text/plain"]).stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()).spawn();
+    let Ok(mut copy) = copy else { return false };
+    let given = copy.stdin.take().is_some_and(|mut to| std::io::Write::write_all(&mut to, text.as_bytes()).is_ok());
+    copy.wait().is_ok_and(|s| s.success()) && given
+}
+
+/// One notification whose words change.
+#[derive(Default)]
+struct Note(Option<String>);
+
+impl Note {
+    fn say(&mut self, title: &str, body: &str) {
+        let mut c = Command::new("notify-send");
+        c.args(["-a", "Text from the screen", "-i", "edit-copy", "-p"]);
+        if let Some(id) = &self.0 {
+            c.args(["-r", id]);
+        }
+        let out = c.args(["--", title, body]).stdin(Stdio::null()).stderr(Stdio::null()).output();
+        self.0 = out.ok().map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()).filter(|id| id.parse::<u32>().is_ok());
+    }
+}
+
+/// tesseract is not installed: says so, and opens its page in Agora when the person wants it.
+fn offer_reader() {
+    let on_path = |p: &str| std::env::var_os("PATH").is_some_and(|v| std::env::split_paths(&v).any(|d| d.join(p).is_file()));
+    let mut c = Command::new("notify-send");
+    c.args(["-a", "Text from the screen", "-i", "edit-copy"]);
+    let title = "Text recognition is not installed";
+    if !on_path("agora") {
+        let _ = c.args([title, "Install tesseract and a language for it, such as tesseract-data-eng."]).status();
+        return;
+    }
+    // (with a button notify-send waits until it is pressed or the notification goes)
+    c.args(["-A", "get=Show in Agora", title, "It reads the words on the screen, on this computer only. Agora has it."]);
+    let answer = c.stdin(Stdio::null()).stderr(Stdio::null()).output();
+    if answer.is_ok_and(|o| String::from_utf8_lossy(&o.stdout).trim() == "get") {
+        let _ = Command::new("agora").env("AGORA_PAGE", "detail:text-recognition").stdin(Stdio::null()).spawn();
+    }
+}
+
 /// Saves the chosen part: to `to` (the portal's), else as a new file in Pictures/Screenshots.
 fn save(img: &Img, r: R, to: Option<&std::path::Path>) -> Result<std::path::PathBuf, String> {
     let r = r.clamp(img.w, img.h).ok_or("nothing chosen")?;
@@ -491,6 +558,13 @@ fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let portal: Option<std::path::PathBuf> =
         args.iter().position(|a| a == "--portal").and_then(|i| args.get(i + 1)).map(std::path::PathBuf::from);
+    // the languages to read with, for the words instead of the picture; asked for before anything is on the screen
+    let text = args.iter().any(|a| a == "--text").then(|| {
+        words::ready().unwrap_or_else(|| {
+            offer_reader();
+            std::process::exit(1)
+        })
+    });
     let Ok(conn) = Connection::connect_to_env() else {
         eprintln!("yggdrasil-shot: no Wayland display");
         std::process::exit(1);
@@ -518,6 +592,8 @@ fn main() {
         at: None,
         press: None,
         accent: (accent.0, accent.1, accent.2),
+        // (over text the pointer is a text cursor everywhere: so it is here, and it tells the two ways apart)
+        shape: if text.is_some() { Shape::Text } else { Shape::Crosshair },
         result: None,
     };
     // the screens' names first (nothing is shown yet)
@@ -602,6 +678,10 @@ fn main() {
     let nothing = || std::process::exit(if portal.is_some() { 1 } else { 0 });
     let Some(Some((i, r))) = app.result else { nothing() };
     let Some(img) = app.screens[i].img.as_ref() else { nothing() };
+    if let Some(languages) = &text {
+        let units = app.screens[i].size.0.max(1);
+        return copy_text(img, r, img.w as f64 / units as f64, languages);
+    }
     if let Some(to) = &portal {
         // the program that asked gets the picture; the person's clipboard and notifications are left alone
         if let Err(e) = save(img, r, Some(to)) {

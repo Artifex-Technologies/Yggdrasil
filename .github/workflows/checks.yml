@@ -170,7 +170,7 @@ jobs:
           (cd packages/polkit && cargo build --locked)
           # the lock screen's test build goes to a folder of its own, never mixed up with the real one (the screensaver and the
           # login screen, which are built with it, too)
-          (cd packages/lock && cargo build --locked --features test-auth --target-dir "$GITHUB_WORKSPACE/target/test-auth" --bin yggdrasil-lock --bin yggdrasil-splash --bin yggdrasil-greeter)
+          (cd packages/lock && cargo build --locked --features test-auth --target-dir "$GITHUB_WORKSPACE/target/test-auth" --bin yggdrasil-lock --bin yggdrasil-splash --bin yggdrasil-greeter --bin yggdrasil-shot)
           # Yggdrasil's cursor theme as yggdrasil-theme draws it, for the pointer test
           # (and ygg-theme, which the panel runs for a look that goes with the wallpaper: tests/apps/follows.rs)
           (cd packages/theme && cargo build --locked --bin ygg-cursors --bin ygg-theme)
@@ -186,6 +186,7 @@ jobs:
           YGGDRASIL_TEST_SETTINGS="$GITHUB_WORKSPACE/target/debug/yggdrasil-settings" \
           YGGDRASIL_TEST_LOCK="$GITHUB_WORKSPACE/target/test-auth/debug/yggdrasil-lock" \
           YGGDRASIL_TEST_SPLASH="$GITHUB_WORKSPACE/target/test-auth/debug/yggdrasil-splash" \
+          YGGDRASIL_TEST_SHOT_TOOL="$GITHUB_WORKSPACE/target/test-auth/debug/yggdrasil-shot" \
           YGGDRASIL_TEST_GREETER="$GITHUB_WORKSPACE/target/test-auth/debug/yggdrasil-greeter" \
           YGGDRASIL_TEST_SNAP="$GITHUB_WORKSPACE/target/debug/yggdrasil-snap" \
           YGGDRASIL_TEST_CLOSE="$GITHUB_WORKSPACE/target/debug/yggdrasil-close" \

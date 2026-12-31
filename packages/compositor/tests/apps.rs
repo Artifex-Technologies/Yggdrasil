@@ -10,6 +10,7 @@
 //!                            password with PAM)
 //!   YGGDRASIL_TEST_SPLASH, YGGDRASIL_TEST_GREETER
 //!                            yggdrasil-splash and yggdrasil-greeter (packages/lock)
+//!   YGGDRASIL_TEST_SHOT_TOOL yggdrasil-shot (packages/lock), for text from the screen (apps/words.rs)
 //!   YGGDRASIL_TEST_SNAP      target/debug/yggdrasil-snap (packages/wm)
 //!   YGGDRASIL_TEST_CLOSE     target/debug/yggdrasil-close (packages/wm)
 //!   YGGDRASIL_TEST_LOGOUT    target/debug/yggdrasil-logout (packages/wm); it runs with stand-ins for systemd-cat, notify-send,
@@ -45,6 +46,8 @@ mod day;
 mod dock;
 #[path = "apps/follows.rs"]
 mod follows;
+#[path = "apps/words.rs"]
+mod words;
 
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;

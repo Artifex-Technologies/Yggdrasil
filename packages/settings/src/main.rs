@@ -6495,6 +6495,7 @@ fn page_shortcuts(ui: &mut egui::Ui, pal: &Palette) {
                 ("Win + L", "Lock"),
                 ("Win + V", "Clipboard history"),
                 ("Win + Shift + S", "Screenshot of a region"),
+                ("Win + Shift + T", "Copy text from the screen"),
                 ("Ctrl + Shift + Esc", "Task manager"),
                 ("Win + Ctrl + Shift + W", "Remove the current desktop"),
                 ("Win + Return", "Terminal"),
