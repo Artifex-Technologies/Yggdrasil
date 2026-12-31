@@ -6,7 +6,7 @@
 //! networks: every saved Wi-Fi network, the most recent first. While the list is on screen Settings keeps looking for
 //! networks (wifi_live.rs): no Scan button, the list stays in place as results come in.
 
-use crate::{devices, keys, loading, netconf, sys, ui, wifi_live, wifihealth, wifitrust, App};
+use crate::{devices, keys, loading, netconf, netwait_ui, sys, ui, wifi_live, wifihealth, wifitrust, App};
 use eframe::egui::{self, RichText};
 use yggdrasil_netjoin::join::Request;
 use yggdrasil_ui::theme::Palette;
@@ -243,6 +243,7 @@ impl App {
         // back on the list: a network's Heimdall card is read again when its page opens next
         if self.wifi_trust_busy.is_none() {
             self.wifi_trust = None;
+            self.net_wait = None;
             self.wired_trust = None;
         }
         if let Some(k) = self.wifi_air.clone() {
@@ -730,6 +731,10 @@ impl App {
         if wifitrust::installed() {
             if saved.wifi {
                 self.trust_group(ui, pal, ctx, uuid);
+                if netwait_ui::available() {
+                    ui.add_space(8.0);
+                    self.net_wait.get_or_insert_with(Default::default).show(ui, pal, ctx);
+                }
             } else {
                 self.wired_trust_group(ui, pal, ctx, &saved.name, uuid, live.is_some());
             }

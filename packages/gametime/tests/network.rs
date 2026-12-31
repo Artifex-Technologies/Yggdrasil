@@ -48,8 +48,12 @@ touch -d '25 hours ago' /var/lib/yggdrasil-gametime/since/$U
 ask "after 25 hours"
 ask "the next time"
 
-echo 'network = run' > /etc/yggdrasil/gametime.conf
-ask "switched off"
+printf '# mine\ngames = heroic\n' > /etc/yggdrasil/gametime.conf
+"$G" network run; echo "network run: $?"; ask "switched off"
+cat /etc/yggdrasil/gametime.conf; stat -c %a /etc/yggdrasil/gametime.conf
+"$G" network wait; echo "network wait: $?"; ask "switched on"
+cat /etc/yggdrasil/gametime.conf; ls -A /etc/yggdrasil
+"$G" network maybe 2> /dev/null; echo "network maybe: $?"
 "#;
 
 const EXPECTED: &str = "\
@@ -75,7 +79,18 @@ after 23 hours: 100
 started: started start --no-block -- clamav-freshclam-once.service
 after 25 hours: 0
 the next time: 100
+network run: 0
 switched off: 0
+# mine
+games = heroic
+network = run
+644
+network wait: 0
+switched on: 100
+# mine
+games = heroic
+gametime.conf
+network maybe: 2
 ";
 
 #[test]

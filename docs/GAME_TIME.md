@@ -47,8 +47,10 @@ packagers' keys, and the building and publishing of packages. They start within 
   updates only when I open it.
 - **A wired network** is never a reason to wait: Heimdall calls each one untrusted until I make it home, and most are home.
 
-`yggdrasil-gametime status` says "Updates are waiting: untrusted network, no VPN" while it is so. `network = run` in
-`/etc/yggdrasil/gametime.conf` switches it off; without Heimdall nothing waits for a network.
+`yggdrasil-gametime status` says "Updates are waiting: untrusted network, no VPN" while it is so. Settings > Wi-Fi & Network >
+a saved Wi-Fi network > Untrusted networks > "Updates wait without a VPN" switches it off for all of them, with the
+administrator's password (`network = run` in `/etc/yggdrasil/gametime.conf`, written by `yggdrasil-gametime network run`);
+without Heimdall nothing waits for a network, and there is no switch.
 
 ## What leaves the graphics card
 
