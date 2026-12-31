@@ -13,6 +13,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
+use crate::fileops::Progress;
 use crate::{archive, listing};
 
 pub const MAX_IMAGE_FILE: u64 = 150 * 1024 * 1024;
@@ -247,16 +248,17 @@ fn audio(p: &Path, details: &mut Vec<(String, String)>, max_px: u32) -> Body {
     image_body(cover, "No cover art")
 }
 
-/// Build the preview for `path`. Blocking; call from a worker thread.
-pub fn build(path: &Path, max_px: u32) -> PreviewData {
+/// Build the preview for `path`. Blocking; call from a worker thread. `stop.cancel` ends the 7-Zip that lists an archive; what comes
+/// back then is of no use.
+pub fn build(path: &Path, max_px: u32, stop: &Progress) -> PreviewData {
     let title = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| path.to_string_lossy().into_owned());
 
     // Inside an archive the item is not on disk; show what the archive says.
     if let Some((arc, inner)) = archive::split(path) {
         if inner.is_empty() {
-            return build_archive(&arc, &title, max_px);
+            return build_archive(&arc, &title, stop);
         }
-        let entry = archive::list_cached(&arc).ok().and_then(|l| l.into_iter().find(|e| e.path == inner));
+        let entry = archive::list_until(&arc, stop).ok().and_then(|l| l.into_iter().find(|e| e.path == inner));
         let mut details = vec![("Inside".to_string(), arc.file_name().unwrap_or_default().to_string_lossy().into_owned())];
         let (sub, kind) = match &entry {
             Some(e) if e.is_dir => ("Folder in archive".to_string(), "Folder"),
@@ -349,7 +351,7 @@ pub fn build(path: &Path, max_px: u32) -> PreviewData {
             let _ = std::fs::remove_file(&out);
             image_body(r, "Could not read a frame")
         }
-        Kind::Archive => return build_archive(path, &title, max_px),
+        Kind::Archive => return build_archive(path, &title, stop),
         Kind::Folder => {
             let (mut dirs, mut files) = (0usize, 0usize);
             let mut names = Vec::new();
@@ -375,12 +377,16 @@ pub fn build(path: &Path, max_px: u32) -> PreviewData {
     PreviewData { title, subtitle, details, body }
 }
 
-fn build_archive(arc: &Path, title: &str, _max_px: u32) -> PreviewData {
+fn build_archive(arc: &Path, title: &str, stop: &Progress) -> PreviewData {
     let meta = std::fs::metadata(arc).ok();
     let label = format!("{} archive", ext_of(arc).to_uppercase());
     let mut details = common_details(arc, meta.as_ref(), &label);
     let subtitle = meta.as_ref().map(|m| format!("{label} \u{2022} {}", listing::human_size(m.len()))).unwrap_or_else(|| label.clone());
-    let body = match archive::list_cached(arc) {
+    if archive::long_to_list(arc) {
+        let body = Body::Message("Open it to see what is in it: this one has to be unpacked for that".into());
+        return PreviewData { title: title.to_string(), subtitle, details, body };
+    }
+    let body = match archive::list_until(arc, stop) {
         Ok(list) => {
             let files = list.iter().filter(|e| !e.is_dir).count();
             let total: u64 = list.iter().filter(|e| !e.is_dir).map(|e| e.size).sum();
@@ -445,6 +451,10 @@ pub fn summarize(paths: &[PathBuf]) -> PreviewData {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn build(path: &Path, max_px: u32) -> PreviewData {
+        super::build(path, max_px, &Progress::default())
+    }
 
     fn tmp(tag: &str) -> PathBuf {
         let d = std::env::temp_dir().join(format!("pv-{tag}-{}", std::process::id()));

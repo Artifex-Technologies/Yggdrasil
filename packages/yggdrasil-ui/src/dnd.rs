@@ -36,6 +36,9 @@ use wayland_client::{delegate_noop, event_created_child, Connection, Dispatch, E
 
 const URI_LIST: &str = "text/uri-list";
 
+/// The same list of what is still inside an archive (`/home/me/a.zip/note.txt`), which only a Minos can take out.
+const IN_ARCHIVES: &str = "application/x-minos-in-archives";
+
 pub enum DndEvent {
     /// Something is being dragged over the window, at this point (logical pixels).
     Hover((f32, f32)),
@@ -56,7 +59,9 @@ struct St {
     down: Arc<AtomicBool>,
     /// Offers announced and not yet taken up by a drag entering (each with the types it offers).
     offers: HashMap<ObjectId, (WlDataOffer, Vec<String>)>,
-    entered: Option<(WlDataOffer, bool)>,
+    entered: Option<(WlDataOffer, Option<&'static str>)>,
+    /// The types of list this window takes, the one it likes best first.
+    takes: &'static [&'static str],
     /// Drops whose list of files is still being written by the other program.
     coming: Vec<Coming>,
     action: DndAction,
@@ -103,14 +108,23 @@ pub struct Dnd {
 
 /// Connect to the window's Wayland connection. `None` when the window is not a Wayland one.
 pub fn init(frame: &eframe::Frame, ctx: &egui::Context) -> Option<Dnd> {
+    start(frame, ctx, &[URI_LIST])
+}
+
+/// `init` of a window that also takes what is still inside an archive, as Minos's paths.
+pub fn init_with_archives(frame: &eframe::Frame, ctx: &egui::Context) -> Option<Dnd> {
+    start(frame, ctx, &[URI_LIST, IN_ARCHIVES])
+}
+
+fn start(frame: &eframe::Frame, ctx: &egui::Context, takes: &'static [&'static str]) -> Option<Dnd> {
     let RawDisplayHandle::Wayland(d) = frame.display_handle().ok()?.as_raw() else { return None };
     let RawWindowHandle::Wayland(w) = frame.window_handle().ok()?.as_raw() else { return None };
     // SAFETY: the pointers come from the live window, and the App, which holds what this gives, is dropped before it
-    unsafe { connect(d.display.as_ptr(), w.surface.as_ptr(), ctx) }
+    unsafe { connect(d.display.as_ptr(), w.surface.as_ptr(), ctx, takes) }
 }
 
 /// `init` for a window's `wl_display` and `wl_surface`, which must outlive what this gives.
-unsafe fn connect(display: *mut c_void, surface: *mut c_void, ctx: &egui::Context) -> Option<Dnd> {
+unsafe fn connect(display: *mut c_void, surface: *mut c_void, ctx: &egui::Context, takes: &'static [&'static str]) -> Option<Dnd> {
     // SAFETY: the caller's; the connection is only borrowed (never closed by us)
     let conn = Connection::from_backend(unsafe { Backend::from_foreign_display(display.cast()) });
     // SAFETY: the caller's
@@ -136,6 +150,7 @@ unsafe fn connect(display: *mut c_void, surface: *mut c_void, ctx: &egui::Contex
         down: down.clone(),
         offers: HashMap::new(),
         entered: None,
+        takes,
         coming: vec![],
         action: DndAction::empty(),
         pos: (0.0, 0.0),
@@ -256,15 +271,20 @@ impl Dnd {
         self.out_paths.lock().unwrap().clone()
     }
 
-    /// Hand these files to the compositor as a drag, so they can be dropped on another window or the desktop.
-    pub fn start_drag(&mut self, paths: Vec<PathBuf>) {
+    /// Hand these files to the compositor as a drag, so they can be dropped on another window or the desktop. Not `on_disk`: they are
+    /// inside an archive, and only a window of `init_with_archives` is offered them; any other program could open none of them.
+    pub fn start_drag(&mut self, paths: Vec<PathBuf>, on_disk: bool) {
         if paths.is_empty() || !self.can_start() {
             return;
         }
         *self.out_paths.lock().unwrap() = paths;
         let source = self.manager.create_data_source(&self.qh, ());
-        source.offer(URI_LIST.into());
-        source.offer("text/plain".into());
+        if on_disk {
+            source.offer(URI_LIST.into());
+            source.offer("text/plain".into());
+        } else {
+            source.offer(IN_ARCHIVES.into());
+        }
         source.offer("application/x-minos-drag".into());
         source.set_actions(DndAction::Copy | DndAction::Move);
         let icon = self.icon();
@@ -447,24 +467,24 @@ impl Dispatch<WlDataDevice, ()> for St {
                 if let Some((o, _)) = st.entered.take() {
                     o.destroy();
                 }
-                let files = mimes.iter().any(|m| m == URI_LIST);
-                if files {
+                let files = st.takes.iter().copied().find(|t| mimes.iter().any(|m| m == t));
+                if let Some(list) = files {
                     let ours = mimes.iter().any(|m| m == "application/x-minos-drag");
-                    offer.accept(serial, Some(URI_LIST.into()));
+                    offer.accept(serial, Some(list.into()));
                     offer.set_actions(DndAction::Copy | DndAction::Move, if ours { DndAction::Move } else { DndAction::Copy });
                 } else {
                     offer.accept(serial, None);
                 }
                 st.pos = (x as f32, y as f32);
                 st.entered = Some((offer, files));
-                if files {
+                if files.is_some() {
                     let _ = st.tx.send(DndEvent::Hover(st.pos));
                 }
                 st.ctx.request_repaint();
             }
             wl_data_device::Event::Motion { x, y, .. } => {
                 st.pos = (x as f32, y as f32);
-                if matches!(st.entered, Some((_, true))) {
+                if matches!(st.entered, Some((_, Some(_)))) {
                     let _ = st.tx.send(DndEvent::Hover(st.pos));
                     st.ctx.request_repaint();
                 }
@@ -478,12 +498,9 @@ impl Dispatch<WlDataDevice, ()> for St {
             }
             wl_data_device::Event::Drop => {
                 let Some((offer, files)) = st.entered.take() else { return };
-                if !files {
-                    offer.destroy();
-                    return;
-                }
+                let Some(list) = files else { return offer.destroy() };
                 let Ok((from, to)) = UnixStream::pair() else { return offer.destroy() };
-                offer.receive(URI_LIST.into(), to.as_fd());
+                offer.receive(list.into(), to.as_fd());
                 st.coming.push(Coming { offer, from, text: vec![], at: st.pos, moved: st.action.contains(DndAction::Move) });
             }
             // The clipboard: egui reads it through its own data device, this one only does drag and drop. Every copy made anywhere
@@ -520,7 +537,7 @@ impl Dispatch<WlDataSource, ()> for St {
             wl_data_source::Event::Send { mime_type, fd } => {
                 let paths = st.out_paths.lock().unwrap().clone();
                 let text = match mime_type.as_str() {
-                    URI_LIST => paths.iter().map(|p| encode(p) + "\r\n").collect(),
+                    URI_LIST | IN_ARCHIVES => paths.iter().map(|p| encode(p) + "\r\n").collect(),
                     "text/plain" => paths.iter().map(|p| p.to_string_lossy()).collect::<Vec<_>>().join("\n"),
                     _ => return,
                 };
@@ -608,6 +625,7 @@ mod tests {
             down: Default::default(),
             offers: HashMap::new(),
             entered: None,
+            takes: &[URI_LIST],
             coming: vec![],
             action: DndAction::empty(),
             pos: (0.0, 0.0),
@@ -715,6 +733,8 @@ mod tests {
         sent: Vec<(u32, &'static str)>,
         /// The files that came with them.
         files: Vec<OwnedFd>,
+        /// The types a drag was offered as.
+        offered: Vec<String>,
     }
 
     impl Seen {
@@ -724,8 +744,12 @@ mod tests {
             let (id, head) = (word(wire.get(..4)?), word(wire.get(4..8)?));
             let len = (head >> 16) as usize;
             let args: Vec<u32> = wire.get(8..len)?.chunks(4).map(word).collect();
-            wire.drain(..len);
             let asked = &self.objects[&id].requests[(head & 0xffff) as usize];
+            if asked.name == "offer" {
+                // a text's length counts the zero at its end
+                self.offered.push(String::from_utf8_lossy(&wire[12..11 + args[0] as usize]).into());
+            }
+            wire.drain(..len);
             self.sent.push((id, asked.name));
             // the object made: a bind names it last, everything else asked here first
             let made = match asked.name {
@@ -841,7 +865,9 @@ mod tests {
         let compositor: WlCompositor = window.display().get_registry(&qh, ()).bind(at, 6, &qh, ());
         let surface = compositor.create_surface(&qh, ());
         // SAFETY: both are the open window's
-        let dnd = unsafe { connect(window.backend().display_ptr().cast(), surface.id().as_ptr().cast(), &Default::default()) };
+        let dnd = unsafe {
+            connect(window.backend().display_ptr().cast(), surface.id().as_ptr().cast(), &Default::default(), &[URI_LIST, IN_ARCHIVES])
+        };
         (window, fake, surface, dnd)
     }
 
@@ -851,10 +877,14 @@ mod tests {
 
     /// A list of files is dragged in over the window, at 1,2.
     fn files_come(fake: &Fake, surface: &WlSurface) {
+        come(fake, surface, URI_LIST);
+    }
+
+    fn come(fake: &Fake, surface: &WlSurface, list: &str) {
         let device = fake.newest("wl_data_device");
         fake.say(&[
             event(device, wl_data_device::EVT_DATA_OFFER_OPCODE, &words(&[A])),
-            event(A, wl_data_offer::EVT_OFFER_OPCODE, &string(URI_LIST)),
+            event(A, wl_data_offer::EVT_OFFER_OPCODE, &string(list)),
             event(device, wl_data_device::EVT_ENTER_OPCODE, &words(&[5, surface.id().protocol_id(), 256, 512, A])),
         ]);
     }
@@ -909,7 +939,7 @@ mod tests {
         let mut raw = egui::RawInput::default();
         dnd.raw_input(&mut raw);
         assert!(raw.events.is_empty(), "no drag, no release");
-        dnd.start_drag(vec!["/tmp/a file".into()]);
+        dnd.start_drag(vec!["/tmp/a file".into()], true);
         // the release is the compositor's from here on: egui hears of one, once (YGG-653)
         assert!(!dnd.can_start());
         dnd.raw_input(&mut raw);
@@ -971,6 +1001,34 @@ mod tests {
         assert_eq!((paths, at, moved), (vec!["/tmp/a file".into(), "/tmp/b".into()], (1.0, 2.0), true));
         fake.told(A, "finish");
         fake.told(A, "destroy");
+    }
+
+    /// YGG-576: only a Minos is offered what is still inside an archive; any other program would get paths it cannot open.
+    #[test]
+    fn files_in_an_archive_are_offered_to_no_other_program() {
+        for (on_disk, types) in [(true, vec![URI_LIST, "text/plain"]), (false, vec![IN_ARCHIVES])] {
+            let (_window, fake, _surface, dnd) = open(all());
+            let mut dnd = dnd.unwrap();
+            fake.say(&[event(fake.newest("wl_seat"), wl_seat::EVT_CAPABILITIES_OPCODE, &words(&[wl_seat::Capability::Pointer.bits()]))]);
+            fake.say(&[event(fake.newest("wl_pointer"), wl_pointer::EVT_BUTTON_OPCODE, &words(&[7, 0, 0x110, 1]))]);
+            until("the press is known", || dnd.can_start());
+            dnd.start_drag(vec!["/tmp/a.zip/note.txt".into()], on_disk);
+            fake.told(fake.newest("wl_data_device"), "start_drag");
+            let offered = fake.seen.0.lock().unwrap().offered.clone();
+            assert_eq!(offered, [types, vec!["application/x-minos-drag"]].concat());
+        }
+    }
+
+    /// The other side of that.
+    #[test]
+    fn what_is_in_an_archive_comes_from_another_minos() {
+        let (_window, fake, surface, dnd) = open(all());
+        let dnd = dnd.unwrap();
+        come(&fake, &surface, IN_ARCHIVES);
+        hovers(&dnd, (1.0, 2.0));
+        files_dropped(&fake).write_all(b"file:///tmp/a.zip/note.txt\r\n").unwrap();
+        let Ok(DndEvent::Drop { paths, .. }) = dnd.events.recv_timeout(LONG) else { panic!("no drop") };
+        assert_eq!(paths, ["/tmp/a.zip/note.txt"].map(PathBuf::from));
     }
 
     #[test]
