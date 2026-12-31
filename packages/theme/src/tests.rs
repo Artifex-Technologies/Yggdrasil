@@ -220,6 +220,22 @@ fn the_gtk4_theme_without_libgtk_falls_back_to_gtks_own_underneath() {
     assert!(rules.lines().all(|l| l.is_empty() || l.starts_with("/*") || l.starts_with("window")));
 }
 
+/// GTK draws the knob of a slider with marks on one side as a picture on a see-through ground, by rules of its own that are more
+/// exact than a plain `scale > trough > slider`. The fixes take pictures away, so each of those rules needs one that gives a ground
+/// (YGG-56: pavucontrol's volume slider had no knob).
+#[test]
+fn a_slider_with_marks_keeps_a_knob() {
+    for side in ["horizontal", "vertical"] {
+        for (marks, not) in [("marks-before", "marks-after"), ("marks-after", "marks-before")] {
+            for state in [":not(:disabled)", ":disabled"] {
+                let sel = format!("window scale.{side}.{marks}:not(.{not}) > trough > slider{state}");
+                let rule = GTK4_FIXES.lines().find(|l| l.split(['{', ',']).any(|s| s.trim() == sel)).unwrap_or_else(|| panic!("{sel}"));
+                assert!(rule.contains("background-color: @") && rule.contains("min-width: 18px"), "{sel}");
+            }
+        }
+    }
+}
+
 // ---- the system font's name for GTK and GNOME's settings
 
 #[test]
