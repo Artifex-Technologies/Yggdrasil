@@ -138,6 +138,14 @@ pub fn drag_by(ui: &egui::Ui, rect: Rect, id: &str) {
     drag(ui.ctx(), &ui.interact(rect, ui.scope_id().with(id), Sense::CLICK | Sense::DRAG));
 }
 
+/// The whole ground of a small dialog without a strip drags its window. Before the first widget: what comes later lies over it.
+pub fn drag_dialog(ui: &egui::Ui) {
+    let ground = ui.interact(ui.ctx().viewport_rect(), ui.scope_id().with("ground"), Sense::CLICK | Sense::DRAG);
+    if ground.drag_started_by(egui::PointerButton::Primary) {
+        start_move(ui.ctx());
+    }
+}
+
 /// The beginning of a window's strip: the window buttons, where they are on the left; nothing otherwise.
 pub fn strip_start(ui: &mut egui::Ui, pal: &Palette) {
     start_at(ui, pal, layout(), side(), None);

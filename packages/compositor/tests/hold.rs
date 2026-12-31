@@ -222,7 +222,7 @@ const BOX: &str = "Programs are being updated\t61 of 290 are done. The computer 
                    Restarting now can leave this computer unable to start.\tRestart anyway\t210\n";
 
 /// The box's size at the usual text size.
-const SIZE: (i32, i32) = (480, 300);
+const SIZE: (i32, i32) = (480, 284);
 
 /// A program of this person's that holds the shutdown and sleep.
 fn copy() -> String {

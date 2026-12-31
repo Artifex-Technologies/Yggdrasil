@@ -159,9 +159,11 @@ fn dialog() -> eframe::Result {
         // the agent went away: nothing more can be answered
         quit_now(1);
     });
+    // opened at about the size it stays at: the compositor centers it by that
+    let text = f32::from(yggdrasil_conf::PanelConf::load().text_scale) / 100.0;
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_inner_size([480.0, 330.0])
+            .with_inner_size([ui::WIDTH * text, ui::HEIGHT * text])
             .with_resizable(false)
             .with_decorations(false)
             .with_title("Authentication required")
@@ -174,6 +176,7 @@ fn dialog() -> eframe::Result {
         options,
         Box::new(move |cc| {
             yggdrasil_ui::fonts::install(&cc.egui_ctx);
+            cc.egui_ctx.set_zoom_factor(text);
             Ok(Box::new(ui::App::new(rx, ctx_slot, &cc.egui_ctx)))
         }),
     )

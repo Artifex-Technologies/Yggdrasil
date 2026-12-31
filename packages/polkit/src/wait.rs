@@ -20,7 +20,7 @@ use eframe::egui::{self, pos2, vec2, Align, Align2, CornerRadius, FontId, Key, L
 use yggdrasil_conf::PanelConf;
 use yggdrasil_ui::{chrome, theme};
 
-use crate::{quit_now, ui::strip};
+use crate::{quit_now, ui::ground};
 
 #[derive(Clone, Debug, PartialEq)]
 struct Shown {
@@ -42,8 +42,8 @@ fn parse(line: &str) -> Option<Shown> {
 }
 
 /// The box's size, in points: more pixels where Settings > Accessibility makes the text larger.
-const SIZE: egui::Vec2 = vec2(480.0, 300.0);
-const MARGIN: Margin = Margin { left: 26, right: 26, top: 6, bottom: 20 };
+const SIZE: egui::Vec2 = vec2(480.0, 284.0);
+const MARGIN: Margin = Margin { left: 26, right: 26, top: 24, bottom: 20 };
 /// How long the box says something new, in seconds, before its button counts.
 const READ: f64 = 0.7;
 
@@ -166,10 +166,9 @@ impl eframe::App for Wait {
 
 fn draw(ui: &mut egui::Ui, s: &Shown, pal: &theme::Palette) -> Option<&'static str> {
     let mut answer = None;
-    if strip(ui, pal) || ui.input(|i| i.key_pressed(Key::Escape)) {
+    if ground(ui) || ui.input(|i| i.key_pressed(Key::Escape)) {
         answer = Some("cancel");
     }
-    ui.add_space(4.0);
     // from the bottom up: the buttons, above them what the left one can do and the command; the rest of the room is the text's,
     // which can be scrolled when there is more of it
     ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
