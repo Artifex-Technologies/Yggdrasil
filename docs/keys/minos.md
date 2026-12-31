@@ -498,8 +498,16 @@ Cancel, and **Open anyway** opens it. That button counts once nothing was typed 
 while you do something else; a click on another disk ends the question. When a drive is plugged in, Minos asks nothing: it opens the
 partitions that no hibernated system has open, and the status line says of the others that a click opens them, or why they stay
 closed. Until that is done the drive is not ejected or formatted. A disk that is mounted already is shown where it is, and one that
-was swapped for another while Minos asked is not opened. A partition that is encrypted, a part of an LVM or a RAID, or without a file
+was swapped for another while Minos asked is not opened. A partition that is a part of an LVM or a RAID, or without a file
 system says so, without a question. A click on a drive that has more than one partition to open shows them.
+
+**An encrypted drive** (YGG-580; LUKS and BitLocker, as udisks2 opens them) asks for its password when it is clicked or opened from the
+"Drive connected" notification, and is asked for again when it was the wrong one; BitLocker's recovery key works too. When it is only
+plugged in, Minos asks nothing and the status line says that a click opens it. The password goes to `udisksctl` through a pipe, is in no
+command line and no file, and Minos overwrites it after (not the copies the window toolkit makes while it is typed). **Eject** locks the drive again before it is switched off, and one that was unlocked
+and could not be opened is locked at once. A disk inside the computer needs an administrator, whether it is encrypted or not: the
+system's password window comes then. Code: `src/unlock.rs` (the pop-up), `Device::unlock` and `Device::lock` in `src/devices.rs`; tests: `cargo test
+disk_tests`.
 
 **Known limitations:** some hibernated systems cannot be seen, and then Minos opens the disk without a question: Windows, hibernated
 or shut down with its fast startup; a system on another disk that is encrypted, or in an LVM or a RAID, and not open; and any system
