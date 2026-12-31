@@ -115,11 +115,12 @@ pub fn page(ui: &mut egui::Ui, pal: &Palette, d: &Displays, st: &mut State) -> O
 /// How older (X11) programs are drawn, for all displays: only where one is scaled, elsewhere it is the same either way.
 fn older(ui: &mut egui::Ui, pal: &Palette, d: &Displays) -> Option<bool> {
     let mut sharp = !d.stretch?;
-    d.outputs.iter().find(|o| o.enabled && o.scale > 1.0)?;
+    // (a copy of another display has that one's picture: its own scale means nothing)
+    d.outputs.iter().find(|o| displays::placed(o) && o.scale > 1.0)?;
     let sub = if sharp {
-        "At the display's own resolution. Turn it off if some come out too small"
+        "At the display's own resolution. If one looks too small, reopen it before you turn this off"
     } else {
-        "All have their usual size, but look soft, and games are not offered the display's full resolution"
+        "Their usual size, but soft, and games are not offered the full resolution. Reopen one that looks wrong"
     };
     let mut changed = false;
     ui::group(ui, pal, Some("Older programs (X11)"), |ui| {
@@ -496,6 +497,10 @@ mod tests {
         assert!(!there(&open(1.0, true, Some(false))), "nothing is scaled");
         assert!(!there(&open(1.25, false, Some(false))), "the scaled one is off");
         assert!(!there(&open(1.25, true, None)), "another desktop");
+        let mut copy = open(1.25, true, Some(false));
+        copy.app.0.outputs[1].mirror_of = Some("DP-2".into());
+        copy.rest();
+        assert!(!there(&copy), "the scaled one is a copy of the other");
         let mut w = open(1.25, true, Some(false));
         w.tab_to("Draw them sharply");
         for on in [true, false] {

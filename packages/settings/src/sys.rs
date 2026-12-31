@@ -1011,6 +1011,9 @@ pub fn identify(numbers: &[(String, u32)]) -> Result<(), String> {
 
 /// Turns tiling on or off for one screen: the shared list (yggdrasil_conf::tiling) and then whoever draws the windows.
 pub fn set_tiling(name: &str, on: bool) -> Result<(), String> {
+    if crate::fixture::get().is_some() {
+        return Err("A made-up system (a fixture): nothing is changed.".into());
+    }
     let mut list = yggdrasil_conf::tiling::outputs();
     list.retain(|n| n != name);
     if on {
@@ -1021,6 +1024,9 @@ pub fn set_tiling(name: &str, on: bool) -> Result<(), String> {
 }
 
 pub fn set_stretch(on: bool) -> Result<(), String> {
+    if crate::fixture::get().is_some() {
+        return Err("A made-up system (a fixture): nothing is changed.".into());
+    }
     yggdrasil_conf::x11::set_stretch(on).map_err(|e| e.to_string())?;
     reload()
 }
