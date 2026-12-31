@@ -1,8 +1,8 @@
-# VLC in Yggdrasil's look: libVLC 3 plays, Yggdrasil's window around the picture (packages/player).
+# Video Player: libVLC 3 plays, Yggdrasil's window around the picture (packages/player).
 pkgname=yggdrasil-player
 pkgver=1.0.0
 pkgrel=1
-pkgdesc="VLC in Yggdrasil's look: libVLC plays, Yggdrasil's window"
+pkgdesc="Video and music player: VLC's engine (libVLC) in Yggdrasil's window"
 arch=('x86_64')
 url="https://github.com/Artifex-Technologies/Yggdrasil"
 license=('MPL-2.0')
