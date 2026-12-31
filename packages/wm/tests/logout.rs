@@ -1,0 +1,310 @@
+//! yggdrasil-logout and a compositor that does not answer, has ended, or answers what cannot be read: a made-up one on a control
+//! socket of the test's own. (With the real compositor: packages/compositor/tests/apps.rs and hold.rs.)
+//!
+//! systemd-cat, notify-send, loginctl, systemctl and busctl are stand-ins, and the only programs on the PATH.
+
+use std::io::{BufRead, BufReader, Write};
+use std::os::unix::net::{UnixListener, UnixStream};
+use std::path::PathBuf;
+use std::process::{Command, Stdio};
+use std::sync::mpsc::{channel, Receiver, Sender};
+use std::time::{Duration, Instant};
+
+const NOTES: &str = "7\teditor\tnotes.txt\t0,0\t400x300\t1\t-\tDP-1\t0\n";
+
+/// What the made-up compositor does with a command.
+enum Does {
+    Says(String),
+    /// Keeps the connection and says nothing.
+    Nothing,
+    /// Is gone, with its socket's file left there (as after a crash).
+    Dies,
+    /// Is gone, with its socket's file.
+    Ends,
+}
+
+fn says(lines: &str) -> Does {
+    Does::Says(format!("{lines}ok\n"))
+}
+
+struct World {
+    dir: PathBuf,
+    heard: Receiver<String>,
+    /// A Wayland socket that stays when the control socket goes.
+    _wayland: Option<UnixListener>,
+}
+
+impl World {
+    /// `does`: what the compositor does with each command, and how many of that kind came before it.
+    fn new(name: &str, mut does: impl FnMut(&str, usize) -> Does + Send + 'static) -> World {
+        let dir = std::env::temp_dir().join(format!("ygg-logout-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("bin")).unwrap();
+        for t in ["systemd-cat", "notify-send", "loginctl", "systemctl", "busctl"] {
+            let p = dir.join("bin").join(t);
+            // (busctl: logind, with nothing that holds the shutdown)
+            let body = match t {
+                "busctl" => "echo 'a(ssssuu) 0'\n".to_string(),
+                _ => format!("l={t}; for a in \"$@\"; do l=\"$l [$a]\"; done; echo \"$l\" >> '{}/calls'\n", dir.display()),
+            };
+            // written by `install`: this process never holds it open for writing, which a parallel test's start would inherit
+            let text = dir.join("text");
+            std::fs::write(&text, format!("#!/bin/sh\n{body}")).unwrap();
+            assert!(Command::new("install").args(["-m", "755"]).args([&text, &p]).status().unwrap().success());
+        }
+        let (ctl, display) = (dir.join("yggdrasil-compositor-wayland-9.ctl"), dir.join("wayland-9"));
+        let listener = UnixListener::bind(&ctl).unwrap();
+        let wayland = UnixListener::bind(&display).unwrap();
+        let (tell, heard): (Sender<String>, _) = channel();
+        std::thread::spawn(move || {
+            // (it goes when this thread does)
+            let _wayland = wayland;
+            let mut before: Vec<String> = vec![];
+            let mut kept: Vec<UnixStream> = vec![];
+            while let Ok((mut c, _)) = listener.accept() {
+                let mut line = String::new();
+                let _ = BufReader::new(&c).read_line(&mut line);
+                let line = line.trim().to_string();
+                let word = line.split(' ').next().unwrap().to_string();
+                let n = before.iter().filter(|w| **w == word).count();
+                before.push(word);
+                let _ = tell.send(line.clone());
+                match does(&line, n) {
+                    Does::Says(answer) => drop(c.write_all(answer.as_bytes())),
+                    Does::Nothing => kept.push(c),
+                    Does::Dies => return,
+                    Does::Ends => return [&ctl, &display].iter().for_each(|p| std::fs::remove_file(p).unwrap()),
+                }
+            }
+        });
+        World { dir, heard, _wayland: None }
+    }
+
+    /// It ends before it is asked anything.
+    fn end(&self) {
+        drop(UnixStream::connect(self.dir.join("yggdrasil-compositor-wayland-9.ctl")).unwrap());
+        while self.dir.join("wayland-9").exists() {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    /// One whose control socket is gone while the compositor runs on.
+    fn without_control(name: &str) -> World {
+        let mut w = World::new(name, |_, _| Does::Ends);
+        w.end();
+        w._wayland = Some(UnixListener::bind(w.dir.join("wayland-9")).unwrap());
+        w
+    }
+
+    /// Runs `yggdrasil-logout VERB` to its end: its exit code, and the programs it ran.
+    fn run(&self, verb: &str) -> (Option<i32>, String) {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_yggdrasil-logout"))
+            .env_clear()
+            .env("PATH", self.dir.join("bin"))
+            .env("XDG_RUNTIME_DIR", &self.dir)
+            .env("WAYLAND_DISPLAY", "wayland-9")
+            .env("YGGDRASIL_HOLD_NOTE", self.dir.join("no-note"))
+            .arg(verb)
+            .stdin(Stdio::null())
+            .spawn()
+            .unwrap();
+        let until = Instant::now() + Duration::from_secs(90);
+        while child.try_wait().unwrap().is_none() {
+            if Instant::now() > until {
+                let _ = child.kill();
+                panic!("yggdrasil-logout does not end; it ran: {}", self.calls());
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        (child.wait().unwrap().code(), self.calls())
+    }
+
+    fn calls(&self) -> String {
+        std::fs::read_to_string(self.dir.join("calls")).unwrap_or_default()
+    }
+
+    /// The commands the compositor got.
+    fn heard(&self) -> Vec<String> {
+        self.heard.try_iter().collect()
+    }
+
+    /// What the session's start is to do once the compositor has ended.
+    fn after(&self) -> Option<String> {
+        std::fs::read_to_string(self.dir.join("yggdrasil-after-session")).ok()
+    }
+
+    /// Nothing was ended: the notice says why, and the screen locks.
+    fn nothing_ended(&self, verb: &str) {
+        let (code, calls) = self.run(verb);
+        assert_eq!(code, Some(1), "{calls}");
+        assert!(!self.heard().contains(&"exit".to_string()), "the compositor is not told to end");
+        assert_eq!(self.after(), None);
+        assert!(!calls.contains("every window closed") && !calls.contains("systemctl ["), "{calls}");
+        assert!(calls.contains("[Still signed in] [The desktop does not answer"), "{calls}");
+        assert!(!calls.contains("did not close"), "it does not say that a window is open: {calls}");
+        assert!(calls.contains("loginctl [lock-session]"), "{calls}");
+    }
+}
+
+impl Drop for World {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+#[test]
+fn a_compositor_that_never_answers_ends_nothing() {
+    World::new("never", |_, _| Does::Nothing).nothing_ended("poweroff");
+}
+
+#[test]
+fn one_that_falls_silent_while_the_windows_close_ends_nothing() {
+    let w = World::new("closing", |c, n| match c {
+        "clients" if n == 0 => says(NOTES),
+        "clients" => Does::Nothing,
+        _ => says(""),
+    });
+    w.nothing_ended("logout");
+}
+
+#[test]
+fn an_answer_that_cannot_be_read_is_none() {
+    // one readable window beside one that is not, words of another kind, an answer that breaks off, and none at all
+    let half = format!("{NOTES}8\tplayer\n\nok\n");
+    let answers = [("half", half.as_str()), ("words", "error: unknown command\n"), ("broken", "7\ted"), ("empty", "")];
+    std::thread::scope(|s| {
+        for (name, answer) in answers.map(|(n, a)| (n, a.to_string())) {
+            s.spawn(move || World::new(name, move |_, _| Does::Says(answer.clone())).nothing_ended("reboot"));
+        }
+    });
+}
+
+#[test]
+fn one_missed_answer_is_asked_for_again() {
+    let w = World::new("again", |c, n| match (c, n) {
+        ("clients", 0) => Does::Nothing,
+        ("clients", 1) => says(NOTES),
+        ("clients", 2) => Does::Nothing,
+        _ => says(""),
+    });
+    let (code, calls) = w.run("poweroff");
+    assert_eq!((code, calls.as_str()), (Some(0), "systemd-cat [-t] [yggdrasil-session] [echo] [poweroff: every window closed]\n"));
+    let heard = w.heard();
+    assert!(heard.contains(&"close 7".to_string()), "the window it told of later is asked to close: {heard:?}");
+    assert_eq!(heard.last().map(String::as_str), Some("exit"));
+    assert_eq!(w.after().as_deref(), Some("poweroff\n"));
+}
+
+#[test]
+fn a_silence_after_the_windows_closed_leaves_the_end_to_the_compositor() {
+    let w = World::new("exit", |c, _| if c == "exit" { Does::Nothing } else { says("") });
+    let (code, calls) = w.run("poweroff");
+    assert_eq!(code, Some(1));
+    // every window had closed: it ends when it reads that, and the computer with it
+    assert_eq!(w.after().as_deref(), Some("poweroff\n"));
+    assert!(!calls.contains("systemctl ["), "{calls}");
+}
+
+#[test]
+fn what_was_chosen_is_done_when_the_compositor_ends_by_itself() {
+    // before it told of its windows, while they close, and right when it is to end; with its socket's file left there and without
+    std::thread::scope(|s| {
+        for (name, at, word) in [("before", 0, "clients"), ("while", 1, "clients"), ("last", 0, "exit")] {
+            for leaves in [true, false] {
+                s.spawn(move || {
+                    let w = World::new(&format!("ended-{name}-{leaves}"), move |c, n| match c {
+                        _ if c == word && n == at && leaves => Does::Dies,
+                        _ if c == word && n == at => Does::Ends,
+                        "clients" if word == "clients" => says(NOTES),
+                        _ => says(""),
+                    });
+                    let (_, calls) = w.run("poweroff");
+                    // the session's start does it: this program ends with the panel
+                    assert_eq!(w.after().as_deref(), Some("poweroff\n"), "{name} {leaves}: {calls}");
+                    assert!(!calls.contains("systemctl [") && !calls.contains("notify-send"), "{name} {leaves}: {calls}");
+                });
+            }
+        }
+    });
+}
+
+#[test]
+fn a_session_that_goes_on_has_no_order_waiting() {
+    // not even while the windows close: this program may end with the panel in between
+    let (tell, seen) = channel();
+    let order = std::env::temp_dir().join(format!("ygg-logout-{}-stays/yggdrasil-after-session", std::process::id()));
+    let w = World::new("stays", move |c, _| {
+        let _ = tell.send(order.exists());
+        says(if c == "clients" { NOTES } else { "" })
+    });
+    let (code, calls) = w.run("reboot");
+    assert_eq!(code, Some(1));
+    assert!(seen.try_iter().all(|there| !there));
+    assert_eq!(w.heard().iter().filter(|c| *c == "close 7").count(), 1, "asked once");
+    assert!(calls.contains("[Still signed in] [notes.txt did not close"), "{calls}");
+    assert_eq!(w.after(), None);
+}
+
+#[test]
+fn a_call_that_was_overtaken_leaves_the_newer_ones_order_and_says_nothing() {
+    // the newer call comes while the older one waits for its last answer
+    let dir = std::env::temp_dir().join(format!("ygg-logout-{}-overtaken", std::process::id()));
+    let mut start = None::<Instant>;
+    let w = World::new("overtaken", move |_, _| {
+        if start.get_or_insert_with(Instant::now).elapsed() > Duration::from_millis(8100) {
+            std::fs::write(dir.join("yggdrasil-logout.pid"), "1").unwrap();
+            std::fs::write(dir.join("yggdrasil-after-session"), "poweroff\n").unwrap();
+        }
+        Does::Nothing
+    });
+    let (code, calls) = w.run("reboot");
+    assert_eq!((code, w.after().as_deref()), (Some(1), Some("poweroff\n")), "{calls}");
+    assert!(!calls.contains("notify-send") && !calls.contains("loginctl"), "{calls}");
+}
+
+#[test]
+fn an_older_order_does_not_outlive_a_log_out() {
+    let w = World::new("older", |_, _| says(""));
+    std::fs::write(w.dir.join("yggdrasil-after-session"), "reboot\n").unwrap();
+    assert_eq!(w.run("logout").0, Some(0));
+    assert_eq!(w.after(), None);
+}
+
+#[test]
+fn a_slow_compositor_with_many_windows_is_waited_for() {
+    // about a second for each answer; the windows close when they are asked
+    let mut open: Vec<u32> = (1..=11).collect();
+    let w = World::new("slow", move |c, _| {
+        std::thread::sleep(Duration::from_millis(1000));
+        if let Some(n) = c.strip_prefix("close ") {
+            open.retain(|w| w.to_string() != n);
+        }
+        if c == "clients" {
+            says(&open.iter().map(|n| NOTES.replacen('7', &n.to_string(), 1)).collect::<String>())
+        } else {
+            says("")
+        }
+    });
+    let (code, calls) = w.run("poweroff");
+    assert_eq!((code, calls.contains("every window closed")), (Some(0), true), "{calls}");
+}
+
+#[test]
+fn a_log_out_from_a_compositor_that_has_ended_ends_nothing_more() {
+    let w = World::new("logout-ended", |_, _| Does::Dies);
+    let (code, calls) = w.run("logout");
+    assert_eq!(code, Some(0));
+    assert!(!calls.contains("systemctl [") && !calls.contains("notify-send") && !calls.contains("loginctl"), "{calls}");
+}
+
+#[test]
+fn without_its_desktop_it_ends_nothing() {
+    // the control socket alone is gone (or it is another desktop), and all of it (this one's session is over; another may run)
+    let some = World::without_control("other");
+    let all = World::new("gone", |_, _| Does::Ends);
+    all.end();
+    for w in [some, all] {
+        let (code, calls) = w.run("poweroff");
+        assert_eq!((code, calls.as_str(), w.after()), (Some(1), "", None));
+    }
+}

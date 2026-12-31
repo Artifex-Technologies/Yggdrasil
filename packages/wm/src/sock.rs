@@ -15,6 +15,12 @@ pub fn request(path: &Path, msg: &[u8], timeout: Duration) -> Option<String> {
     request_limited(path, msg, timeout, MAX_REPLY)
 }
 
+/// Nobody listens on this socket (any more): it is refused, as after the program behind it has ended, or not there. A program that
+/// only hangs still takes connections.
+pub fn nobody(path: &Path) -> bool {
+    matches!(UnixStream::connect(path), Err(e) if matches!(e.kind(), ErrorKind::ConnectionRefused | ErrorKind::NotFound))
+}
+
 pub fn request_limited(path: &Path, msg: &[u8], timeout: Duration, max: usize) -> Option<String> {
     let deadline = Instant::now() + timeout;
     let mut s = UnixStream::connect(path).ok()?;
@@ -77,6 +83,10 @@ mod tests {
         t.join().unwrap();
         assert!(ours(&p));
         assert!(!ours(&d), "a folder is not a socket");
+        // (its listener went with the thread, its file is still there)
+        assert!(nobody(&p) && nobody(&d.join("none")));
+        let _hangs = UnixListener::bind(d.join("hangs")).unwrap();
+        assert!(!nobody(&d.join("hangs")), "one that never answers is there");
         let _ = std::fs::remove_dir_all(&d);
     }
 

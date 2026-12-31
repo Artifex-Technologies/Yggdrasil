@@ -19,7 +19,7 @@ tiny-skia = "0.12"
 # focus, programs' own icons, WM_STATE, XWayland's X resources, who may connect); the 0.14 Smithay main and winit use, one copy
 # in the build.
 # RandR for tests/x11.rs (the resolutions XWayland offers), as Smithay's xwayland already builds it
-x11rb = { version = "0.14", features = ["randr"] }
+x11rb = { version = "0.14", features = ["randr", "res"] }
 ab_glyph = "0.2"
 wayland-protocols-wlr = { version = "0.3", features = ["server"] }
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }

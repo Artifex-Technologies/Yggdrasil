@@ -2817,6 +2817,28 @@ fn an_activation_request_from_the_program_with_the_keyboard_is_granted() {
     drop((a, b, other));
 }
 
+/// A window's process is the one that the X server knows, not the number that the window gives itself: in a sandbox that is another
+/// one (YGG-787). Shown again after it was hidden, it is asked for again.
+#[test]
+fn a_windows_process_is_the_x_servers_word() {
+    let (comp, display) = with_xwayland();
+    let mine = std::process::id();
+    let lies = Ask { class: b"lies\0Lies\0", rgb: 0xc02020, size: (300, 200), states: &[], kind: None, parent: None, pid: Some(1) };
+    let w = open_x11(&display, lies);
+    let says = |c: &Compositor| -> Option<u32> {
+        let lines = c.must("clients");
+        let line = lines.iter().map(|l| l.split('\t').collect::<Vec<_>>()).find(|l| l[1] == "Lies")?;
+        line.last()?.parse().ok()
+    };
+    comp.wait(10, "its process as the X server knows it", |c| says(c) == Some(mine));
+    w.conn.unmap_window(w.win).unwrap();
+    w.conn.flush().unwrap();
+    comp.wait(10, "the window hidden", |c| says(c).is_none());
+    w.conn.map_window(w.win).unwrap();
+    w.conn.flush().unwrap();
+    comp.wait(10, "its process once shown again", |c| says(c) == Some(mine));
+}
+
 /// Sets it when dropped.
 struct Over<'a>(&'a AtomicBool);
 

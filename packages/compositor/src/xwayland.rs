@@ -734,6 +734,7 @@ impl XwmHandler for App {
         self.space.map_element(w.clone(), place.loc, false);
         // its own icon, for the dock (x11asked.rs)
         if let Some(r) = &self.x11_reader {
+            r.shown(window.window_id());
             r.icon(window.window_id(), &window.class());
         }
         // What it asked for before it was shown (`_NET_WM_STATE`, which Smithay reads before this), from its first frame: full
@@ -764,6 +765,9 @@ impl XwmHandler for App {
     fn unmapped_window(&mut self, _xwm: XwmId, window: X11Surface) {
         self.wake();
         self.overlays.retain(|x| !same(x, &window));
+        if let Some(r) = &self.x11_reader {
+            r.gone(window.window_id());
+        }
         if self.x11_window(&window).is_some() {
             let surface = window.wl_surface();
             self.window_gone(surface.as_ref(), |w| w.x11_surface().is_some_and(|x| same(x, &window)));
@@ -777,6 +781,9 @@ impl XwmHandler for App {
         self.wake();
         // normally it was unmapped first and is already forgotten
         self.overlays.retain(|x| !same(x, &window));
+        if let Some(r) = &self.x11_reader {
+            r.gone(window.window_id());
+        }
         if self.x11_window(&window).is_some() {
             // its surface too, when it still has one: what is kept by surface (the dock's handle, the capture sessions, its place
             // in the focus order, ...) goes with it
@@ -904,17 +911,21 @@ impl XwmHandler for App {
 
     /// A program asks for one of its windows to be the active one (`_NET_ACTIVE_WINDOW`: Wine 10 and later bring a window to
     /// the foreground so). Granted when it comes from the window that has the keyboard: the request names it as the one active
-    /// now, or the window is itself, or of the same program (_NET_WM_PID). Anything else may not take the keyboard from what
-    /// the person uses: the window is marked as wanting attention instead.
+    /// now, or the window is itself, or of the same program (_NET_WM_PID, unless the X server knows the two as different processes: two
+    /// programs in sandboxes can both be number 2). Anything else may not take the keyboard from what the person uses: the window is
+    /// marked as wanting attention instead.
     fn active_window_request(&mut self, _xwm: XwmId, window: X11Surface, _timestamp: u32, currently_active: Option<X11Surface>) {
         let Some(s) = window.wl_surface() else { return };
         let focused = match self.keyboard.current_focus() {
             Some(KbFocus::X11(x)) => Some(x),
             _ => None,
         };
-        let granted = focused.as_ref().is_some_and(|f| {
-            same(f, &window) || currently_active.as_ref().is_some_and(|c| same(c, f)) || (f.pid().is_some() && f.pid() == window.pid())
-        });
+        let known = |x: &X11Surface| self.x11_reader.as_ref().and_then(|r| r.pid(x.window_id()));
+        let one_program =
+            |a: &X11Surface, b: &X11Surface| a.pid().is_some() && a.pid() == b.pid() && known(a).zip(known(b)).is_none_or(|(a, b)| a == b);
+        let granted = focused
+            .as_ref()
+            .is_some_and(|f| same(f, &window) || currently_active.as_ref().is_some_and(|c| same(c, f)) || one_program(f, &window));
         debug(|| format!("activation asked for {}: {}", window.window_id(), if granted { "granted" } else { "refused" }));
         if granted {
             self.activate_surface(&s);
