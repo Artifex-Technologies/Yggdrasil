@@ -615,7 +615,14 @@ mod layout_tests {
         }
         assert!(changed && !conf.taskbar_locked, "unlocked");
         let text = conf.to_text();
-        for line in ["layout = windows", "taskbar_edge = top", "taskbar_align = start", "taskbar_locked = no", "taskbar_autohide = no"] {
+        for line in [
+            "layout = windows",
+            "taskbar_edge = top",
+            "taskbar_align = start",
+            "taskbar_locked = no",
+            "taskbar_autohide = no",
+            "taskbar_bin = yes",
+        ] {
             assert!(text.lines().any(|l| l == line), "{line}: {text}");
         }
         assert_eq!(PanelConf::parse(&text), conf);
@@ -1925,6 +1932,11 @@ fn taskbar_rows(ui: &mut egui::Ui, pal: &Palette, conf: &mut yggdrasil_conf::Pan
             }
         },
     );
+    ui::row(ui, pal, false, "Recycle Bin", Some("On the taskbar; its right-click menu empties it"), |ui| {
+        if ui::switch(ui, pal, &mut conf.taskbar_bin).changed() {
+            changed = true;
+        }
+    });
     let mut opacity = conf.dock_opacity as f32;
     ui::row(ui, pal, false, "Background", Some("Opacity of the taskbar; 0% leaves just its buttons"), |ui| {
         let r = ui::slider(ui, pal, &mut opacity);

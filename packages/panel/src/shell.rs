@@ -466,10 +466,10 @@ pub fn dock_items(m: &Model) -> Vec<DockItem> {
         }
     }
     items[pinned..].sort_by_key(|it| m.dock.since(&it.app_id));
-    // The trash sits at the right end, like on a Mac and in Windows' recycle bin.
+    // The trash sits at the dock's right end, like on a Mac; on the taskbar it is the Recycle Bin, beside the far end's things.
     items.push(DockItem {
         app_id: TRASH_ID.into(),
-        name: "Trash".into(),
+        name: m.conf.layout.trash_name().into(),
         icon: if m.trash_full { "user-trash-full" } else { "user-trash" }.into(),
         guest: None,
         wins: vec![],
