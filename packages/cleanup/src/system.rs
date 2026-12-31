@@ -10,7 +10,8 @@
 //!   line, so it would also take a file that began before that and ended yesterday.
 //! - Crash reports: the core files systemd-coredump keeps, of the person's own programs and the system's.
 //! - Restore points: only those that snapper made to tidy away by itself some day. The newest [`POINTS`] stay, as many again from
-//!   before an update (Undo the last update and the boot menu's older versions need those), and the one that is running.
+//!   before a change of the packages (the boot menu's older versions) with what each change was, the one that "Undo the last update"
+//!   goes back to, however many programs were installed since, and the one that is running.
 
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
@@ -22,7 +23,7 @@ use crate::{Found, Item, Kind, Outcome, Stop, Told};
 
 /// The logs of this many days stay.
 pub const LOG_DAYS: i64 = 14;
-/// This many of the newest restore points stay, and this many of the newest from before an update.
+/// This many of the newest restore points stay, and this many of the newest from before a change of the packages.
 pub const POINTS: usize = 5;
 
 /// A program run (its name, its arguments): what it printed, or why it failed.
@@ -35,6 +36,8 @@ pub struct Machine<'a> {
     /// Is there while pacman works.
     pub lock: PathBuf,
     pub mounts: PathBuf,
+    /// The words the kernel was started with.
+    pub started: PathBuf,
     /// The time now, in seconds since 1970.
     pub now: i64,
     pub run: Run<'a>,
@@ -49,6 +52,7 @@ impl Machine<'_> {
             crashes: "/var/lib/systemd/coredump".into(),
             lock: "/var/lib/pacman/db.lck".into(),
             mounts: "/proc/self/mountinfo".into(),
+            started: "/proc/cmdline".into(),
             now,
             run: &run,
         }
@@ -70,7 +74,8 @@ impl Machine<'_> {
 
     fn points(&self) -> Result<Vec<u64>, String> {
         let list = (self.run)("snapper", &["--jsonout", "-c", "root", "list"])?;
-        let running = running_point(&std::fs::read_to_string(&self.mounts).unwrap_or_default());
+        let read = |p: &Path| std::fs::read_to_string(p).unwrap_or_default();
+        let running = running_point(&read(&self.mounts), &read(&self.started));
         old_points(&list, running).ok_or_else(|| "snapper's list is not understood".into())
     }
 }
@@ -94,11 +99,41 @@ fn room(path: &Path) -> u64 {
     std::fs::symlink_metadata(path).map_or(0, |m| m.blocks() * 512)
 }
 
-/// The number of the restore point the computer was started from, when `/` is one.
-fn running_point(mounts: &str) -> Option<u64> {
-    let root = mounts.lines().map(|l| l.split(' ').collect::<Vec<_>>()).rfind(|f| f.get(4) == Some(&"/"))?;
-    let (_, rest) = root.get(3)?.split_once("/.snapshots/")?;
-    rest.split('/').next()?.parse().ok()
+/// The number of the restore point the computer was started from, when `/` is one. For an older version from the boot menu `/` is
+/// put together from it and from memory, so there the kernel's words tell (`rootflags=subvol=@/.snapshots/12/snapshot`).
+fn running_point(mounts: &str, started: &str) -> Option<u64> {
+    let number = |path: &str| path.split_once("/.snapshots/")?.1.split('/').next()?.parse().ok();
+    let root = mounts.lines().map(|l| l.split(' ').collect::<Vec<_>>()).rfind(|f| f.get(4) == Some(&"/"));
+    let mounted = root.and_then(|f| number(f.get(3)?));
+    mounted.or_else(|| started.split_whitespace().filter_map(|w| w.strip_prefix("rootflags=")).find_map(number))
+}
+
+/// Whether a restore point's description, pacman's command line, is an update of the whole system: -S with -u, in one word or
+/// several, or their long names. None: it is cut off (after 72 characters) before it could say so.
+///
+/// The rule of `labyrinth-rollback last-update` (Labyrinth_OS, packages/tools/src/rollback.rs, `updates_all`), word for word: the
+/// point it goes back to is the one that has to stay.
+fn updates_all(command: &str) -> Option<bool> {
+    let is = |word: &str, long: &str, least: &str| word.starts_with(least) && long.starts_with(word);
+    let mut words = command.split_whitespace().skip(1).peekable();
+    let (mut sync, mut all, mut only_options) = (false, false, true);
+    while let Some(word) = words.next_if(|w| *w != "--") {
+        let short = word.starts_with('-') && !word.starts_with("--");
+        sync |= short && word.contains('S') || is(word, "--sync", "--syn");
+        all |= short && word.contains('u') || is(word, "--sysupgrade", "--sysu");
+        // the word after a long option can be its value
+        if word.starts_with("--") {
+            words.next_if(|w| !w.starts_with('-'));
+        }
+        only_options &= word.starts_with('-');
+    }
+    // a "--" at the very end can be the beginning of an option
+    let cut = command.chars().count() >= 72 && words.nth(1).is_none();
+    if sync && !all && only_options && cut {
+        None
+    } else {
+        Some(sync && all)
+    }
 }
 
 /// The restore points in snapper's list (`--jsonout`) that may go, the oldest first. None when the list is not understood.
@@ -110,8 +145,14 @@ fn old_points(list: &str, running: Option<u64>) -> Option<Vec<u64>> {
     all.sort_by_key(|(n, _)| std::cmp::Reverse(*n));
     let word = |s: &Value, key: &str| s.get(key).and_then(Value::as_str).unwrap_or_default().to_string();
     let newest = all.iter().take(POINTS);
-    let updates = all.iter().filter(|(_, s)| word(s, "type") == "pre").take(POINTS);
-    let stay: Vec<u64> = newest.chain(updates).map(|(n, _)| *n).chain(running).collect();
+    let before: Vec<&(u64, &Value)> = all.iter().filter(|(_, s)| word(s, "type") == "pre").collect();
+    // the last update of the whole system, and a newer one that may be it
+    let says = |is: fn(Option<bool>) -> bool| before.iter().find(|(_, s)| is(updates_all(&word(s, "description"))));
+    let update = [says(|u| u == Some(true)), says(|u| u != Some(false))];
+    let before: Vec<u64> = before.iter().take(POINTS).chain(update.into_iter().flatten()).map(|(n, _)| *n).collect();
+    // the one from after the same change has the packages' names, which the boot menu shows
+    let after = all.iter().filter(|(_, s)| s.get("pre-number").and_then(Value::as_u64).is_some_and(|n| before.contains(&n)));
+    let stay: Vec<u64> = newest.chain(after).map(|(n, _)| *n).chain(running).chain(before.iter().copied()).collect();
     let may = |s: &Value| {
         let on = |key| s.get(key).and_then(Value::as_bool) == Some(true);
         let important = s.get("userdata").map(|u| word(u, "important")).is_some_and(|i| i == "yes");
@@ -330,6 +371,7 @@ mod tests {
                 crashes: at("crashes"),
                 lock: at("db.lck"),
                 mounts: at("mountinfo"),
+                started: at("cmdline"),
                 now: Machine::here().now + days * DAY,
                 run,
             }
@@ -469,8 +511,8 @@ mod tests {
         assert!(["crashes/.#core.new", "crashes/mine.txt", "crashes/core.folder"].iter().all(|f| m.there(f)));
     }
 
-    /// Restore points 1 (the install's) to 40: an update at 10, 11, 20, 21, 30, 31 (before, after), one made by hand at 15, an
-    /// important one at 16, the rest hourly.
+    /// Restore points 1 (the install's) to 40: before and after a change of the packages at 10, 11, 20, 21, 30, 31, one made by hand
+    /// at 15, an important one at 16, the rest hourly.
     fn points() -> Vec<Value> {
         let point = |n: u64| {
             let (kind, cleanup) = match n {
@@ -480,7 +522,10 @@ mod tests {
                 _ => ("single", "timeline"),
             };
             let userdata = if n == 16 { serde_json::json!({"important": "yes"}) } else { Value::Null };
-            serde_json::json!({"number": n, "type": kind, "cleanup": cleanup, "userdata": userdata, "active": false, "default": n == 0})
+            let pre = if kind == "post" { (n - 1).into() } else { Value::Null };
+            serde_json::json!({
+                "number": n, "type": kind, "pre-number": pre, "cleanup": cleanup, "userdata": userdata, "active": false, "default": n == 0
+            })
         };
         (0..=40).map(point).collect()
     }
@@ -494,8 +539,8 @@ mod tests {
         let mut all = points();
         let old = old_points(&list(&all), Some(7)).unwrap();
         let stays: Vec<u64> = (1..=40).filter(|n| !old.contains(n)).collect();
-        // 1, 15 and 16 were made to stay, 7 runs, 10, 20 and 30 are from before an update, and the newest five
-        assert_eq!(stays, [1, 7, 10, 15, 16, 20, 30, 36, 37, 38, 39, 40]);
+        // 1, 15 and 16 were made to stay, 7 runs, 10, 20 and 30 are from before a change with 11, 21 and 31 after it, and the newest five
+        assert_eq!(stays, [1, 7, 10, 11, 15, 16, 20, 21, 30, 31, 36, 37, 38, 39, 40]);
         assert!(old.is_sorted());
         // snapper says itself which one the computer starts with
         all[8]["default"] = true.into();
@@ -506,14 +551,56 @@ mod tests {
         assert_eq!(old_points(r#"{"root":[]}"#, None), Some(vec![]));
     }
 
+    /// However many programs were installed since the last update, the point it can be undone to stays.
+    #[test]
+    fn the_point_that_undo_the_last_update_goes_back_to_stays() {
+        let stays = |lines: &[&str]| -> Vec<u64> {
+            let mut all = vec![serde_json::json!({"number": 0, "type": "single", "cleanup": ""})];
+            for (i, line) in lines.iter().enumerate() {
+                let n = i as u64 * 2 + 1;
+                all.push(serde_json::json!({"number": n, "type": "pre", "pre-number": null, "cleanup": "number", "description": line}));
+                all.push(serde_json::json!({"number": n + 1, "type": "post", "pre-number": n, "cleanup": "number", "description": "x"}));
+            }
+            let old = old_points(&list(&all), None).unwrap();
+            (1..=lines.len() as u64 * 2).filter(|n| !old.contains(n)).collect()
+        };
+        let install = "pacman -S x";
+        let since = [install; 6];
+        let after = |first: &[&'static str]| stays(&[first, &since[..]].concat());
+        // of the six installs the first goes, the update before them does not
+        assert_eq!(after(&["pacman -Syu"]), [1, 2, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]);
+        assert_eq!(after(&["pacman -Syu", "pacman -Syu --noconfirm"])[..2], [3, 4], "the newest update alone");
+        let cut = format!("pacman --sync --noconfirm --ignore {}", "a".repeat(37));
+        assert_eq!(cut.len(), 72);
+        // one that is cut off before it says so can be an update: it stays, and so does the last one that is one for sure
+        let all = [&["pacman -Syu", &cut][..], &since].concat();
+        assert_eq!(stays(&all)[..4], [1, 2, 3, 4]);
+        for (line, is) in [
+            ("pacman -Syu", Some(true)),
+            ("yay -S -y -u", Some(true)),
+            ("pacman --sync --sysupgrade", Some(true)),
+            ("pacman -S lua", Some(false)),
+            ("pacman -Rsu x", Some(false)),
+            ("pacman -S -- --sysupgrade", Some(false)),
+            ("", Some(false)),
+            (&cut, None),
+        ] {
+            assert_eq!(updates_all(line), is, "{line}");
+        }
+    }
+
     #[test]
     fn the_restore_point_that_runs_is_known_from_its_mount() {
         let line = |root: &str| {
             format!("22 1 0:20 / /proc rw - proc proc rw\n30 1 0:25 {root} / ro,relatime shared:1 - btrfs /dev/sda2 rw\n31 30 0:25 /@home /home rw - btrfs /dev/sda2 rw\n")
         };
-        assert_eq!(running_point(&line("/@/.snapshots/123/snapshot")), Some(123));
-        assert_eq!(running_point(&line("/@")), None);
-        assert_eq!(running_point(""), None);
+        assert_eq!(running_point(&line("/@/.snapshots/123/snapshot"), ""), Some(123));
+        assert_eq!(running_point(&line("/@"), "quiet rootflags=subvol=/@ rw"), None);
+        assert_eq!(running_point("", ""), None);
+        // an older version from the boot menu
+        let overlay = "30 1 0:40 / / rw,relatime - overlay overlay rw,lowerdir=/sysroot\n";
+        let started = "root=UUID=1 rootflags=rw,subvol=@/.snapshots/12/snapshot systemd.volatile=overlay";
+        assert_eq!(running_point(overlay, started), Some(12));
     }
 
     #[test]
@@ -536,11 +623,11 @@ mod tests {
         let pc = m.machine(0, &run);
         let found = counted(&pc);
         let item = &found.iter().find(|f| f.kind == Kind::RestorePoints).unwrap().items[0];
-        assert_eq!((item.name().as_str(), item.bytes, item.partial), ("29", 0, true));
+        assert_eq!((item.name().as_str(), item.bytes, item.partial), ("26", 0, true));
         let o = clean(&pc, &[Kind::RestorePoints]);
-        assert_eq!((o[0].points, o[0].freed, o[0].failed_count), (28, 0, 1));
+        assert_eq!((o[0].points, o[0].freed, o[0].failed_count), (25, 0, 1));
         assert_eq!(o[0].failed, ["1 restore point: Deleting snapshot failed."]);
-        assert_eq!(all.borrow().len(), 13);
+        assert_eq!(all.borrow().len(), 16);
     }
 
     #[test]

@@ -657,7 +657,7 @@ settings (where it opens, hidden items, the see-through window) are in Minos its
     | Old logs | the journal's closed files whose last line is older than 14 days | yes |
     | Crash reports | the core files systemd keeps of programs that crashed, mine and the system's | yes |
     | Current packages | the other downloaded packages, and the old ones with them. Going back to one, or installing it again, then needs the internet | no |
-    | Old restore points | those the system made by itself, through snapper, so that the boot menu follows. The newest five stay, as do the newest five from before an update, my own, and the one that is running. Their size is not shown: btrfs knows it only after a long count | no |
+    | Old restore points | those the system made by itself, through snapper, so that the boot menu follows. These stay: the newest five, the newest five from before a change of the packages, the one that Undo the last update goes back to, my own, and the one that is running. Their size is not shown: btrfs knows it only after a long count | no |
 
     A small helper removes them (`/usr/lib/yggdrasil/cleanup`, packages/cleanup). It takes the kinds by a fixed word each and never
     a path, and finds again by itself what goes. Old packages need `pacman-contrib`, restore points `snapper`; without them those
