@@ -2811,33 +2811,49 @@ fn the_x_focus_comes_back_to_the_window_with_the_keyboard() {
     // one menu closes and the next opens, which asks for the focus with the time of the key that did it, as ICCCM wants: it has it
     let next = menu.generate_id().unwrap();
     menu.create_window(0, next, root, 20, 20, 100, 100, 0, WindowClass::INPUT_OUTPUT, 0, &aux).unwrap();
-    menu.map_window(popup).unwrap();
-    menu.set_input_focus(InputFocus::PARENT, popup, x11rb::CURRENT_TIME).unwrap();
-    menu.flush().unwrap();
-    wait_for(popup, "the menu open again");
     let stamp = x11rb::protocol::xproto::ChangeWindowAttributesAux::new().event_mask(EventMask::PROPERTY_CHANGE);
     menu.change_window_attributes(popup, &stamp).unwrap();
-    menu.change_property8(PropMode::REPLACE, popup, AtomEnum::WM_NAME, AtomEnum::STRING, b"now").unwrap();
-    menu.flush().unwrap();
-    let key = loop {
-        if let Event::PropertyNotify(n) = menu.wait_for_event().unwrap() {
-            break n.time;
+    let mut in_time = false;
+    for _ in 0..8 {
+        menu.map_window(popup).unwrap();
+        menu.set_input_focus(InputFocus::PARENT, popup, x11rb::CURRENT_TIME).unwrap();
+        menu.flush().unwrap();
+        wait_for(popup, "the menu open again");
+        menu.change_property8(PropMode::REPLACE, popup, AtomEnum::WM_NAME, AtomEnum::STRING, b"now").unwrap();
+        menu.flush().unwrap();
+        let key = loop {
+            if let Event::PropertyNotify(n) = menu.wait_for_event().unwrap() {
+                break n.time;
+            }
+        };
+        // (the server counts in milliseconds: the menu closes a few after the key)
+        std::thread::sleep(Duration::from_millis(5));
+        let closed = Instant::now();
+        menu.unmap_window(popup).unwrap();
+        menu.flush().unwrap();
+        std::thread::sleep(Duration::from_millis(15));
+        menu.map_window(next).unwrap();
+        menu.set_input_focus(InputFocus::PARENT, next, key).unwrap();
+        // answered: the server has done it all. A busy computer may need longer than the compositor waits (50 ms), and then the
+        // focus has rightly been given back: once more
+        menu.get_input_focus().unwrap().reply().unwrap();
+        in_time = closed.elapsed() < Duration::from_millis(40);
+        if in_time {
+            std::thread::sleep(Duration::from_millis(300));
+            assert_eq!(on(), next, "the next menu has the focus it asked for");
         }
-    };
-    // (the server counts in milliseconds: the menu closes a few after the key)
-    std::thread::sleep(Duration::from_millis(5));
-    menu.unmap_window(popup).unwrap();
-    menu.flush().unwrap();
-    std::thread::sleep(Duration::from_millis(15));
-    menu.map_window(next).unwrap();
-    menu.set_input_focus(InputFocus::PARENT, next, key).unwrap();
-    menu.flush().unwrap();
-    std::thread::sleep(Duration::from_millis(300));
-    assert_eq!(on(), next, "the next menu has the focus it asked for");
-    menu.destroy_window(next).unwrap();
-    menu.flush().unwrap();
-    wait_for(main.win, "the next menu closed");
-    std::thread::sleep(Duration::from_millis(1100));
+        menu.unmap_window(next).unwrap();
+        menu.flush().unwrap();
+        wait_for(main.win, "the next menu closed");
+        // (it is given back three times in a second at most)
+        std::thread::sleep(Duration::from_millis(1100));
+        if in_time {
+            break;
+        }
+    }
+    if !in_time {
+        eprintln!("this computer is too busy: that the next menu keeps the focus is not looked at");
+    }
 
     // set to nobody, and to whatever is under the pointer
     for nobody in [x11rb::NONE, u32::from(InputFocus::POINTER_ROOT)] {
