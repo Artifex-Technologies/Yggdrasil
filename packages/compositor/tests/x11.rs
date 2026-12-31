@@ -2638,6 +2638,233 @@ fn a_dialog_stays_in_front_of_its_full_screen_window_and_takes_the_keyboard() {
     drop((tool, modal, main));
 }
 
+/// What a window may have done to it (_MOTIF_WM_HINTS), as Wine writes it: closed too while it is enabled, only moved while the
+/// program has disabled it (a message box of its is up).
+fn enabled(o: &Opened, yes: bool) {
+    const FUNCTIONS: u32 = 1;
+    const MOVE: u32 = 1 << 2;
+    const CLOSE: u32 = 1 << 5;
+    let hints = o.conn.intern_atom(false, b"_MOTIF_WM_HINTS").unwrap().reply().unwrap().atom;
+    let value = [FUNCTIONS, if yes { MOVE | CLOSE } else { MOVE }, 0, 0, 0];
+    o.conn.change_property32(PropMode::REPLACE, o.win, hints, hints, &value).unwrap();
+    o.conn.flush().unwrap();
+}
+
+/// A message box of a Windows program that is not full screen (YGG-398). Wine never says that a dialog is modal; it disables the
+/// window the dialog belongs to. A click on that window leaves the keyboard with the box, and a small tool window that must be answered
+/// takes it as it opens. Enabled again, the window has the keyboard as ever; a program that is not Wine's and cannot be closed is
+/// not disabled.
+#[test]
+fn a_window_that_wine_disabled_leaves_the_keyboard_to_its_dialog() {
+    if !xwayland_installed() {
+        eprintln!("skipped: XWayland is not installed");
+        return;
+    }
+    let _l = limit(90, "a disabled window's dialog");
+    let (comp, display) = with_xwayland_on(&["--size", "800x600"], |_| {});
+    let open = |class: &[u8], size: (u16, u16), states: &[&[u8]], parent: Option<u32>| {
+        let kind = parent.map(|_| &b"_NET_WM_WINDOW_TYPE_DIALOG"[..]);
+        open_x11(&display, Ask { class, rgb: 0xff0000, size, states, kind, parent, pid: None })
+    };
+    // a click on the window, where none of its dialogs covers it
+    let click = |app_id: &str| {
+        let (x, y, w, h) = comp.window(app_id).unwrap().rect();
+        let others: Vec<_> = comp.windows().iter().filter(|o| o.app_id != app_id).map(|o| o.rect()).collect();
+        let free =
+            |&(px, py): &(i32, i32)| !others.iter().any(|&(x, y, w, h)| px >= x - 8 && px < x + w + 8 && py >= y - 40 && py < y + h + 8);
+        let spots = [(x + 5, y + 5), (x + w - 5, y + h - 5), (x + 5, y + h - 5), (x + w - 5, y + 5)];
+        let (px, py) = spots.into_iter().find(free).expect("a spot of the window that is free");
+        comp.must(&format!("pointer {px} {py}"));
+        comp.must("click left");
+        std::thread::sleep(Duration::from_millis(300));
+    };
+
+    // (Valve's Wine gives a program that is no Steam game this class)
+    let other = open(b"steam_proton\0steam_proton\0", (500, 400), &[], None);
+    enabled(&other, false);
+    let asks = open(b"box\0Box\0", (150, 100), &[b"_NET_WM_STATE_SKIP_TASKBAR"], Some(other.win));
+    comp.wait(10, "its message box has the keyboard", |c| c.focus().contains("Box"));
+    click("steam_proton");
+    assert!(comp.focus().contains("Box"), "and keeps it: {}", comp.focus());
+    drop((asks, other));
+    comp.wait(10, "both gone", |c| c.windows().is_empty());
+
+    let main = open(b"tool.exe\0tool.exe\0", (500, 400), &[], None);
+    enabled(&main, true);
+    comp.wait(10, "the program has the keyboard", |c| c.focus().contains("tool.exe"));
+    enabled(&main, false);
+    let ask = open(b"ask\0Ask\0", (150, 100), &[b"_NET_WM_STATE_SKIP_TASKBAR"], Some(main.win));
+    comp.wait(10, "the message box has the keyboard", |c| c.focus().contains("Ask"));
+    click("tool.exe");
+    assert!(comp.focus().contains("Ask"), "the box keeps the keyboard: {}", comp.focus());
+    comp.must(&format!("activate {}", client_of(&comp, "tool.exe")));
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(comp.focus().contains("Ask"), "nor does the dock take it from it: {}", comp.focus());
+
+    // the box asks in turn (it is disabled too), in a small tool window: Wine marks that as it marks its helpers
+    enabled(&ask, false);
+    let sure = open(b"sure\0sure.exe\0", (120, 80), &[b"_NET_WM_STATE_SKIP_TASKBAR", b"_NET_WM_STATE_SKIP_PAGER"], Some(ask.win));
+    comp.wait(10, "the tool window shown", |c| c.window("sure.exe").is_some());
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(comp.focus().contains("Ask"), "of a window that is not Wine's: a helper as ever: {}", comp.focus());
+    drop(sure);
+    enabled(&ask, true);
+    enabled(&main, true);
+    drop(ask);
+    comp.wait(10, "answered: the program has the keyboard", |c| c.focus().contains("tool.exe"));
+    enabled(&main, false);
+    let pick = open(b"tool.exe\0pick.exe\0", (150, 100), &[b"_NET_WM_STATE_SKIP_TASKBAR", b"_NET_WM_STATE_SKIP_PAGER"], Some(main.win));
+    comp.wait(10, "the tool window that must be answered has the keyboard", |c| c.focus().contains("pick.exe"));
+    click("tool.exe");
+    assert!(comp.focus().contains("pick.exe"), "and keeps it: {}", comp.focus());
+
+    // a palette that opens meanwhile is a helper: the one to be answered is there already
+    let helper = [&b"_NET_WM_STATE_SKIP_TASKBAR"[..], b"_NET_WM_STATE_SKIP_PAGER"];
+    let palette = open(b"tool.exe\0palette.exe\0", (100, 80), &helper, Some(main.win));
+    comp.wait(10, "the palette shown", |c| c.window("palette.exe").is_some());
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(comp.focus().contains("pick.exe"), "the palette takes nothing: {}", comp.focus());
+    click("tool.exe");
+    assert!(comp.focus().contains("pick.exe"), "nor by a click on their window: {}", comp.focus());
+    drop(palette);
+
+    // enabled again with its dialog still open: a click on it is for it
+    enabled(&main, true);
+    std::thread::sleep(Duration::from_millis(200));
+    click("tool.exe");
+    assert!(comp.focus().contains("tool.exe"), "the enabled window has the keyboard: {}", comp.focus());
+    drop((pick, main));
+    comp.wait(10, "both gone", |c| c.windows().is_empty());
+
+    // a program that is not Wine's, whose window cannot be closed: its dialog that is not modal leaves it the keyboard
+    let main = open(b"main\0Main\0", (500, 400), &[], None);
+    enabled(&main, false);
+    comp.wait(10, "the other program", |c| c.focus().contains("Main"));
+    let find = open(b"find\0Find\0", (150, 100), &[], Some(main.win));
+    comp.wait(10, "its dialog", |c| c.focus().contains("Find"));
+    click("Main");
+    assert!(comp.focus().contains("Main"), "the window clicked has the keyboard: {}", comp.focus());
+    drop((find, main));
+}
+
+/// An X11 window that has the keyboard has the X input focus too, also after a program has taken it away without a word to the window
+/// manager (YGG-398). A menu that takes the focus itself (dmenu, Wine's own) and closes leaves it with the root window, and a program can set
+/// it to nobody: the window had no keys then until another one was used. One that insists is left alone.
+#[test]
+fn the_x_focus_comes_back_to_the_window_with_the_keyboard() {
+    if !xwayland_installed() {
+        eprintln!("skipped: XWayland is not installed");
+        return;
+    }
+    use x11rb::protocol::xproto::InputFocus;
+    use x11rb::protocol::Event;
+    let _l = limit(60, "the X focus lost and given back");
+    let (comp, display) = with_xwayland();
+    let main = open_x11(
+        &display,
+        Ask { class: b"main\0Main\0", rgb: 0xff0000, size: (300, 200), states: &[], kind: None, parent: None, pid: None },
+    );
+    let watch = x11rb::protocol::xproto::ChangeWindowAttributesAux::new().event_mask(EventMask::KEY_PRESS | EventMask::FOCUS_CHANGE);
+    main.conn.change_window_attributes(main.win, &watch).unwrap();
+    main.conn.flush().unwrap();
+    let on = || main.conn.get_input_focus().unwrap().reply().unwrap().focus;
+    let wait_for = |want: u32, what: &str| {
+        let start = Instant::now();
+        while on() != want {
+            assert!(start.elapsed() < Duration::from_secs(5), "{what}: the X focus is on {:#x}, not {want:#x}", on());
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    };
+    let key_comes = |what: &str| {
+        while main.conn.poll_for_event().unwrap().is_some() {}
+        comp.must("key a");
+        let start = Instant::now();
+        loop {
+            if let Some(Event::KeyPress(_)) = main.conn.poll_for_event().unwrap() {
+                return;
+            }
+            assert!(start.elapsed() < Duration::from_secs(5), "{what}: no key comes");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    };
+    comp.wait(10, "the window has the keyboard", |c| c.focus().contains("Main"));
+    wait_for(main.win, "at first");
+    key_comes("at first");
+
+    // a menu that takes the focus itself: it keeps it while it is open
+    let (menu, screen) = x11rb::connect(Some(&display)).unwrap();
+    let root = menu.setup().roots[screen].root;
+    let popup = menu.generate_id().unwrap();
+    let aux = CreateWindowAux::new().background_pixel(0xff00).override_redirect(1);
+    menu.create_window(0, popup, root, 20, 20, 100, 100, 0, WindowClass::INPUT_OUTPUT, 0, &aux).unwrap();
+    menu.map_window(popup).unwrap();
+    menu.set_input_focus(InputFocus::PARENT, popup, x11rb::CURRENT_TIME).unwrap();
+    menu.flush().unwrap();
+    wait_for(popup, "the menu open");
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(on(), popup, "the menu keeps it while it is open");
+    menu.unmap_window(popup).unwrap();
+    menu.flush().unwrap();
+    wait_for(main.win, "the menu closed");
+    key_comes("the menu closed");
+
+    // one menu closes and the next opens, which asks for the focus with the time of the key that did it, as ICCCM wants: it has it
+    let next = menu.generate_id().unwrap();
+    menu.create_window(0, next, root, 20, 20, 100, 100, 0, WindowClass::INPUT_OUTPUT, 0, &aux).unwrap();
+    menu.map_window(popup).unwrap();
+    menu.set_input_focus(InputFocus::PARENT, popup, x11rb::CURRENT_TIME).unwrap();
+    menu.flush().unwrap();
+    wait_for(popup, "the menu open again");
+    let stamp = x11rb::protocol::xproto::ChangeWindowAttributesAux::new().event_mask(EventMask::PROPERTY_CHANGE);
+    menu.change_window_attributes(popup, &stamp).unwrap();
+    menu.change_property8(PropMode::REPLACE, popup, AtomEnum::WM_NAME, AtomEnum::STRING, b"now").unwrap();
+    menu.flush().unwrap();
+    let key = loop {
+        if let Event::PropertyNotify(n) = menu.wait_for_event().unwrap() {
+            break n.time;
+        }
+    };
+    // (the server counts in milliseconds: the menu closes a few after the key)
+    std::thread::sleep(Duration::from_millis(5));
+    menu.unmap_window(popup).unwrap();
+    menu.flush().unwrap();
+    std::thread::sleep(Duration::from_millis(15));
+    menu.map_window(next).unwrap();
+    menu.set_input_focus(InputFocus::PARENT, next, key).unwrap();
+    menu.flush().unwrap();
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(on(), next, "the next menu has the focus it asked for");
+    menu.destroy_window(next).unwrap();
+    menu.flush().unwrap();
+    wait_for(main.win, "the next menu closed");
+    std::thread::sleep(Duration::from_millis(1100));
+
+    // set to nobody, and to whatever is under the pointer
+    for nobody in [x11rb::NONE, u32::from(InputFocus::POINTER_ROOT)] {
+        menu.set_input_focus(InputFocus::NONE, nobody, x11rb::CURRENT_TIME).unwrap();
+        menu.flush().unwrap();
+        menu.get_input_focus().unwrap().reply().unwrap();
+        wait_for(main.win, "set to nobody");
+        key_comes("set to nobody");
+    }
+
+    // a program that takes it away each time it is given back is left alone
+    std::thread::sleep(Duration::from_millis(1200));
+    while main.conn.poll_for_event().unwrap().is_some() {}
+    let mut given = 0;
+    menu.set_input_focus(InputFocus::NONE, x11rb::NONE, x11rb::CURRENT_TIME).unwrap();
+    menu.flush().unwrap();
+    let start = Instant::now();
+    while start.elapsed() < Duration::from_millis(900) {
+        if let Some(Event::FocusIn(_)) = main.conn.poll_for_event().unwrap() {
+            given += 1;
+            menu.set_input_focus(InputFocus::NONE, x11rb::NONE, x11rb::CURRENT_TIME).unwrap();
+            menu.flush().unwrap();
+        }
+    }
+    assert!((1..=3).contains(&given), "given back {given} times");
+}
+
 /// Wine's helper windows (YGG-156): a tool window or one that must not be activated (Wine marks both skip-taskbar and
 /// skip-pager) and a 1x1 window are drawn, but take no keyboard when they are shown and are not in the window list (the
 /// dock's) or the switcher. A click on one still gives it the keyboard.
