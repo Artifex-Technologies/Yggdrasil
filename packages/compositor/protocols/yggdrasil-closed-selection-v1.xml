@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<protocol name="yggdrasil_closed_selection_v1">
+  <interface name="yggdrasil_closed_selection_v1" version="1">
+    <description summary="this program has no clipboard">
+      A sign, with nothing to ask for: a client that sees this global gets no clipboard, no primary selection and no drag from
+      other clients, and gives them none. Limbo looks for it on the socket of a throwaway guest before it shows the guest's
+      windows, as a compositor that does not know the mark in the security context's app id would share the clipboard.
+    </description>
+  </interface>
+</protocol>

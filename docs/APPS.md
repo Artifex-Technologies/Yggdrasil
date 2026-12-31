@@ -89,7 +89,7 @@ and tiers. Memory shows Sarina's notes as stars on a tree that can be turned, zo
 
 ![Sarina: a run waiting on an approval card before a command](../assets/screenshots/sarina.png)
 
-![Sarina's notes as stars on a tree, the ones used for an answer glowing](../assets/screenshots/sarina-notes.png)
+![Sarina's notes as a tree made of their connections, the ones used for an answer glowing in gold](../assets/screenshots/sarina-notes.png)
 
 ## Lock screen and login screen
 
