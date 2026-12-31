@@ -749,7 +749,10 @@ settings (where it opens, hidden items, the see-through window) are in Minos its
   orientation or mode asks "Keep these display settings?" and is put back after 15 s unless kept; a thread of Settings' own
   waits for the answer, so the change is put back even when Settings is on the screen that went black. **Identify** has the
   panel show each display's number large in its middle for 3 s. With one display there is no box: its settings show at once,
-  without Disconnect. On a 2-in-1, Lock rotation and the on-screen keyboard's switch ([LAPTOP.md](LAPTOP.md)). HDR is not
+  without Disconnect. While a display is scaled above 100 %, **Older programs (X11)** has a switch for how those are drawn: sharply, at
+  the display's own resolution (as it comes), or enlarged with the desktop, all in their usual size but soft (`stretch = true` in
+  xwayland.conf, [COMPOSITOR.md](COMPOSITOR.md)); it holds at once, though a program that is open may have to be
+  opened again to get its right size. On a 2-in-1, Lock rotation and the on-screen keyboard's switch ([LAPTOP.md](LAPTOP.md)). HDR is not
   offered. Dragging is unit-tested (`displays.rs`: the snapping, the joining up, the main display at 0,0).
 - **Games** (`yggdrasil-settings games`): the graphics cards a game can draw on, fixes for particular games, and frame generation.
   "Win key opens the start menu" (panel.conf's `start_over_fullscreen`, on at first): off, the key on its own does nothing while a

@@ -118,7 +118,7 @@ pub fn files() -> Vec<PathBuf> {
         crate::shortcuts::config_path(),
         crate::xwayland::gtk_ini_path(),
         crate::xwayland::opaque_path(),
-        crate::xwayland::xwayland_conf_path(),
+        yggdrasil_conf::x11::path(),
         x11_keyboard,
         vconsole,
         yggdrasil_wm::input::InputConf::path(),
