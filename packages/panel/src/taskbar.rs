@@ -1,6 +1,6 @@
 //! The Windows-style layout's taskbar (Settings > Appearance > Layout): one strip along any edge of the main display instead of
 //! the top bar and the dock. The start button and the apps (the dock's items: pinned first, then the running ones) sit at its
-//! start or in its middle; the bar add-ons, the tray, the status button (network, sound and a laptop's battery: quick settings,
+//! start or in its middle; the Recycle Bin (unless `taskbar_bin` is off), the bar add-ons, the tray, the status button (network, sound and a laptop's battery: quick settings,
 //! quick.rs) and the date and time with the notifications' bell (the notification centre, centre.rs) at its far end. Pure layout
 //! and drawing, no Wayland.
 //!
@@ -236,7 +236,7 @@ fn status_len(vertical: bool, battery: bool) -> f32 {
 
 /// What `paint` draws from.
 pub fn key(k: &mut Key, m: &Model, hover: Option<usize>, end: &Plan) {
-    k.add((hover, end, m.fylgja.snap.master));
+    k.add((hover, end, m.fylgja.snap.master, m.conf.taskbar_bin));
     pills::key(k, m);
     shell::apps_key(k, m);
 }
@@ -286,7 +286,9 @@ pub fn paint(
     let items = shell::dock_items(m);
     let apps: Vec<&shell::DockItem> = items.iter().filter(|it| it.app_id != shell::TRASH_ID).collect();
     // the start button and a few apps keep their room; what may not give way takes the apps', never the start button's
-    let room = |apps: usize| len - 2.0 * END - group_len(apps) - GAP;
+    let bin = items.last().filter(|it| it.app_id == shell::TRASH_ID && m.conf.taskbar_bin);
+    let bin_len = if bin.is_some() { BTN + GAP } else { 0.0 };
+    let room = |apps: usize| len - 2.0 * END - group_len(apps) - GAP - bin_len;
     *end = barplan::plan(&far_end(m, s, edge, fonts, icons, lk.text), room(apps.len().min(4)), room(0), GAP, end);
     let battery = pills::battery(m);
     for slot in end.shown() {
@@ -400,7 +402,14 @@ pub fn paint(
         };
         hits.push(Hit { rect: px(r), action });
     }
-    let tail_len = end.used + GAP;
+    if let Some(it) = bin {
+        // at the far end's inner side, so that it stays there however many apps are open
+        let r = piece(edge, len - END - end.used - bin_len, BTN, thick, BTN);
+        button(pix, r, false, lit(&hits));
+        app_icon(pix, s, (r.0 + r.2 / 2.0, r.1 + r.3 / 2.0), it, fonts, icons);
+        hits.push(Hit { rect: px(r), action: Action::Dock(it.app_id.clone()) });
+    }
+    let tail_len = end.used + GAP + bin_len;
 
     // ---- the start button and the apps, from the start or in the middle
     let start = group_start(m.conf.taskbar_align, len, group_len(apps.len()), tail_len);
@@ -415,7 +424,6 @@ pub fn paint(
     }
     hits.push(Hit { rect: px(r), action: Action::Logo });
     let mut at = start + BTN + GAP;
-    let isz = (ICON * s) as u32;
     for it in apps.iter().take(fit) {
         let r = piece(edge, at, BTN, thick, BTN);
         if m.ask_lit && it.wins.iter().any(|&wi| shell::asks(&m.wins[wi].app_id)) {
@@ -424,19 +432,7 @@ pub fn paint(
             button(pix, r, it.active, lit(&hits));
         }
         let (cx, cy) = (r.0 + r.2 / 2.0, r.1 + r.3 / 2.0);
-        let (ix, iy) = ((cx * s - isz as f32 / 2.0).round() as i32, (cy * s - isz as f32 / 2.0).round() as i32);
-        match (it.guest, icons.get_app(&it.icon, isz)) {
-            (Some(colour), _) => shell::paint_guest(pix, fonts, (ix as f32, iy as f32, ICON * s), &it.name, colour),
-            (_, Some(p)) => paint::draw_pixmap(pix, p, ix, iy),
-            _ => {
-                // no icon in the theme: a tile in a deep shade of the accent with the app's first letter, as the dock draws it
-                let (tile, ink) = paint::letter_tile();
-                paint::fill_rounded(pix, ix as f32, iy as f32, ICON * s, ICON * s, 6.0 * s, tile);
-                let letter: String = it.name.chars().next().map(|c| c.to_uppercase().to_string()).unwrap_or_default();
-                let lw = paint::text_width(&fonts.bold, 13.0 * s, &letter);
-                paint::draw_text(pix, &fonts.bold, 13.0 * s, cx * s - lw / 2.0, cy * s, ink, &letter);
-            }
-        }
+        app_icon(pix, s, (cx, cy), it, fonts, icons);
         // running: a short line on the side toward the screen's edge; the focused app's is longer and in the accent
         if !it.wins.is_empty() {
             let (long, c): (f32, Rgba) = if it.active { (16.0, paint::accent(255)) } else { (6.0, lk.dim) };
@@ -452,6 +448,24 @@ pub fn paint(
         at += BTN + GAP;
     }
     hits
+}
+
+/// An app's icon (or the Recycle Bin's) with its middle at (cx, cy), in the taskbar's units.
+fn app_icon(pix: &mut Pixmap, s: f32, (cx, cy): (f32, f32), it: &shell::DockItem, fonts: &Fonts, icons: &mut Icons) {
+    let isz = (ICON * s) as u32;
+    let (ix, iy) = ((cx * s - isz as f32 / 2.0).round() as i32, (cy * s - isz as f32 / 2.0).round() as i32);
+    match (it.guest, icons.get_app(&it.icon, isz)) {
+        (Some(colour), _) => shell::paint_guest(pix, fonts, (ix as f32, iy as f32, ICON * s), &it.name, colour),
+        (_, Some(p)) => paint::draw_pixmap(pix, p, ix, iy),
+        _ => {
+            // no icon in the theme: a tile in a deep shade of the accent with the app's first letter, as the dock draws it
+            let (tile, ink) = paint::letter_tile();
+            paint::fill_rounded(pix, ix as f32, iy as f32, ICON * s, ICON * s, 6.0 * s, tile);
+            let letter: String = it.name.chars().next().map(|c| c.to_uppercase().to_string()).unwrap_or_default();
+            let lw = paint::text_width(&fonts.bold, 13.0 * s, &letter);
+            paint::draw_text(pix, &fonts.bold, 13.0 * s, cx * s - lw / 2.0, cy * s, ink, &letter);
+        }
+    }
 }
 
 /// The taskbar's own menu (a right click on its empty part), as the tray pop-up's menus are keyed.
@@ -680,6 +694,45 @@ mod tests {
         }
         assert_eq!(menu_choice(4), Some(MenuChoice::Edge(TaskbarEdge::Top)));
         assert_eq!(menu_choice(0), None);
+    }
+
+    /// YGG-361: the Recycle Bin is beside the far end's things on every edge, clear of them and of the apps however many are open, under
+    /// Windows' name; switched off, its room is the apps' again.
+    #[test]
+    fn the_recycle_bin_has_its_place_beside_the_far_end() {
+        let Some(fonts) = Fonts::load() else { return };
+        let mut icons = Icons::new();
+        for edge in TaskbarEdge::ALL {
+            let mut m = crate::quick::tests_model();
+            m.conf = PanelConf { layout: yggdrasil_conf::DesktopLayout::Windows, taskbar_edge: edge, ..PanelConf::default() };
+            for i in 0..60 {
+                m.apps.push(crate::apps::App { id: format!("app{i}"), name: format!("App {i}"), ..Default::default() });
+                m.pinned.push(format!("app{i}"));
+            }
+            let mut painted = |m: &Model| {
+                let size = if edge.vertical() { (64, 900) } else { (1600, 48) };
+                let mut pix = Pixmap::new(size.0, size.1).unwrap();
+                paint(&mut pix, 1.0, m, edge, &fonts, &mut icons, None, &mut Plan::default())
+            };
+            let apps = |hits: &[Hit]| hits.iter().filter(|h| matches!(&h.action, Action::Dock(id) if id != shell::TRASH_ID)).count();
+            let bin = Action::Dock(shell::TRASH_ID.into());
+            let hits = painted(&m);
+            let at: Vec<usize> = (0..hits.len()).filter(|i| hits[*i].action == bin).collect();
+            assert_eq!(at.len(), 1, "{edge:?}");
+            let span = |r: Rect| if edge.vertical() { (r.1, r.1 + r.3) } else { (r.0, r.0 + r.2) };
+            let (from, to) = span(hits[at[0]].rect);
+            for (i, h) in hits.iter().enumerate().filter(|(i, _)| *i != at[0]) {
+                let (a, b) = span(h.rect);
+                // what was drawn before it is the far end, what comes after it the start button and the apps
+                assert!(if i < at[0] { a >= to } else { b <= from }, "{edge:?}: {:?} at {a} to {b}, the bin at {from} to {to}", h.action);
+            }
+            assert_eq!(shell::dock_items(&m).last().map(|it| it.name.clone()), Some("Recycle Bin".to_string()));
+            let with = apps(&hits);
+            m.conf.taskbar_bin = false;
+            let hits = painted(&m);
+            assert!(!hits.iter().any(|h| h.action == bin), "{edge:?}: switched off");
+            assert_eq!(apps(&hits), with + 1, "{edge:?}: its room is an app's");
+        }
     }
 
     /// The status button is one button to the pointer, with its battery an area of its own first (a right click there opens the

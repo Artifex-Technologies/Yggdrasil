@@ -755,3 +755,59 @@ fn a_guest_stands_in_the_dock_as_itself() {
     }
     assert!(t.d.p.running(), "{}", t.d.p.log());
 }
+
+/// The Windows-style taskbar has the Recycle Bin (YGG-361): it fills as a file is deleted, a click opens it in Minos, its menu empties it,
+/// and switched off in panel.conf it goes at once.
+#[test]
+fn the_taskbar_has_the_recycle_bin() {
+    let Some(panel) = program("YGGDRASIL_TEST_PANEL") else { return };
+    let _l = limit(200, "the Recycle Bin");
+    const BAR: &str = "yggdrasil-taskbar";
+    const EMPTY: (u8, u8, u8) = (52, 168, 83);
+    const FULL: (u8, u8, u8) = (224, 60, 70);
+    let mut t = Dock::start(LAPTOP, &panel, 2, "");
+    let home = t.d.comp.dir.join("home");
+    // (the panel reads the pack's folders when it starts and when the pack changes)
+    let pack = home.join(".local/share/icons/bins/64x64/places");
+    std::fs::create_dir_all(&pack).unwrap();
+    solid_png(&pack.join("user-trash.png"), (64, 64), EMPTY);
+    solid_png(&pack.join("user-trash-full.png"), (64, 64), FULL);
+    std::fs::write(home.join(".config/yggdrasil/appearance.conf"), "style = dark\nicons = bins\n").unwrap();
+    let conf = |more: &str| {
+        std::fs::write(home.join(".config/yggdrasil/panel.conf"), format!("reduce_motion = yes\nlayout = windows\n{more}")).unwrap()
+    };
+    conf("");
+    t.d.comp.wait(LONG, "the empty bin on the taskbar", |_| seen(&t, BAR, EMPTY).is_some());
+    t.d.at_rest();
+    let at = seen(&t, BAR, EMPTY).unwrap();
+    keep_shot(&t.d.comp.screenshot("HEADLESS-1"), "recycle-bin-empty");
+    assert_eq!((at.2, at.3), (24, 24), "as large as an app's icon: {at:?}");
+    assert!(at.0 > 1280 / 2, "toward the far end: {at:?}");
+
+    let files = home.join(".local/share/Trash/files");
+    std::fs::create_dir_all(&files).unwrap();
+    std::fs::write(files.join("a letter"), "x").unwrap();
+    t.d.comp.wait(LONG, "the full bin", |_| seen(&t, BAR, FULL) == Some(at) && seen(&t, BAR, EMPTY).is_none());
+
+    let middle = (at.0 + 12, at.1 + 12);
+    let started = home.join("minos-was-started");
+    let asked = |t: &Dock, what: &str, end: &str| {
+        t.d.comp.wait(LONG, what, |_| std::fs::read_to_string(&started).is_ok_and(|a| a.trim_end().ends_with(end)));
+        std::fs::remove_file(&started).unwrap();
+    };
+    t.ctl("pointer", middle);
+    t.d.comp.must("click");
+    asked(&t, "the bin open in Minos", "Trash/files");
+    t.d.comp.must("click right");
+    t.wait_popup("its menu", true);
+    t.d.at_rest();
+    keep_shot(&t.d.comp.screenshot("HEADLESS-1"), "recycle-bin-menu");
+    // Open, and Empty Recycle Bin: rows of 30 in a card that ends 10 above the taskbar, with 6 of room in it
+    t.ctl("pointer", (middle.0, 720 - 48 - 10 - 6 - 15));
+    t.d.comp.must("click");
+    asked(&t, "the question whether to empty it", "trash: --empty-trash");
+
+    conf("taskbar_bin = no\n");
+    t.d.comp.wait(LONG, "no bin", |_| seen(&t, BAR, FULL).is_none());
+    assert!(layer(&t.d.comp.layers(), BAR).is_some() && t.d.p.running(), "{}", t.d.p.log());
+}

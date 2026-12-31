@@ -403,6 +403,8 @@ pub struct PanelConf {
     /// The taskbar reserves no room and stays away until the pointer reaches its edge, as the dock comes back over a full-screen
     /// window.
     pub taskbar_autohide: bool,
+    /// The Recycle Bin has its place on the taskbar (the macOS-style dock always has its Trash).
+    pub taskbar_bin: bool,
     /// The screen edge the dock sits on.
     pub dock_pos: DockPos,
     /// Dock icon size in pixels (the dock grows around it).
@@ -495,6 +497,7 @@ impl Default for PanelConf {
             taskbar_align: TaskbarAlign::Center,
             taskbar_locked: true,
             taskbar_autohide: false,
+            taskbar_bin: true,
             dock_pos: DockPos::Bottom,
             dock_icon: 44,
             dock_gap: 4,
@@ -594,6 +597,7 @@ impl PanelConf {
                 "taskbar_align" => c.taskbar_align = TaskbarAlign::parse(v).unwrap_or(c.taskbar_align),
                 "taskbar_locked" => c.taskbar_locked = !matches!(v, "no" | "false" | "off" | "0"),
                 "taskbar_autohide" => c.taskbar_autohide = matches!(v, "yes" | "true" | "on" | "1"),
+                "taskbar_bin" => c.taskbar_bin = !matches!(v, "no" | "false" | "off" | "0"),
                 "dock_pos" => {
                     c.dock_pos = match v {
                         "left" => DockPos::Left,
@@ -668,7 +672,7 @@ impl PanelConf {
     }
 
     /// Every setting as the file has it: its key and its value.
-    fn keys(&self) -> [(&'static str, String); 46] {
+    fn keys(&self) -> [(&'static str, String); 47] {
         let yes_no = |on: bool| if on { "yes".to_string() } else { "no".to_string() };
         [
             ("layout", self.layout.as_str().into()),
@@ -677,6 +681,7 @@ impl PanelConf {
             ("taskbar_align", self.taskbar_align.as_str().into()),
             ("taskbar_locked", yes_no(self.taskbar_locked)),
             ("taskbar_autohide", yes_no(self.taskbar_autohide)),
+            ("taskbar_bin", yes_no(self.taskbar_bin)),
             ("dock_pos", self.dock_pos.edge().as_str().into()),
             ("dock_icon", self.dock_icon.to_string()),
             ("dock_gap", self.dock_gap.to_string()),
@@ -863,6 +868,7 @@ mod tests {
             taskbar_align: TaskbarAlign::Start,
             taskbar_locked: false,
             taskbar_autohide: true,
+            taskbar_bin: false,
             dock_pos: DockPos::Right,
             dock_icon: 60,
             dock_gap: 0,
@@ -1040,6 +1046,7 @@ mod tests {
         assert_eq!((d.layout, d.taskbar_edge, d.taskbar_align), (DesktopLayout::MacOs, TaskbarEdge::Bottom, TaskbarAlign::Center));
         assert!(d.taskbar_locked && !d.taskbar_autohide, "locked until unlocked, shown until auto-hidden");
         assert!(PanelConf::parse("taskbar_autohide = yes").taskbar_autohide);
+        assert!(d.taskbar_bin && !PanelConf::parse("taskbar_bin = no").taskbar_bin, "there until it is switched off");
         assert!(!d.dock_autohide && PanelConf::parse("dock_autohide = yes").dock_autohide);
         assert_eq!(DockPos::Left.edge(), TaskbarEdge::Left);
         let c = PanelConf::parse("layout = windows\ntaskbar_edge = top\ntaskbar_align = start\ntaskbar_locked = no\n");
