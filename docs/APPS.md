@@ -62,8 +62,8 @@ In a wider window it has the scientific keys and the history beside them.
 
 ## Task Manager
 
-Ctrl + Shift + Esc, laid out like Windows 11's: processes with network and GPU columns and Efficiency mode, a Performance page
-for every graphics card, startup apps, users, details and services: [packages/taskmanager](../packages/taskmanager/README.md).
+Ctrl + Shift + Esc: the whole computer in live tiles over the list of programs (with a card and graphics in the processor, dGPU
+and iGPU), the chosen program beside it, network and GPU columns, Efficiency mode, a Performance page for every graphics card, startup apps, users, details and services: [packages/taskmanager](../packages/taskmanager/README.md).
 
 ![The Task Manager: Performance, a graphics card's page](../assets/screenshots/taskmanager.png)
 

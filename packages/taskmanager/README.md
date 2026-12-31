@@ -1,16 +1,16 @@
 # Task Manager
 
-Yggdrasil's task manager (`yggdrasil-taskmanager`), laid out like the one on Windows 11, in the desktop's look (light or dark,
-the accent colour from Settings). Ctrl+Shift+Esc opens it; pressing it again brings the open one to the front.
+Yggdrasil's task manager (`yggdrasil-taskmanager`), in the desktop's look (light or dark, the accent color
+from Settings). Ctrl+Shift+Esc opens it; pressing it again brings the open one to the front.
 
 | | |
 | --- | --- |
 | ![The Task Manager, Processes](../../assets/screenshots/taskmanager-processes.png) | ![The Task Manager, a graphics card's page](../../assets/screenshots/taskmanager.png) |
-| *Processes, with the GPU, GPU engine and GPU memory columns.* | *Performance: a graphics card's engines and memory (a made-up AMD card; `scripts/screenshots.sh`).* |
+| *Processes: the whole computer in tiles, the programs, and the chosen one at the right.* | *Performance: a graphics card's engines and memory (a made-up AMD card; `scripts/screenshots.sh`).* |
 
 | Tab | What it shows and does |
 |:--|:--|
-| Processes | Apps (a window's process with all its helpers), background processes and the system's, with CPU, memory, disk, network and graphics (GPU, GPU engine, GPU memory) shaded by how busy they are. End task, force it to end, suspend and resume, Efficiency mode, bring to front, close its windows, properties, search online |
+| Processes | On top a tile each for the processor, memory, disk, network and every graphics card, with the last minute in it; a click opens its page. With a card and graphics in the processor the tiles are called dGPU and iGPU. Below, apps (a window's process with all its helpers), background processes and the system's, with CPU, memory, disk, network and graphics (GPU, GPU engine, GPU memory) shaded by how busy they are, and what each section uses together. At the right (in a window from about 920 points wide) this computer's parts, or the chosen program with its shares and what can be done with it. End task, force it to end, suspend and resume, Efficiency mode, bring to front, close its windows, properties, search online |
 | Performance | Live graphs over a minute: CPU (overall or each logical processor), memory, each disk, each network adapter, each graphics card (its engines, memory, sensors and link; the AI models Ollama has loaded) |
 | App history | Processor time and disk read and written for each app since it started |
 | Startup apps | Autostart entries and the background services switched on in your account: enable or disable them |
@@ -20,7 +20,7 @@ the accent colour from Settings). Ctrl+Shift+Esc opens it; pressing it again bri
 
 Run new task starts a program, opens a folder or a web address, with administrator rights when asked (pkexec).
 
-How it reads: a background thread looks at /proc once a second (twice, every 4 seconds or paused, at the bottom of the sidebar),
+How it reads: a background thread looks at /proc once a second (twice, every 4 seconds or paused, at the foot of the window),
 so the window stays smooth; about 3 % of one processor core while it is open, nothing when closed. The graphics cards are asked
 only while Processes, Details or Performance shows (see below), the network per process only while Processes shows in a window
 that is drawn (not while it is minimized or covered), services and sign-ins only while their tab does. Memory is a process's own (resident minus shared), so an app's helper processes add up without counting shared
@@ -28,7 +28,11 @@ libraries twice. Another account's processes are ended through polkit (it asks f
 belongs to the system or the desktop session asks first.
 
 Ideas from [task-manager-for-mac](https://github.com/yatindma/task-manager-for-mac) (MIT, Swift): the seven tabs and the
-heat shading; no code from it (different language and system).
+heat shading; and from [Argus](https://github.com/Ray-lea/Argus) (AGPL-3.0): the tiles over the list and the pane beside it. No
+code from either.
+
+`yggdrasil-taskmanager --demo` opens the window with a made-up computer and made-up programs, for pictures; it does nothing to a
+program.
 
 ## Network per process
 
@@ -66,7 +70,7 @@ gap), and the test's own loopback connection in the real dump, with both kinds o
 As on Windows 11: right-click an app or a process on Processes or Details and tick Efficiency mode. It gets the lowest
 processor priority (nice 19) and the idle disk class (`ioprio_set`, IOPRIO_CLASS_IDLE: it reads and writes only when nothing
 else wants the disk); on an app, all of its processes of yours. Linux keeps both per thread, so every thread is changed, and
-helpers it starts later inherit them. The Status column then shows a green leaf and "Efficiency mode". It is offered only for
+helpers it starts later inherit them. A green leaf and "Efficiency mode" then stand after its name. It is offered only for
 your own programs, and not for the desktop's or the system's own processes (the compositor, the panel, sound, dbus, ...),
 which would slow everything down.
 

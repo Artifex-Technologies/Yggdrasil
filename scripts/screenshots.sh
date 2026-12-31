@@ -81,7 +81,8 @@ declare -A ACTIONS=(
     [settings-wallpaper]="wait 30"
     [settings-font]="wait 20"
     [settings-fonts-installed]="wait 20"
-    [taskmanager]="tap 474 304; wait 3; tap 735 498; wait 5"
+    [taskmanager-processes]="tap 700 503; wait 1"
+    [taskmanager]="wait 3; tap 533 504; wait 5"
     [events-security]="tap 1100 395; wait 2"
     [events-problems]="pointer 960 820; wait 1"
     [minos-privacy-menu]="pointer 900 322; click right; wait 3"
@@ -211,8 +212,8 @@ shots() {
     shot minos-transfers-collapsed      desktop app minos /home/example/Documents --demo-transfers=collapsed
     shot minos-transfers-failed         desktop app minos /home/example/Documents --demo-transfers=failed
     shot minos-transfers-light          desktop app minos /home/example/Documents --demo-transfers
-    shot taskmanager-processes          desktop app yggdrasil-taskmanager
-    shot taskmanager                    desktop app yggdrasil-taskmanager
+    shot taskmanager-processes          desktop app yggdrasil-taskmanager --demo
+    shot taskmanager                    desktop app yggdrasil-taskmanager --tab gpu
     shot events                         desktop app yggdrasil-events --demo
     shot events-security                desktop app yggdrasil-events --demo security
     shot events-setup-light             desktop app yggdrasil-events --demo setup
@@ -381,7 +382,7 @@ sandbox() {
         local f
         for f in "$drm"/.pci/*; do mv "$f" "$drm/.pci/$(basename "$f" | tr _ :)"; done
         for f in "$drm"/*/device; do ln -sfn "$(readlink "$f" | tr _ :)" "$f"; done
-        args+=(--ro-bind "$drm" /sys/class/drm --ro-bind "$data/proc/cpuinfo" /proc/cpuinfo)
+        args+=(--ro-bind "$drm" /sys/class/drm --ro-bind "$data/proc/cpuinfo" /proc/cpuinfo --ro-bind "$data/proc/uptime" /proc/uptime)
     fi
     bwrap "${args[@]}" --setenv PATH /usr/bin --setenv OUT /run/ygg/out --setenv ONLY "$only" --setenv REPO /run/ygg/src \
         /usr/bin/bash /run/ygg/src/scripts/screenshots.sh --inside "$machine"

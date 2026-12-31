@@ -180,3 +180,57 @@ fn services_of_the_same_name_are_told_apart() {
     w.press(Key::ArrowDown);
     assert_eq!((w.at(), chosen(&w)), ("clock".into(), vec!["clock"]));
 }
+
+/// The front page of a wide window: tiles that open their pages, and the pane that ends the chosen program with its helpers.
+#[test]
+fn a_tile_opens_its_page_and_the_pane_ends_a_program() {
+    let mut w = open(Tab::Processes);
+    let tile = w.nodes().find(|n| n.role() == Role::Button && n.label() == Some("Memory")).expect("a tile for the memory");
+    assert_eq!(tile.description(), Some("100 %, 16.0 GB of 16.0 GB"));
+    assert!(w.nodes().all(|n| n.label() != Some("End task")), "nothing is chosen");
+    w.tab_to("Paint (3)");
+    w.press(Key::Space);
+    assert_eq!(w.app.sel_pid, Some(100));
+    assert_eq!(w.nodes().filter(|n| n.label() == Some("End task")).count(), 1, "in the pane, not in the foot as well");
+
+    let mut w = open(Tab::Processes);
+    w.tab_to("Disk");
+    w.press(Key::Enter);
+    assert_eq!((w.app.tab, w.app.perf), (Tab::Performance, PerfItem::Disk(0)));
+}
+
+/// In a narrow window the pane goes and "End task" stands in the foot; the search is under the strip, and nothing is lost.
+#[test]
+fn a_narrow_window_has_everything_too() {
+    for wide in [760.0, 900.0, 1100.0] {
+        let app = App::showing(Arc::new(Shared::new(data(), Tab::Processes, PerfItem::Cpu)), Tab::Processes, PerfItem::Cpu);
+        let w = Window::open(app, vec2(wide, 480.0));
+        let end = w.nodes().filter(|n| n.label() == Some("End task")).count();
+        assert_eq!(end, usize::from(wide < 1000.0), "{wide}");
+        for (name, role) in
+            [("Search", Role::TextInput), ("Services", Role::Tab), ("Run new task", Role::Button), ("Update speed", Role::ComboBox)]
+        {
+            let at = w
+                .nodes()
+                .find(|n| n.label() == Some(name) && n.role() == role)
+                .and_then(|n| n.bounds())
+                .unwrap_or_else(|| panic!("{wide}: {name}"));
+            assert!(at.x0 >= 0.0 && at.x1 <= wide as f64 && at.x1 - at.x0 > 40.0, "{wide}: {name} at {at:?}");
+        }
+    }
+}
+
+/// `--demo` is for pictures: its processes' numbers may be those of real programs, so it does nothing to them.
+#[test]
+fn a_made_up_system_ends_nothing() {
+    let mut child = std::process::Command::new("sleep").arg("30").spawn().unwrap();
+    let mut app = demo::app(Tab::Processes, PerfItem::Cpu);
+    app.apply(Act::Signal { pids: vec![child.id()], sig: libc::SIGKILL, what: "End sleep".into() });
+    std::thread::sleep(std::time::Duration::from_millis(100));
+    let runs = child.try_wait().unwrap().is_none();
+    let _ = child.kill();
+    let _ = child.wait();
+    assert!(runs, "a real process was ended");
+    let names: Vec<_> = gpu_names(&app.shared.data.lock().unwrap().gpu.devices);
+    assert_eq!(names, ["dGPU", "iGPU"]);
+}
