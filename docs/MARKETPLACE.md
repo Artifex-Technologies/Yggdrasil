@@ -228,6 +228,16 @@ lists. **The system's own builds** (the `local_builds` list in its catalog and t
 Labyrinth `/usr/share/labyrinth/pkgbuilds`: Sarina, Heimdall, Limbo, the WhiteSur themes ...) are left out, because the AUR has
 unrelated packages with the same names (a different `heimdall-git`, a different WhiteSur version).
 
+- **An update that closes a security hole stands at the top**, under "Security fixes", with what was wrong, how bad it is and the
+  bulletin's name ("Any program could read the notes (medium, LSB-2027-001)"). It is in "All updates" as well, and Update all takes
+  it like any other. The words come from the operating system's own list, which its integration names together with the key the list
+  is signed with (`security`, `security_key`, [INTEGRATIONS.md](INTEGRATIONS.md)). Agora fetches it after the look for updates, only
+  when one is waiting and at most every six hours; the request says nothing about this computer. `gpgv` checks the signature each time
+  the list is read. A list without a good one, or signed before the one in `~/.local/state/agora`, is not used, and the last good one
+  stays (`packages/market/src/holes.rs`). This works without Heimdall, which reads the same list.
+
+  ![The Updates page: two updates that close security holes stand above the others (a made-up system)](../assets/screenshots/marketplace-updates.png)
+
 - **A package that takes the place of an old one is an update too.** When a repository's package replaces an installed one
   (pacman's "Replace X with os/Y?"), the page has one line for it: the new name, the versions, and "replaces X". It counts like
   any other, here and in Settings > General > Software Update ([packages/updates](../packages/updates/README.md)).

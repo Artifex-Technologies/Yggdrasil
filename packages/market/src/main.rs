@@ -10,6 +10,7 @@ mod carry_page;
 mod catalog;
 mod details;
 mod history;
+mod holes;
 mod install;
 mod names;
 #[cfg(test)]
@@ -68,6 +69,8 @@ enum Msg {
     Image(String, Option<std::path::PathBuf>),
     /// The result of looking for updates.
     Updates(catalog::Found),
+    /// Which of them close a security hole; it comes after them, as it may have to be fetched.
+    Holes(holes::Holes),
     /// About a list of apps: saved, opened, or how much there is to download.
     Carry(carry_page::News),
 }
@@ -97,6 +100,8 @@ struct App {
     jobs: Vec<install::Shared>,
     installs: Vec<history::Item>,
     update_list: Vec<catalog::Update>,
+    /// Those that close a security hole, with what the operating system says of each hole (YGG-745).
+    holes: holes::Holes,
     /// Whether the last check's list is the update servers' own, and why not; None before the first check (updates paused).
     updates_asked: Option<yggdrasil_updates::Asked>,
     /// Why the AUR could not be asked about the apps that came from it (YGG-542).
@@ -240,6 +245,7 @@ impl App {
             jobs: vec![],
             installs: vec![],
             update_list: vec![],
+            holes: Default::default(),
             updates_asked: None,
             aur_silent: None,
             held_list: vec![],
@@ -334,7 +340,11 @@ impl App {
         self.last_check = Some(Instant::now());
         let (tx, ctx) = (self.tx.clone(), ctx.clone());
         std::thread::spawn(move || {
-            let _ = tx.send(Msg::Updates(catalog::check_updates()));
+            let found = catalog::check_updates();
+            let updates = found.updates.clone();
+            let _ = tx.send(Msg::Updates(found));
+            ctx.request_repaint();
+            let _ = tx.send(Msg::Holes(catalog::holes(&updates)));
             ctx.request_repaint();
         });
     }
@@ -373,6 +383,7 @@ impl App {
                     self.kept_back = catalog::kept_back();
                     self.joined = found.joined;
                 }
+                Msg::Holes(holes) => self.holes = holes,
                 Msg::Fetched(i, res) => {
                     if i < self.repos.len() {
                         match res.and_then(|t| catalog::load_repo(&self.repos[i], &t)) {
@@ -1473,6 +1484,20 @@ impl App {
         if !self.joined.is_empty() {
             self.section(ui, &format!("New in {}", catalog::system_name()), None);
             joined_list(ui, &self.pal, &self.joined);
+        }
+        let closing: Vec<catalog::Update> = self.update_list.iter().filter(|u| self.holes.contains_key(&u.name)).cloned().collect();
+        if !closing.is_empty() {
+            self.section(ui, "Security fixes", None);
+            for u in &closing {
+                ui.horizontal(|ui| {
+                    cell(ui, [260.0, 20.0], RichText::new(&u.name).size(13.0));
+                    ui.label(RichText::new(u.change()).size(12.0).color(self.pal.dim));
+                });
+                for hole in &self.holes[&u.name] {
+                    ui.add(egui::Label::new(RichText::new(hole.line()).size(12.5).color(self.pal.amber)).wrap());
+                }
+                ui.add_space(4.0);
+            }
         }
         let mine = catalog::with_updates(&self.apps, &self.installed);
         if !mine.is_empty() {
@@ -2985,6 +3010,32 @@ mod tests {
         let has = |what: &str| texts.iter().filter(|t| *t == what).count();
         assert_eq!(has("1 package can be updated (the apps from the AUR could not be checked: it did not answer)."), 1, "{texts:?}");
         assert_eq!((has("saga-git"), has("1.0-1 -> 1.1-1, replaces notes"), has("Update all")), (1, 1, 1), "{texts:?}");
+    }
+
+    /// YGG-745: an update that closes a security hole stands above the others with what was wrong, and in the whole list too.
+    #[test]
+    fn updates_that_close_a_hole_come_first_and_say_what_it_was() {
+        use super::*;
+        let mut app = bare();
+        let of = |name: &str| catalog::Update { name: name.into(), old: "1-1".into(), new: "2-1".into(), ..Default::default() };
+        app.tx.send(Msg::Updates(catalog::Found { updates: vec![of("abc"), of("notes-git")], ..Default::default() })).unwrap();
+        app.receive(&egui::Context::default());
+        let page = |app: &mut App| updates_page(&egui::Context::default(), app, vec![]);
+        assert!(!page(&mut app).iter().any(|(t, ..)| t == "Security fixes"));
+        let long = "Any program could read the notes, and this sentence goes on for longer than the page is wide, so it has a second line";
+        let hole = |name: &str| holes::Hole { name: "LSB-2027-001".into(), what: long.into(), severity: name.into() };
+        // the second is of an update that is no longer in the list
+        let holes = [("notes-git", hole("high")), ("gone", hole("low"))].map(|(p, h)| (p.to_string(), vec![h]));
+        app.tx.send(Msg::Holes(holes.into())).unwrap();
+        app.receive(&egui::Context::default());
+        let texts = page(&mut app);
+        let from = texts.iter().position(|(t, ..)| t == "Security fixes").expect("the group's head");
+        let words: Vec<&str> = texts[from + 1..].iter().map(|(t, ..)| t.as_str()).collect();
+        let line = format!("{long} (high, LSB-2027-001)");
+        let (change, all) = ("1-1 -> 2-1", "All updates");
+        assert_eq!(words, ["notes-git", change, &line, all, "abc", change, "notes-git", change]);
+        let (_, at, cut) = &texts[from + 3];
+        assert!(at.right() <= 700.0 && at.height() > 24.0 && !cut, "{at:?}");
     }
 
     /// YGG-562: the names in the list of packages begin at one left edge, and what changes stands in one column beside them.

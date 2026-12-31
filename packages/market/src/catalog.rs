@@ -6,6 +6,7 @@
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::PathBuf;
 
+use crate::holes;
 use serde_json::{json, Value};
 use yggdrasil_conf::integrations::{self, Integration};
 
@@ -757,7 +758,7 @@ fn local_builds_in(catalog: &str) -> Vec<String> {
     strings(&c["local_builds"]).into_iter().filter(|n| !ok.contains(n)).collect()
 }
 
-fn newer(new: &str, old: &str) -> bool {
+pub fn newer(new: &str, old: &str) -> bool {
     std::process::Command::new("vercmp").args([new, old]).output().map(|o| String::from_utf8_lossy(&o.stdout).trim() == "1").unwrap_or(true)
 }
 
@@ -862,6 +863,13 @@ pub fn check_updates() -> Found {
     let aur = aur_updates(&repos, &local, "yay");
     let ignore = aur_ignore(repos.foreign.as_deref().unwrap_or_default(), &aur_allowed(), &local);
     found(repos, aur, &ignore, &integrations::all(), package_info)
+}
+
+/// The security holes these updates close, by the operating system's own list (holes.rs).
+pub fn holes(updates: &[Update]) -> holes::Holes {
+    let all = integrations::all();
+    let os = all.iter().find(|i| i.kind == "packages" && i.get("security").is_some());
+    holes::closed_by(updates, os, state_file("security"))
 }
 
 /// What the AUR has that is newer, by `yay -Qua` with the package lists of the check `repos`, so that it asks about nothing a
