@@ -1,0 +1,19 @@
+# Yggdrasil's screen watch, a user service that is off until you turn it on: it writes down when a screen stands still because its
+# graphics driver no longer answers, and offers a restart. Turn on: systemctl --user enable --now yggdrasil-screenwatch
+[Unit]
+Description=Screen watch: notices a screen that stands still (Yggdrasil)
+Documentation=file:///usr/share/doc/yggdrasil-screenwatch/README.md
+# with Yggdrasil's own session only: not in another desktop, a text console or Safe Mode
+PartOf=yggdrasil-session.target
+# (after both: a target waits for what it wants unless that is ordered after it, and graphical-session.target waits for ours)
+After=yggdrasil-session.target graphical-session.target
+ConditionEnvironment=WAYLAND_DISPLAY
+
+[Service]
+ExecStart=/usr/bin/yggdrasil-screenwatch
+Restart=on-failure
+RestartSec=30
+NoNewPrivileges=true
+
+[Install]
+WantedBy=yggdrasil-session.target
