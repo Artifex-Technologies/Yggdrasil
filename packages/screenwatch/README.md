@@ -32,6 +32,12 @@ After sleep, a switch to another terminal, or when the note goes stale, it write
 says for each screen whether its frames come, and what happened last. It works over SSH and on a text console, also while the watch
 is off. A screen that stands still may go on showing what was on it, also while the session is locked: switch the monitor off.
 
+When the driver only lost a frame and works again, the screen can be brought back without a restart: switch to another terminal and
+back, let the computer sleep, or switch that one screen off and on (`yggdrasil-compositor ctl power NAME off`, then `on`; `status`
+gives the line, which names the source when the screen shows a copy of another). The driver is waited for meanwhile, so everything
+may stand still for half a minute. With a driver that has really stopped it does not help: the compositor then leaves that screen
+alone for thirty times as long as the try took, so that the others can be used, and the screen stays in the note.
+
 With every screen standing still, a short press of the power button still shuts the computer down in order. It can take a minute, as
 the driver is waited for.
 

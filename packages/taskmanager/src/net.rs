@@ -40,7 +40,7 @@ const NLMSG_ERROR: u16 = 2;
 const NLMSG_DONE: u16 = 3;
 const NLM_F_REQUEST: u16 = 1;
 const NLM_F_DUMP: u16 = 0x300;
-const INET_DIAG_INFO: u16 = 2;
+pub const INET_DIAG_INFO: u16 = 2;
 const NLA_TYPE_MASK: u16 = 0x3fff;
 /// struct nlmsghdr
 const NLMSG_HDR: usize = 16;
@@ -49,8 +49,8 @@ const DIAG_MSG: usize = 72;
 /// Where tcpi_bytes_acked and tcpi_bytes_received sit in struct tcp_info (linux/tcp.h; both since Linux 4.1).
 const TCPI_BYTES_ACKED: usize = 120;
 const TCPI_BYTES_RECEIVED: usize = 128;
-/// Every TCP state except LISTEN (no data), TIME_WAIT and the two SYN_RECV ones (no socket of a process, inode 0).
-const STATES: u32 = (1 << 1) | (1 << 2) | (1 << 4) | (1 << 5) | (1 << 7) | (1 << 8) | (1 << 9) | (1 << 11);
+/// Every TCP state except LISTEN (no data; connections.rs adds it), TIME_WAIT and the two SYN_RECV ones (no socket of a process, inode 0).
+pub const STATES: u32 = (1 << 1) | (1 << 2) | (1 << 4) | (1 << 5) | (1 << 7) | (1 << 8) | (1 << 9) | (1 << 11);
 
 fn align4(n: usize) -> usize {
     (n + 3) & !3
@@ -73,11 +73,23 @@ pub fn parse_tcp_info(b: &[u8]) -> Option<(u64, u64)> {
     Some((u64_at(b, TCPI_BYTES_ACKED)?, u64_at(b, TCPI_BYTES_RECEIVED)?))
 }
 
+/// The attributes after an inet_diag_msg (what each is, and its bytes); None for a message that is cut off.
+pub fn attributes(b: &[u8]) -> Option<Vec<(u16, &[u8])>> {
+    let mut at = DIAG_MSG;
+    let mut all = vec![];
+    b.get(..at)?;
+    while let (Some(len), Some(kind)) = (u16_at(b, at), u16_at(b, at + 2)) {
+        let Some(own) = b.get(at + 4..at + len as usize) else { break };
+        all.push((kind & NLA_TYPE_MASK, own));
+        at += align4(len as usize);
+    }
+    Some(all)
+}
+
 /// One inet_diag_msg with its attributes; None without a tcp_info.
 pub fn parse_diag_msg(b: &[u8]) -> Option<Sock> {
-    if b.len() < DIAG_MSG {
-        return None;
-    }
+    let (_, info) = attributes(b)?.into_iter().find(|(kind, _)| *kind == INET_DIAG_INFO)?;
+    let (sent, received) = parse_tcp_info(info)?;
     let dst = &b[24..40];
     let local = match b[0] as libc::c_int {
         libc::AF_INET => dst[0] == 127,
@@ -88,19 +100,6 @@ pub fn parse_diag_msg(b: &[u8]) -> Option<Sock> {
         }
         _ => false,
     };
-    let mut at = DIAG_MSG;
-    let mut bytes = None;
-    while at + 4 <= b.len() {
-        let len = u16_at(b, at)? as usize;
-        if len < 4 || at + len > b.len() {
-            break;
-        }
-        if u16_at(b, at + 2)? & NLA_TYPE_MASK == INET_DIAG_INFO {
-            bytes = parse_tcp_info(&b[at + 4..at + len]);
-        }
-        at += align4(len);
-    }
-    let (sent, received) = bytes?;
     Some(Sock { inode: u32_at(b, 68)? as u64, uid: u32_at(b, 64)?, local, sent, received })
 }
 
@@ -112,8 +111,8 @@ pub enum Step {
     Failed(i32),
 }
 
-/// The messages of one read: sockets go into `out`; Done at the end of the dump.
-pub fn parse_messages(buf: &[u8], out: &mut Vec<Sock>) -> Step {
+/// The messages of one read: sockets go into `out`, each as `one` reads it; Done at the end of the dump.
+pub fn parse_messages<T>(buf: &[u8], out: &mut Vec<T>, one: fn(&[u8]) -> Option<T>) -> Step {
     let mut at = 0;
     while at + NLMSG_HDR <= buf.len() {
         let (Some(len), Some(kind)) = (u32_at(buf, at), u16_at(buf, at + 4)) else { break };
@@ -128,7 +127,7 @@ pub fn parse_messages(buf: &[u8], out: &mut Vec<Sock>) -> Step {
                 let e = u32_at(body, 0).map(|e| e as i32).unwrap_or(-libc::EBADMSG);
                 return if e == 0 { Step::Done } else { Step::Failed(-e) };
             }
-            TCPDIAG_GETSOCK | SOCK_DIAG_BY_FAMILY => out.extend(parse_diag_msg(body)),
+            TCPDIAG_GETSOCK | SOCK_DIAG_BY_FAMILY => out.extend(one(body)),
             _ => {}
         }
         at += align4(len);
@@ -146,28 +145,28 @@ fn header(r: &mut [u8], kind: u16) {
 
 /// The request for every TCP socket, IPv4 and IPv6, with its tcp_info (struct inet_diag_req: family 0 is both, length of
 /// the addresses, which extras, the socket id (all zero: every socket), the states, the tables (unused)).
-fn request_both() -> [u8; NLMSG_HDR + 60] {
+fn request_both(states: u32) -> [u8; NLMSG_HDR + 60] {
     let mut r = [0u8; NLMSG_HDR + 60];
     header(&mut r, TCPDIAG_GETSOCK);
     r[NLMSG_HDR + 3] = 1 << (INET_DIAG_INFO - 1);
-    r[NLMSG_HDR + 52..NLMSG_HDR + 56].copy_from_slice(&STATES.to_ne_bytes());
+    r[NLMSG_HDR + 52..NLMSG_HDR + 56].copy_from_slice(&states.to_ne_bytes());
     r
 }
 
 /// The request for every TCP socket of one address family (struct inet_diag_req_v2: family, protocol, which extras, pad,
 /// the states, the socket id).
-fn request(family: u8) -> [u8; NLMSG_HDR + 56] {
+fn request(family: u8, states: u32) -> [u8; NLMSG_HDR + 56] {
     let mut r = [0u8; NLMSG_HDR + 56];
     header(&mut r, SOCK_DIAG_BY_FAMILY);
     r[NLMSG_HDR] = family;
     r[NLMSG_HDR + 1] = libc::IPPROTO_TCP as u8;
     r[NLMSG_HDR + 2] = 1 << (INET_DIAG_INFO - 1);
-    r[NLMSG_HDR + 4..NLMSG_HDR + 8].copy_from_slice(&STATES.to_ne_bytes());
+    r[NLMSG_HDR + 4..NLMSG_HDR + 8].copy_from_slice(&states.to_ne_bytes());
     r
 }
 
 /// Sends one request and reads its answer to the end.
-fn ask(fd: &std::os::fd::OwnedFd, req: &[u8], buf: &mut [u8], out: &mut Vec<Sock>) -> std::io::Result<()> {
+fn ask<T>(fd: &std::os::fd::OwnedFd, req: &[u8], buf: &mut [u8], out: &mut Vec<T>, one: fn(&[u8]) -> Option<T>) -> std::io::Result<()> {
     use std::os::fd::AsRawFd;
     let mut to: libc::sockaddr_nl = unsafe { std::mem::zeroed() };
     to.nl_family = libc::AF_NETLINK as libc::sa_family_t;
@@ -189,7 +188,7 @@ fn ask(fd: &std::os::fd::OwnedFd, req: &[u8], buf: &mut [u8], out: &mut Vec<Sock
         if n < 0 {
             return Err(std::io::Error::last_os_error());
         }
-        match parse_messages(&buf[..n as usize], out) {
+        match parse_messages(&buf[..n as usize], out, one) {
             Step::More if n > 0 => {}
             Step::More | Step::Done => return Ok(()),
             Step::Failed(e) => return Err(std::io::Error::from_raw_os_error(e)),
@@ -197,8 +196,14 @@ fn ask(fd: &std::os::fd::OwnedFd, req: &[u8], buf: &mut [u8], out: &mut Vec<Sock
     }
 }
 
-/// Every TCP socket the kernel lists, IPv4 and IPv6: one walk with the older request, else one per family.
+/// Every TCP socket with its byte counters.
 pub fn dump() -> std::io::Result<Vec<Sock>> {
+    dump_as(STATES, parse_diag_msg)
+}
+
+/// Every TCP socket in these states that the kernel lists, IPv4 and IPv6, each as `one` reads it: one walk with the older request, else
+/// one per family.
+pub fn dump_as<T>(states: u32, one: fn(&[u8]) -> Option<T>) -> std::io::Result<Vec<T>> {
     use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
     let raw = unsafe { libc::socket(libc::AF_NETLINK, libc::SOCK_DGRAM | libc::SOCK_CLOEXEC, NETLINK_SOCK_DIAG) };
     if raw < 0 {
@@ -218,12 +223,12 @@ pub fn dump() -> std::io::Result<Vec<Sock>> {
     };
     let mut out = Vec::with_capacity(256);
     let mut buf = vec![0u8; 64 * 1024];
-    if ask(&fd, &request_both(), &mut buf, &mut out).is_ok() {
+    if ask(&fd, &request_both(states), &mut buf, &mut out, one).is_ok() {
         return Ok(out);
     }
     out.clear();
     for family in [libc::AF_INET as u8, libc::AF_INET6 as u8] {
-        ask(&fd, &request(family), &mut buf, &mut out)?;
+        ask(&fd, &request(family, states), &mut buf, &mut out, one)?;
     }
     Ok(out)
 }
@@ -272,8 +277,12 @@ pub struct NetSampler {
     /// Socket inode -> the process that holds it.
     owner: HashMap<u64, Key>,
     scans: HashMap<Key, Scan>,
-    /// Sockets of yours that no process showed in a walk through all of them: not looked for again.
+    /// Sockets of yours that no process showed in a walk through all of them, and after a second one: not looked for again. (A
+    /// program that started between the list of the processes and the list of the sockets is only seen at the next look.)
+    missed: HashSet<u64>,
     unowned: HashSet<u64>,
+    /// The sockets of the last look.
+    last: HashSet<u64>,
     walked_all_at: Option<Instant>,
 }
 
@@ -291,7 +300,9 @@ impl NetSampler {
             at: None,
             owner: HashMap::new(),
             scans: HashMap::new(),
+            missed: HashSet::new(),
             unowned: HashSet::new(),
+            last: HashSet::new(),
             walked_all_at: None,
         }
     }
@@ -335,18 +346,30 @@ impl NetSampler {
         self.scans.insert(k, Scan { count, sockets, readable });
     }
 
-    /// The rates from a dump: which process holds each socket, and how much its counters grew since the last look.
-    pub fn attribute(&mut self, socks: &[Sock], procs: &[Proc], me: u32, now: Instant) -> HashMap<u32, Option<f64>> {
-        let mine = |uid: u32| me == 0 || uid == me;
-        let socks: Vec<&Sock> = socks.iter().filter(|s| s.inode != 0 && !s.local && mine(s.uid)).collect();
-        let eligible: Vec<Key> = procs.iter().filter(|p| !p.kernel && mine(p.uid)).map(key).collect();
+    /// The process that holds this socket, as far as `find_owners` found it.
+    pub fn owner_of(&self, inode: u64) -> Option<u32> {
+        self.owner.get(&inode).map(|k| k.0)
+    }
+
+    /// Looks for the processes that hold these sockets of yours (their inodes).
+    pub fn find_owners(&mut self, socks: &[u64], procs: &[Proc], me: u32, now: Instant) {
+        let eligible: Vec<Key> = procs.iter().filter(|p| !p.kernel && (me == 0 || p.uid == me)).map(key).collect();
         let live: HashSet<Key> = eligible.iter().copied().collect();
-        let present: HashSet<u64> = socks.iter().map(|s| s.inode).collect();
+        let present: HashSet<u64> = socks.iter().copied().collect();
         self.scans.retain(|k, _| live.contains(k));
+        // a process that closed a socket may hold a new one with as many files open as before: its count says nothing now
+        for i in self.last.iter().filter(|i| !present.contains(i)) {
+            if let Some(s) = self.owner.get(i).and_then(|k| self.scans.get_mut(k)) {
+                s.count = u64::MAX;
+            }
+        }
+        // the holder ended, and its socket is still there: another process has it as well
+        let left = present.iter().any(|i| self.owner.get(i).is_some_and(|k| !live.contains(k)));
         // every socket a process held at its last look stays known (one not connected yet shows in the dump later)
         self.owner.retain(|_, k| live.contains(k));
+        self.missed.retain(|i| present.contains(i));
         self.unowned.retain(|i| present.contains(i));
-        let unknown = |s: &Self| socks.iter().any(|x| !s.owner.contains_key(&x.inode) && !s.unowned.contains(&x.inode));
+        let unknown = |s: &Self| socks.iter().any(|i| !s.owner.contains_key(i) && !s.unowned.contains(i));
         if unknown(self) {
             // a new socket: looked for in the processes that opened or closed files since their last look, and new ones
             for &k in &eligible {
@@ -356,20 +379,29 @@ impl NetSampler {
                 }
             }
             // still not found (one closed a file as it opened a socket, or Linux before 6.2 gives no count): all of them,
-            // at most every 10 seconds
-            if unknown(self) && self.walked_all_at.is_none_or(|t| now.duration_since(t) >= Duration::from_secs(10)) {
+            // at most every 10 seconds, or when a holder ended
+            if unknown(self) && (left || self.walked_all_at.is_none_or(|t| now.duration_since(t) >= Duration::from_secs(10))) {
                 for &k in &eligible {
                     let count = self.scans.get(&k).map_or(0, |s| s.count);
                     self.scan(k, count);
                 }
                 self.walked_all_at = Some(now);
-                for s in &socks {
-                    if !self.owner.contains_key(&s.inode) {
-                        self.unowned.insert(s.inode);
+                for &i in socks.iter().filter(|i| !self.owner.contains_key(i)) {
+                    if !self.missed.insert(i) {
+                        self.unowned.insert(i);
                     }
                 }
             }
         }
+        self.last = present;
+    }
+
+    /// The rates from a dump: which process holds each socket, and how much its counters grew since the last look.
+    pub fn attribute(&mut self, socks: &[Sock], procs: &[Proc], me: u32, now: Instant) -> HashMap<u32, Option<f64>> {
+        let mine = |uid: u32| me == 0 || uid == me;
+        let socks: Vec<&Sock> = socks.iter().filter(|s| s.inode != 0 && !s.local && mine(s.uid)).collect();
+        let inodes: Vec<u64> = socks.iter().map(|s| s.inode).collect();
+        self.find_owners(&inodes, procs, me, now);
         // a look after a long gap (another tab was open) starts afresh instead of spreading the gap's traffic over now
         let secs = self.at.map(|t| now.duration_since(t).as_secs_f64()).filter(|&s| s <= 10.0).unwrap_or(0.0);
         let mut bytes: HashMap<u32, u64> = HashMap::new();
@@ -454,7 +486,7 @@ mod tests {
         // no tcp_info (an old kernel): not counted
         answer.extend(diag(libc::AF_INET, &[1, 1, 1, 1], 1000, 4247, None));
         let mut out = vec![];
-        assert_eq!(parse_messages(&answer, &mut out), Step::More);
+        assert_eq!(parse_messages(&answer, &mut out, parse_diag_msg), Step::More);
         assert_eq!(
             out,
             vec![
@@ -465,23 +497,23 @@ mod tests {
                 Sock { inode: 4246, uid: 0, local: false, sent: 7, received: 8 },
             ]
         );
-        assert_eq!(parse_messages(&nl(NLMSG_DONE, &[0, 0, 0, 0]), &mut out), Step::Done);
-        assert_eq!(parse_messages(&nl(NLMSG_ERROR, &(-libc::EACCES).to_ne_bytes()), &mut out), Step::Failed(libc::EACCES));
+        assert_eq!(parse_messages(&nl(NLMSG_DONE, &[0, 0, 0, 0]), &mut out, parse_diag_msg), Step::Done);
+        assert_eq!(parse_messages(&nl(NLMSG_ERROR, &(-libc::EACCES).to_ne_bytes()), &mut out, parse_diag_msg), Step::Failed(libc::EACCES));
         // a message that says it is longer than the read: refused, not read past the end
         let mut cut = diag(libc::AF_INET, &[8, 8, 8, 8], 1000, 1, Some(tcp_info(1, 1)));
         cut.truncate(40);
-        assert_eq!(parse_messages(&cut, &mut out), Step::Failed(libc::EBADMSG));
+        assert_eq!(parse_messages(&cut, &mut out, parse_diag_msg), Step::Failed(libc::EBADMSG));
         // a tcp_info from a kernel before 4.1 ends before the byte counters
         assert_eq!(parse_tcp_info(&[0u8; 104]), None);
     }
 
     #[test]
     fn the_requests_ask_for_tcp_info() {
-        let r = request_both();
+        let r = request_both(STATES);
         assert_eq!((u32_at(&r, 0), u16_at(&r, 4), u16_at(&r, 6)), (Some(76), Some(TCPDIAG_GETSOCK), Some(0x301)));
         assert_eq!((r[16], r[19]), (0, 2), "both families, with tcp_info");
         assert_eq!(u32_at(&r, 68), Some(STATES));
-        let r = request(libc::AF_INET6 as u8);
+        let r = request(libc::AF_INET6 as u8, STATES);
         assert_eq!(u32_at(&r, 0), Some(72));
         assert_eq!(u16_at(&r, 4), Some(SOCK_DIAG_BY_FAMILY));
         assert_eq!((r[16], r[17], r[18]), (libc::AF_INET6 as u8, libc::IPPROTO_TCP as u8, 2));
@@ -550,16 +582,48 @@ mod tests {
         assert_eq!(r[&200], Some(2_000.0));
         assert_eq!(r[&300], Some(200.0), "a socket opened since the last look counts whole");
         assert_eq!(r[&400], None);
-        // a socket no process shows (a process that hides its files): after a walk through all of them (at most every 10
+        // a socket no process shows (a process that hides its files): after two walks through all of them (at most every 10
         // seconds) it is left alone
         let third = vec![sock(501, 1000, 600, 3_000), sock(901, 1000, 1, 1)];
         ns.attribute(&third, &procs, 1000, t0 + Duration::from_millis(10_600));
+        assert!(!ns.unowned.contains(&901), "its program may only have been too new for the list of processes");
+        ns.attribute(&third, &procs, 1000, t0 + Duration::from_millis(20_700));
         assert!(ns.unowned.contains(&901));
         let walked = ns.walked_all_at;
-        let r = ns.attribute(&third, &procs, 1000, t0 + Duration::from_millis(11_100));
+        let r = ns.attribute(&third, &procs, 1000, t0 + Duration::from_millis(21_200));
         assert_eq!(ns.walked_all_at, walked, "not walked again for it");
         assert_eq!(r[&100], Some(0.0));
         assert_eq!(r[&300], Some(0.0), "its socket closed: nothing more");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Between two walks through all processes: who closed one socket and opened another, who started just now, and who has a socket
+    /// together with one that ended.
+    #[test]
+    fn a_new_holder_is_found_at_the_next_look() {
+        let root =
+            fixture(&[(100, &["socket:[501]", "/dev/null"]), (200, &["socket:[601]"]), (300, &["socket:[601]"]), (400, &["socket:[701]"])]);
+        let link = |to: &str, at: &str| {
+            let _ = std::fs::remove_file(root.join(at));
+            std::os::unix::fs::symlink(to, root.join(at)).unwrap();
+        };
+        let mut ns = NetSampler::with_root(&root);
+        let (all, t0) = ([p(100, 1000), p(200, 1000), p(300, 1000), p(400, 1000)], Instant::now());
+        let at = |ms| t0 + Duration::from_millis(ms);
+        // 400 has started since the processes were listed
+        ns.find_owners(&[501, 601, 701], &all[..3], 1000, at(0));
+        assert_eq!((ns.owner_of(501), ns.owner_of(701)), (Some(100), None));
+        ns.find_owners(&[501, 601, 701], &all, 1000, at(1000));
+        assert_eq!(ns.owner_of(701), Some(400));
+        // 100 has as many files open as before
+        link("socket:[502]", "100/fd/0");
+        ns.find_owners(&[502, 601, 701], &all, 1000, at(2000));
+        assert_eq!(ns.owner_of(502), Some(100));
+        // the one of 200 and 300 that was taken for the holder ends
+        let ended = ns.owner_of(601).unwrap();
+        let rest: Vec<Proc> = [100, 200, 300, 400].into_iter().filter(|pid| *pid != ended).map(|pid| p(pid, 1000)).collect();
+        ns.find_owners(&[502, 601, 701], &rest, 1000, at(3000));
+        assert_eq!(ns.owner_of(601), Some(500 - ended));
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -614,7 +678,7 @@ mod tests {
         let raw = unsafe { libc::socket(libc::AF_NETLINK, libc::SOCK_DGRAM | libc::SOCK_CLOEXEC, NETLINK_SOCK_DIAG) };
         let fd = unsafe { std::os::fd::OwnedFd::from_raw_fd(raw) };
         let (mut buf, mut v4) = (vec![0u8; 64 * 1024], vec![]);
-        ask(&fd, &request(libc::AF_INET as u8), &mut buf, &mut v4).unwrap();
+        ask(&fd, &request(libc::AF_INET as u8, STATES), &mut buf, &mut v4, parse_diag_msg).unwrap();
         assert!(v4.iter().any(|s| inode.contains(&s.inode)));
         drop(c);
     }

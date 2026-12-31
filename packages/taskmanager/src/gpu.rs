@@ -29,6 +29,12 @@ pub enum Vendor {
     Other,
 }
 
+/// The processor's own graphics first (AMD's sit behind the card), then the cards by where they sit.
+fn in_order(a: &Device, b: &Device) -> std::cmp::Ordering {
+    let place = |d: &Device| (d.integrated != Some(true), d.location.is_none(), d.location.clone(), d.key.clone());
+    place(a).cmp(&place(b))
+}
+
 /// One graphics card (or integrated graphics) now. A None is a number this card or driver does not give.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Device {
@@ -91,7 +97,7 @@ impl Device {
 pub struct ProcGpu {
     /// Its busiest engine's share, 0-100 (Windows' "GPU" column).
     pub util: f32,
-    /// "GPU 0 - 3D" (Windows' "GPU engine"); empty while it has used none.
+    /// "GPU - 3D" (front.rs, `gpu_names`); empty while it has used none.
     pub engine: String,
     /// Card memory it holds, bytes; None when the driver does not say.
     pub dedicated: Option<u64>,
@@ -782,17 +788,12 @@ impl GpuSampler {
             }
         }
 
-        // number the cards as Windows does: by where they sit (an integrated chip at 00:02.0 comes first)
-        devices.sort_by(|a, b| match (&a.location, &b.location) {
-            (Some(x), Some(y)) => x.cmp(y),
-            (Some(_), None) => std::cmp::Ordering::Less,
-            (None, Some(_)) => std::cmp::Ordering::Greater,
-            _ => a.key.cmp(&b.key),
-        });
+        devices.sort_by(in_order);
         snap.per_process = devices.iter().any(|g| g.vendor == Vendor::Nvidia || g.engines_yours);
 
         if want.procs {
-            let index: HashMap<&str, usize> = devices.iter().enumerate().map(|(i, g)| (g.key.as_str(), i)).collect();
+            // (by the names they have in the tiles and on Performance)
+            let names: HashMap<&str, String> = devices.iter().map(|g| g.key.as_str()).zip(crate::front::gpu_names(&devices)).collect();
             let started: HashMap<u32, (u64, u32)> = procs.iter().map(|p| (p.pid, (p.started.to_bits(), p.uid))).collect();
             let now = Instant::now();
             let mut live = HashSet::new();
@@ -807,8 +808,8 @@ impl GpuSampler {
                     }
                     if !label.is_empty() && (pg.engine.is_empty() || u > pg.util) {
                         pg.util = u;
-                        if let Some(i) = index.get(dev.as_str()) {
-                            pg.engine = format!("GPU {i} - {label}");
+                        if let Some(name) = names.get(dev.as_str()) {
+                            pg.engine = format!("{name} - {label}");
                         }
                     }
                 }
@@ -846,6 +847,24 @@ impl GpuSampler {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_processors_own_graphics_come_first() {
+        let d = |key: &str, at: Option<&str>, integrated| Device {
+            key: key.into(),
+            location: at.map(Into::into),
+            integrated,
+            ..Default::default()
+        };
+        let mut v = [
+            d("c", None, Some(false)),
+            d("b", Some("0000:04:00.0"), Some(false)),
+            d("a", Some("0000:01:00.0"), Some(false)),
+            d("own", Some("0000:0c:00.0"), Some(true)),
+        ];
+        v.sort_by(in_order);
+        assert_eq!(v.map(|d| d.key), ["own", "a", "b", "c"]);
+    }
 
     fn tree(files: &[(&str, &str)]) -> PathBuf {
         static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);

@@ -90,6 +90,7 @@ fn refused_unless_everything_says_a_virtual_machine_test() {
     // the plan itself: its own drive as the disk, or a two-part plan
     for (what, p, said) in [
         ("its own drive", plan_with(&[("disk", "\"DRIVE\"")]), "names its own drive"),
+        ("its own drive as another disk", fake::two_disks(&[("more_disks", r#"[{"disk": "DRIVE"}]"#)]), "names its own drive"),
         ("two parts", plan_with(&[("stage", "\"disk\"")]), "a whole plan"),
     ] {
         let (live, mut f) = vm("{}");

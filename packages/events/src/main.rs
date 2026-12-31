@@ -390,12 +390,7 @@ impl eframe::App for App {
         self.keys(&ctx);
 
         egui::Panel::top("strip").frame(egui::Frame::new().fill(pal.strip).inner_margin(Margin::symmetric(12, 4))).show(ui, |ui| {
-            ui.horizontal(|ui| {
-                chrome::strip_start(ui, &pal);
-                ui.label(RichText::new("Event Viewer").strong().size(14.0));
-                ui.label(RichText::new(if self.demo.is_some() { "made-up entries" } else { "this computer" }).size(12.0).color(pal.dim));
-                chrome::strip_end(ui, &pal);
-            });
+            self.strip(ui, &pal);
         });
 
         egui::Panel::left("logs")
@@ -430,6 +425,32 @@ impl eframe::App for App {
 }
 
 impl App {
+    /// The top strip: which log it is and what it holds, beside the window buttons.
+    fn strip(&self, ui: &mut egui::Ui, pal: &Palette) {
+        ui.horizontal(|ui| {
+            ui.set_min_height(30.0);
+            chrome::strip_start(ui, pal);
+            // which log it is, and what it holds; one problem's own name stands over its entries
+            let log = if matches!(self.log, Log::Problem { .. }) { &Log::Problems } else { &self.log };
+            // (cut off where it is long, with room left to move the window by)
+            let room = ui.available_width() - chrome::end_width(ui) - 60.0;
+            chrome::drag_by(
+                ui,
+                egui::Rect::from_min_size(egui::pos2(ui.cursor().left(), ui.max_rect().top()), vec2(room.max(0.0), 30.0)),
+                "log",
+            );
+            ui.scope(|ui| {
+                ui.set_max_width(room);
+                ui.add(egui::Label::new(RichText::new(log.title()).size(17.0).strong()).selectable(false).truncate());
+                ui.add_space(6.0);
+                if ui.available_width() > 60.0 {
+                    ui.add(egui::Label::new(RichText::new(log.about()).size(12.5).color(pal.dim)).selectable(false).truncate());
+                }
+            });
+            chrome::strip_end(ui, pal);
+        });
+    }
+
     fn sidebar(&mut self, ui: &mut egui::Ui, pal: &Palette, ctx: &egui::Context) {
         egui::ScrollArea::vertical().id_salt("logs-list").auto_shrink([false, false]).show(ui, |ui| {
             let on = matches!(self.log, Log::Problems | Log::Problem { .. });
@@ -502,16 +523,10 @@ impl App {
 
     fn header(&mut self, ui: &mut egui::Ui, pal: &Palette, ctx: &egui::Context) {
         let choices = self.log.has_choices();
-        if choices {
-            ui.horizontal(|ui| {
-                ui.label(RichText::new(self.log.title()).size(20.0).strong());
-                ui.add_space(6.0);
-                ui.label(RichText::new(self.log.about()).size(12.5).color(pal.dim));
-            });
-        } else {
+        if !choices {
             self.problem_head(ui, pal);
+            ui.add_space(4.0);
         }
-        ui.add_space(4.0);
         let mut changed = false;
         let mut reload = false;
         ui.horizontal_wrapped(|ui| {

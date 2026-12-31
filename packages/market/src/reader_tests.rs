@@ -229,3 +229,27 @@ fn an_earlier_jobs_line_has_one_named_link_at_any_width() {
         assert_eq!(pressed, [(Role::Link, Some("Show output, Painter: installed, with its brushes"))], "{width} wide");
     }
 }
+
+/// YGG-792: the page's name stands in the window's top strip beside Back, once, and an app's own page has the app's name instead.
+#[test]
+fn the_name_of_the_page_stands_in_the_top_strip() {
+    let ctx = egui::Context::default();
+    let mut app = agora();
+    app.search = "paint".into();
+    let pages = [
+        (Page::Discover, "Discover"),
+        (Page::Updates, "Updates"),
+        (Page::Carry, "Take your apps along"),
+        (Page::Publisher("Somebody".into()), "From Somebody"),
+        (Page::Search, "Results for \u{201c}paint\u{201d}"),
+    ];
+    for (page, name) in pages {
+        app.page = page;
+        let nodes = window(&ctx, &mut app, vec![vec![]; 2]);
+        let names: Vec<_> = nodes.iter().filter(|n| n.role() == Role::Label && n.value() == Some(name)).collect();
+        assert_eq!(names.len(), 1, "{name}");
+        assert!(names[0].bounds().is_some_and(|b| b.y1 < 44.0), "{name}: {:?}", names[0].bounds());
+    }
+    app.page = Page::Detail(0);
+    assert_eq!(app.title(), None);
+}

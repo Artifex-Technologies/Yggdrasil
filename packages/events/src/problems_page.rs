@@ -151,12 +151,6 @@ impl App {
 
     pub(crate) fn problems_page(&mut self, ui: &mut egui::Ui, pal: &Palette, ctx: &egui::Context) {
         ui.horizontal(|ui| {
-            ui.label(RichText::new(self.log.title()).size(20.0).strong());
-            ui.add_space(6.0);
-            ui.label(RichText::new(self.log.about()).size(12.5).color(pal.dim));
-        });
-        ui.add_space(4.0);
-        ui.horizontal(|ui| {
             // as high as the field, so that all of them stand on one line
             ui.set_min_height(24.0);
             if ui.button("Refresh").on_hover_text("Read the journal again (F5)").clicked() {
@@ -382,6 +376,7 @@ mod tests {
                 let ctx = ui.ctx().clone();
                 app.receive();
                 app.keys(&ctx);
+                egui::Panel::top("strip").show(ui, |ui| app.strip(ui, &pal));
                 egui::CentralPanel::default().show(ui, |ui| {
                     if app.log == Log::Problems {
                         app.problems_page(ui, &pal, &ctx);
@@ -420,6 +415,23 @@ mod tests {
 
         fn says(&self, words: &str) -> bool {
             self.nodes.iter().any(|(_, n)| n.label().or(n.value()).is_some_and(|l| l.contains(words)))
+        }
+    }
+
+    #[test]
+    fn the_logs_name_stands_once_in_the_strip() {
+        let mut w = Window::open();
+        let at = |w: &Window, words: &str| -> Vec<f64> {
+            let named = w.nodes.iter().filter(|(_, n)| n.label().or(n.value()) == Some(words));
+            named.filter_map(|(_, n)| Some(n.bounds()?.y0)).collect()
+        };
+        for log in [Log::Problems, Log::Security] {
+            w.app.log = log.clone();
+            w.frame(vec![]);
+            for words in [log.title(), log.about().to_string()] {
+                let at = at(&w, &words);
+                assert!(at.len() == 1 && at[0] < 40.0, "{words}: {at:?}");
+            }
         }
     }
 

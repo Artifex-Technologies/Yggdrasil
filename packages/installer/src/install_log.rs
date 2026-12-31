@@ -212,10 +212,10 @@ pub fn places_here() -> Vec<Place> {
 }
 
 /// The removable drives in lsblk's JSON that are plugged in and not open: what every system can write (FAT, exFAT, NTFS), and not
-/// an EFI partition. Nothing is offered of the disk that is installed onto (`but`), of the medium the system started from (it has
+/// an EFI partition. Nothing is offered of the disks that are installed onto (`but`), of the medium the system started from (it has
 /// an ISO's file system, also where it runs from memory), and of a disk with a partition open somewhere else than where drives are
 /// opened for the person.
-pub fn drives(lsblk: &str, removable: &dyn Fn(&str) -> bool, but: Option<&str>) -> Vec<Place> {
+pub fn drives(lsblk: &str, removable: &dyn Fn(&str) -> bool, but: &[String]) -> Vec<Place> {
     use serde_json::Value;
     fn all<'a>(x: &'a Value, out: &mut Vec<&'a Value>) {
         out.push(x);
@@ -230,7 +230,9 @@ pub fn drives(lsblk: &str, removable: &dyn Fn(&str) -> bool, but: Option<&str>) 
         let mut on_it = vec![];
         all(disk, &mut on_it);
         let elsewhere = |m: &String| !m.starts_with("/run/media/") && !m.starts_with("/media/");
-        if disk["path"].as_str() == but || on_it.iter().any(|x| x["fstype"] == "iso9660" || open_at(x).iter().any(elsewhere)) {
+        if but.iter().any(|path| disk["path"] == path.as_str())
+            || on_it.iter().any(|x| x["fstype"] == "iso9660" || open_at(x).iter().any(elsewhere))
+        {
             continue;
         }
         for x in on_it {
@@ -249,7 +251,7 @@ pub fn drives(lsblk: &str, removable: &dyn Fn(&str) -> bool, but: Option<&str>) 
 }
 
 /// The drives of this computer that are not open now (lsblk needs no root).
-pub fn drives_here(but: Option<&str>) -> Vec<Place> {
+pub fn drives_here(but: &[String]) -> Vec<Place> {
     let out = Command::new("lsblk")
         .args(["-J", "-b", "-o", "PATH,MAJ:MIN,FSTYPE,LABEL,PARTTYPE,SIZE,RO,MOUNTPOINTS"])
         .stdin(Stdio::null())
@@ -439,12 +441,12 @@ mod tests {
             part("sdg", "vfat", r#""WHOLE""#, ""),
         ];
         let list = format!(r#"{{"blockdevices":[{}]}}"#, list.join(","));
-        let found = drives(&list, &|dev| dev.starts_with("sd"), Some("/dev/sdf"));
+        let found = drives(&list, &|dev| dev.starts_with("sd"), &["/dev/sdf".to_string()]);
         let names: Vec<(&str, &str)> = found.iter().map(|p| (p.name.as_str(), p.device.as_str())).collect();
         assert_eq!(names, [("MY STICK", "/dev/sdc1"), ("Drive", "/dev/sdd2"), ("WHOLE", "/dev/sdg")]);
         assert!(found.iter().all(|p| p.dir.is_none() && p.removable && p.size == 32_000_000_000));
-        assert_eq!(drives("", &|_| true, None), []);
-        assert_eq!(drives("not JSON", &|_| true, None), []);
+        assert_eq!(drives("", &|_| true, &[]), []);
+        assert_eq!(drives("not JSON", &|_| true, &[]), []);
     }
 
     /// A drive that was not open is opened, written to and closed again; one somebody opened meanwhile stays open; one that cannot

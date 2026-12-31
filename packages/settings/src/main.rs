@@ -1815,7 +1815,10 @@ struct Chosen {
 /// outlined in the accent. Returns the scheme clicked when it is not the one in use. To screen readers each is a radio button.
 fn scheme_choice(ui: &mut egui::Ui, pal: &Palette, dark: bool, current: &'static Scheme) -> Option<&'static Scheme> {
     let mut out = None;
-    let (width, inner) = (172.0, 172.0 - 24.0);
+    // four beside each other where they fit, else as many as do at their usual width
+    let quarter = ((ui.available_width() - 3.0 * 10.0) / 4.0).floor();
+    let width = if quarter >= 160.0 { quarter.min(172.0) } else { 172.0 };
+    let inner = width - 24.0;
     // (as many lines as a wide font needs; the cards are as high as the longest of them)
     let words = |text: &str, size: f32, colour| {
         let mut job = egui::text::LayoutJob::simple(text.into(), egui::FontId::proportional(size), colour, inner);
@@ -2247,26 +2250,20 @@ impl App {
                 let (mut back, mut named) = (false, true);
                 self.levels.page(ui, &self.last_path, &path);
                 ui.horizontal(|ui| {
+                    // in one line with the window's buttons, in a wide window too: the page begins right below
+                    ui.set_min_height(32.0);
                     if narrow {
-                        // in one line with the window's buttons: a small window has little height too
-                        ui.set_min_height(32.0);
                         chrome::strip_start(ui, &pal);
                         list = Some(self.pages_button(ui, &pal));
-                        ui.vertical(|ui| {
-                            ui.set_max_width(ui.available_width() - chrome::end_width(ui) - DRAG);
-                            (back, named) = App::nav_header(ui, &pal, &path);
-                        });
+                    } else {
+                        ui.skip_ahead_auto_ids(1);
                     }
-                    chrome::strip_end(ui, &pal);
-                });
-                if !narrow {
-                    ui.scope(|ui| {
-                        ui.set_max_width((ui.available_width() - 20.0).min(760.0));
+                    ui.vertical(|ui| {
+                        ui.set_max_width(ui.available_width() - chrome::end_width(ui) - DRAG);
                         (back, named) = App::nav_header(ui, &pal, &path);
                     });
-                } else {
-                    ui.skip_ahead_auto_ids(1);
-                }
+                    chrome::strip_end(ui, &pal);
+                });
                 if (back || !self.pages_open && App::back_pressed(&ctx)) && self.back() {
                     ctx.request_repaint();
                 }

@@ -56,7 +56,8 @@ impl World {
                     "main" => "DP-1\n",
                     "locker" => "unlocked\n",
                     "outputs" => {
-                        "DP-1 3440x1440 scale=1 at=0,0 logical=3440x1440\nHDMI-A-1 1920x1080 scale=1 at=3440,0 logical=1920x1080\n"
+                        "DP-1 3440x1440 scale=1 at=0,0 logical=3440x1440\nHDMI-A-1 1920x1080 scale=1 at=3440,0 logical=1920x1080\n\
+                         HDMI-A-2 1920x1080 scale=1 at=0,0 logical=1920x1080 copies=DP-1\n"
                     }
                     "clients" => "7\teditor\tnotes.txt\t0,0\t400x300\t1\t-\tDP-1\t0\n",
                     _ => "",
@@ -138,6 +139,7 @@ fn a_frozen_screen_is_written_down_told_and_comes_back() {
     let status = w.status();
     assert!(status.contains("HDMI-A-1: its last frame has not come for ") && status.contains("DP-1: no fault known"), "{status}");
     assert!(status.contains("seen so until") && status.contains("Open at") && status.contains("systemctl reboot"), "{status}");
+    assert!(status.contains("`yggdrasil-compositor ctl power HDMI-A-1 off`"), "{status}");
 
     std::fs::remove_file(w.dir.join("yggdrasil-compositor-stuck")).unwrap();
     w.until("its end", |w| w.record().contains("end = back"));
@@ -183,6 +185,14 @@ fn the_next_sign_in_tells_of_a_freeze_and_of_nothing_else() {
     w.watch();
     std::thread::sleep(Duration::from_millis(1500));
     assert_eq!(w.calls().matches("notify-send").count(), 1, "told once");
+}
+
+#[test]
+fn a_copy_is_set_up_again_with_the_screen_it_shows() {
+    let w = World::new("copy");
+    w.note("HDMI-A-2\t40.0\n");
+    let status = w.status();
+    assert!(status.contains("HDMI-A-2: its last frame") && status.contains("`yggdrasil-compositor ctl power DP-1 off`"), "{status}");
 }
 
 #[test]

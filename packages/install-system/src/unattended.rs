@@ -11,7 +11,7 @@
 //!   Parallels, Bochs) and, where systemd-detect-virt is on the medium, it says so too;
 //! - exactly one virtio drive has the serial `yggdrasil-plan` (QEMU's `-drive ...,if=virtio,serial=yggdrasil-plan`), and it
 //!   holds the plan: JSON from its first byte, ended by the first zero byte or the drive's end, within its first MiB;
-//! - the plan is a whole plan (no `"stage"`) and does not name that drive as the disk to install onto.
+//! - the plan is a whole plan (no `"stage"`) and does not name that drive as a disk to install onto.
 //!
 //! Nothing starts it by default: its unit (`units/yggdrasil-install-unattended.service`) is enabled nowhere and starts only
 //! when the kernel command line also says `systemd.wants=yggdrasil-install-unattended.service`.
@@ -88,9 +88,8 @@ fn gates(host: &Host, sys: &mut dyn System) -> Result<(String, Vec<u8>), String>
     if plan.get("stage").is_some() {
         return Err("an unattended plan is a whole plan (no \"stage\")".into());
     }
-    let disk = plan.at("disk").as_str().unwrap_or("");
-    if disk == drive || disk.starts_with(&drive) {
-        return Err(format!("the plan names its own drive, {drive}, as the disk to install onto"));
+    if crate::plan::disk_paths(&plan).iter().any(|disk| disk.starts_with(&drive)) {
+        return Err(format!("the plan names its own drive, {drive}, as a disk to install onto"));
     }
     Ok((drive, bytes))
 }

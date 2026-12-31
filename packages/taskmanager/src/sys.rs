@@ -108,6 +108,8 @@ pub struct Disk {
 
 #[derive(Clone, Debug, Default)]
 pub struct Adapter {
+    /// A card of the computer, not a VPN or a bridge whose traffic goes through one.
+    pub card: bool,
     pub name: String,
     pub kind: String,
     /// Link speed in Mbit/s, when the driver says.
@@ -310,6 +312,7 @@ impl SysSampler {
                 || n.starts_with("tun");
             let mut a = Adapter {
                 name: n.clone(),
+                card: std::path::Path::new(&format!("/sys/class/net/{n}/device")).exists(),
                 kind: if wireless {
                     "Wi-Fi".into()
                 } else if tun {
