@@ -35,6 +35,7 @@ use install_system::conf::Loader;
 use install_system::plan::{account_problem, Account};
 use install_system::secure_boot;
 use keyboard::{entered, steady, Keyboard, Stop};
+use partitions::size_text;
 use yggdrasil_conf::needs::Need;
 use yggdrasil_netjoin::join::{REFUSED, TOO_SHORT};
 use yggdrasil_ui::theme::{self, Palette};
@@ -579,15 +580,6 @@ fn sentence(text: &str) -> String {
     c.next().map(|first| first.to_uppercase().chain(c).collect()).unwrap_or_default()
 }
 
-fn size_text(b: u64) -> String {
-    let gb = b as f64 / 1e9;
-    if gb >= 1000.0 {
-        format!("{:.1} TB", gb / 1000.0)
-    } else {
-        format!("{gb:.0} GB")
-    }
-}
-
 /// How a disk is connected, in words ("NVMe", "USB"), from lsblk's TRAN; None when lsblk does not know.
 fn transport_name(tran: &str) -> Option<String> {
     let name = match tran {
@@ -647,7 +639,7 @@ fn parse_ntfs(v: &serde_json::Value) -> Option<install_system::ntfs::Ntfs> {
     })
 }
 
-/// A disk by its model and size, as a screen reader names it on the Disk page ("Sample NVMe 1TB, 1.0 TB").
+/// A disk by its model and size, as a screen reader names it on the Disk page ("Sample NVMe 1TB, 932 GB").
 fn disk_name(d: &Disk) -> String {
     format!("{}, {}", if d.model.is_empty() { "Disk" } else { &d.model }, size_text(d.size))
 }
@@ -2040,11 +2032,8 @@ impl App {
                 Some(partitions::Beside::Fits { size, after, .. }) => partitions::beside_line(&self.os, *size, *after),
                 Some(partitions::Beside::Shrink { from, to, size, .. }) => partitions::shrink_line(&self.os, *from, *to, *size),
                 Some(partitions::Beside::TooSmall { needs, largest, refused }) => {
-                    let mut what = format!(
-                        "Needs {} of free space; the largest on this disk is {}",
-                        partitions::size_text(*needs),
-                        partitions::size_text(*largest)
-                    );
+                    let mut what =
+                        format!("Needs {} of free space; the largest on this disk is {}", size_text(*needs), size_text(*largest));
                     if self.probing() {
                         what.push_str(". Checking whether Windows' C: can be shrunk to make room");
                     } else if let Some(why) = refused {
@@ -2178,8 +2167,6 @@ impl App {
         (least, most): (u64, u64),
     ) {
         const GIB: u64 = 1 << 30;
-        // GB as partitions.rs says them (GiB), as the line under the slider and its description do
-        let size_text = partitions::size_text;
         let used = d.parts.iter().find(|p| p.path == windows).and_then(|p| p.ntfs.as_ref()).map_or(0, |n| n.used.max(0) as u64);
         let esp = d.parts.iter().find(|p| p.efi).map(|p| p.path.clone()).unwrap_or_default();
         let line = partitions::shrink_line(&self.os, from, to, size);
@@ -5362,7 +5349,7 @@ mod tests {
         // the question before the disk work
         app.confirm_erase = true;
         let said = question_says(&mut app);
-        assert!(said.iter().any(|t| t == "Shrink Windows and install beside it on Sample NVMe 1TB (1.0 TB)?"), "{said:?}");
+        assert!(said.iter().any(|t| t == "Shrink Windows and install beside it on Sample NVMe 1TB (932 GB)?"), "{said:?}");
         assert!(said.iter().any(|t| t.starts_with(&format!("{line}. Windows' partition is checked again and shrunk now"))), "{said:?}");
         assert!(said.iter().any(|t| t == "Shrink Windows and start copying"), "{said:?}");
         // the Summary, first among the changes to the disk
@@ -5765,7 +5752,7 @@ mod tests {
         // the question before the disk work
         app.confirm_erase = true;
         let said = question_says(&mut app);
-        assert!(said.iter().any(|t| t == "Install beside Windows on Sample NVMe 1TB (1.0 TB) and start copying?"), "{said:?}");
+        assert!(said.iter().any(|t| t == "Install beside Windows on Sample NVMe 1TB (932 GB) and start copying?"), "{said:?}");
         assert!(said.iter().any(|t| t.starts_with(&line)), "{said:?}");
         assert!(said.iter().any(|t| t == "Install and start copying"), "{said:?}");
         assert!(!said.iter().any(|t| t.contains("erased") || t.contains("Erase")), "nothing is erased: {said:?}");
@@ -5773,7 +5760,7 @@ mod tests {
         let mut app = App::new();
         app.demo("summary-beside");
         let said = window_says(&mut app);
-        assert!(said.iter().any(|t| t == "Sample NVMe 1TB, 1.0 TB (beside Windows, below): /dev/nvme0n1 · NVMe · Windows (NTFS 400 GB), Recovery, EFI"), "{said:?}");
+        assert!(said.iter().any(|t| t == "Sample NVMe 1TB, 932 GB (beside Windows, below): /dev/nvme0n1 · NVMe · Windows (NTFS 400 GB), Recovery, EFI"), "{said:?}");
         let bullets: Vec<&String> = said.iter().filter(|t| t.starts_with("•")).collect();
         assert_eq!(
             bullets,
@@ -5871,7 +5858,7 @@ mod tests {
         };
         let dialogs: Vec<_> = tree.nodes.iter().filter(|(_, n)| n.role() == Role::Dialog).collect();
         assert_eq!(dialogs.len(), 1, "one dialog");
-        assert_eq!(dialogs[0].1.label(), Some("Erase Sample NVMe 1TB (1.0 TB) and start copying?"), "named after its question");
+        assert_eq!(dialogs[0].1.label(), Some("Erase Sample NVMe 1TB (932 GB) and start copying?"), "named after its question");
         let says: Vec<String> = tree.nodes.iter().filter_map(|(_, n)| n.value().or(n.label()).map(str::to_string)).collect();
         assert!(says.iter().any(|t| t == "/dev/nvme0n1 · NVMe · Windows (NTFS 400 GB), Recovery, EFI"), "{says:?}");
         let tab =
@@ -5988,7 +5975,7 @@ mod tests {
             ("error-network-password-refused", 3, None),
             ("keyboard", 4, Some((Role::RadioButton, "QWERTY", checked))),
             ("timezone", 5, None),
-            ("disk", 6, Some((Role::RadioButton, "Sample NVMe 1TB, 1.0 TB", checked))),
+            ("disk", 6, Some((Role::RadioButton, "Sample NVMe 1TB, 932 GB", checked))),
             ("disk-manual", 6, Some((Role::ListBoxOption, "New partition, 530 GB", selected))),
             ("disk-erase", 6, Some((Role::RadioButton, "Erase the disk", checked))),
             ("disk-erase-battery", 6, Some((Role::RadioButton, "Erase the disk", checked))),
@@ -6137,9 +6124,9 @@ mod tests {
         assert_eq!(
             radios,
             [
-                (s("Sample NVMe 1TB, 1.0 TB"), Some(Toggled::True), false, s("/dev/nvme0n1 · NVMe · Windows (NTFS 400 GB), Recovery, EFI")),
+                (s("Sample NVMe 1TB, 932 GB"), Some(Toggled::True), false, s("/dev/nvme0n1 · NVMe · Windows (NTFS 400 GB), Recovery, EFI")),
                 (
-                    s("Sample SSD 512GB, 512 GB"),
+                    s("Sample SSD 512GB, 477 GB"),
                     Some(Toggled::False),
                     true,
                     s("/dev/sda · SATA · empty. Too small: at least 30 GB are needed")
@@ -6346,7 +6333,7 @@ mod tests {
         let line = describe_disk(&demo_disks()[0]);
         assert!(said("disk", 30).contains(&line));
         let summary = said("summary", 30);
-        assert!(summary.contains(&format!("Sample NVMe 1TB, 1.0 TB (partitions chosen below): {line}")), "{summary:?}");
+        assert!(summary.contains(&format!("Sample NVMe 1TB, 932 GB (partitions chosen below): {line}")), "{summary:?}");
     }
 
     /// The Appearance page's two lists of fonts are two groups to screen readers (YGG-305), each with one card checked.
@@ -6663,8 +6650,10 @@ mod tests {
     fn a_login_from_the_full_name_and_sizes_in_words() {
         assert_eq!(login_from("Ada Lovelace"), "ada");
         assert_eq!(login_from("  Zoë-Ann X"), "zoann");
-        assert_eq!(size_text(1_000_204_886_016), "1.0 TB");
-        assert_eq!(size_text(512_110_190_592), "512 GB");
+        // a disk as Windows counts it, so that its partitions add up to it and one too small says so in the same GB
+        assert_eq!(size_text(1_000_204_886_016), "932 GB");
+        assert_eq!(size_text(2_000_398_934_016), "1.8 TB");
+        assert_eq!(size_text(32_000_000_000), "30 GB");
     }
 
     /// YGG-278: in the window as it opens, with the pointer nowhere near, a page or list with more than fits shows its scroll bar:
@@ -6982,7 +6971,7 @@ mod tests {
         let (says2, _, _) = close_frame(&ctx, &mut app, false, vec![]);
         assert_eq!(says, says2);
         assert!(says.iter().any(|t| t == "Stop installing?"), "{says:?}");
-        let doing = format!("{} is being installed onto Sample NVMe 1TB (1.0 TB): preparing the disk (step 2 of 10).", app.os);
+        let doing = format!("{} is being installed onto Sample NVMe 1TB (932 GB): preparing the disk (step 2 of 10).", app.os);
         assert!(says.iter().any(|t| t.starts_with(&doing) && t.contains("half-written")), "what stopping does: {says:?}");
         assert!(says.contains(&"Keep installing".to_string()) && says.contains(&"Stop and close".to_string()));
         // Keep installing comes first for Tab, and keeps installing

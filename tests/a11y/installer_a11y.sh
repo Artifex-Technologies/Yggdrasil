@@ -276,8 +276,8 @@ for p in welcome:1 appearance:2 network:3 network-hidden:3 error-network-passwor
             ;;
         disk)
             check "$page: the disk chosen, checked, told apart by its description" \
-                has "$t" ' +radio button "Sample NVMe 1TB, 1\.0 TB" - /dev/nvme0n1 · NVMe · Windows \(NTFS 400 GB\), Recovery, EFI \[checked\] actions=click'
-            check "$page: the other disk, not checked" has "$t" ' +radio button "Sample SSD 512GB, 512 GB" - /dev/sda · SATA · empty actions=click'
+                has "$t" ' +radio button "Sample NVMe 1TB, 932 GB" - /dev/nvme0n1 · NVMe · Windows \(NTFS 400 GB\), Recovery, EFI \[checked\] actions=click'
+            check "$page: the other disk, not checked" has "$t" ' +radio button "Sample SSD 512GB, 477 GB" - /dev/sda · SATA · empty actions=click'
             check "$page: the ways to install, none chosen yet, beside Windows first, what it does its description" \
                 has "$t" ' +radio button "Install beside Windows" - .* goes into the 530 GB of free space after Windows; Windows and its files are kept actions=click'
             check "$page: and" has "$t" ' +radio button "Erase the disk" - .* actions=click'
@@ -288,7 +288,7 @@ for p in welcome:1 appearance:2 network:3 network-hidden:3 error-network-passwor
                 has "$t" ' +button "Next" - Choose how: beside Windows, erase the disk, or choose partitions \[disabled\] actions=click'
             ;;
         disk-manual)
-            check "$page: the disk chosen, checked" has "$t" ' +radio button "Sample NVMe 1TB, 1\.0 TB" - .* \[checked\] actions=click'
+            check "$page: the disk chosen, checked" has "$t" ' +radio button "Sample NVMe 1TB, 932 GB" - .* \[checked\] actions=click'
             check "$page: the way to install chosen, checked" has "$t" ' +radio button "Choose partitions" - .* \[checked\] actions=click'
             check "$page: the partitions, a list" has "$t" ' +list box "Partitions"'
             check "$page: a partition, named, what is on it the description" \
@@ -300,12 +300,12 @@ for p in welcome:1 appearance:2 network:3 network-hidden:3 error-network-passwor
             check "$page: its file system, a combo box" has "$t" ' +combo box "File system"( - .*)? actions=.*'
             ;;
         disk-erase)
-            check "$page: the question, a dialog named after it" has "$t" ' +dialog "Erase Sample NVMe 1TB \(1\.0 TB\) and start copying\?"'
+            check "$page: the question, a dialog named after it" has "$t" ' +dialog "Erase Sample NVMe 1TB \(932 GB\) and start copying\?"'
             check "$page: the way to install chosen, checked" has "$t" ' +radio button "Erase the disk" - .* \[checked\] actions=click'
             check "$page: no note on the battery" lacks "$t" ' +label "This computer is running on its battery\..*"'
             ;;
         disk-erase-battery)
-            check "$page: the question, a dialog named after it" has "$t" ' +dialog "Erase Sample NVMe 1TB \(1\.0 TB\) and start copying\?"'
+            check "$page: the question, a dialog named after it" has "$t" ' +dialog "Erase Sample NVMe 1TB \(932 GB\) and start copying\?"'
             check "$page: the note to plug in the charger, in it" has "$t" ' +label "This computer is running on its battery\. Plug in the charger .*"'
             check "$page: its button does not wait on it" has "$t" ' +button "Erase and start copying" actions=click'
             ;;
@@ -338,7 +338,7 @@ for p in welcome:1 appearance:2 network:3 network-hidden:3 error-network-passwor
             check "$page: Next goes on" has "$t" ' +button "Next" actions=click'
             ;;
         disk-beside-shrink-ask)
-            check "$page: the question, a dialog named after it" has "$t" ' +dialog "Shrink Windows and install beside it on Sample NVMe 1TB \(1\.0 TB\)\?"'
+            check "$page: the question, a dialog named after it" has "$t" ' +dialog "Shrink Windows and install beside it on Sample NVMe 1TB \(932 GB\)\?"'
             check "$page: what it does, in it" has "$t" " +label \"Windows' C: shrinks from 925 GB to 600 GB, .* goes into the 325 GB made; Windows checks its disk at its next start\\. Windows' partition is checked again and shrunk now .*\""
             check "$page: its button says Windows is shrunk" has "$t" ' +button "Shrink Windows and start copying" actions=click'
             ;;
@@ -408,7 +408,7 @@ for p in welcome:1 appearance:2 network:3 network-hidden:3 error-network-passwor
             check "$page: Install does not wait on it" has "$t" ' +button "Install" actions=click'
             ;;
         summary-beside)
-            check "$page: the disk's row says beside Windows" has "$t" ' +label "Sample NVMe 1TB, 1\.0 TB \(beside Windows, below\): /dev/nvme0n1 · NVMe · Windows .*"'
+            check "$page: the disk's row says beside Windows" has "$t" ' +label "Sample NVMe 1TB, 932 GB \(beside Windows, below\): /dev/nvme0n1 · NVMe · Windows .*"'
             check "$page: what happens to the disk, first" \
                 has "$t" ' +label "•  .* goes into the 530 GB of free space after Windows; Windows and its files are kept"'
             ;;
