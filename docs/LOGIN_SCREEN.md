@@ -23,6 +23,12 @@ screen (Split by default). It talks to **greetd**, which runs PAM and starts the
 - Accounts listed: user ids 1000 and up with a real shell.
 - A second question from PAM (a changed-password prompt, a second factor) is refused with a message; use a terminal for those.
 
+## Pointer (YGG-57)
+
+cage draws the pointer and takes the theme named `default`, which is Adwaita on Arch. `greeter-cage` puts a folder of
+Yggdrasil's first in cage's `XCURSOR_PATH`: `/usr/share/yggdrasil/pointer/default/index.theme` (package yggdrasil-lock) names
+Yggdrasil's pointer, and Adwaita should that not be installed. The size is cage's own, 24.
+
 ## Keyboard layout (YGG-493)
 
 The login screen types with the system's keyboard layout, the one the installer sets up and Settings > Peripherals > Keyboard

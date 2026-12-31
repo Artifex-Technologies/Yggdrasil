@@ -1,0 +1,3 @@
+# the login screen's pointer is the desktop's (src/greeter_cage.rs)
+[Icon Theme]
+Inherits=Yggdrasil,Adwaita
