@@ -42,6 +42,9 @@ pub struct Fixture {
     /// Settings > General > Storage > Free up space: what there is to remove.
     #[serde(default)]
     pub cleanup: Vec<CleanupFixture>,
+    /// The past cleanups there, the newest first, as cleanup_past.rs keeps them.
+    #[serde(default)]
+    pub cleanups: Vec<String>,
     /// Settings > General > Storage > Storage analyzer: the files on the drive, each with its bytes ("home/example/a.mkv").
     #[serde(default)]
     pub map: Vec<(String, u64)>,
@@ -64,7 +67,7 @@ pub struct AdapterFixture {
 /// One thing that can go: an app's cache, an item of the trash, an old download.
 #[derive(Clone, Debug, Deserialize)]
 pub struct CleanupFixture {
-    /// `caches`, `previews`, `shaders`, `trash` or `downloads`
+    /// `yggdrasil_cleanup::Kind::word`: `caches`, `trash`, ... For a system kind the name is how many there are
     pub kind: String,
     pub name: String,
     pub bytes: u64,
@@ -78,6 +81,9 @@ pub struct CleanupFixture {
     /// its app runs
     #[serde(default)]
     pub open: bool,
+    /// what else is said about it: "Cargo builds it again"
+    #[serde(default)]
+    pub note: String,
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]

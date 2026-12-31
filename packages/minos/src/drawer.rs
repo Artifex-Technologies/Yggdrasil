@@ -43,6 +43,10 @@ fn look(path: &Path) -> Option<bool> {
 }
 
 impl Drawer {
+    pub(crate) fn is_empty(&self) -> bool {
+        self.items.is_empty()
+    }
+
     fn has(&self, p: &Path) -> bool {
         self.items.iter().any(|i| i.path == p)
     }

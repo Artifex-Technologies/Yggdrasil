@@ -121,6 +121,11 @@ impl Meta {
         self.same(other) && (self.bytes, self.modified) == (other.bytes, other.modified)
     }
 
+    /// How long it is (its room on the disk can be less, or more).
+    pub fn length(&self) -> u64 {
+        self.fine.0
+    }
+
     /// It has other names, here or elsewhere.
     pub fn shared(&self) -> bool {
         !self.folder && self.links > 1
@@ -364,13 +369,19 @@ impl Dir {
         !known || s.f_type == libc::FUSE_SUPER_MAGIC && libc::major(meta.id.0) == 0
     }
 
-    /// The start (at most `cap` bytes) of the plain file `name`.
-    pub fn read(&self, name: &OsStr, cap: u64) -> io::Result<Vec<u8>> {
+    /// The plain file `name`, open for reading.
+    pub fn plain(&self, name: &OsStr) -> io::Result<File> {
         // not blocking: a pipe of that name would wait for a writer
         let f = self.file(name, libc::O_RDONLY | libc::O_NONBLOCK)?;
         if !f.metadata()?.is_file() {
             return Err(io::Error::new(io::ErrorKind::InvalidInput, "not a plain file"));
         }
+        Ok(f)
+    }
+
+    /// The start (at most `cap` bytes) of the plain file `name`.
+    pub fn read(&self, name: &OsStr, cap: u64) -> io::Result<Vec<u8>> {
+        let f = self.plain(name)?;
         let mut out = Vec::new();
         f.take(cap).read_to_end(&mut out)?;
         Ok(out)

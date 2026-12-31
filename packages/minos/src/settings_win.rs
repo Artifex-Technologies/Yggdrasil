@@ -23,8 +23,17 @@ impl SettingsWin {
     }
 
     /// Draws the window; false once it is closed. `proton`: Proton Drive was added (its row shows only then). `manage` is set
-    /// when Manage cloud drives was clicked. `own`: one's own actions, which are kept with Minos's state.
-    pub(crate) fn show(&mut self, ctx: &egui::Context, pal: &Palette, proton: bool, manage: &mut bool, own: &mut Vec<OwnAction>) -> bool {
+    /// when Manage cloud drives was clicked. `own`: one's own actions, which are kept with Minos's state. `forget`: drops the
+    /// folders that were visited.
+    pub(crate) fn show(
+        &mut self,
+        ctx: &egui::Context,
+        pal: &Palette,
+        proton: bool,
+        manage: &mut bool,
+        own: &mut Vec<OwnAction>,
+        forget: &dyn Fn() -> std::io::Result<()>,
+    ) -> bool {
         let mut open = true;
         if self.actions {
             own_actions(ctx, pal, &mut open, own);
@@ -45,82 +54,96 @@ impl SettingsWin {
             .show(ctx, |ui| {
                 yggdrasil_ui::theme::edges(ui);
                 ui.set_width(440.0);
-                heading(ui, pal, "Where it opens", true);
-                changed |= choice(
-                    ui,
-                    pal,
-                    "First new window",
-                    "Your home folder, or the tabs you had when you last closed Minos",
-                    &mut c.minos_first_window,
-                    &[(StartIn::Home, "Home"), (StartIn::Last, "Where you left off")],
-                );
-                changed |= choice(
-                    ui,
-                    pal,
-                    "New window while one is open",
-                    "Home, or a copy of the folder the open window is in",
-                    &mut c.minos_more_windows,
-                    &[(StartIn::Home, "Home"), (StartIn::Here, "Copy of where I am")],
-                );
-                changed |= choice(
-                    ui,
-                    pal,
-                    "New tab",
-                    "Home, or a copy of the folder the current tab is in",
-                    &mut c.minos_new_tab,
-                    &[(StartIn::Home, "Home"), (StartIn::Here, "Copy of where I am")],
-                );
+                // (its title bar and edges take the rest)
+                let room = (ctx.content_rect().height() - 60.0).max(100.0);
+                egui::ScrollArea::vertical().max_height(room).min_scrolled_height(room).show(ui, |ui| {
+                    heading(ui, pal, "Where it opens", true);
+                    changed |= choice(
+                        ui,
+                        pal,
+                        "First new window",
+                        "Your home folder, or the tabs you had when you last closed Minos",
+                        &mut c.minos_first_window,
+                        &[(StartIn::Home, "Home"), (StartIn::Last, "Where you left off")],
+                    );
+                    changed |= choice(
+                        ui,
+                        pal,
+                        "New window while one is open",
+                        "Home, or a copy of the folder the open window is in",
+                        &mut c.minos_more_windows,
+                        &[(StartIn::Home, "Home"), (StartIn::Here, "Copy of where I am")],
+                    );
+                    changed |= choice(
+                        ui,
+                        pal,
+                        "New tab",
+                        "Home, or a copy of the folder the current tab is in",
+                        &mut c.minos_new_tab,
+                        &[(StartIn::Home, "Home"), (StartIn::Here, "Copy of where I am")],
+                    );
 
-                heading(ui, pal, "Browsing", false);
-                changed |= toggle(
-                    ui,
-                    pal,
-                    "Search inside subfolders",
-                    "Searching looks through every folder below the one you are in; off searches only that folder",
-                    &mut c.search_subfolders,
-                );
-                changed |= toggle(ui, pal, "Show hidden items", "Files and folders whose names start with a dot", &mut c.show_hidden);
-                if proton {
+                    heading(ui, pal, "Browsing", false);
                     changed |= toggle(
                         ui,
                         pal,
-                        "Show Proton Drive file status",
-                        "A mark on each Proton Drive file: kept on this computer, or only in the cloud",
-                        &mut c.drive_status,
+                        "Search inside subfolders",
+                        "Searching looks through every folder below the one you are in; off searches only that folder",
+                        &mut c.search_subfolders,
                     );
-                }
-                if ui.button("Your own actions in the right-click menu...").clicked() {
-                    *actions = true;
-                }
+                    changed |= toggle(ui, pal, "Show hidden items", "Files and folders whose names start with a dot", &mut c.show_hidden);
+                    changed |= toggle(
+                        ui,
+                        pal,
+                        "Remember visited folders",
+                        "Go to folder (Ctrl+K) lists them first; switched off, they are forgotten",
+                        &mut c.minos_visited,
+                    );
+                    if proton {
+                        changed |= toggle(
+                            ui,
+                            pal,
+                            "Show Proton Drive file status",
+                            "A mark on each Proton Drive file: kept on this computer, or only in the cloud",
+                            &mut c.drive_status,
+                        );
+                    }
+                    if ui.button("Your own actions in the right-click menu...").clicked() {
+                        *actions = true;
+                    }
 
-                heading(ui, pal, "Window", false);
-                changed |= toggle(ui, pal, "See-through window", "Lets the desktop show through Minos", &mut c.minos_transparent);
-                ui.add_enabled_ui(c.minos_transparent, |ui| {
-                    ui.horizontal(|ui| {
-                        ui.label("How solid");
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            let mut v = c.minos_opacity.clamp(MINOS_OPACITY_MIN, 100);
-                            if ui.add(egui::Slider::new(&mut v, MINOS_OPACITY_MIN..=100).suffix(" %")).changed() {
-                                c.minos_opacity = v;
-                                changed = true;
-                            }
+                    heading(ui, pal, "Window", false);
+                    changed |= toggle(ui, pal, "See-through window", "Lets the desktop show through Minos", &mut c.minos_transparent);
+                    ui.add_enabled_ui(c.minos_transparent, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.label("How solid");
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                let mut v = c.minos_opacity.clamp(MINOS_OPACITY_MIN, 100);
+                                if ui.add(egui::Slider::new(&mut v, MINOS_OPACITY_MIN..=100).suffix(" %")).changed() {
+                                    c.minos_opacity = v;
+                                    changed = true;
+                                }
+                            });
                         });
                     });
-                });
 
-                heading(ui, pal, "Cloud Storage", false);
-                help(ui, pal, "Cloud drives are added, mounted and removed in Settings > Cloud Storage");
-                if ui.button("Manage cloud drives...").clicked() {
-                    *manage = true;
-                }
-                if let Some(e) = error {
-                    ui.add_space(6.0);
-                    ui.label(RichText::new(e).color(pal.red));
-                }
+                    heading(ui, pal, "Cloud Storage", false);
+                    help(ui, pal, "Cloud drives are added, mounted and removed in Settings > Cloud Storage");
+                    if ui.button("Manage cloud drives...").clicked() {
+                        *manage = true;
+                    }
+                    if let Some(e) = error {
+                        ui.add_space(6.0);
+                        ui.label(RichText::new(e).color(pal.red));
+                    }
+                    yggdrasil_ui::focus::follow(ui);
+                });
             });
         if changed {
             self.error = self.conf.save(&was).err().map(|e| format!("Not saved: {e}"));
-            if self.error.is_some() {
+            if was.minos_visited && !self.conf.minos_visited && self.error.is_none() {
+                self.error = forget().err().map(|e| format!("The visited folders could not be forgotten: {e}"));
+            } else if self.error.is_some() {
                 self.conf = was; // shown as it is, and written when it is chosen again
             }
             ctx.request_repaint();

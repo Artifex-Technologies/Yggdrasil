@@ -2,15 +2,22 @@
 name = "yggdrasil-cleanup"
 version = "0.1.0"
 edition = "2021"
-description = "Free up space: what of a home folder can go (caches, previews, shaders, trash, old downloads), counted and removed; no user interface (Settings > General > Storage draws it)"
+description = "Free up space: what of a home folder can go (caches, previews, shaders, trash, build folders, old downloads, big old files, duplicates), counted and removed, and the system's part (old packages, logs, crash reports, restore points) with its helper; no user interface (Settings > General > Storage draws it)"
 license = "MPL-2.0"
 
 [lib]
 name = "yggdrasil_cleanup"
 path = "src/lib.rs"
 
+# installed as /usr/lib/yggdrasil/cleanup (packages/pkgbuilds/yggdrasil-settings), run through pkexec
+[[bin]]
+name = "cleanup-system"
+path = "src/bin/cleanup-system.rs"
+
 [dependencies]
 libc = "0.2"
+# snapper's list, and what the helper says
+serde_json = "1"
 # the trash as Minos empties it, and removing through folder handles that follow no link and enter no other drive
 yggdrasil-trash = { path = "../trash" }
 # whether a game runs: counting waits for its end

@@ -279,7 +279,7 @@ fn the_xdg_variables_move_the_folders_but_never_out_of_the_home() {
 #[test]
 fn the_downloads_folder_is_the_one_the_person_has() {
     let home = Path::new("/home/x");
-    let of = |text: &str| downloads_of(&user_dirs(text.as_bytes(), home).0);
+    let of = |text: &str| named_folder(&user_dirs(text.as_bytes(), home).0, "DOWNLOAD");
     assert_eq!(of("# a comment\nXDG_DOWNLOAD_DIR=\"$HOME/Téléchargements\"\n"), Some(home.join("Téléchargements")));
     assert_eq!(of("XDG_DOWNLOAD_DIR=\"/data/old\"\nXDG_DOWNLOAD_DIR=\"/data/new\"\n"), Some("/data/new".into()));
     assert_eq!(of("XDG_MUSIC_DIR=\"$HOME/Music\"\n"), None);
@@ -361,7 +361,7 @@ fn counting_waits_while_a_game_runs_and_shaders_in_use_stay() {
         assert_eq!(done[0].left_out, ["Graphics driver (Mesa)"]);
         fs::remove_dir_all(m.0.join("proc/20")).unwrap();
         assert_eq!(rx.recv(), Ok(Told::Waits(false)), "the game ended");
-        assert_eq!(rx.iter().filter(|t| matches!(t, Told::Found(_))).count(), Kind::ALL.len());
+        assert_eq!(rx.iter().filter(|t| matches!(t, Told::Found(_))).count(), Kind::HOME.len());
     });
 }
 
@@ -426,7 +426,7 @@ fn old_downloads_go_to_the_trash_and_are_not_deleted() {
         let mut shown = names(&found, Kind::Downloads);
         shown.sort();
         assert_eq!(shown, ["folder", "old.iso", &odd.to_string_lossy()], "no hidden file, no link");
-        assert_eq!(found[4].items[0].day.as_deref(), Some(&local(now())[..10]));
+        assert_eq!(found[5].items[0].day.as_deref(), Some(&local(now())[..10]));
         let done = clean(&at, pc, &everything(found), &Stop::default());
         assert_eq!(done.iter().map(|o| o.kind).collect::<Vec<_>>(), [Kind::Trash, Kind::Downloads]);
         assert!(done.iter().all(|o| o.failed_count == 0), "{done:?}");
@@ -933,13 +933,13 @@ fn hard_links_of_one_file_go_together() {
         let of = |name: &str, bytes, partial| (name.to_string(), bytes, partial);
         assert_eq!(sizes(3), [of("a", false, true), of("b", false, true), of("four", false, false)].into());
         let twins = ["one.iso", "two.iso", "three.iso", "z"].map(|n| of(n, false, true));
-        assert_eq!(sizes(4), twins.into_iter().chain([of("four", false, false), of("lone", true, false)]).collect());
+        assert_eq!(sizes(5), twins.into_iter().chain([of("four", false, false), of("lone", true, false)]).collect());
         // all of its names together: the sum is known, and it is what comes back
-        let (trash, downloads) = (sum(&shown[3].items), sum(&shown[4].items));
+        let (trash, downloads) = (sum(&shown[3].items), sum(&shown[5].items));
         assert!(trash.0 >= 9000 && downloads.0 >= 27_000 && !trash.1 && !downloads.1, "{trash:?} {downloads:?}");
         let but = |k: usize, name: &str| sum(shown[k].items.iter().filter(|i| i.id != name));
         assert_eq!((but(3, "a"), but(3, "four")), ((0, true), trash), "with one of its names left the room does not come back");
-        assert_eq!(but(4, "one.iso"), (downloads.0 - trash.0, true));
+        assert_eq!(but(5, "one.iso"), (downloads.0 - trash.0, true));
         let done = clean(&at, pc, &everything(shown.clone()), &Stop::default());
         assert!(done.iter().all(|o| o.failed_count == 0), "{done:?}");
         assert_eq!((done[0].freed, done[0].moved), (trash.0, 0), "the room of a and b comes back with the second");
@@ -964,7 +964,7 @@ fn a_download_that_is_another_one_by_then_stays() {
     let at = m.places();
     on(&m, later(), |pc| {
         let shown = everything(counted(&at, pc));
-        assert_eq!(shown[4].1.len(), 5);
+        assert_eq!(shown[5].1.len(), 5);
         fs::rename(m.0.join("home/another"), home.join("replaced")).unwrap();
         fs::rename(home.join("other"), m.0.join("home/aside")).unwrap();
         fs::create_dir(home.join("other")).unwrap();
@@ -1379,4 +1379,325 @@ fn an_item_is_the_same_only_when_the_thing_is() {
     assert!(look().id == was.id && !look().same(&was));
     assert!(Item::new("yay", 1, "").same(&Item::new("yay", 2, "")) && !Item::new("yay", 1, "").same(&Item::new("npm", 1, "")));
     assert!(!Item::new("a", 1, "").same(&was));
+}
+
+/// A day on which what was made a moment ago was left alone for `days`.
+fn after(days: i64) -> i64 {
+    now() + days * 86_400 + 60
+}
+
+impl Made {
+    fn text(&self, rel: &str, text: &str) -> PathBuf {
+        let p = self.file(rel);
+        fs::write(&p, text).unwrap();
+        p
+    }
+
+    /// A file that takes `BIG` of room, with a content of its own.
+    fn big(&self, rel: &str) -> PathBuf {
+        let p = self.file(rel);
+        let own = digest_of(rel);
+        fs::write(&p, (0..BIG as usize + 9000).map(|i| (i as u8).wrapping_mul(7) ^ own).collect::<Vec<u8>>()).unwrap();
+        p
+    }
+
+    fn there(&self, rel: &str) -> bool {
+        self.0.join("home").join(rel).symlink_metadata().is_ok()
+    }
+
+    /// What is found of a kind on that day, and what is told about each.
+    fn found(&self, kind: Kind, day: i64) -> Vec<Item> {
+        let found = on(self, day, |pc| counted(&self.places(), pc));
+        assert_eq!(refused(&found), [""; 0]);
+        found.into_iter().find(|f| f.kind == kind).unwrap().items
+    }
+
+    fn ids(&self, kind: Kind, day: i64) -> BTreeSet<String> {
+        self.found(kind, day).iter().map(Item::name).collect()
+    }
+
+    fn cleaned(&self, kind: Kind, items: Vec<Item>, day: i64) -> Outcome {
+        on(self, day, |pc| clean(&self.places(), pc, &[(kind, items)], &Stop::default())).remove(0)
+    }
+}
+
+fn digest_of(text: &str) -> u8 {
+    yggdrasil_trash::dir::digest(text.as_bytes()) as u8
+}
+
+fn set(names: &[&str]) -> BTreeSet<String> {
+    names.iter().map(|n| n.to_string()).collect()
+}
+
+const WEEK: i64 = BUILD_DAYS;
+
+#[test]
+fn a_build_folder_is_only_one_beside_what_makes_it_again() {
+    let m = Made::new("builds");
+    for f in [
+        "Code/app/Cargo.toml",
+        "Code/app/target/CACHEDIR.TAG",
+        "Code/app/target/debug/app",
+        "Code/app/src/main.rs",
+        "Code/web/package.json",
+        "Code/web/package-lock.json",
+        "Code/web/node_modules/left-pad/index.js",
+        "Code/web/node_modules/left-pad/package.json",
+        "Code/web/node_modules/left-pad/yarn.lock",
+        "Code/web/node_modules/left-pad/node_modules/x/index.js",
+        "Code/py/requirements.txt",
+        "Code/py/.venv/pyvenv.cfg",
+        "Code/c/CMakeLists.txt",
+        "Code/c/out/CMakeCache.txt",
+        "Code/c/src/x.c",
+        "Code/java/pom.xml",
+        "Code/java/target/classes/A.class",
+        // none: no project file, no mark of the tool, no lock file, in a hidden folder
+        "Archery/target/photo.jpg",
+        "Archery/target/CACHEDIR.TAG",
+        "Code/own/Cargo.toml",
+        "Code/own/target/my notes.txt",
+        "Apps/unpacked/package.json",
+        "Apps/unpacked/node_modules/x/index.js",
+        "Code/py2/venv/pyvenv.cfg",
+        ".vscode/extensions/x/package.json",
+        ".vscode/extensions/x/package-lock.json",
+        ".vscode/extensions/x/node_modules/y/index.js",
+    ] {
+        m.file(f);
+    }
+    symlink(m.0.join("home/Code/app/target"), m.0.join("home/Code/web/target")).unwrap();
+    let all = set(&["Code/app/target", "Code/web/node_modules", "Code/py/.venv", "Code/c/out", "Code/java/target"]);
+    assert_eq!(m.ids(Kind::Builds, after(WEEK)), all);
+    assert!(m.ids(Kind::Builds, after(WEEK - 1)).is_empty(), "worked in this week");
+    let items = m.found(Kind::Builds, after(WEEK));
+    let app = items.iter().find(|i| i.id == "Code/app/target").unwrap();
+    assert_eq!((app.note.as_str(), app.folder.as_path()), ("Cargo builds it again", m.0.join("home/Code/app").as_path()));
+    let before = m.all();
+    let o = m.cleaned(Kind::Builds, items.clone(), after(WEEK));
+    assert_eq!((o.failed_count, o.moved, o.freed), (0, 0, sum(&items).0), "{o:?}");
+    let gone: Vec<PathBuf> = before.difference(&m.all()).cloned().collect();
+    let home = m.0.join("home");
+    assert!(gone.iter().all(|p| all.iter().any(|a| p.starts_with(home.join(a)))), "{gone:?}");
+    assert!(all.iter().all(|a| !m.there(a)) && m.there("Code/app/Cargo.toml") && m.there("Code/web/target"));
+    // and what is gone already is no failure
+    assert_eq!(m.cleaned(Kind::Builds, items, after(WEEK)).failed_count, 0);
+}
+
+/// The way two launchers lost their programs when such folders were cleared by hand.
+#[test]
+fn a_build_folder_something_is_started_from_stays() {
+    let program = "Code/app/target/release/app";
+    let home = |m: &Made, rel: &str| m.0.join("home").join(rel).display().to_string();
+    type Starts = fn(&Made, &str);
+    let cases: [(&str, Starts); 11] = [
+        ("menu", |m, p| _ = m.text(".local/share/applications/app.desktop", &format!("[Desktop Entry]\nExec={p} %U\n"))),
+        ("menu with blanks", |m, p| _ = m.text(".local/share/applications/Games/app.desktop", &format!("Exec=\"{p}\" --x\n"))),
+        ("sign-in", |m, _| _ = m.text(".config/autostart/app.desktop", "Exec=sh -c \"cd ~/Code/app && ./target/release/app\"\n")),
+        ("desktop", |m, p| _ = m.text("Desktop/app.desktop", &format!("Exec={p}\n"))),
+        ("service", |m, _| _ = m.text(".config/systemd/user/app.service", "ExecStart=%h/Code/app/target/release/app\n")),
+        ("drop-in", |m, _| {
+            _ = m.text(".config/systemd/user/x.service.d/a.conf", "[Service]\nWorkingDirectory=%h/Code/app\nExecStart=target/release/app\n")
+        }),
+        ("shell", |m, _| _ = m.text(".bashrc", "export PATH=$PATH:$HOME/Code/app/target/release\n")),
+        ("script", |m, _| _ = m.text(".local/bin/app", "#!/bin/sh\nexec \"${HOME}/Code/app/target/release/app\" \"$@\"\n")),
+        ("shortcut", |m, p| _ = m.text(".config/yggdrasil/shortcuts.conf", &format!("Super+A = {p}\n"))),
+        ("link", |m, p| {
+            fs::create_dir_all(m.0.join("home/.local/bin")).unwrap();
+            symlink(p, m.0.join("home/.local/bin/app")).unwrap();
+        }),
+        // the project by another name
+        ("other name", |m, _| {
+            symlink(m.0.join("home/Code"), m.0.join("home/code")).unwrap();
+            m.text(".local/share/applications/app.desktop", &format!("Exec={}/code/app/target/release/app\n", m.0.join("home").display()));
+        }),
+    ];
+    for (i, (what, start)) in cases.into_iter().enumerate() {
+        let m = Made::new(&format!("starts{i}"));
+        for f in ["Code/app/Cargo.toml", "Code/app/target/CACHEDIR.TAG", program, "Code/two/Cargo.toml", "Code/two/target/CACHEDIR.TAG"] {
+            m.file(f);
+        }
+        let shown = m.found(Kind::Builds, after(WEEK));
+        assert_eq!(shown.len(), 2, "{what}");
+        start(&m, &home(&m, program));
+        assert_eq!(m.ids(Kind::Builds, after(WEEK)), set(&["Code/two/target"]), "{what}");
+        // and when it was given its launcher after the count
+        let o = m.cleaned(Kind::Builds, shown, after(WEEK));
+        assert!(o.failed_count == 1 && o.failed[0].starts_with("Code/app/target: a menu entry"), "{what}: {o:?}");
+        assert!(m.there(program) && !m.there("Code/two/target"), "{what}");
+    }
+}
+
+#[test]
+fn a_build_folder_that_is_used_or_changed_or_may_be_started_from_stays() {
+    let m = Made::new("used");
+    for f in ["a/Cargo.toml", "a/target/CACHEDIR.TAG", "a/target/debug/a", "b/requirements.txt", "b/venv/pyvenv.cfg"] {
+        m.file(f);
+    }
+    let shown = m.found(Kind::Builds, after(WEEK));
+    assert_eq!(shown.len(), 2);
+    m.process(10, &[&m.0.join("home/b/venv/bin/python").display().to_string(), "app.py"]);
+    assert_eq!(m.ids(Kind::Builds, after(WEEK)), set(&["a/target"]));
+    fs::remove_file(m.0.join("home/a/Cargo.toml")).unwrap();
+    let o = m.cleaned(Kind::Builds, shown.clone(), after(WEEK));
+    assert_eq!((o.failed_count, o.freed), (2, 0), "{o:?}");
+    // built in again since: too new
+    m.file("a/Cargo.toml");
+    let o = m.cleaned(Kind::Builds, shown.iter().filter(|i| i.id == "a/target").cloned().collect(), after(WEEK - 2));
+    assert!(o.failed_count == 1 && m.there("a/target/debug/a"), "{o:?}");
+    // one that cannot be read may start something
+    let secret = m.text(".local/bin/run", "#!/bin/sh\n");
+    fs::set_permissions(&secret, fs::Permissions::from_mode(0o000)).unwrap();
+    if fs::read(&secret).is_err() {
+        let found = on(&m, after(WEEK), |pc| counted(&m.places(), pc));
+        assert!(names(&found, Kind::Builds).is_empty());
+        assert!(refused(&found)[0].starts_with("Build folders are not looked for: ~/.local/bin/run may start"), "{:?}", refused(&found));
+        assert_eq!(m.cleaned(Kind::Builds, shown, after(WEEK)).failed_count, 1);
+        assert!(m.there("a/target/debug/a"));
+    }
+}
+
+#[test]
+fn big_old_files_and_what_belongs_to_a_program_is_none() {
+    let m = Made::new("big");
+    for f in [
+        "Videos/film.mkv",
+        "Code/os/.git/HEAD",
+        "Code/os/out/os.iso",
+        "Machines/windows.qcow2",
+        "Downloads/setup.iso",
+        "Downloads/library.dll",
+        ".local/share/libvirt/images/vm.qcow2",
+        ".local/share/libvirt/images/pool.dat",
+        // a game, Steam's library, Wine, the Android SDK, a cache, a hidden folder
+        "Games/Some game/game.x86_64",
+        "Games/Some game/data/world.pak",
+        "SteamLibrary/steamapps/common/x/world.pak",
+        "Wine/drive_c/setup.iso",
+        "Android/Sdk/system-images/x/source.properties",
+        "Android/Sdk/system-images/x/system.img",
+        "scratch/CACHEDIR.TAG",
+        "scratch/a.bin",
+        ".hidden/film.mkv",
+        "Videos/.part/film.mkv",
+    ] {
+        m.big(f);
+    }
+    m.file("Videos/small.mkv");
+    symlink(m.0.join("home/Videos/film.mkv"), m.0.join("home/Desktop.mkv")).unwrap();
+    let images = set(&["Code/os/out/os.iso", "Machines/windows.qcow2", "Downloads/setup.iso", ".local/share/libvirt/images/vm.qcow2"]);
+    assert!(m.ids(Kind::Big, after(IMAGE_DAYS - 1)).is_empty());
+    assert_eq!(m.ids(Kind::Big, after(IMAGE_DAYS)), images);
+    // by then the ones in Downloads are old downloads, told there
+    let all = set(&["Videos/film.mkv", "Code/os/out/os.iso", "Machines/windows.qcow2", ".local/share/libvirt/images/vm.qcow2"]);
+    let items = m.found(Kind::Big, after(OLD_DAYS));
+    assert_eq!(items.iter().map(Item::name).collect::<BTreeSet<_>>(), all);
+    let note = |id: &str| items.iter().find(|i| i.id == id).unwrap().note.as_str();
+    assert_eq!(
+        [note("Videos/film.mkv"), note("Code/os/out/os.iso"), note("Machines/windows.qcow2")],
+        ["", "A disc image", "A virtual machine's disk"]
+    );
+    // one changed since, one is open in a program: these stay, the others are in the trash and can go back
+    m.big("Videos/film.mkv");
+    let pid = m.0.join("proc/12/fd");
+    m.process(12, &["/usr/bin/player"]);
+    fs::create_dir(&pid).unwrap();
+    symlink(m.0.join("home/Machines/windows.qcow2"), pid.join("3")).unwrap();
+    let o = m.cleaned(Kind::Big, items, after(OLD_DAYS));
+    assert_eq!((o.moved, o.failed_count, o.freed), (2, 2, 0), "{o:?}");
+    assert!(o.failed.iter().any(|f| f.starts_with("Machines/windows.qcow2: a program that runs now")), "{o:?}");
+    assert!(m.there("Videos/film.mkv") && m.there("Machines/windows.qcow2") && !m.there("Code/os/out/os.iso"));
+    let record = fs::read_to_string(m.0.join("home/.local/share/Trash/info/os.iso.trashinfo")).unwrap();
+    assert!(record.contains(&format!("Path={}\n", m.0.join("home/Code/os/out/os.iso").display())), "{record}");
+}
+
+#[test]
+fn a_disk_that_another_disk_is_built_on_is_not_offered() {
+    let m = Made::new("backing");
+    m.big("vm/base.img");
+    m.big("vm/alone.img");
+    let mut disk = b"QFI\xfb\0\0\0\x03".to_vec();
+    disk.extend(104u64.to_be_bytes());
+    disk.extend(8u32.to_be_bytes());
+    disk.resize(104, 0);
+    disk.extend(b"base.img");
+    fs::write(m.file("vm/top.qcow2"), disk).unwrap();
+    assert_eq!(m.ids(Kind::Big, after(IMAGE_DAYS)), set(&["vm/alone.img"]));
+}
+
+#[test]
+fn of_files_with_one_content_one_always_stays() {
+    let m = Made::new("twice");
+    let copy = |to: &str, of: &str| fs::write(m.file(to), fs::read(m.0.join("home").join(of)).unwrap()).unwrap();
+    m.big("Pictures/tree.jpg");
+    copy("Pictures/tree (1).jpg", "Pictures/tree.jpg");
+    copy("Downloads/tree.jpg", "Pictures/tree.jpg");
+    copy("Desktop/other name.png", "Pictures/tree.jpg");
+    // as long, and other from the last byte on
+    copy("Pictures/almost.jpg", "Pictures/tree.jpg");
+    let mut almost = fs::read(m.0.join("home/Pictures/almost.jpg")).unwrap();
+    *almost.last_mut().unwrap() ^= 1;
+    fs::write(m.0.join("home/Pictures/almost.jpg"), almost).unwrap();
+    // in a project, in a program and outside of the person's own folders it has its reason; small ones, and two names of one file, are no gain
+    copy("Documents/Code/app/Cargo.toml", "Pictures/tree.jpg");
+    copy("Documents/Code/app/assets/tree.jpg", "Pictures/tree.jpg");
+    copy("Documents/Games/x/lib.so", "Pictures/tree.jpg");
+    copy("Documents/Games/x/tree.jpg", "Pictures/tree.jpg");
+    copy("Saved/tree.jpg", "Pictures/tree.jpg");
+    fs::write(m.file("Documents/a.txt"), vec![1; 9000]).unwrap();
+    fs::write(m.file("Documents/b.txt"), vec![1; 9000]).unwrap();
+    m.big("Music/song.flac");
+    fs::hard_link(m.0.join("home/Music/song.flac"), m.0.join("home/Music/again.flac")).unwrap();
+
+    let items = m.found(Kind::Duplicates, now());
+    let copies = set(&["Pictures/tree (1).jpg", "Downloads/tree.jpg", "Desktop/other name.png"]);
+    assert_eq!(items.iter().map(Item::name).collect::<BTreeSet<_>>(), copies);
+    assert!(items.iter().all(|i| i.note == "The same as Pictures/tree.jpg, which stays"), "{items:?}");
+    let o = m.cleaned(Kind::Duplicates, items, now());
+    assert_eq!((o.moved, o.failed_count), (3, 0), "{o:?}");
+    assert!(m.there("Pictures/tree.jpg") && copies.iter().all(|c| !m.there(c)));
+}
+
+#[test]
+fn a_copy_stays_when_the_other_one_changed_or_is_gone() {
+    for gone in [false, true] {
+        let m = Made::new(&format!("twin{gone}"));
+        let first = m.big("Music/a.flac");
+        fs::copy(&first, m.file("Music/a (1).flac")).unwrap();
+        // (a copy that shares its room, as btrfs makes them, is none)
+        fs::write(m.0.join("home/Music/a (1).flac"), fs::read(&first).unwrap()).unwrap();
+        let items = m.found(Kind::Duplicates, now());
+        assert_eq!(items.iter().map(Item::name).collect::<Vec<_>>(), ["Music/a (1).flac"]);
+        if gone {
+            fs::remove_file(&first).unwrap();
+        } else {
+            let mut other = fs::read(&first).unwrap();
+            other[5] ^= 1;
+            fs::write(&first, other).unwrap();
+        }
+        let o = m.cleaned(Kind::Duplicates, items, now());
+        assert_eq!((o.moved, o.failed_count), (0, 1), "{o:?}");
+        assert!(o.failed[0].contains("the other one with this content changed or is gone"), "{o:?}");
+        assert!(m.there("Music/a (1).flac"));
+    }
+}
+
+/// Both of a pair can be ticked, one as a big old file and one as a duplicate: then one of them stays all the same.
+#[test]
+fn two_lists_together_do_not_take_both_of_a_pair() {
+    let m = Made::new("both");
+    let first = m.big("Videos/film.mkv");
+    let (big, day) = (m.found(Kind::Big, after(OLD_DAYS)), after(OLD_DAYS));
+    let copy = m.file("Videos/film (1).mkv");
+    fs::write(&copy, fs::read(&first).unwrap()).unwrap();
+    let twice = m.found(Kind::Duplicates, now());
+    assert_eq!((big.len(), twice.len()), (1, 1));
+    let o = on(&m, day, |pc| clean(&m.places(), pc, &[(Kind::Duplicates, twice), (Kind::Big, big)], &Stop::default()));
+    assert_eq!((o[0].kind, o[0].moved, o[1].moved, o[1].failed_count), (Kind::Big, 1, 0, 1), "{o:?}");
+    assert!(copy.exists() && !first.exists());
+    // counted together, the pair is told once
+    let m = Made::new("once");
+    let first = m.big("Videos/film.mkv");
+    fs::write(m.file("Videos/film (1).mkv"), fs::read(&first).unwrap()).unwrap();
+    assert_eq!((m.found(Kind::Big, day).len(), m.found(Kind::Duplicates, day).len()), (2, 0));
 }

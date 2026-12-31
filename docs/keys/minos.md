@@ -29,6 +29,21 @@ of its own with the home folder and everything in it searched for TEXT.
 
 **Files:** Ctrl+C / X / V, Ctrl+A, Ctrl+Z takes back the last change and Ctrl+Shift+Z (or Ctrl+Y) does it again, F2 rename, also several at once (not in the trash), Ctrl+D put in the drawer, Delete trash (for good, in the trash itself), Ctrl+Shift+N new folder, Alt+Enter properties, Space a large look at the file, F3 preview, F5 reload, F11 full screen.
 
+**Every action:** Ctrl+Shift+P lists everything Minos can do here, each with its keys: what the right-click menu has for the chosen
+files, its submenus and one's own actions too, then making, searching, tabs, order, layout and the window. What is typed finds one
+("zip", "view gal"), the arrows choose and Enter does it; Escape closes the list. What does not fit what is chosen now is there, grey.
+
+![The list of actions](../../assets/screenshots/minos-actions.png)
+
+**Go to folder:** Ctrl+K lists the folders one was in, the latest first, and the favorites. What is typed finds these and every other
+folder in the home folder, with letters left out ("nrwy" for Norway) or with the way to it ("doc/tri" for Documents/Trips). Enter
+opens it, Ctrl+Enter in a new tab; an address that begins with / or ~ is opened as it is. Hidden folders are found while Minos shows
+hidden items; network and cloud drives are not searched. It works in the open and save dialogs, too. The last 200 folders are kept in
+`visited.json` beside Minos's state; "Remember visited folders" in Minos's settings leaves that out and forgets them. Code:
+`src/palette.rs` (both windows), `src/finding.rs` (what fits), `src/visited.rs`. Tests: `cargo test palette` in packages/minos.
+
+![Go to folder](../../assets/screenshots/minos-go-to-folder.png)
+
 **A large look:** Space shows the chosen file over the window, as does "Look at it large" in the right-click menu: a picture, the start
 of a text, the first page of a PDF, a frame of a video, the cover of a song, what is in a folder or an archive. It is what the preview
 pane can show, with a picture read at up to 2560 pixels. The arrows go on to the next file; with several chosen they go through those.

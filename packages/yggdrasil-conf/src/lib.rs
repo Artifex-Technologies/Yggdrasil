@@ -432,6 +432,8 @@ pub struct PanelConf {
     pub clipboard_history: bool,
     /// Minos's search looks inside the folders below the one you are in, not just that folder.
     pub search_subfolders: bool,
+    /// Minos remembers the folders one was in, for its "Go to folder".
+    pub minos_visited: bool,
     /// Minos lists hidden files and folders (the ones starting with a dot).
     pub show_hidden: bool,
     /// Minos marks Proton Drive files as kept on this computer or only in the cloud.
@@ -513,6 +515,7 @@ impl Default for PanelConf {
             bar_color: ColorMode::Theme,
             clipboard_history: true,
             search_subfolders: true,
+            minos_visited: true,
             show_hidden: false,
             drive_status: true,
             developer: false,
@@ -628,6 +631,7 @@ impl PanelConf {
                 "bar_color" => c.bar_color = mode(v).unwrap_or(c.bar_color),
                 "clipboard_history" => c.clipboard_history = !matches!(v, "no" | "false" | "off" | "0"),
                 "search_subfolders" => c.search_subfolders = !matches!(v, "no" | "false" | "off" | "0"),
+                "minos_visited" => c.minos_visited = !matches!(v, "no" | "false" | "off" | "0"),
                 "drive_status" => c.drive_status = !matches!(v, "no" | "false" | "off" | "0"),
                 "show_hidden" => c.show_hidden = matches!(v, "yes" | "true" | "on" | "1"),
                 "developer" => c.developer = matches!(v, "yes" | "true" | "on" | "1"),
@@ -672,7 +676,7 @@ impl PanelConf {
     }
 
     /// Every setting as the file has it: its key and its value.
-    fn keys(&self) -> [(&'static str, String); 47] {
+    fn keys(&self) -> [(&'static str, String); 48] {
         let yes_no = |on: bool| if on { "yes".to_string() } else { "no".to_string() };
         [
             ("layout", self.layout.as_str().into()),
@@ -697,6 +701,7 @@ impl PanelConf {
             ("bar_color", mode_name(self.bar_color).into()),
             ("clipboard_history", yes_no(self.clipboard_history)),
             ("search_subfolders", yes_no(self.search_subfolders)),
+            ("minos_visited", yes_no(self.minos_visited)),
             ("show_hidden", yes_no(self.show_hidden)),
             ("drive_status", yes_no(self.drive_status)),
             ("developer", yes_no(self.developer)),
@@ -884,6 +889,7 @@ mod tests {
             bar_color: ColorMode::Neutral,
             clipboard_history: false,
             search_subfolders: false,
+            minos_visited: false,
             show_hidden: true,
             drive_status: false,
             developer: true,

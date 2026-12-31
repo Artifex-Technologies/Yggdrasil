@@ -2,11 +2,14 @@
 //! says it may. packages/cleanup counts and removes; this is the page.
 //!
 //! - Quick cleanup is what programs make again by themselves: ticked from the start, but for the game shaders. Yours to decide (the
-//!   trash, old downloads) is never ticked from the start; its lists have a tick for each thing.
+//!   trash, build folders, old downloads, big old files, duplicates) is never ticked from the start; its lists have a tick for each
+//!   thing.
 //! - The bar at the bottom says what is gained. Clean up asks with the whole list first, and exactly that list goes; afterwards the
 //!   page says what was freed, and what stayed and why.
 //! - A tick is for one thing, not for its name: another thing that gets the name is not ticked. A cleaning takes the ticks of
 //!   Yours to decide with it, as what it moves to the trash is a new thing there.
+//! - System files are the administrator's: their sizes are shown like the others', and cleaning them asks for the password once, first
+//!   of all. Without it they stay, and the rest goes on. A helper removes them, which is told their kinds and nothing else.
 //! - Counting runs on a thread of the lowest priority, waits while a game runs, and ends when the page is left. A cleaning that was
 //!   confirmed goes on, and its result waits for the page; it ends half way when Settings is closed.
 //! - A fixture's list is made up, and nothing is removed then (fixture.rs). The tests never reach the real home folder: they get an
@@ -19,9 +22,10 @@ use std::sync::mpsc::{channel, Receiver, TryRecvError};
 use std::sync::Arc;
 
 use eframe::egui::{self, pos2, vec2, CornerRadius, FontId, Margin, Rect, RichText, Sense, Stroke, StrokeKind};
-use yggdrasil_cleanup::{self as cleanup, Computer, Found, Item, Kind, Outcome, Places, Stop, Told};
+use yggdrasil_cleanup::{self as cleanup, system, Computer, Found, Item, Kind, Outcome, Places, Stop, Told};
 use yggdrasil_ui::theme::Palette;
 
+use crate::cleanup_past::{self, Past};
 use crate::sysupdate::size;
 use crate::{appmgr, ui, App, Page};
 
@@ -35,7 +39,13 @@ const LIST_STEP: usize = 200;
 const FAILED_SHOWN: usize = 50;
 
 const QUICK: [Kind; 3] = [Kind::Caches, Kind::Previews, Kind::Shaders];
-const YOURS: [Kind; 2] = [Kind::Trash, Kind::Downloads];
+const YOURS: [Kind; 5] = [Kind::Trash, Kind::Builds, Kind::Downloads, Kind::Big, Kind::Duplicates];
+/// Ticked from the start. (The shaders and the last two of the system's have a price.)
+const STARTED: [Kind; 5] = [Kind::Caches, Kind::Previews, Kind::OldPackages, Kind::Logs, Kind::Crashes];
+/// How many past cleanups are shown.
+const PAST_SHOWN: usize = 5;
+/// Removes the system's part, as root through pkexec (packages/cleanup, system.rs).
+const HELPER: &str = "/usr/lib/yggdrasil/cleanup";
 
 fn title(kind: Kind) -> &'static str {
     match kind {
@@ -43,8 +53,43 @@ fn title(kind: Kind) -> &'static str {
         Kind::Previews => "Picture previews",
         Kind::Shaders => "Game shaders",
         Kind::Trash => "Trash",
+        Kind::Builds => "Build folders",
         Kind::Downloads => "Old downloads",
+        Kind::Big => "Big old files",
+        Kind::Duplicates => "Duplicate files",
+        Kind::OldPackages => "Old packages",
+        Kind::Logs => "Old logs",
+        Kind::Crashes => "Crash reports",
+        Kind::CurrentPackages => "Current packages",
+        Kind::RestorePoints => "Old restore points",
     }
+}
+
+/// The things of this kind lie all over the home folder, each named by its way from there.
+fn all_over(kind: Kind) -> bool {
+    matches!(kind, Kind::Builds | Kind::Big | Kind::Duplicates)
+}
+
+fn of_system(kind: Kind) -> bool {
+    Kind::SYSTEM.contains(&kind)
+}
+
+type CountSystem = fn(&Stop, &dyn Fn(Told));
+type CleanSystem = fn(&[Kind]) -> Result<Vec<Outcome>, String>;
+
+/// Counts the system's part, when there is a helper that can remove it.
+fn count_system(stop: &Stop, tell: &dyn Fn(Told)) {
+    if Path::new(HELPER).is_file() {
+        system::count(&system::Machine::here(), stop, tell);
+    }
+}
+
+/// Has the helper remove these kinds. Err: nothing of them went, and why.
+fn clean_system(kinds: &[Kind]) -> Result<Vec<Outcome>, String> {
+    let done = std::process::Command::new("pkexec").arg(HELPER).args(kinds.iter().map(|k| k.word())).output();
+    let done = done.map_err(|e| system::refused(None, &e.to_string()))?;
+    let read = done.status.success().then(|| system::read(&String::from_utf8_lossy(&done.stdout))).flatten();
+    read.ok_or_else(|| system::refused(done.status.code(), &String::from_utf8_lossy(&done.stderr)))
 }
 
 /// This computer: the person's folders, and how to tell what is installed and what runs.
@@ -54,12 +99,18 @@ pub(crate) struct Here {
     installed: fn(&cleanup::App) -> bool,
     scopes: fn() -> Vec<String>,
     now: fn() -> i64,
+    count_system: CountSystem,
+    clean_system: CleanSystem,
+    /// The file of the past cleanups.
+    past: PathBuf,
 }
 
 impl Here {
     pub(crate) fn new() -> Here {
         let places = Places::new(&appmgr::home(), |v| std::env::var_os(v));
-        Here { places, proc: "/proc".into(), installed, scopes: appmgr::running_units, now: || jiff::Timestamp::now().as_second() }
+        let past = cleanup_past::path(&places.home, std::env::var_os("XDG_STATE_HOME"));
+        let now = || jiff::Timestamp::now().as_second();
+        Here { places, proc: "/proc".into(), installed, scopes: appmgr::running_units, now, count_system, clean_system, past }
     }
 
     pub(crate) fn with<T>(&self, f: impl FnOnce(&Computer) -> T) -> T {
@@ -99,16 +150,17 @@ impl Source {
 
 /// A fixture's list as a count tells it.
 fn made_up(list: &[crate::fixture::CleanupFixture]) -> Vec<Found> {
-    let kinds = [("caches", Kind::Caches), ("previews", Kind::Previews), ("shaders", Kind::Shaders)];
-    let kinds = kinds.into_iter().chain([("trash", Kind::Trash), ("downloads", Kind::Downloads)]);
-    kinds
-        .map(|(word, kind)| {
+    Kind::ALL
+        .into_iter()
+        .map(|kind| {
             let item = |i: &crate::fixture::CleanupFixture| {
                 let mut item = Item::new(&i.name, i.bytes, &i.folder);
                 (item.day, item.open, item.parts) = (i.day.clone(), i.open, i.parts);
+                item.note.clone_from(&i.note);
+                item.partial = kind == Kind::RestorePoints;
                 item
             };
-            let items = list.iter().filter(|i| i.kind == word).map(item).collect();
+            let items = list.iter().filter(|i| i.kind == kind.word()).map(item).collect();
             Found { kind, items, refused: Vec::new() }
         })
         .collect()
@@ -127,7 +179,8 @@ impl Drop for Count {
 }
 
 struct Clean {
-    done: Receiver<Vec<Outcome>>,
+    /// How it went, and why the system's part stayed when it was to go.
+    done: Receiver<(Vec<Outcome>, Option<String>)>,
     stop: Stop,
 }
 
@@ -163,6 +216,8 @@ pub struct Panel {
     clean: Option<Clean>,
     pub(crate) result: Option<Vec<Outcome>>,
     status: String,
+    /// The past cleanups, the newest first.
+    past: Vec<Past>,
     /// The window is so low that the page itself ends with what the bar says (`bar`).
     low: bool,
     /// Something was removed: Storage reads the disks again.
@@ -187,7 +242,14 @@ impl App {
 
 impl Panel {
     fn new(source: Source, ctx: &egui::Context) -> Panel {
+        let past = match &source {
+            Source::Here(h) => cleanup_past::load(&h.past),
+            Source::MadeUp(_) => {
+                crate::fixture::get().map_or_else(Vec::new, |f| f.cleanups.iter().filter_map(|l| Past::parse(l)).collect())
+            }
+        };
         let mut p = Panel {
+            past,
             source,
             count: None,
             waits: false,
@@ -231,12 +293,12 @@ impl Panel {
                 let (here, stopped, ctx) = (here.clone(), stop.clone(), ctx.clone());
                 std::thread::spawn(move || {
                     cleanup::background();
-                    here.with(|pc| {
-                        cleanup::count(&here.places, pc, &stopped, &|t| {
-                            let _ = tx.send(t);
-                            ctx.request_repaint();
-                        })
-                    });
+                    let tell = |t| {
+                        let _ = tx.send(t);
+                        ctx.request_repaint();
+                    };
+                    here.with(|pc| cleanup::count(&here.places, pc, &stopped, &tell));
+                    (here.count_system)(&stopped, &tell);
                     // the end of the count is told by the channel's end
                     drop(tx);
                     ctx.request_repaint();
@@ -250,8 +312,9 @@ impl Panel {
     fn take(&mut self, f: Found) {
         let first = self.started.insert(f.kind);
         let ticked = self.ticked.entry(f.kind).or_default();
-        if first && matches!(f.kind, Kind::Caches | Kind::Previews) {
-            ticked.extend(f.items.iter().map(by_name));
+        // (one of the system's is ticked as a whole, however many there are of it by now)
+        if first && STARTED.contains(&f.kind) || of_system(f.kind) && !ticked.is_empty() {
+            *ticked = f.items.iter().map(by_name).collect();
         } else {
             let there: BTreeMap<&OsStr, &Item> = f.items.iter().map(|i| (i.id.as_os_str(), i)).collect();
             ticked.retain(|id, was| there.get(id.as_os_str()).is_some_and(|i| i.same(was)));
@@ -275,7 +338,14 @@ impl Panel {
                 self.clean = None;
                 self.cleaned = true;
                 match done {
-                    Ok(o) => self.result = Some(o),
+                    Ok((o, refused)) => {
+                        if let (Some(new), Source::Here(here)) = (Past::of(&o), &self.source) {
+                            // a history that cannot be written is no reason to say that the cleaning failed
+                            self.past = cleanup_past::add(&here.past, new).unwrap_or_else(|_| std::mem::take(&mut self.past));
+                        }
+                        self.result = (!o.is_empty()).then_some(o);
+                        self.status = refused.unwrap_or_default();
+                    }
                     Err(_) => self.status = "Cleaning up ended before it was done.".into(),
                 }
                 self.recount(ctx);
@@ -332,6 +402,12 @@ impl Panel {
         let on = self.tick(kind) != Tick::On;
         let ticked = if on { self.items(kind).iter().map(by_name).collect() } else { BTreeMap::new() };
         self.ticked.insert(kind, ticked);
+        // the current packages do not go without the old ones
+        match (kind, on) {
+            (Kind::CurrentPackages, true) if self.tick(Kind::OldPackages) == Tick::Off => self.flip(Kind::OldPackages),
+            (Kind::OldPackages, false) => drop(self.ticked.remove(&Kind::CurrentPackages)),
+            _ => {}
+        }
     }
 
     fn flip_item(&mut self, kind: Kind, item: &Item) {
@@ -366,13 +442,21 @@ impl Panel {
         };
         self.count = None;
         // what was ticked goes, and a download comes into the trash, maybe under the name of something ticked there
-        YOURS.iter().for_each(|k| drop(self.ticked.remove(k)));
+        // (nor is what has a price ticked again for the next time)
+        let kept = |k: &Kind| QUICK.contains(k) || STARTED.contains(k);
+        self.ticked.retain(|k, _| kept(k));
         let (tx, done) = channel();
         let stop = Stop::default();
         let (here, stopped, ctx) = (here.clone(), stop.clone(), ctx.clone());
         std::thread::spawn(move || {
             cleanup::background();
-            let _ = tx.send(here.with(|pc| cleanup::clean(&here.places, pc, &chosen, &stopped)));
+            let kinds: Vec<Kind> = chosen.iter().map(|(k, _)| *k).filter(|k| of_system(*k)).collect();
+            // the password first: whoever clicked is still there
+            let system = if kinds.is_empty() { Ok(Vec::new()) } else { (here.clean_system)(&kinds) };
+            let (system, refused) = system.map_or_else(|why| (Vec::new(), Some(why)), |o| (o, None));
+            let mut all = here.with(|pc| cleanup::clean(&here.places, pc, &chosen, &stopped));
+            all.extend(system);
+            let _ = tx.send((all, refused));
             ctx.request_repaint();
         });
         self.clean = Some(Clean { done, stop });
@@ -422,9 +506,13 @@ impl Panel {
         let chosen = self.chosen();
         let mut lines = Vec::new();
         for (kind, items) in &chosen {
-            let how = if *kind == Kind::Downloads { "to the trash" } else { "deleted" };
-            lines.push(Line::Kind(format!("{}, {how}: {}", title(*kind), amount(items.iter().copied()))));
-            if *kind != Kind::Previews {
+            let how = if kind.to_trash() { "to the trash" } else { "deleted" };
+            let much = match items.first() {
+                Some(i) if *kind == Kind::RestorePoints => i.name(),
+                _ => amount(items.iter().copied()),
+            };
+            lines.push(Line::Kind(format!("{}, {how}: {much}", title(*kind))));
+            if *kind != Kind::Previews && !of_system(*kind) {
                 lines.extend(items.iter().map(|i| Line::Thing(i.name(), amount([*i]))));
             }
         }
@@ -461,6 +549,7 @@ impl Panel {
         for (head, kinds) in [
             ("Quick cleanup \u{b7} made again by itself when needed", &QUICK[..]),
             ("Yours to decide \u{b7} nothing here is ticked for you", &YOURS[..]),
+            ("System files \u{b7} cleaning them asks for a password", &Kind::SYSTEM[..]),
         ] {
             let kinds: Vec<Kind> = kinds.iter().copied().filter(|k| !self.items(*k).is_empty()).collect();
             if kinds.is_empty() {
@@ -474,8 +563,15 @@ impl Panel {
                     let row = Row {
                         name: title(kind),
                         about: about(kind, items),
-                        size: amount(items.iter().filter(|i| none || !i.open)),
-                        link: if YOURS.contains(&kind) { "Choose" } else { "View" },
+                        size: match kind {
+                            Kind::RestorePoints => "Size not known".into(),
+                            _ => amount(items.iter().filter(|i| none || !i.open)),
+                        },
+                        link: match kind {
+                            k if YOURS.contains(&k) => "Choose",
+                            k if of_system(k) => "",
+                            _ => "View",
+                        },
                     };
                     let (ticked, opened) = tick_row(ui, pal, i == 0, &row, self.tick(kind));
                     flip = flip.or(ticked.then_some(kind));
@@ -508,6 +604,15 @@ impl Panel {
         for line in refused {
             ui::footnote(ui, pal, line);
         }
+        if !self.past.is_empty() {
+            ui::group(ui, pal, Some("Past cleanups"), |ui| {
+                for (i, p) in self.past.iter().take(PAST_SHOWN).enumerate() {
+                    let kinds: Vec<String> = p.kinds.iter().map(|k| title(*k).to_string()).collect();
+                    let freed = if p.freed > 0 { size(p.freed) } else { String::new() };
+                    ui::row(ui, pal, i == 0, &day(&p.day), Some(&kinds.join(", ")), |ui| drop(ui.label(freed)));
+                }
+            });
+        }
     }
 
     /// A kind's list: a tick for each app or thing.
@@ -522,9 +627,13 @@ impl Panel {
         let yours = YOURS.contains(&kind);
         ui::group(ui, pal, None, |ui| {
             if yours {
-                // the folder is the same for all of them, so it is opened from here
-                let about = about(kind, items);
-                let row = Row { name: "All of them", about, size: amount(items), link: "View" };
+                let mut about = about(kind, items);
+                if kind == Kind::Big {
+                    about += &format!(" Disc images and virtual machines' disks are here after {} days.", cleanup::IMAGE_DAYS);
+                }
+                // where the folder is the same for all of them, it is opened from here
+                let link = if all_over(kind) { "" } else { "View" };
+                let row = Row { name: "All of them", about, size: amount(items), link };
                 let (ticked, opened) = tick_row(ui, pal, true, &row, self.tick(kind));
                 flip_all = ticked;
                 view = opened.then(|| items[0].folder.clone());
@@ -533,13 +642,15 @@ impl Panel {
                 let about = match (&item.day, kind) {
                     _ if item.open => "Open now, so it is left out".to_string(),
                     (Some(d), Kind::Trash) => format!("Put in the trash on {}", day(d)),
-                    (Some(d), _) => format!("Not changed since {}", day(d)),
+                    _ if kind == Kind::Duplicates => item.note.clone(),
+                    (Some(d), _) if item.note.is_empty() => format!("Not changed since {}", day(d)),
+                    (Some(d), _) => format!("{}. Not changed since {}", item.note, day(d)),
                     (None, Kind::Trash) => String::new(),
                     (None, _) if item.parts => format!("Only the cache in {}", self.short(&item.folder)),
                     (None, _) => self.short(&item.folder),
                 };
                 let name = item.name();
-                let link = if yours { "" } else { "View" };
+                let link = if yours && !all_over(kind) { "" } else { "View" };
                 let row = Row { name: &name, about, size: amount([item]), link };
                 let tick = match (item.open, self.is_ticked(kind, item)) {
                     (true, _) => Tick::Never,
@@ -622,9 +733,24 @@ impl Panel {
                 ui.add_space(6.0);
                 ui.add(egui::Label::new(RichText::new(text).size(12.5)).wrap());
             };
-            let trash = ask.chosen.iter().any(|(k, _)| *k == Kind::Trash);
-            if trash {
-                say("What is deleted from the trash cannot be brought back.");
+            let goes = |kind| ask.chosen.iter().any(|(k, _)| *k == kind);
+            let for_good = match (goes(Kind::Trash), goes(Kind::RestorePoints)) {
+                (true, true) => "What is deleted from the trash and deleted restore points cannot be brought back.",
+                (true, false) => "What is deleted from the trash cannot be brought back.",
+                (false, true) => "Deleted restore points cannot be brought back.",
+                (false, false) => "",
+            };
+            if !for_good.is_empty() {
+                say(for_good);
+            }
+            if goes(Kind::Builds) {
+                say("Making a build folder again takes time, and often the internet.");
+            }
+            if goes(Kind::CurrentPackages) {
+                say("Installing one of the current packages again then needs the internet.");
+            }
+            if ask.chosen.iter().any(|(k, _)| of_system(*k)) {
+                say("The system files need an administrator's password.");
             }
             if let Some(l) = &ask.left_out {
                 say(l);
@@ -632,7 +758,7 @@ impl Panel {
             ui.add_space(12.0);
             ui.horizontal(|ui| {
                 cancel = ui::quiet(ui, pal, "Cancel").clicked();
-                let fill = if trash { pal.red_fill } else { pal.accent };
+                let fill = if !for_good.is_empty() { pal.red_fill } else { pal.accent };
                 let button = egui::Button::new(RichText::new("Clean up").color(pal.on(fill))).fill(fill);
                 go = ui.add(button.corner_radius(CornerRadius::same(8)).min_size(vec2(80.0, 28.0))).clicked();
             });
@@ -721,16 +847,24 @@ fn told(all: &[Outcome]) -> (String, Vec<String>, Vec<String>) {
     let freed: u64 = all.iter().map(|o| o.freed).sum();
     let trashed: u64 = all.iter().map(|o| o.trashed).sum();
     let moved: u64 = all.iter().map(|o| o.moved as u64).sum();
+    let points: u64 = all.iter().map(|o| o.points).sum();
     let to_trash = (moved > 0).then(|| format!("{} moved to the trash", things(moved)));
+    let gone = (points > 0).then(|| format!("{points} restore point{} deleted", if points == 1 { "" } else { "s" }));
     let mut lines = Vec::new();
+    // what the head does not say
+    let mut gone_line = gone.clone();
     let head = match (freed, to_trash) {
-        (0, None) => "Nothing was freed".to_string(),
+        (0, None) => gone_line.take().unwrap_or_else(|| "Nothing was freed".to_string()),
         (0, Some(to_trash)) => to_trash,
         (f, to_trash) => {
             lines.extend(to_trash.map(|t| t + "."));
             format!("{} freed", size(f))
         }
     };
+    lines.extend(gone_line.map(|g| g + "."));
+    if gone.is_some() {
+        lines.push("Their room comes back little by little over the next minutes.".into());
+    }
     // none for a second name of a file whose first one stays where it is
     if trashed > 0 {
         let they = if moved == 1 { "It gives" } else { "They give" };
@@ -762,11 +896,12 @@ fn things(n: u64) -> String {
 
 /// The bar's two lines for what is ticked. What goes to the trash gives no room back yet, so it is no gain.
 fn gain(chosen: &[(Kind, Vec<&Item>)]) -> (String, String) {
-    let (trash, gone): (Vec<_>, Vec<_>) = chosen.iter().partition(|(k, _)| *k == Kind::Downloads);
+    let (trash, gone): (Vec<_>, Vec<_>) = chosen.iter().partition(|(k, _)| k.to_trash());
     let all = |of: &[&(Kind, Vec<&Item>)]| cleanup::sum(of.iter().flat_map(|(_, items)| items.iter().copied()));
     let trashed = || format!("{} go to the trash", least(all(&trash)));
     let gained = || match all(&gone) {
         (sum, false) => format!("You gain about {}", size(sum)),
+        _ if gone.iter().all(|(k, _)| *k == Kind::RestorePoints) => "The room you gain is not known yet".into(),
         more => format!("You gain {}", least(more)),
     };
     let head = match (gone.is_empty(), trash.is_empty()) {
@@ -819,7 +954,20 @@ fn about(kind: Kind, items: &[Item]) -> String {
                 None => count,
             }
         }
+        Kind::Builds => format!("What a project's tools make again. Not changed for {} days", cleanup::BUILD_DAYS),
         Kind::Downloads => format!("Not changed for {} days. They go to the trash first.", cleanup::OLD_DAYS),
+        Kind::Big => {
+            format!("Over {} GB, not changed for {} days. They go to the trash first.", cleanup::BIG / 1_000_000_000, cleanup::OLD_DAYS)
+        }
+        Kind::Duplicates => "The same content is there twice. One of each stays, the others go to the trash first.".into(),
+        Kind::OldPackages => "Downloaded earlier. The newest version of each stays".into(),
+        Kind::Logs => format!("The last {} days stay", system::LOG_DAYS),
+        Kind::Crashes => "What was in memory when a program crashed".into(),
+        Kind::CurrentPackages => "Clears every downloaded package; your programs stay. Installing one again then needs the internet".into(),
+        Kind::RestorePoints => {
+            let count = items.first().map(Item::name).unwrap_or_default();
+            format!("{count} that the system made by itself. The newest, those from before the last updates and your own stay")
+        }
     }
 }
 
@@ -972,9 +1120,14 @@ mod tests {
     type Texts = Vec<(String, Rect)>;
 
     /// The list of the pictures' fixture.
-    fn example() -> Vec<Found> {
+    fn whole() -> Vec<Found> {
         let text = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/system.json")).unwrap();
         made_up(&serde_json::from_str::<crate::fixture::Fixture>(&text).unwrap().cleanup)
+    }
+
+    /// The person's own part of it.
+    fn example() -> Vec<Found> {
+        whole().into_iter().filter(|f| !of_system(f.kind)).collect()
     }
 
     fn without(kinds: &[Kind]) -> Vec<Found> {
@@ -1080,7 +1233,7 @@ mod tests {
 
     #[test]
     fn the_kinds_with_their_sizes_and_what_is_gained() {
-        let mut r = Rig::made_up(example());
+        let mut r = Rig::made_up(whole());
         let t = r.frame(vec![]);
         for text in [
             "Quick cleanup \u{b7} made again by itself when needed",
@@ -1095,28 +1248,48 @@ mod tests {
             "Trash",
             "6 items, the oldest from 3 December",
             "14.4 GB",
+            "Build folders",
+            "What a project's tools make again. Not changed for 7 days",
+            "18.7 GB",
             "Old downloads",
             "Not changed for 90 days. They go to the trash first.",
-            "You gain about 11.6 GB",
-            "2 kinds ticked. You see the list once more before anything is deleted.",
+            "Big old files",
+            "Over 1 GB, not changed for 90 days. They go to the trash first.",
+            "98.9 GB",
+            "Duplicate files",
+            "The same content is there twice. One of each stays, the others go to the trash first.",
+            "System files \u{b7} cleaning them asks for a password",
+            "Old packages",
+            "2.3 GB",
+            "Old logs",
+            "The last 14 days stay",
+            "Crash reports",
+            "Current packages",
+            "Old restore points",
+            "29 that the system made by itself. The newest, those from before the last updates and your own stay",
+            "Size not known",
+            "You gain about 15.9 GB",
+            "5 kinds ticked. You see the list once more before anything is deleted.",
         ] {
             assert!(has(&t, text) || text.contains("December") && t.iter().any(|(x, _)| x.starts_with(text)), "{text}: {t:?}");
         }
         assert!(!has(&t, "Counting\u{2026}") && !has(&t, "There is nothing to clean up here."));
         // ticked from the start: what makes itself again, but not the shaders, and nothing that is the person's own
         let ticks = Kind::ALL.map(|k| r.panel.tick(k));
-        assert_eq!(ticks, [Tick::On, Tick::On, Tick::Off, Tick::Off, Tick::Off]);
+        let home = [Tick::On, Tick::On, Tick::Off, Tick::Off, Tick::Off, Tick::Off, Tick::Off, Tick::Off];
+        let system = [Tick::On, Tick::On, Tick::On, Tick::Off, Tick::Off];
+        assert_eq!(ticks.split_at(Kind::HOME.len()), (&home[..], &system[..]));
     }
 
     #[test]
     fn a_kind_with_nothing_in_it_is_not_shown_and_nothing_at_all_is_one_sentence() {
-        let mut r = Rig::made_up(without(&[Kind::Trash, Kind::Downloads, Kind::Shaders]));
+        let mut r = Rig::made_up(without(&[Kind::Trash, Kind::Builds, Kind::Downloads, Kind::Big, Kind::Duplicates, Kind::Shaders]));
         let t = r.frame(vec![]);
         assert!(has(&t, "Picture previews"));
         for gone in ["Trash", "Old downloads", "Game shaders", "Yours to decide \u{b7} nothing here is ticked for you"] {
             assert!(!has(&t, gone), "{gone}");
         }
-        // what is not built is not hinted at
+        // what is not there is not hinted at
         assert!(!t.iter().any(|(x, _)| ["Crash", "System", "Build", "Big", "Duplicate"].iter().any(|w| x.contains(w))), "{t:?}");
         let mut empty = Found { kind: Kind::Caches, items: vec![], refused: vec!["~/.cache is left alone: why".into()] };
         let t = Rig::made_up(vec![empty.clone()]).frame(vec![]);
@@ -1257,6 +1430,46 @@ mod tests {
         assert_eq!(r.panel.question().lines.len(), 451);
     }
 
+    /// What lies all over the home folder says where it is and what it is; each is ticked and looked at on its own.
+    #[test]
+    fn build_folders_big_files_and_duplicates_one_by_one() {
+        let mut r = Rig::made_up(example());
+        r.panel.open = Some(Kind::Builds);
+        let t = r.frame(vec![]);
+        assert!(
+            has(&t, "Projects/example-app/target")
+                && t.iter().any(|(x, _)| x.starts_with("Cargo builds it again. Not changed since 21 Nov")),
+            "{t:?}"
+        );
+        let named = |r: &mut Rig, what: &str| r.tree().into_iter().filter(|n| n.0 == Role::Button && n.1.starts_with(what)).count();
+        assert_eq!(named(&mut r, "View "), 2, "each has a folder of its own");
+        r.click(at(&t, "Projects/example-app/target"));
+        r.panel.open = Some(Kind::Big);
+        let t = r.frame(vec![]);
+        assert!(t.iter().any(|(x, _)| x.starts_with("A virtual machine's disk. Not changed since")), "{t:?}");
+        assert!(t.iter().any(|(x, _)| x.starts_with("Not changed since 17 May")), "{t:?}");
+        r.click(at(&t, "Virtual machines/windows-11.qcow2"));
+        r.panel.open = Some(Kind::Duplicates);
+        let t = r.frame(vec![]);
+        assert!(has(&t, "The same as Pictures/2026/coast.jpg, which stays"), "{t:?}");
+        r.panel.open = None;
+        assert_eq!([Kind::Builds, Kind::Big, Kind::Duplicates].map(|k| r.panel.tick(k)), [Tick::Some, Tick::Some, Tick::Off]);
+        let t = r.frame(vec![]);
+        assert!(has(&t, "You gain about 29.6 GB, and 74.0 GB go to the trash"), "{t:?}");
+        r.click(at(&t, "Clean up"));
+        let t = r.frame(vec![]);
+        for line in [
+            "Build folders, deleted: 18.0 GB",
+            "Projects/example-app/target",
+            "Big old files, to the trash: 74.0 GB",
+            "Virtual machines/windows-11.qcow2",
+            "Making a build folder again takes time, and often the internet.",
+        ] {
+            assert!(has(&t, line), "{line}: {t:?}");
+        }
+        assert!(!t.iter().any(|(x, _)| x.contains("cannot be brought back")), "{t:?}");
+    }
+
     #[test]
     fn every_row_tick_and_button_has_a_name() {
         let mut r = Rig::made_up(example());
@@ -1264,7 +1477,10 @@ mod tests {
         let mut boxes: Vec<_> = r.tree().into_iter().filter(|n| n.0 == Role::CheckBox).map(|n| (n.1, n.3)).collect();
         boxes.sort_by(|a, b| a.0.cmp(&b.0));
         let want = [
+            ("Big old files", Toggled::False),
             ("Browser and app caches", Toggled::True),
+            ("Build folders", Toggled::False),
+            ("Duplicate files", Toggled::False),
             ("Game shaders", Toggled::False),
             ("Old downloads", Toggled::False),
             ("Picture previews", Toggled::True),
@@ -1285,7 +1501,7 @@ mod tests {
         ] {
             assert!(buttons.contains(&b), "{b}: {buttons:?}");
         }
-        for open in [Kind::Caches, Kind::Shaders, Kind::Trash, Kind::Downloads] {
+        for open in Kind::HOME {
             r.panel.open = Some(open);
             let tree = r.tree();
             assert!(tree.iter().filter(|n| matches!(n.0, Role::Button | Role::CheckBox)).all(|n| !n.1.is_empty()), "{tree:?}");
@@ -1334,7 +1550,7 @@ mod tests {
             let mut r = Rig::made_up(example());
             r.width = width;
             let mut pages = vec![r.frame(vec![])];
-            for k in [Kind::Caches, Kind::Trash] {
+            for k in [Kind::Caches, Kind::Trash, Kind::Builds, Kind::Big, Kind::Duplicates] {
                 r.panel.open = Some(k);
                 pages.push(r.frame(vec![]));
             }
@@ -1367,10 +1583,16 @@ mod tests {
         }
 
         fn here(&self) -> Arc<Here> {
+            Arc::new(self.its())
+        }
+
+        fn its(&self) -> Here {
             let places = Places::new(&self.0.join("home"), |_| None);
             // 91 days from now, when what is made here is an old download
             let now = || jiff::Timestamp::now().as_second() + 91 * 86_400;
-            Arc::new(Here { places, proc: self.0.join("proc"), installed: |_| false, scopes: Vec::new, now })
+            let past = self.0.join("state/cleanups");
+            let (count_system, clean_system): (CountSystem, CleanSystem) = (|_, _| {}, |_| panic!("nothing of the system's was ticked"));
+            Here { places, proc: self.0.join("proc"), installed: |_| false, scopes: Vec::new, now, count_system, clean_system, past }
         }
 
         /// A new file: another one than any that had this name before.
@@ -1413,7 +1635,8 @@ mod tests {
         r.click(confirm(&t));
         let t = r.until(|p| p.result.is_some() && p.count.is_none());
         assert!(!home.has(".cache/thumbnails/large") && home.has(".local/share/Trash/files/old") && home.has("Documents/keep"));
-        assert!(has(&t, &freed) && !has(&t, "Picture previews") && has(&t, "Nothing is ticked"), "{t:?}");
+        assert!(has(&t, &freed) && !has(&t, "Drawn again when you open a folder") && has(&t, "Nothing is ticked"), "{t:?}");
+        assert!(has(&t, "Past cleanups") && has(&t, "Picture previews"), "{t:?}");
         assert!(r.panel.cleaned);
         r.click(at(&t, "Done"));
         let t = r.frame(vec![]);
@@ -1598,7 +1821,7 @@ mod tests {
         let mut r = Rig { panel: app.cleanup.take().unwrap(), ctx: ctx.clone(), width: 800.0 };
         assert!(has(&r.frame(vec![]), "You can leave this page. Keep Settings open until it is done."));
         app.cleanup = Some(r.panel);
-        tx.send(vec![Outcome { freed: 5_000_000, ..Outcome::new(Kind::Previews) }]).unwrap();
+        tx.send((vec![Outcome { freed: 5_000_000, ..Outcome::new(Kind::Previews) }], None)).unwrap();
         app.keep_cleanup(&ctx);
         assert!(app.cleanup.is_some());
         (app.page, app.free_up) = (Page::Storage, true);
@@ -1608,6 +1831,100 @@ mod tests {
         (app.page, app.free_up) = (Page::Sound, false);
         app.keep_cleanup(&ctx);
         assert!(app.cleanup.is_none());
+    }
+
+    /// The current packages take the old ones with them, so neither tick says otherwise.
+    #[test]
+    fn current_packages_do_not_go_without_the_old_ones() {
+        let mut r = Rig::made_up(whole());
+        let ticks = |r: &Rig| [Kind::OldPackages, Kind::CurrentPackages].map(|k| r.panel.tick(k));
+        r.panel.flip(Kind::OldPackages);
+        assert_eq!(ticks(&r), [Tick::Off, Tick::Off]);
+        r.panel.flip(Kind::CurrentPackages);
+        assert_eq!(ticks(&r), [Tick::On, Tick::On]);
+        r.panel.flip(Kind::CurrentPackages);
+        assert_eq!(ticks(&r), [Tick::On, Tick::Off]);
+        r.panel.flip(Kind::CurrentPackages);
+        r.panel.flip(Kind::OldPackages);
+        assert_eq!(ticks(&r), [Tick::Off, Tick::Off]);
+    }
+
+    /// The question about system files says what they need and what cannot be undone.
+    #[test]
+    fn the_question_says_what_the_system_files_mean() {
+        let mut r = Rig::made_up(whole().into_iter().filter(|f| of_system(f.kind)).collect());
+        let t = r.frame(vec![]);
+        r.click(at(&t, "Clean up"));
+        let t = r.frame(vec![]);
+        for text in ["Old packages, deleted: 2.3 GB", "Old logs, deleted: 1.9 GB", "The system files need an administrator's password."] {
+            assert!(has(&t, text), "{text}: {t:?}");
+        }
+        assert!(!t.iter().any(|(x, _)| x.contains("cannot be brought back") || x.contains("internet.")), "{t:?}");
+        r.click(at(&t, "Cancel"));
+        r.panel.flip(Kind::CurrentPackages);
+        r.panel.flip(Kind::RestorePoints);
+        let t = r.frame(vec![]);
+        assert!(has(&t, "You gain at least 9.9 GB"), "{t:?}");
+        r.click(at(&t, "Clean up"));
+        let t = r.frame(vec![]);
+        for text in [
+            "Old restore points, deleted: 29",
+            "Deleted restore points cannot be brought back.",
+            "Installing one of the current packages again then needs the internet.",
+        ] {
+            assert!(has(&t, text), "{text}: {t:?}");
+        }
+        let mut r = Rig::made_up(whole().into_iter().filter(|f| f.kind == Kind::RestorePoints).collect());
+        r.panel.flip(Kind::RestorePoints);
+        assert!(has(&r.frame(vec![]), "The room you gain is not known yet"));
+    }
+
+    /// A made-up system beside the made-up home: what is asked of the helper, and what the page makes of its answer.
+    #[test]
+    fn the_password_is_asked_once_and_without_it_the_rest_still_goes() {
+        fn count(_: &Stop, tell: &dyn Fn(Told)) {
+            for (kind, bytes) in [(Kind::OldPackages, 5_000_000), (Kind::Logs, 7_000_000), (Kind::RestorePoints, 0)] {
+                tell(Told::Found(Found { kind, items: vec![Item::new("2", bytes, "/")], refused: Vec::new() }));
+            }
+        }
+        fn clean(kinds: &[Kind]) -> Result<Vec<Outcome>, String> {
+            assert_eq!(kinds, [Kind::OldPackages, Kind::Logs, Kind::RestorePoints]);
+            let freed = |kind, freed| Outcome { freed, ..Outcome::new(kind) };
+            let points = Outcome { points: 2, ..Outcome::new(Kind::RestorePoints) };
+            Ok(vec![freed(Kind::OldPackages, 5_000_000), freed(Kind::Logs, 7_000_000), points])
+        }
+        let home = Home::new("system");
+        let here = |clean_system: CleanSystem| Source::Here(Arc::new(Here { count_system: count, clean_system, ..home.its() }));
+
+        // the password box was closed
+        let mut r = Rig::new(here(|_| Err(system::refused(Some(126), ""))));
+        let t = r.until(|p| p.count.is_none());
+        r.click(at(&t, "Clean up"));
+        let t = confirmed(&mut r);
+        assert!(has(&t, "The system files stay: the password was not given.") && has(&t, "Old packages"), "{t:?}");
+        assert!(!home.has(".cache/thumbnails/large"), "the person's own went");
+        assert_eq!(cleanup_past::load(&home.its().past)[0].kinds, [Kind::Previews]);
+
+        // only the system's are left to go, and nobody gives the password: no result to show
+        r.click(at(&t, "Done"));
+        let t = r.frame(vec![]);
+        r.click(at(&t, "Clean up"));
+        let t = r.frame(vec![]);
+        r.click(confirm(&t));
+        let t = r.until(|p| p.clean.is_none() && p.count.is_none());
+        assert!(r.panel.result.is_none() && has(&t, "The system files stay: the password was not given."), "{t:?}");
+
+        let mut r = Rig::new(here(clean));
+        r.until(|p| p.count.is_none());
+        r.panel.flip(Kind::RestorePoints);
+        let t = r.frame(vec![]);
+        r.click(at(&t, "Clean up"));
+        let t = confirmed(&mut r);
+        assert!(has(&t, "12 MB freed"), "{t:?}");
+        assert!(t.iter().any(|(x, _)| x.starts_with("2 restore points deleted. Their room comes back")), "{t:?}");
+        assert!(has(&t, "Past cleanups") && has(&t, "Old packages, Old logs, Old restore points"), "{t:?}");
+        let ticks = [Kind::OldPackages, Kind::Logs, Kind::RestorePoints].map(|k| r.panel.tick(k));
+        assert_eq!(ticks, [Tick::On, Tick::On, Tick::Off], "what cannot be undone is ticked anew each time");
     }
 
     #[test]

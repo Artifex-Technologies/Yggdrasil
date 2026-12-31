@@ -38,7 +38,7 @@ pub struct Window {
     pub tall: f32,
     since: Instant,
     /// The words in it and where they are, as it was drawn last.
-    words: Vec<(String, Rect)>,
+    pub words: Vec<(String, Rect)>,
 }
 
 impl Window {

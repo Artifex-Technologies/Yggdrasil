@@ -15,7 +15,22 @@ let done = clean(&at, &computer, &chosen, &stop); // what was freed, left out, a
 | `Previews` | `~/.cache/thumbnails` | deleted |
 | `Shaders` | Steam's and the graphics driver's shader caches | deleted; Steam's not while Steam runs, the driver's not while a game runs |
 | `Trash` | each item in the trash | deleted, with its record |
+| `Builds` | what a project's tools make again, unchanged for 7 days (`src/projects.rs`) | deleted; not while something is started from it or uses it |
 | `Downloads` | what lies in Downloads and did not change for 90 days | moved to the trash |
+| `Big` | files over 1 GB unchanged for 90 days, disc images and virtual machines' disks for 7 (`src/files.rs`) | moved to the trash; not while a program has it open |
+| `Duplicates` | files from 1 MB up whose content is there twice, in the person's own folders (`src/files.rs`) | moved to the trash; not when the one that stays changed or is gone |
+
+The system's part is in `src/system.rs`. Counting it runs as the person; removing it runs in the helper `cleanup-system`, installed as
+`/usr/lib/yggdrasil/cleanup` and started through pkexec with a word for each kind (`cleanup old-packages logs`). It takes nothing
+else, finds again by itself what goes, and prints how it went as JSON.
+
+| Kind | Its word | What goes |
+| --- | --- | --- |
+| `OldPackages` | `old-packages` | `paccache --remove --keep 1`; not while pacman works (`db.lck`) |
+| `Logs` | `logs` | closed files of the journal, last written more than 14 days ago. `journalctl --vacuum-time` goes by a file's first line, so it would also take one that began before that and ended yesterday |
+| `Crashes` | `crash-reports` | `core.*` in `/var/lib/systemd/coredump` |
+| `CurrentPackages` | `current-packages` | `paccache --remove --keep 0`: the old ones too |
+| `RestorePoints` | `restore-points` | snapper's points that it would tidy away itself some day, but for the newest five, the newest five from before a change of the packages with what each was (for the boot menu), the one Undo the last update goes back to, one marked important, and the one that is running |
 
 `map::count` counts a whole drive for Storage > Storage analyzer: every folder with its biggest things, and the kinds of files. It
 only reads, follows no link, and enters no other drive (`src/map.rs`).
@@ -48,6 +63,17 @@ only reads, follows no link, and enters no other drive (`src/map.rs`).
   commits to a PKGBUILD, which yay merges into each update, and which paru makes itself when its `SaveChanges` is on. Both take
   the files of a clone out of it again. Spotify is not in the list at all: its sign-in is in its cache folder, and it is not known
   whether the songs downloaded for offline listening are there too.
+- **A build folder that is more than that.** It lies beside the file that says how to make it (`Cargo.toml`) and has the tool's mark in
+  it (`CACHEDIR.TAG`, `pyvenv.cfg`, `CMakeCache.txt`), or, for `node_modules`, a lock file beside it: an app that was only unpacked
+  has none. One that something is started from stays. The app menu, sign-in, the desktop, `~/.local/bin`, `~/bin`, the person's
+  services, Yggdrasil's settings and the shells' start files are read for that, by the name of the folder and by where each path in
+  them leads, so another name of the same folder counts too. When one of them cannot be read, no build folder is offered.
+- **Files of programs.** Hidden folders are not entered, nor one that says it is a cache (`CACHEDIR.TAG`), nor one with libraries in
+  it (`.dll`, `.so`), a Wine folder, an Android SDK or Steam's `steamapps`. The person's own folders are, whatever lies in them. Of
+  the hidden places only those of libvirt and GNOME Boxes are looked at, for virtual machines' disks. A qcow2 disk that another one is
+  built on is not offered: without it the other is worth nothing.
+- **Both of a pair.** Of files with the same content one is never offered as a duplicate. It has to be there as it was compared
+  when the other goes, also when it was ticked in another list and has just gone.
 - **Change while it runs.** Something gone meanwhile is passed over. An item of the trash that is another thing than the one that
   was counted stays; one that only changed goes. A download that is another one or that changed stays. Whether an app runs is
   looked at again right before its cache goes: by its scope, and by the names its processes go under (`npm install x` as one word,
@@ -69,8 +95,13 @@ Downloads, but in several items, each of these is shown as "at least" its size, 
 
 ## Known limitations
 
+- A log file that was copied back from a backup counts from the day of the copy, so it stays longer.
+- The room of a restore point is not known before, and btrfs gives it back some minutes after it was deleted.
 - On btrfs, room that a restore point still holds comes back only when the restore point goes, so more can be shown as freed than
   the disk has free afterwards.
+- When a program was last used cannot be known: a Python project's packages that are used daily without a change are listed too, unless
+  the project runs while the page counts, or something from the list above starts it.
+- A script elsewhere that starts a program in a build folder is not seen.
 - Apps that are not in the list, and caches of apps that are no longer installed, are not counted.
 - Only the home folder's own trash is looked at, not those of other drives, and a Downloads folder on another drive is left alone.
   From a Downloads folder that is a btrfs subvolume of its own nothing can be moved to the trash; the page says so.
@@ -87,4 +118,6 @@ Downloads, but in several items, each of these is shown as "at least" its size, 
 `cargo test` builds a made-up home folder and a made-up `/proc` in the temporary folder. There is no way for it to reach the real
 home folder: the places are always given. Two tests need a drive that is full, and one a folder that is mounted twice: they run
 again in a user namespace of their own with a small `tmpfs` as their temporary folder, and are left out where a user may not make
-one. The test of the clones' history needs git, and is left out where there is none.
+one. The test of the clones' history needs git, and is left out where there is none. The system's part is tested on a made-up
+system with stand-ins for `paccache`, `pacman-conf` and `snapper`; the helper itself was tried in a container with a real journal and
+the real `paccache`.

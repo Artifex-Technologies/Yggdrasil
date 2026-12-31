@@ -65,6 +65,8 @@ declare -A ACTIONS=(
     [settings-peripherals-lighting-colour]="tap 1427 280; wait 1; tap 1427 370; wait 2"
     [settings-displays-connect]="tap 1407 561"
     [settings-storage-cleanup-ask]="tap 1424 837; wait 2"
+    [settings-storage-cleanup-big]="tap 1412 702; wait 1"
+    [settings-storage-cleanup-system]="pointer 1100 600; wheel 30; wait 2"
     [settings-lock-screen-designs]="wait 30"
     [lock-screen]="key Left; wait 3"
     [lock-screen-mist]="key Left; wait 3"
@@ -83,10 +85,13 @@ declare -A ACTIONS=(
     [agents]="agents-demo; wait 70; tap 1605 14; wait 3"
     [agents-sarina]="agents-demo; wait 70; tap 1605 14; wait 3; tap 1742 92; wait 2"
     [minos-tags]="pointer 657 392; click right; wait 1; pointer 690 765; wait 1"
+    [minos-actions]="tap 657 354; key ctrl+shift+p; wait 1; type co; wait 1; key Down; wait 1"
+    [minos-go-to-folder]="key ctrl+k; wait 2"
+    [minos-go-to-folder-light]="key ctrl+k; wait 2; type doc; wait 1"
     [minos-top]="tap 657 354"
     [minos-top-light]="tap 657 354; tap 1224 251; wait 1; tap 1225 322; wait 1"
     [minos-properties]="tap 657 354; key alt+Return; wait 2"
-    [minos-settings]="tap 461 157; wait 1; tap 483 369; wait 2"
+    [minos-settings]="tap 461 157; wait 1; tap 483 427; wait 2"
     [settings-cloud-drives-add]="tap 769 603; wait 2; tap 940 653; wait 1"
     [settings-cloud-drive-page]="tap 1435 371; wait 2"
     [settings-report-problem]="wait 2; pointer 1100 600; scroll 400; wait 1; scroll 400; wait 2; tap 1394 794; wait 2; type No sound after the computer wakes up from sleep.; wait 1; tap 773 709; wait 12"
@@ -113,6 +118,8 @@ shots() {
     shot settings-storage               desktop settings storage system
     shot settings-storage-cleanup       desktop settings storage:cleanup system
     shot settings-storage-cleanup-ask   desktop settings storage:cleanup system
+    shot settings-storage-cleanup-big   desktop settings storage:cleanup system
+    shot settings-storage-cleanup-system desktop settings storage:cleanup system
     shot settings-software-update       desktop settings software system
     shot settings-software-update-available desktop settings software system
     shot settings-software-update-history desktop settings software system
@@ -176,6 +183,9 @@ shots() {
     shot minos-explorer                 desktop app minos /home/example/Documents
     shot minos-privacy-menu             desktop app minos /home/example/Music
     shot minos-tags                     desktop app minos /home/example/Documents
+    shot minos-actions                  desktop app minos /home/example/Documents
+    shot minos-go-to-folder             desktop app minos /home/example/Music
+    shot minos-go-to-folder-light       desktop app minos /home/example/Music
     shot minos-top                      desktop app minos /home/example/Documents
     shot minos-top-light                desktop app minos /home/example/Documents
     shot minos-properties               desktop app minos /home/example/Documents
