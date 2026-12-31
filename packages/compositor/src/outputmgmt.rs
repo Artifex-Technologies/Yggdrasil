@@ -358,6 +358,8 @@ impl Dispatch<ZwlrOutputConfigurationV1, Mutex<Config>> for App {
                     };
                     let now = h.now();
                     let want = match set {
+                        // a copy of another screen is listed as off (it is no part of the desktop) and stays a copy
+                        None if h.copies().is_some() => now,
                         None => Want { enabled: false, ..now },
                         Some(set) => {
                             let s = set.lock().unwrap();
@@ -371,6 +373,9 @@ impl Dispatch<ZwlrOutputConfigurationV1, Mutex<Config>> for App {
                                 scale: s.scale.unwrap_or(now.scale),
                                 at: s.at.or(now.at),
                                 transform: s.transform.and_then(crate::outputs::transform_from).or(now.transform),
+                                // (asked for by name, a copy becomes a screen of its own)
+                                copy_of: now.copy_of.filter(|_| h.enabled),
+                                vrr: now.vrr,
                             }
                         }
                     };

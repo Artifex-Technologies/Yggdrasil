@@ -815,3 +815,175 @@ fn a_lock_is_confirmed_without_a_frame_on_a_virtual_screen() {
     lock.unlock_and_destroy();
     l.roundtrip();
 }
+
+/// A monitors.lua line: a screen in its place, with what else it says.
+fn line(name: &str, mode: &str, at: &str, rest: &str) -> String {
+    format!("hl.monitor({{ output = \"{name}\", mode = \"{mode}@60.00\", position = \"{at}\", scale = 1{rest} }})")
+}
+
+/// HEADLESS-1 at 640x360, and HEADLESS-2, 1024x768, to show a copy of it: 1024x576 of it, 96 black rows above and below.
+fn a_copy(rest: &str) -> String {
+    let (one, two) =
+        (line("HEADLESS-1", "640x360", "0x0", ""), line("HEADLESS-2", "1024x768", "auto", &format!(", mirror = \"HEADLESS-1\"{rest}")));
+    monitors_lua(&[&one, &two])
+}
+
+const EVERYWHERE: fn() -> Anchor = || Anchor::Top | Anchor::Bottom | Anchor::Left | Anchor::Right;
+
+/// A window of 100x100 at 200,100 on a red ground, on the first screen.
+fn red_with_a_window(comp: &Compositor, c: &mut Client) -> Window {
+    let ground = c.layer_with(0, Layer::Background, "test-ground", EVERYWHERE(), (0, 0), -1, KeyboardInteractivity::None);
+    c.draw_layer(&ground, RED);
+    let w = c.window("test.w", "W");
+    c.draw(&w, (100, 100), BLUE);
+    comp.must(&format!("place {} 200 100 100 100", number_of(comp, "test.w")));
+    settle(comp, c, &w, "test.w", BLUE);
+    w
+}
+
+fn copy_of_the_first(renderer: &str) {
+    let env = [("YGGDRASIL_COMPOSITOR_RENDERER", renderer)];
+    let comp = Compositor::start_env(&["--outputs", "2", "--size", "1024x768"], &env, |dir| write_monitors(dir, &a_copy("")));
+    comp.must("pointer 5 5");
+    let lines = comp.must("outputs");
+    assert_eq!(lines[0], "HEADLESS-1 640x360 scale=1 at=0,0 logical=640x360");
+    assert!(lines[1].starts_with("HEADLESS-2 1024x768 ") && lines[1].ends_with(" copies=HEADLESS-1"), "{lines:?}");
+    let mut c = comp.connect();
+    assert_eq!(c.state.outputs.len(), 1, "no program is told of the copy");
+    let w = red_with_a_window(&comp, &mut c);
+
+    // whole and in the middle, 1.6 times as large, black above and below
+    let pic = comp.screenshot("HEADLESS-2");
+    assert_eq!(pic.count((0, 0, 1024, 96), (0, 0, 0)), 1024 * 96, "{renderer}: black above");
+    assert_eq!(pic.count((0, 672, 1024, 96), (0, 0, 0)), 1024 * 96, "{renderer}: black below");
+    assert_eq!(
+        (pic.at(0, 400), pic.at(1023, 400), pic.at(500, 97), pic.at(500, 670)),
+        ((255, 0, 0), (255, 0, 0), (255, 0, 0), (255, 0, 0))
+    );
+    // (between the window's round corners)
+    assert_eq!(pic.count((323, 290, 154, 90), (0, 0, 255)), 154 * 90, "{renderer}: the window from 320,256 to 480,416");
+    assert_eq!((pic.at(316, 330).2, pic.at(484, 330).2), (0, 0), "{renderer}: nothing of it beside, its shadow apart");
+
+    // what changes is changed there too, and nothing is drawn once nothing does
+    c.draw(&w, (100, 100), YELLOW);
+    comp.wait(5, "the new colour on the copy", |c| c.screenshot("HEADLESS-2").at(400, 330) == (255, 255, 0));
+    let drawn = |comp: &Compositor| comp.must("frames")[0].clone();
+    comp.wait(5, "rest", |c| {
+        let before = drawn(c);
+        std::thread::sleep(Duration::from_millis(300));
+        drawn(c) == before
+    });
+
+    // the pointer is in it, where it is on the screen it copies, and leaves nothing behind
+    comp.must("pointer 100 200");
+    let near = |pic: &Picture, x: i32, y: i32| 40 * 40 - pic.count((x, y, 40, 40), (255, 0, 0));
+    comp.wait(5, "the pointer on the copy", |c| near(&c.screenshot("HEADLESS-2"), 160, 416) > 50);
+    comp.must("pointer 500 300");
+    comp.wait(5, "the pointer gone from there", |c| near(&c.screenshot("HEADLESS-2"), 160, 416) == 0);
+
+    // turned, it shows the picture turned: 768 wide, 432 high of 1024
+    write_monitors(&comp.dir, &a_copy(", transform = 1"));
+    comp.must("reload");
+    let pic = comp.screenshot("HEADLESS-2");
+    let black = pic.count((0, 0, 1024, 768), (0, 0, 0));
+    assert_eq!(black, 1024 * 768 - 768 * 432, "{renderer}: {black} black");
+}
+
+#[test]
+fn a_screen_shows_a_copy_of_another() {
+    let _l = limit(90, "a screen that copies another");
+    copy_of_the_first("pixman");
+}
+
+#[test]
+fn a_copy_is_the_same_with_opengl() {
+    if !smithay::backend::egl::EGLDevice::enumerate().is_ok_and(|mut all| all.any(|d| d.is_software())) {
+        eprintln!("no software EGL device (Mesa): skipped");
+        return;
+    }
+    let _l = limit(90, "a copy drawn with OpenGL ES");
+    copy_of_the_first("gles");
+}
+
+#[test]
+fn a_copy_is_a_screen_of_its_own_while_the_one_it_copies_is_gone() {
+    let _l = limit(60, "a copy whose source goes and comes");
+    let comp = Compositor::start_with(&["--outputs", "2", "--size", "1024x768"], |dir| {
+        write_monitors(dir, &monitors_lua(&[&line("HEADLESS-1", "640x360", "0x0", ""), &line("HEADLESS-2", "1024x768", "640x0", "")]))
+    });
+    let mut c = comp.connect();
+    comp.must("pointer 1200 300");
+    let w = c.window("test.w", "W");
+    c.draw(&w, (100, 100), BLUE);
+    assert!(comp.window("test.w").unwrap().rect().0 >= 640, "on the second screen");
+
+    // made a copy, as Settings does it: its window goes to the screen that stays, its wl_output goes
+    let d = desk(&comp);
+    write_monitors(&comp.dir, &a_copy(", vrr = 1"));
+    d.reload().unwrap();
+    assert!(comp.must("outputs")[1].ends_with(" copies=HEADLESS-1 vrr=always"), "{:?}", comp.must("outputs"));
+    let (x, y, ..) = comp.window("test.w").unwrap().rect();
+    assert!((0..640).contains(&x) && (0..360).contains(&y), "at {x},{y}");
+    assert_eq!(comp.connect().state.outputs.len(), 1);
+    let all = d.screens_all();
+    assert_eq!((all[1].disabled, all[1].copy_of.as_deref(), all[0].copy_of.as_deref()), (true, Some("HEADLESS-1"), None));
+    assert_eq!(d.screens().len(), 1, "no part of the desktop");
+    assert!(comp.ctl("remove-output HEADLESS-1").is_ok(), "the screen it copies may go: this one is there");
+
+    // the screen it copied went: it is the desktop, with the window
+    assert_eq!(comp.must("outputs"), ["HEADLESS-2 1024x768 scale=1 at=0,0 logical=1024x768 vrr=always"]);
+    c.roundtrip();
+    assert_eq!(comp.connect().state.outputs.len(), 1);
+    assert!(comp.window("test.w").is_some());
+    // and it is a copy again as soon as that one is back
+    comp.must("add-output 1024x768 HEADLESS-1");
+    let lines = comp.must("outputs");
+    assert!(lines.iter().any(|l| l.starts_with("HEADLESS-2 ") && l.contains(" copies=HEADLESS-1")), "{lines:?}");
+
+    // that one switched off, nothing or itself to copy, a copy of a copy: a screen of its own each time
+    let two = |rest: &str| line("HEADLESS-2", "1024x768", "auto", rest);
+    for (one, two) in [
+        ("hl.monitor({ output = \"HEADLESS-1\", disabled = true })".to_string(), two(", mirror = \"HEADLESS-1\"")),
+        (line("HEADLESS-1", "640x360", "0x0", ""), two(", mirror = \"DP-9\"")),
+        (line("HEADLESS-1", "640x360", "0x0", ""), two(", mirror = \"HEADLESS-2\"")),
+        (line("HEADLESS-1", "640x360", "0x0", ", mirror = \"HEADLESS-2\""), two(", mirror = \"HEADLESS-1\"")),
+    ] {
+        write_monitors(&comp.dir, &monitors_lua(&[&one, &two]));
+        d.reload().unwrap();
+        let lines = comp.must("outputs");
+        assert!(lines.iter().any(|l| l.starts_with("HEADLESS-2 ") && !l.contains("copies") && !l.contains("disabled")), "{lines:?}");
+    }
+}
+
+#[test]
+fn a_copy_shows_the_lock_before_it_is_confirmed_and_goes_dark_with_its_screen() {
+    let _l = limit(60, "a lock beside a copy");
+    let comp = Compositor::start_with(&["--outputs", "2", "--size", "1024x768"], |dir| write_monitors(dir, &a_copy("")));
+    let mut c = comp.connect();
+    red_with_a_window(&comp, &mut c);
+    comp.wait(5, "the desktop on the copy", |c| c.screenshot("HEADLESS-2").at(100, 400) == (255, 0, 0));
+
+    // dark with the screen it copies
+    let off = |on: &str| comp.must(&format!("power HEADLESS-1 {on}"));
+    off("off");
+    comp.wait(5, "the copy dark", |c| c.screenshot("HEADLESS-2").count((0, 0, 1024, 768), (0, 0, 0)) == 1024 * 768);
+    off("on");
+    comp.wait(5, "the copy lit", |c| c.screenshot("HEADLESS-2").at(100, 400) == (255, 0, 0));
+
+    // its frames are refused: it goes on showing the desktop, so the lock is not confirmed
+    comp.must("refuse-frames HEADLESS-2 on");
+    let mut l = comp.connect();
+    let mgr: ExtSessionLockManagerV1 = l.globals.bind(&l.qh, 1..=1, ()).unwrap();
+    let lock = mgr.lock(&l.qh, ());
+    let at = Instant::now();
+    while at.elapsed() < Duration::from_millis(400) {
+        l.roundtrip();
+        assert!(!l.state.locked, "confirmed while the copy shows the desktop");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    comp.must("refuse-frames HEADLESS-2 off");
+    l.until("locked", |s| s.locked);
+    assert_eq!(comp.screenshot("HEADLESS-2").count((0, 0, 1024, 768), (255, 0, 0)), 0, "nothing of the desktop");
+    lock.unlock_and_destroy();
+    l.roundtrip();
+}

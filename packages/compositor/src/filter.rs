@@ -100,7 +100,7 @@ void main() {
 "#;
 
 /// A screen's size in the space its elements are placed in (its mode turned as the screen is), and its scale.
-fn screen_space(output: &Output) -> (Size<i32, Physical>, f64) {
+pub fn screen_space(output: &Output) -> (Size<i32, Physical>, f64) {
     let size = output.current_mode().map(|m| output.current_transform().transform_size(m.size)).unwrap_or_default();
     (size, output.current_scale().fractional_scale())
 }

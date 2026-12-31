@@ -362,7 +362,8 @@ impl App {
     fn unanswered(&self) -> Vec<String> {
         let Some(w) = self.lock.waiting.as_ref().filter(|_| !self.session_paused) else { return vec![] };
         let leaving = self.leaving_outputs();
-        let missing = self.space.outputs().filter(|o| !leaving.contains(o) && !w.shown.contains(o) && !self.is_virtual(&o.name()));
+        let lit = self.space.outputs().chain(self.copies().map(|(copy, _)| copy));
+        let missing = lit.filter(|o| !leaving.contains(o) && !w.shown.contains(o) && !self.is_virtual(&o.name()));
         missing.map(|o| o.name()).collect()
     }
 

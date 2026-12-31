@@ -58,9 +58,12 @@ pub struct Finger {
 }
 
 impl App {
-    /// The screen a touchscreen and the screen's pen belong to: the laptop's own while it is on, else the main screen.
+    /// The screen a touchscreen and the screen's pen belong to: the laptop's own while it is on, else the main screen. Of a
+    /// laptop's screen that shows a copy of another, the one it copies: what is touched there.
     pub fn touch_output(&self) -> Output {
-        self.space.outputs().find(|o| crate::laptop::is_internal(&o.name())).cloned().unwrap_or_else(|| self.output.clone())
+        let own = |o: &Output| crate::laptop::is_internal(&o.name());
+        let copied = self.copies().find(|(copy, _)| own(copy)).map(|(_, of)| of);
+        self.space.outputs().find(|o| own(o)).or(copied).cloned().unwrap_or_else(|| self.output.clone())
     }
 
     /// Where on the touch screen (in the space of all screens) a point given in that screen's own size lands.
@@ -179,9 +182,17 @@ impl App {
     /// as shown, never turned (the nested output's own transform is only how OpenGL draws it).
     pub fn on_touch<B: InputBackend>(&mut self, event: &InputEvent<B>, own_device: bool) -> bool {
         let area = self.touch_area();
-        let turn = if own_device { self.touch_output().current_transform() } else { Transform::Normal };
+        let on = self.touch_output();
+        let copy = self.copies().find(|(copy, _)| own_device && crate::laptop::is_internal(&copy.name())).map(|(copy, _)| copy.clone());
+        let turn = if own_device { copy.as_ref().unwrap_or(&on).current_transform() } else { Transform::Normal };
         // libinput's point across the glass (0 to 1), in the turned picture, in the space of all screens
-        let at = |p: Point<f64, Logical>| on_glass(turn, area.size, p.x, p.y) + area.loc.to_f64();
+        let at = |p: Point<f64, Logical>| {
+            area.loc.to_f64()
+                + match &copy {
+                    Some(copy) => crate::copies::through(copy, &on, on_glass(turn, (1, 1).into(), p.x, p.y)),
+                    None => on_glass(turn, area.size, p.x, p.y),
+                }
+        };
         // libinput gives a point scaled to a size: 1 by 1 gives it from 0 to 1, as the glass is built
         let glass: Size<i32, Logical> = (1, 1).into();
         match event {
