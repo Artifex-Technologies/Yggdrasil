@@ -2432,16 +2432,34 @@ fn an_x11_window_loses_the_input_focus_while_the_switcher_is_open() {
         }
     };
     focus_on(two);
+    // waits until _NET_ACTIVE_WINDOW names `want` (0: none), and that it still does a moment later
+    let property = conn.intern_atom(false, b"_NET_ACTIVE_WINDOW").unwrap().reply().unwrap().atom;
+    let active = |want: u32| {
+        let named = || {
+            let said = conn.get_property(false, root, property, AtomEnum::WINDOW, 0, 1).unwrap().reply().unwrap();
+            said.value32().and_then(|mut v| v.next()).unwrap_or(0)
+        };
+        let start = Instant::now();
+        while named() != want {
+            assert!(start.elapsed() < Duration::from_secs(10), "_NET_ACTIVE_WINDOW is {:#x}, not {want:#x}", named());
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        std::thread::sleep(Duration::from_millis(200));
+        assert_eq!(named(), want, "and it stays so");
+    };
+    active(two);
 
-    // Alt+Tab: the window in front loses the X input focus while the switcher is open
+    // Alt+Tab: the window in front loses the X input focus while the switcher is open, and none is the active one (YGG-259)
     comp.must("key-down alt");
     comp.must("key Tab");
     let (_, outs) = focus_on(0);
     assert!(outs.contains(&two), "FocusOut on the window left: {outs:?}");
+    active(0);
     // Escape: it has it again
     comp.must("key Escape");
     let (ins, _) = focus_on(two);
     assert!(ins.contains(&two), "FocusIn on it again: {ins:?}");
+    active(two);
     comp.must("key-up alt");
 
     // Alt+Tab and Alt let go: the other window has it
@@ -2451,6 +2469,7 @@ fn an_x11_window_loses_the_input_focus_while_the_switcher_is_open() {
     comp.must("key-up alt");
     let (ins, _) = focus_on(one);
     assert!(ins.contains(&one), "FocusIn on the chosen window: {ins:?}");
+    active(one);
     comp.wait(10, "the first window has the keyboard", |c| c.focus().contains("test.x1"));
 }
 
