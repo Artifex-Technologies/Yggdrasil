@@ -276,6 +276,22 @@ pub fn is_game_class(c: &str) -> bool {
     c.starts_with("steam_app_") || c.ends_with(".exe")
 }
 
+/// The X11 class of a Windows program's window: the program's file name (an installer often runs as `<name>.tmp`), or what Valve's
+/// Wine gives it: the Steam game's, or `steam_proton` for a program that is none.
+fn is_wine_class(c: &str) -> bool {
+    let c = c.to_ascii_lowercase();
+    is_game_class(&c) || c == "steam_proton" || [".tmp", ".com", ".scr"].iter().any(|end| c.ends_with(end))
+}
+
+/// Has the program disabled this window, because a dialog of its must be answered first? Wine says so by what the window may have
+/// done to it (_MOTIF_WM_HINTS): it can be closed, always, unless it is disabled (YGG-398). Asked only of Windows programs
+/// (`is_wine_class`): a window of another that cannot be closed says no more than that.
+pub fn is_disabled(x: &X11Surface) -> bool {
+    use smithay::xwayland::xwm::MwmFunctionsHint as F;
+    (is_wine_class(&x.class()) || is_wine_class(&x.instance()))
+        && x.motif_hints().functions.is_some_and(|f| !f.intersects(F::ALL | F::CLOSE))
+}
+
 /// `~/.config/yggdrasil/opaque.conf`: programs always drawn opaque, one app id (X11 class) per line; # starts a comment.
 pub fn opaque_path() -> std::path::PathBuf {
     yggdrasil_conf::dirs::config().join("opaque.conf")
@@ -710,7 +726,11 @@ impl XwmHandler for App {
             w.user_data().insert_if_missing(|| StartsMinimized);
         }
         let no_input = window.input_model() == smithay::xwayland::xwm::WmInputModel::None;
-        if is_quiet((geo.size.w, geo.size.h), window.is_skip_taskbar(), window.is_skip_pager(), window.is_fullscreen(), no_input) {
+        // a tool window that belongs to a disabled one is what must be answered, no helper, when no other dialog is there for that
+        let owner = self.parent_window(&w).filter(|p| p.x11_surface().is_some_and(is_disabled));
+        let asks = !is_disabled(&window) && owner.is_some_and(|p| self.keyboard_owner(&p) == p);
+        let skip_taskbar = window.is_skip_taskbar() && !asks;
+        if is_quiet((geo.size.w, geo.size.h), skip_taskbar, window.is_skip_pager(), window.is_fullscreen(), no_input) {
             w.user_data().insert_if_missing(|| Quiet);
         }
         // The X window goes where any would, its client-side shadow (_GTK_FRAME_EXTENTS) inside; the compositor keeps the window

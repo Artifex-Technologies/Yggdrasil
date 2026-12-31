@@ -17,6 +17,11 @@
 //! keyboard when it gets to the job, and once the server has taken it, releases it again if the window has left the keyboard
 //! meanwhile: the last focus each connection asks for is then the compositor's newest, whichever comes last.
 //!
+//! A program can move the X focus away from the window with the keyboard without a word to the window manager. One that gives it to
+//! a window of its own (a menu such as dmenu's or Wine's) has it for as long as that window is there; but when the focus is left with
+//! nobody, whatever is under the pointer or the root window, as after such a menu closed, it is given back here (YGG-398): the
+//! compositor sees no change, and the window had no keys until another one was used. (KWin does the same.)
+//!
 //! It also keeps each X11 program's own icon (`_NET_WM_ICON`) for the dock, whose windows no desktop entry matches (a Windows
 //! program through Wine, an X11 program that installed none): the best size of it is written as a PNG, one for each window
 //! class, in the runtime folder's `yggdrasil-window-icons` (yggdrasil_conf::dirs::window_icons), where the panel looks for an
@@ -45,10 +50,11 @@ use std::os::unix::net::UnixStream;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender, TryRecvError};
 use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{Duration, Instant};
 
 use x11rb::connection::Connection;
 use x11rb::protocol::res::{ClientIdMask, ClientIdSpec, ConnectionExt as _};
-use x11rb::protocol::xproto::{AtomEnum, ConnectionExt, EventMask, InputFocus, PropMode};
+use x11rb::protocol::xproto::{AtomEnum, ConnectionExt, EventMask, InputFocus, NotifyDetail, NotifyMode, PropMode};
 use x11rb::wrapper::ConnectionExt as _;
 
 enum Job {
@@ -158,6 +164,13 @@ fn keep_icon(dir: &std::path::Path, file: &str, (w, h, rgba): (u32, u32, Vec<u8>
     std::fs::rename(&tmp, dir.join(file))
 }
 
+/// How long the X focus may be with nobody before it is given back: a program that closes one menu and opens the next gives it to
+/// that one itself, and the X server takes no focus that is asked for with an earlier time than the last.
+const BACK_AFTER: Duration = Duration::from_millis(50);
+/// How often the focus is given back within `BACK_WITHIN`: a program that takes it away each time is left alone then.
+const BACK_TIMES: u32 = 3;
+const BACK_WITHIN: Duration = Duration::from_secs(1);
+
 /// ICCCM's WM_STATE values.
 const NORMAL_STATE: u32 = 1;
 const ICONIC_STATE: u32 = 3;
@@ -201,8 +214,10 @@ impl Reader {
                 let net_wm_icon = atom("_NET_WM_ICON");
                 let icons = yggdrasil_conf::dirs::window_icons();
                 // the root's properties are watched: Smithay rewrites _NET_ACTIVE_WINDOW on every focus event, with the window
-                // the event was reported on (the root, for a focus set on a window), so the right one is written again
-                let _ = conn.change_window_attributes(root, &ChangeWindowAttributesAux::new().event_mask(EventMask::PROPERTY_CHANGE));
+                // the event was reported on (the root, for a focus set on a window), so the right one is written again. And its
+                // focus events: one comes when the focus is left with nobody, the pointer or the root
+                let watched = EventMask::PROPERTY_CHANGE | EventMask::FOCUS_CHANGE;
+                let _ = conn.change_window_attributes(root, &ChangeWindowAttributesAux::new().event_mask(watched));
                 let _ = conn.flush();
                 // the window marked active (0: none), once a job has said
                 let mut want: Option<u32> = None;
@@ -217,6 +232,35 @@ impl Reader {
                         let _ = conn.flush();
                     }
                 };
+                // The X focus for the window with the keyboard. Asked for an answer, the server has taken it by then: left the keyboard
+                // meanwhile, the window may have been released on Smithay's connection before that, and is released again here.
+                // (Given to another X11 window, its own job, next, gives it to that one.)
+                let give_focus = |w: u32| {
+                    let _ = conn.set_input_focus(InputFocus::POINTER_ROOT, w, x11rb::CURRENT_TIME);
+                    let _ = conn.get_input_focus().map(|c| c.reply());
+                    if has_keyboard.load(Ordering::SeqCst) == 0 {
+                        let _ = conn.set_input_focus(InputFocus::NONE, x11rb::NONE, x11rb::CURRENT_TIME);
+                        let _ = conn.flush();
+                    }
+                };
+                // it goes back to the window with the keyboard, if it is really with no window now (a newer job may have moved it)
+                let lost = std::cell::Cell::new(None::<Instant>);
+                let mut back = (Instant::now(), 0);
+                let mut give_back = || {
+                    let w = has_keyboard.load(Ordering::SeqCst);
+                    let now = conn.get_input_focus().ok().and_then(|c| c.reply().ok()).map(|r| r.focus);
+                    let nobody = [x11rb::NONE, u32::from(InputFocus::POINTER_ROOT), root];
+                    if w == 0 || !now.is_some_and(|f| nobody.contains(&f)) {
+                        return;
+                    }
+                    if back.0.elapsed() >= BACK_WITHIN {
+                        back = (Instant::now(), 0);
+                    }
+                    if back.1 < BACK_TIMES {
+                        back.1 += 1;
+                        give_focus(w);
+                    }
+                };
                 // what XWayland sent (x11rb may also hold events it read while waiting for a reply): false when it went away
                 let drain = |want: Option<u32>| -> bool {
                     loop {
@@ -225,6 +269,13 @@ impl Reader {
                                 if let Some(w) = want {
                                     set_active(w);
                                 }
+                            }
+                            Ok(Some(XEvent::FocusIn(n)))
+                                if n.event == root
+                                    && !matches!(n.mode, NotifyMode::GRAB | NotifyMode::UNGRAB)
+                                    && matches!(n.detail, NotifyDetail::NONE | NotifyDetail::POINTER_ROOT | NotifyDetail::INFERIOR) =>
+                            {
+                                lost.set(lost.get().or(Some(Instant::now())));
                             }
                             Ok(Some(_)) => {}
                             Ok(None) => return true,
@@ -264,18 +315,10 @@ impl Reader {
                             Job::Activate(w) => {
                                 want = Some(w);
                                 // a job this thread comes to late (the window has left the keyboard since) gives the focus to nobody
-                                let given = w != 0 && has_keyboard.load(Ordering::SeqCst) == w;
-                                if given {
-                                    let _ = conn.set_input_focus(InputFocus::POINTER_ROOT, w, x11rb::CURRENT_TIME);
+                                if w != 0 && has_keyboard.load(Ordering::SeqCst) == w {
+                                    give_focus(w);
                                 }
-                                // set_active waits for an answer: the server has taken the focus above by its end. Left the
-                                // keyboard meanwhile, the window may have been released on Smithay's connection before that:
-                                // released again here. (Given to another X11 window, its own job, next, gives it to that one.)
                                 set_active(w);
-                                if given && has_keyboard.load(Ordering::SeqCst) == 0 {
-                                    let _ = conn.set_input_focus(InputFocus::NONE, x11rb::NONE, x11rb::CURRENT_TIME);
-                                    let _ = conn.flush();
-                                }
                             }
                             Job::Iconic(w, iconic) => {
                                 let _ = conn.change_property32(PropMode::REPLACE, w, wm_state_atom, wm_state_atom, &wm_state(iconic));
@@ -294,16 +337,22 @@ impl Reader {
                             }
                         }
                     }
+                    if lost.get().is_some_and(|at| at.elapsed() >= BACK_AFTER) {
+                        lost.set(None);
+                        give_back();
+                    }
                     // events a reply brought in, before sleeping
                     if !drain(want) {
                         return;
                     }
+                    // (a millisecond more: it is over then)
+                    let sleep = lost.get().map_or(-1, |at| BACK_AFTER.saturating_sub(at.elapsed()).as_millis() as i32 + 1);
                     let mut fds = [
                         libc::pollfd { fd: conn.stream().as_raw_fd(), events: libc::POLLIN, revents: 0 },
                         libc::pollfd { fd: inbox.woken.as_raw_fd(), events: libc::POLLIN, revents: 0 },
                     ];
                     // SAFETY: two valid pollfd entries on the stack, for as long as the call
-                    if unsafe { libc::poll(fds.as_mut_ptr(), 2, -1) } < 0
+                    if unsafe { libc::poll(fds.as_mut_ptr(), 2, sleep) } < 0
                         && std::io::Error::last_os_error().kind() != std::io::ErrorKind::Interrupted
                     {
                         return;
