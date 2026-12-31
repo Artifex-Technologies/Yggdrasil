@@ -2,7 +2,7 @@
 name = "yggdrasil-player"
 version = "0.1.0"
 edition = "2021"
-description = "VLC in Yggdrasil's look: libVLC plays, Yggdrasil's window"
+description = "Video and music player: VLC's engine (libVLC) in Yggdrasil's window"
 license = "MPL-2.0"
 
 [lib]

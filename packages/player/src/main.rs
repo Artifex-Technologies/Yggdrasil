@@ -1,4 +1,4 @@
-//! VLC, in Yggdrasil's look (yggdrasil-player): Yggdrasil's video and music player. VLC (libVLC 3) plays the file; the window around the picture is Yggdrasil's own (the same
+//! Video Player (yggdrasil-player): Yggdrasil's video and music player. VLC (libVLC 3) plays the file; the window around the picture is Yggdrasil's own (the same
 //! look as Minos and Settings). A sound file has no picture: its title, artist and album stand in the window instead.
 //!
 //!   yggdrasil-player [FILE]
@@ -23,6 +23,8 @@ use yggdrasil_ui::marquee;
 use yggdrasil_ui::theme::{self, Palette};
 use yggdrasil_ui::{chrome, focus};
 
+/// The name people see, the launcher's own.
+const NAME: &str = "Video Player";
 /// The bars fade out after this long without the mouse moving (while a video plays).
 const IDLE: Duration = Duration::from_millis(2500);
 const TOP_H: f32 = 40.0;
@@ -141,7 +143,7 @@ fn hold(music: bool) -> Option<Hold> {
     let login =
         zbus::blocking::Proxy::new(&sys, "org.freedesktop.login1", "/org/freedesktop/login1", "org.freedesktop.login1.Manager").ok()?;
     let why = if music { MUSIC } else { "A video is playing" };
-    login.call("Inhibit", &("idle", "VLC", why, "block")).ok().map(|lock| Hold { music, _lock: lock })
+    login.call("Inhibit", &("idle", NAME, why, "block")).ok().map(|lock| Hold { music, _lock: lock })
 }
 
 /// file:///home/x/My%20Film.mkv -> /home/x/My Film.mkv
@@ -287,7 +289,7 @@ impl App {
                 let now = Playing::new(title, p);
                 now.play();
                 now.vlc.set_volume(if self.muted { 0 } else { self.volume });
-                ctx.send_viewport_cmd(egui::ViewportCommand::Title(format!("{} — VLC", now.title)));
+                ctx.send_viewport_cmd(egui::ViewportCommand::Title(format!("{} — {NAME}", now.title)));
                 self.now = Some(now);
                 self.error = None;
             }
@@ -303,7 +305,7 @@ impl App {
                 let now = Playing::new(title_of(&path), p);
                 now.play();
                 now.vlc.set_volume(if self.muted { 0 } else { self.volume });
-                ctx.send_viewport_cmd(egui::ViewportCommand::Title(format!("{} — VLC", now.title)));
+                ctx.send_viewport_cmd(egui::ViewportCommand::Title(format!("{} — {NAME}", now.title)));
                 self.now = Some(now);
                 self.error = None;
             }
@@ -434,7 +436,7 @@ impl App {
         n.song = if n.tex.is_none() { n.vlc.song() } else { None };
         n.hold_as_it_is();
         if n.vlc.state() == vlc::State::Error {
-            self.error = Some(format!("VLC could not play {}", n.title));
+            self.error = Some(format!("Could not play {}", n.title));
         }
     }
 
@@ -706,7 +708,7 @@ impl eframe::App for App {
                 let card = Rect::from_center_size(full.center(), vec2(full.width().min(520.0) - 32.0, full.height().min(420.0) - 60.0));
                 let mut c = ui.new_child(egui::UiBuilder::new().max_rect(card).layout(egui::Layout::top_down(egui::Align::Center)));
                 c.add_space(8.0);
-                c.label(RichText::new("VLC").size(26.0).strong().color(pal.text));
+                c.label(RichText::new(NAME).size(26.0).strong().color(pal.text));
                 c.label(RichText::new("Open a video or music, or drop a file on this window").color(pal.dim));
                 c.add_space(14.0);
                 let open = c.add(
@@ -874,14 +876,14 @@ fn main() -> eframe::Result {
         viewport: egui::ViewportBuilder::default()
             .with_inner_size([1100.0, 660.0])
             .with_min_inner_size([480.0, 300.0])
-            .with_title("VLC")
+            .with_title(NAME)
             .with_app_id("yggdrasil-player")
             .with_drag_and_drop(true)
             .with_decorations(false),
         ..Default::default()
     };
     eframe::run_native(
-        "VLC",
+        NAME,
         options,
         Box::new(move |cc| {
             yggdrasil_ui::fonts::install(&cc.egui_ctx);
@@ -958,6 +960,8 @@ mod tests {
     #[test]
     fn the_desktop_file_names_what_it_plays() {
         let file = include_str!("../yggdrasil-player.desktop");
+        assert!(file.contains(&format!("\nName={NAME}\n")), "the launcher's name is the window's");
+        assert!(file.contains(";vlc;"), "found by VLC's name too");
         let types: Vec<&str> = file.lines().find_map(|l| l.strip_prefix("MimeType=")).unwrap().split_terminator(';').collect();
         for t in ["audio/mpeg", "audio/flac", "audio/ogg", "audio/x-wav", "video/mp4", "video/x-matroska", "video/webm"] {
             assert!(types.contains(&t), "{t}");
