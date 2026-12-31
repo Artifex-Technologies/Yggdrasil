@@ -553,10 +553,10 @@ settings (where it opens, hidden items, the see-through window) are in Minos its
     A font that is installed while a window is open is used at once (YGG-678): the watch that wakes the apps for a new setting
     also sees fontconfig's list in `/var/cache/fontconfig`, which the package manager has made again after every font package,
     and the scripts that had no font are then looked up once more. The panel does the same.
-    Cost (measured 2026-12-02, release builds on the headless compositor drawing in software, eight starts each, the first two
-    left out): Calculator, which draws none of these letters, shows its window in 72 to 76 ms and holds 37.2 MB of memory of
-    its own before and after, with the fonts installed or not. Minos showing Chinese, Japanese, Korean and Arabic file names
-    shows its window about 13 ms later (two fc-match calls of about 7 ms, once per run; the same without the fonts installed)
+    Cost (measured 2026-12-02, release builds on the headless compositor drawing in software): Calculator, which draws none of
+    these letters, starts as fast and holds as much memory with the fonts installed as without. Minos showing Chinese, Japanese,
+    Korean and Arabic file names shows its window about 13 ms later (two fc-match calls of about 7 ms, once per run; the same
+    without the fonts installed)
     and holds 2.8 MB more, all of it font pages (2.5 MB of Noto Sans CJK's 19.5 MB collection, 0.2 MB of Noto Sans Arabic),
     its own memory 0.1 MB more. Read rather than mapped, the CJK collection alone would cost every app that shows one such
     letter 19.5 MB.
@@ -955,8 +955,8 @@ About only when switched on, have no picture.
   when written). Live readouts (the graphics card's and the processor's graphs, the fans, the camera and the microphone) draw
   only while they are on screen; the Wi-Fi list wakes the window once per scan (every 12 s) while it is on screen and the
   window is in front. Measured in the compositor's test machine (`packages/compositor/tests/drm-vm.sh`, OpenGL ES on virgl,
-  60 s idle with the panel and Settings on General): the compositor 4.7 ms of CPU = 0.008 % of a core (the panel alone:
-  0.012 %); Settings itself 0.6 ms in 30 s; on Displays 0.020 %. Headless (Mesa in software, 30 s on General): no new
+  60 s idle with the panel and Settings on General): the compositor about 1 ms of processor time, as with the panel alone, and
+  Settings itself none. Headless (Mesa in software, 30 s on General): no new
   pictures and 0.001 % of a core in Settings. The thread that waits for dragged files (yggdrasil-ui's `dnd.rs`, in Minos too)
   sleeps until the compositor says something: with nothing going on it is not woken once in 20 s. Until 2026-12-24 it looked
   66 times a second, 0.18 % of a core in a debug build. It ends before the window does, also in the middle of a drag

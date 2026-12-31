@@ -774,8 +774,9 @@ impl Headless {
         self.serve_copies(app);
         self.serve_captures(app);
         self.look_at_corners(app);
-        // an animation running: its next frame, at each screen's own rate
-        if app.animating() {
+        // an animation running: its next frame, at each screen's own rate (not after a pass that looked at no screen: they all
+        // wait for a vblank then, and asking again would turn the loop round until it comes)
+        if looked && app.animating() {
             app.wake();
         }
         app.refresh_space();
