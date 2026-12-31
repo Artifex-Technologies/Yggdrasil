@@ -5,9 +5,10 @@ use std::sync::mpsc::{Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use eframe::egui::{self, pos2, vec2, Align, CornerRadius, Key, Layout, Margin, Rect, RichText, Sense, Stroke, TextEdit};
+use eframe::egui::{self, vec2, Align, CornerRadius, Key, Layout, Margin, RichText, Sense, TextEdit};
+use yggdrasil_conf::password_icon;
 use yggdrasil_ui::theme;
-use yggdrasil_ui::{chrome, focus};
+use yggdrasil_ui::{chrome, focus, sysicon, widgets};
 use zeroize::Zeroize;
 
 use crate::agent::UiMsg;
@@ -22,11 +23,15 @@ pub struct Dialog {
     message: String,
     action_id: String,
     user: String,
+    /// The account of this session.
+    me: Option<String>,
     /// The prompt being answered (its text, whether typing is shown), and where the answer goes.
     asking: Option<(String, bool, Sender<Option<String>>)>,
     input: String,
     notes: Vec<(String, bool)>,
     show_details: bool,
+    /// How high the field was, which stays free while an answer is being checked.
+    field_high: f32,
     /// For pkexec: the program that will run as administrator (resolved by pkexec) and its command line, from polkit's details.
     program: String,
     command_line: String,
@@ -39,13 +44,15 @@ pub struct App {
     /// A request has begun (so an empty dialog afterwards means it is over).
     started: bool,
     early: Early,
+    /// How high the window was asked to be.
+    high: f32,
 }
 
 impl App {
     pub fn new(rx: Receiver<UiMsg>, ctx_slot: Arc<Mutex<Option<egui::Context>>>, ctx: &egui::Context) -> App {
         theme::apply(ctx, theme::system_dark(), theme::system_accent());
         *ctx_slot.lock().unwrap() = Some(ctx.clone());
-        App { rx, dialog: None, ctx_slot, started: false, early: Early::default() }
+        App { rx, dialog: None, ctx_slot, started: false, early: Early::default(), high: HEIGHT }
     }
 
     fn receive(&mut self) {
@@ -60,12 +67,14 @@ impl App {
                         message,
                         action_id,
                         user,
+                        me: crate::agent::user_name(unsafe { libc::getuid() }),
                         program,
                         command_line,
                         asking: None,
                         input: String::new(),
                         notes: vec![],
                         show_details: false,
+                        field_high: 34.0,
                     });
                 }
                 UiMsg::Confirm { button, reply } => {
@@ -156,9 +165,15 @@ impl App {
             ctx.request_repaint_after(left);
         }
         let mut answer: Option<Option<String>> = None;
-        egui::CentralPanel::default()
-            .frame(egui::Frame::new().fill(pal.bg).inner_margin(Margin { left: 26, right: 26, top: 6, bottom: 20 }))
-            .show(ui, |ui| draw(ui, d, &pal, early, &mut answer));
+        let high = egui::CentralPanel::default()
+            .frame(egui::Frame::new().fill(pal.bg).inner_margin(MARGIN))
+            .show(ui, |ui| draw(ui, d, &pal, early, &mut answer))
+            .inner
+            .ceil();
+        if (high - self.high).abs() > 1.0 {
+            self.high = high;
+            ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(vec2(WIDTH, high)));
+        }
         chrome::outline(&ctx, &pal);
         // (a password's field always has the keyboard and shows it itself)
         if d.confirming.is_some() {
@@ -180,197 +195,177 @@ impl App {
     }
 }
 
-/// The outline of a shield in `r`: a flat top with rounded corners, straight sides for the upper part, then curving in to a
-/// point at the bottom middle. Convex, so egui fills it as one polygon; the points run clockwise.
-fn shield_outline(r: Rect) -> Vec<egui::Pos2> {
-    let (l, t, w, h) = (r.left(), r.top(), r.width(), r.height());
-    let round = w * 0.12;
-    let shoulder = t + h * 0.5;
-    let tip = pos2(r.center().x, r.bottom());
-    let mut pts = vec![];
-    // the top left corner, then the top right one
-    for k in 0..=4 {
-        let a = std::f32::consts::PI * (1.0 + k as f32 / 8.0);
-        pts.push(pos2(l + round + round * a.cos(), t + round + round * a.sin()));
-    }
-    for k in 4..=8 {
-        let a = std::f32::consts::PI * (1.0 + k as f32 / 8.0);
-        pts.push(pos2(l + w - round + round * a.cos(), t + round + round * a.sin()));
-    }
-    // down the right side, then a curve to the tip (a quadratic Bezier through the side's foot)
-    pts.push(pos2(l + w, shoulder));
-    let ctrl = pos2(l + w, t + h * 0.84);
-    for k in 1..=10 {
-        let u = k as f32 / 10.0;
-        let (a, b, c) = ((1.0 - u) * (1.0 - u), 2.0 * u * (1.0 - u), u * u);
-        pts.push(pos2(a * (l + w) + b * ctrl.x + c * tip.x, a * shoulder + b * ctrl.y + c * tip.y));
-    }
-    // and back up the left side, the same curve mirrored
-    let n = pts.len();
-    let mirror: Vec<egui::Pos2> = pts[n - 11..n - 1].iter().rev().map(|p| pos2(2.0 * r.center().x - p.x, p.y)).collect();
-    pts.extend(mirror);
-    pts.push(pos2(l, shoulder));
-    pts
-}
-
-/// A shield lock in a rounded accent square: the shackle of a padlock over a shield, with a keyhole.
-fn padlock(ui: &mut egui::Ui, pal: &theme::Palette, size: f32) {
+/// The box's icon, which the dock shows as well, with its square `size` large.
+fn padlock(ui: &mut egui::Ui, size: f32) {
     let (r, _) = ui.allocate_exact_size(vec2(size, size), Sense::hover());
-    let p = ui.painter();
-    p.rect_filled(r, CornerRadius::same((size * 0.26) as u8), pal.accent);
-    let ink = pal.on_accent();
-    let c = r.center();
-    let body = Rect::from_min_max(pos2(c.x - size * 0.24, c.y - size * 0.08), pos2(c.x + size * 0.24, c.y + size * 0.34));
-    // the shackle: half a ring whose legs go into the shield's top
-    let (cx, cy, rad) = (c.x, body.top() + size * 0.02, size * 0.135);
-    let pts: Vec<egui::Pos2> = (0..=16)
-        .map(|k| {
-            let a = std::f32::consts::PI * (1.0 + k as f32 / 16.0);
-            pos2(cx + rad * a.cos(), cy + rad * a.sin())
-        })
-        .collect();
-    p.add(egui::Shape::line(pts, Stroke::new(size * 0.07, ink)));
-    p.add(egui::Shape::convex_polygon(shield_outline(body), ink, Stroke::NONE));
-    // the keyhole: a round top and a short slot under it
-    let hole = pos2(c.x, body.top() + body.height() * 0.36);
-    p.circle_filled(hole, size * 0.055, pal.accent);
-    p.rect_filled(Rect::from_min_max(pos2(c.x - size * 0.022, hole.y), pos2(c.x + size * 0.022, hole.y + size * 0.12)), 1.0, pal.accent);
+    let around = size * password_icon::MARGIN / (1.0 - 2.0 * password_icon::MARGIN);
+    sysicon::paint(ui.painter(), r.expand(around), &[password_icon::APP]);
 }
 
-/// The top strip: drag the window by it; the red dot cancels. True when the box is to close (the dot, or the desktop asks it to).
-pub fn strip(ui: &mut egui::Ui, pal: &theme::Palette) -> bool {
-    let mut close = ui.input(|i| i.viewport().close_requested());
-    close |= chrome::dialog_strip(ui, pal, "Close, which cancels");
-    close
+/// The box's ground, which drags it: there is no strip and no window button, its buttons are the way out. True when the desktop
+/// asks it to close (the dock's menu, Super+W).
+pub fn ground(ui: &egui::Ui) -> bool {
+    chrome::drag_dialog(ui);
+    ui.input(|i| i.viewport().close_requested())
 }
 
-fn draw(ui: &mut egui::Ui, d: &mut Dialog, pal: &theme::Palette, early: &Early, answer: &mut Option<Option<String>>) {
-    if strip(ui, pal) {
+/// The box's width, and its height until it is known how much its words need (points).
+pub const WIDTH: f32 = 480.0;
+pub const HEIGHT: f32 = 214.0;
+const MARGIN: Margin = Margin { left: 24, right: 24, top: 24, bottom: 20 };
+/// A label up to this wide stands beside its field, a longer one over it.
+const BESIDE: f32 = 110.0;
+
+fn button(text: RichText, wide: f32) -> egui::Button<'static> {
+    egui::Button::new(text.size(14.5)).corner_radius(CornerRadius::same(8)).min_size(vec2(wide, 34.0))
+}
+
+/// Text that is cut off after `rows` lines.
+fn short(ui: &mut egui::Ui, text: RichText, rows: usize) {
+    let mut job = egui::text::LayoutJob::default();
+    text.append_to(&mut job, ui.style(), egui::FontSelection::Default, Align::Min);
+    job.wrap = egui::text::TextWrapping { max_width: ui.available_width(), max_rows: rows, ..Default::default() };
+    ui.add(egui::Label::new(job));
+}
+
+/// Whose password it is: yours, unless an administrator's is asked for on somebody else's account.
+fn whose(user: &str, me: Option<&str>) -> String {
+    if me == Some(user) {
+        "Enter your password to allow this.".into()
+    } else {
+        format!("Enter the password of {user} to allow this.")
+    }
+}
+
+/// The question; how high the box has to be for it.
+fn draw(ui: &mut egui::Ui, d: &mut Dialog, pal: &theme::Palette, early: &Early, answer: &mut Option<Option<String>>) -> f32 {
+    if ground(ui) {
         *answer = Some(None);
     }
-    ui.add_space(4.0);
-    ui.horizontal(|ui| {
-        padlock(ui, pal, 48.0);
-        ui.add_space(8.0);
+    let admin = d.kind == "admin";
+    ui.horizontal_top(|ui| {
+        padlock(ui, 60.0);
+        ui.add_space(10.0);
         ui.vertical(|ui| {
-            let admin = d.kind == "admin";
-            let heading = if admin || d.title.is_empty() { "Administrator password needed" } else { d.title.as_str() };
-            ui.label(RichText::new(heading).size(19.0).strong());
-            let summary = if admin {
-                describe(&d.action_id, &d.program, &d.command_line)
-                    .unwrap_or_else(|| "A program is asking for administrator rights.".to_string())
+            ui.spacing_mut().item_spacing.y = 5.0;
+            let (heading, words) = if admin {
+                let what = describe(&d.action_id, &d.program, &d.command_line)
+                    .unwrap_or_else(|| "A program is asking for administrator rights.".to_string());
+                (what, whose(&d.user, d.me.as_deref()))
+            } else if d.title.is_empty() {
+                (d.message.clone(), String::new())
             } else {
-                d.message.clone()
+                (d.title.clone(), d.message.clone())
             };
-            ui.add(egui::Label::new(RichText::new(summary).color(pal.dim)).wrap());
+            // (a long list of packages is whole in the details)
+            short(ui, RichText::new(heading).size(16.0).strong(), 4);
+            if !words.is_empty() {
+                short(ui, RichText::new(words).size(13.5), 8);
+            }
+            for (t, err) in &d.notes {
+                ui.add(egui::Label::new(RichText::new(t.as_str()).size(13.0).color(if *err { pal.red } else { pal.dim })).wrap());
+            }
+            if d.confirming.is_none() {
+                ui.add_space(5.0);
+                field(ui, d, pal, early);
+            }
         });
     });
-    ui.add_space(4.0);
     // the details are polkit's own words and action; the other questions say everything in their summary
-    if d.kind == "admin" {
-        let words = if d.show_details { "Hide details" } else { "Show details" };
-        let link = ui.add(egui::Label::new(RichText::new(words).size(12.5).color(pal.accent)).sense(Sense::click()));
-        link.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, words));
-        ui.ctx().accesskit_node_builder(link.id, |node| node.clear_value());
-        if link.clicked() {
-            d.show_details = !d.show_details;
+    // (a part of its own, open or not: the buttons after it stay the same ones to the keyboard)
+    ui.scope(|ui| {
+        if d.show_details && admin {
+            details(ui, d, pal);
         }
-    }
-    if d.show_details && d.kind == "admin" {
-        egui::Frame::new().fill(pal.field).corner_radius(CornerRadius::same(8)).inner_margin(Margin::same(10)).show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.add(
-                egui::Label::new(
-                    RichText::new(if d.message.is_empty() { "(no description)" } else { d.message.as_str() })
-                        .monospace()
-                        .size(11.5)
-                        .color(pal.dim),
-                )
-                .wrap(),
-            );
-            if !d.command_line.is_empty() {
-                ui.add(egui::Label::new(RichText::new(format!("Runs: {}", d.command_line)).monospace().size(11.0).color(pal.dim)).wrap());
-            }
-            ui.label(RichText::new(format!("Action: {}", d.action_id)).monospace().size(11.0).color(pal.dim));
-        });
-    }
+    });
     ui.add_space(12.0);
-    for (t, err) in &d.notes {
-        ui.label(RichText::new(t.as_str()).size(12.5).color(if *err { pal.red } else { pal.dim }));
-    }
-    if let Some((button, _)) = &d.confirming {
-        ui.add_space(6.0);
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            let yes = egui::Button::new(RichText::new(button.as_str()).size(14.5).strong().color(pal.on_accent()))
-                .fill(pal.accent)
-                .corner_radius(CornerRadius::same(8))
-                .min_size(vec2(120.0, 36.0));
-            if (ui.add(yes).clicked() && early.listens) || ui.input(|i| i.key_pressed(Key::Enter)) {
-                *answer = Some(Some(String::new()));
-            }
-            if button != "Close"
-                && (ui
-                    .add(
-                        egui::Button::new(RichText::new("Cancel").size(14.5))
-                            .corner_radius(CornerRadius::same(8))
-                            .min_size(vec2(96.0, 36.0)),
-                    )
-                    .clicked()
-                    || ui.input(|i| i.key_pressed(Key::Escape)))
-            {
-                *answer = Some(None);
-            }
-        });
-    } else if let Some((prompt, echo, _)) = &d.asking {
-        let label = if d.kind == "admin" {
-            format!("{} for {}", prompt.trim().trim_end_matches(':'), d.user)
-        } else {
-            prompt.trim().trim_end_matches(':').to_string()
+    let row = ui.allocate_ui_with_layout(vec2(ui.available_width(), 34.0), Layout::right_to_left(Align::Center), |ui| {
+        let (yes, no) = match (&d.confirming, d.kind.as_str()) {
+            (Some((button, _)), _) => (button.clone(), (button != "Close").then_some("Cancel")),
+            (None, "network") => ("Connect".into(), Some("Cancel")),
+            (None, "bluetooth") => ("OK".into(), Some("Cancel")),
+            (None, _) => ("Authenticate".into(), Some("Deny")),
         };
-        ui.label(RichText::new(label.as_str()).size(13.0).color(pal.dim));
-        ui.add_space(4.0);
-        let hint = if early.left_out { "What you typed before was not used" } else { "" };
-        let field = TextEdit::singleline(&mut d.input).hint_text(hint).desired_width(f32::INFINITY).margin(vec2(12.0, 9.0));
-        let resp = if *echo { ui.add(field) } else { yggdrasil_ui::widgets::password(ui, field) }.accessible_name(label);
-        resp.request_focus();
-        ui.add_space(14.0);
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            let enter = ui.input(|i| i.key_pressed(Key::Enter));
-            let go_label = match d.kind.as_str() {
-                "network" => "Connect",
-                "bluetooth" => "OK",
-                _ => "Authenticate",
-            };
-            let go = egui::Button::new(RichText::new(go_label).size(14.5).strong().color(pal.on_accent()))
-                .fill(pal.accent)
-                .corner_radius(CornerRadius::same(8))
-                .min_size(vec2(140.0, 36.0));
-            if (ui.add(go).clicked() && early.listens) || enter {
-                *answer = Some(Some(d.input.clone()));
-            }
-            if ui
-                .add(egui::Button::new(RichText::new("Cancel").size(14.5)).corner_radius(CornerRadius::same(8)).min_size(vec2(96.0, 36.0)))
-                .clicked()
-                || ui.input(|i| i.key_pressed(Key::Escape))
-            {
+        // (none while the last answer is being checked)
+        let asks = d.asking.is_some() || d.confirming.is_some();
+        let go = button(RichText::new(yes).strong().color(pal.on_accent()), 120.0).fill(pal.accent);
+        let pressed = ui.add_enabled(asks, go).clicked() && early.listens;
+        if asks && (pressed || ui.input(|i| i.key_pressed(Key::Enter))) {
+            *answer = Some(Some(if d.confirming.is_some() { String::new() } else { d.input.clone() }));
+        }
+        if let Some(no) = no {
+            let pressed = ui.add_enabled(asks, button(RichText::new(no), 96.0)).clicked();
+            if asks && (pressed || ui.input(|i| i.key_pressed(Key::Escape))) {
                 *answer = Some(None);
             }
-            // the on-screen keyboard (wvkbd) types into this box's field through the compositor's virtual keyboard: a button at
-            // the row's left end shows it or hides it again, while it is installed
-            if yggdrasil_conf::osk::installed() {
-                ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                    let kb = egui::Button::new(RichText::new("Keyboard").size(14.5))
-                        .corner_radius(CornerRadius::same(8))
-                        .min_size(vec2(96.0, 36.0));
-                    if ui.add(kb).on_hover_text("Show or hide the on-screen keyboard (Super+Ctrl+O)").clicked() {
-                        toggle_keyboard();
-                    }
-                });
+        }
+        ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+            if admin {
+                let words = if d.show_details { "Hide details" } else { "Show details" };
+                if widgets::icon_button(ui, pal, widgets::Glyph::Info, words, words).clicked() {
+                    d.show_details = !d.show_details;
+                }
+            }
+            // the on-screen keyboard (wvkbd) types into this box's field through the compositor's virtual keyboard: this shows it
+            // or hides it again, while it is installed
+            if d.confirming.is_none() && yggdrasil_conf::osk::installed() {
+                let kb = ui.add(button(RichText::new("Keyboard"), 90.0));
+                if kb.on_hover_text("Show or hide the on-screen keyboard (Super+Ctrl+O)").clicked() {
+                    toggle_keyboard();
+                }
             }
         });
-    } else {
-        ui.label(RichText::new("Checking...").color(pal.dim));
-    }
+    });
+    row.response.rect.bottom() + MARGIN.bottomf()
+}
+
+fn details(ui: &mut egui::Ui, d: &Dialog, pal: &theme::Palette) {
+    ui.add_space(8.0);
+    egui::Frame::new().fill(pal.field).corner_radius(CornerRadius::same(8)).inner_margin(Margin::same(10)).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        egui::ScrollArea::vertical().max_height(120.0).min_scrolled_height(120.0).show(ui, |ui| {
+            let mut line = |text: String| {
+                ui.add(egui::Label::new(RichText::new(text).monospace().size(11.5).color(pal.dim)).wrap());
+            };
+            line(if d.message.is_empty() { "(no description)".into() } else { d.message.clone() });
+            if !d.command_line.is_empty() {
+                line(format!("Runs: {}", d.command_line));
+            }
+            line(format!("Action: {}", d.action_id));
+        });
+    });
+}
+
+/// What is asked for, and the field for it; the same room while the last answer is being checked.
+fn field(ui: &mut egui::Ui, d: &mut Dialog, pal: &theme::Palette, early: &Early) {
+    let Some((prompt, echo, _)) = &d.asking else {
+        ui.allocate_ui_with_layout(vec2(ui.available_width(), d.field_high), Layout::left_to_right(Align::Center), |ui| {
+            ui.label(RichText::new("Checking...").color(pal.dim));
+        });
+        return;
+    };
+    let words = prompt.trim().trim_end_matches(':');
+    let name = if d.kind == "admin" { format!("{words} for {}", d.user) } else { words.to_string() };
+    let label = egui::Label::new(RichText::new(format!("{words}:")).size(14.0));
+    let font = egui::FontId::proportional(14.0);
+    let wide = ui.painter().layout_no_wrap(format!("{words}:"), font, pal.text).size().x;
+    let hint = if early.left_out { "What you typed before was not used" } else { "" };
+    let edit = TextEdit::singleline(&mut d.input).hint_text(hint).desired_width(f32::INFINITY).margin(vec2(10.0, 7.0));
+    let all = |ui: &mut egui::Ui| {
+        ui.add(label.wrap());
+        let resp = if *echo { ui.add(edit) } else { widgets::password(ui, edit) }.accessible_name(name);
+        resp.request_focus();
+    };
+    let high = d.field_high;
+    let beside = wide <= BESIDE;
+    let all = |ui: &mut egui::Ui| {
+        if beside {
+            ui.set_min_height(high);
+        }
+        all(ui)
+    };
+    let r = if beside { ui.horizontal(all).response } else { ui.vertical(all).response };
+    d.field_high = r.rect.height();
 }
 
 /// The on-screen keyboard shown, or hidden again: yggdrasil-osk (packages/laptop) does it, as Super+Ctrl+O does; started and
@@ -435,38 +430,10 @@ mod tests {
 }
 
 #[cfg(test)]
-mod shield_tests {
-    use super::*;
-
-    /// The shield is one convex shape, mirror-symmetric, flat on top and pointed at the bottom middle.
-    #[test]
-    fn the_shield_is_convex_symmetric_and_pointed() {
-        let r = Rect::from_min_max(pos2(10.0, 20.0), pos2(32.0, 40.0));
-        let pts = shield_outline(r);
-        let n = pts.len();
-        // convex: every turn goes the same way
-        let turn = |a: egui::Pos2, b: egui::Pos2, c: egui::Pos2| (b.x - a.x) * (c.y - b.y) - (b.y - a.y) * (c.x - b.x);
-        let signs: Vec<bool> =
-            (0..n).map(|i| turn(pts[i], pts[(i + 1) % n], pts[(i + 2) % n])).filter(|t| t.abs() > 1e-4).map(|t| t > 0.0).collect();
-        assert!(signs.iter().all(|s| *s == signs[0]), "{pts:?}");
-        // inside its rectangle, touching the top, both sides and the bottom
-        assert!(pts.iter().all(|p| r.expand(1e-3).contains(*p)));
-        let lowest = pts.iter().fold(pts[0], |m, p| if p.y > m.y { *p } else { m });
-        assert!((lowest.x - r.center().x).abs() < 1e-3 && (lowest.y - r.bottom()).abs() < 1e-3, "the point: {lowest:?}");
-        assert!(pts.iter().any(|p| (p.y - r.top()).abs() < 1e-3));
-        // mirror-symmetric about the middle
-        for p in &pts {
-            let m = pos2(2.0 * r.center().x - p.x, p.y);
-            assert!(pts.iter().any(|q| (q.x - m.x).abs() < 0.05 && (q.y - m.y).abs() < 0.05), "no mirror for {p:?}");
-        }
-    }
-}
-
-#[cfg(test)]
 mod early_tests {
     use super::*;
     use crate::early::PAUSE;
-    use eframe::egui::{Event, Modifiers, PointerButton, Pos2, RawInput, Shape};
+    use eframe::egui::{Event, Modifiers, PointerButton, Pos2, RawInput, Rect, Shape};
     use std::sync::mpsc::channel;
 
     /// A box drawn frame by frame, at the times the test gives.
@@ -499,7 +466,7 @@ mod early_tests {
         /// The next frame, `after` the last one: every text in it, and its middle.
         fn frame(&mut self, after: Duration, events: Vec<Event>) -> Vec<(String, Pos2)> {
             self.now += after;
-            let screen_rect = Some(Rect::from_min_size(Pos2::ZERO, vec2(480.0, 330.0)));
+            let screen_rect = Some(Rect::from_min_size(Pos2::ZERO, vec2(WIDTH, 480.0)));
             let input = RawInput { events, focused: true, screen_rect, ..Default::default() };
             let (app, now) = (&mut self.app, self.now);
             let mut out = self.ctx.run_ui(input, |ui| app.show(ui, now));
@@ -543,6 +510,44 @@ mod early_tests {
         assert_eq!(answer.try_recv().unwrap().as_deref(), Some("secret"));
     }
 
+    /// Deny counts at once, and is one of two ways to answer: there is no window button.
+    #[test]
+    fn a_password_can_be_refused_at_once() {
+        let mut d = open("admin");
+        let (reply, answer) = channel();
+        d.ask.send(UiMsg::Prompt { text: "Password: ".into(), echo: false, reply }).unwrap();
+        d.click("Deny");
+        assert_eq!(answer.try_recv(), Ok(None));
+        let seen: Vec<String> = d.frame(Duration::ZERO, vec![]).into_iter().map(|t| t.0).collect();
+        let whose = "Enter the password of tester to allow this.";
+        assert_eq!(seen, ["A program is asking for administrator rights.", whose, "Checking...", "Authenticate", "Deny"]);
+    }
+
+    /// The box is as high as its words, and none of its buttons is below its end.
+    #[test]
+    fn the_box_is_as_high_as_what_it_says() {
+        let mut d = open("admin");
+        let (reply, _answer) = channel();
+        d.ask.send(UiMsg::Prompt { text: "Password: ".into(), echo: false, reply }).unwrap();
+        let high = |d: &mut Drawn| {
+            d.frame(Duration::ZERO, vec![]);
+            let texts = d.frame(Duration::ZERO, vec![]);
+            let deny = texts.iter().find(|(t, _)| t == "Deny").unwrap().1;
+            assert!(deny.y + 17.0 < d.app.high && deny.y + 60.0 > d.app.high, "{deny:?} in {}", d.app.high);
+            d.app.high
+        };
+        let before = high(&mut d);
+        d.ask.send(UiMsg::Message { text: "That was not right. Try again.".into(), error: true }).unwrap();
+        let with_a_note = high(&mut d);
+        d.app.dialog.as_mut().unwrap().show_details = true;
+        assert!(before + 10.0 < with_a_note && with_a_note + 40.0 < high(&mut d));
+        // however many packages it is, the heading takes four lines at most
+        let all = d.app.dialog.as_mut().unwrap();
+        (all.action_id, all.program) = ("org.yggdrasil.agora.packages".into(), "/usr/lib/agora/pkg-root".into());
+        all.command_line = format!("/usr/lib/agora/pkg-root 1000 pacman -S -- {}", "package ".repeat(400));
+        assert!(high(&mut d) < 480.0, "{}", d.app.high);
+    }
+
     #[test]
     fn a_yes_or_no_box_takes_no_early_yes_and_every_no() {
         let mut d = open("bluetooth");
@@ -584,7 +589,7 @@ mod reader_tests {
         };
         ask.send(begin).unwrap();
         ask.send(then).unwrap();
-        Window::open(App::new(rx, Arc::new(Mutex::new(None)), &Default::default()), vec2(480.0, 330.0))
+        Window::open(App::new(rx, Arc::new(Mutex::new(None)), &Default::default()), vec2(WIDTH, 330.0))
     }
 
     /// The box is read out whole, and what is typed into it is not.

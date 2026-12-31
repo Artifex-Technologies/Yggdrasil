@@ -21,7 +21,7 @@ thread_local! {
 
 /// The accent of this test alone, 1 for `night_accent`: the panel's own is one for all threads.
 pub fn accent(which: usize) -> Option<u32> {
-    let [r, g, b] = paint::with_text(ACCENT.get()?[which]);
+    let [r, g, b] = yggdrasil_conf::contrast::with_text(ACCENT.get()?[which]);
     Some(u32::from_be_bytes([0, r, g, b]))
 }
 

@@ -58,8 +58,6 @@ fn the_package_build_writes_the_natives_only() {
     assert!(stdout.starts_with("Liki: ") && stdout.contains("icons (glyph, brand) in"), "{stdout}");
     for f in [
         "apps/scalable/application-default-icon.svg",
-        // the password box's own icon (a lock), so the dock does not draw the default one for it
-        "apps/scalable/yggdrasil-polkit.svg",
         // Notes, under its own name and the standard one its desktop file asks for
         "apps/scalable/yggdrasil-notes.svg",
         "apps/scalable/accessories-text-editor.svg",

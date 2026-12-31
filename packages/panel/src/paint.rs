@@ -10,6 +10,7 @@ use resvg::tiny_skia::{self, Color, FillRule, IntRect, Paint, Path as SkPath, Pa
 
 pub use crate::letters::{text_width, Face, Width};
 use crate::tones;
+use yggdrasil_conf::password_icon;
 
 pub type Rgba = (u8, u8, u8, u8);
 
@@ -124,11 +125,16 @@ pub fn night_accent(a: u8) -> Rgba {
     accent_of(1, a)
 }
 
-fn accent_of(which: usize, a: u8) -> Rgba {
+/// The accent, or the night's, without high contrast's change.
+fn accent_in_use(which: usize) -> [u8; 3] {
     let v = ACCENT_RGB[which].load(std::sync::atomic::Ordering::Relaxed);
     #[cfg(test)]
     let v = crate::readable::accent(which).unwrap_or(v);
-    let rgb = [((v >> 16) & 255) as u8, ((v >> 8) & 255) as u8, (v & 255) as u8];
+    [((v >> 16) & 255) as u8, ((v >> 8) & 255) as u8, (v & 255) as u8]
+}
+
+fn accent_of(which: usize, a: u8) -> Rgba {
+    let rgb = accent_in_use(which);
     let [r, g, b] = if high_contrast() { hc_accent(rgb) } else { rgb };
     (r, g, b, a)
 }
@@ -318,22 +324,12 @@ pub fn refresh_colours() -> bool {
     let look = yggdrasil_conf::appearance::load();
     let scheme = tones::set_scheme(look.scheme);
     let changed = |i: usize, accent: [u8; 3]| {
-        let [r, g, b] = with_text(accent);
+        let [r, g, b] = yggdrasil_conf::contrast::with_text(accent);
         let packed = u32::from_be_bytes([0, r, g, b]);
         ACCENT_RGB[i].swap(packed, std::sync::atomic::Ordering::Relaxed) != packed
     };
     let accents = [look.accent(), look.accent_on(true)];
     accents.into_iter().enumerate().fold(scheme, |any, (i, a)| changed(i, a) || any)
-}
-
-/// The accent as the panel draws it: a colour on which neither white nor near-black reads at 4.5:1 (Red with white: 4.28) is a touch
-/// darker, until white does.
-pub fn with_text(accent: [u8; 3]) -> [u8; 3] {
-    use yggdrasil_conf::contrast::{ratio, text_on, STATUS};
-    (0..=20)
-        .map(|i| accent.map(|v| (f32::from(v) * (1.0 - i as f32 / 100.0)).round() as u8))
-        .find(|c| ratio(text_on(*c), *c) >= STATUS)
-        .unwrap_or(accent)
 }
 
 /// The icon pack chosen in Settings > Appearance > Icons (None: Liki).
@@ -1174,6 +1170,12 @@ impl Icons {
     }
 
     pub fn get(&mut self, name: &str, size: u32) -> Option<&Pixmap> {
+        if name == password_icon::APP {
+            // (no pack's: what the password box shows)
+            self.waiting = false;
+            let svg = password_icon::svg(accent_in_use(0));
+            return self.cached((svg.clone(), size), |_| svg_fitted(svg.as_bytes(), size));
+        }
         self.of_file((name.to_string(), size), From::Pack(name.into(), None))
     }
 }
@@ -1864,6 +1866,17 @@ mod late_icon_tests {
         assert!(i.get_app("slow", 8).is_some() && !i.waiting);
         i.patience = Patience { since: Instant::now(), left: Duration::from_secs(2) };
         assert!(i.get_app("slow-none", 8).is_some(), "known to be missing: the icon for apps without one");
+    }
+
+    /// YGG-803: the dock shows the password box's window with the icon that is in the box, also where no pack has one.
+    #[test]
+    fn the_password_box_has_its_own_icon_in_the_accent() {
+        let mut i = Icons::none();
+        let ic = i.get_app(password_icon::APP, 56).expect("drawn without a pack").clone();
+        let at = |x: u32, y: u32| ic.pixel(x, y).map(|p| (p.red(), p.green(), p.blue(), p.alpha())).unwrap();
+        assert_eq!(at(28, 8), accent(255), "the square");
+        assert_eq!(at(20, 32), on_accent(), "the shield");
+        assert_eq!(at(1, 28).3, 0, "room around it, as other icons have");
     }
 
     #[test]
