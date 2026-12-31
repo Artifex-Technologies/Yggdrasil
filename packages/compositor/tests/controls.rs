@@ -183,10 +183,10 @@ fn the_windows_style_layout_gives_windows_11_buttons() {
     c.until("the maximized size", |s| s.wins[w.index].size.0 > SIZE.0);
     c.draw(&w, SIZE, DARK);
     comp.wait(5, "maximized", |c| c.window("test.app").is_some_and(|w| w.has("maximized")));
-    // the pointer off the buttons (one under it stays lit until it moves)
-    comp.must("pointer 800 600");
+    // the buttons went from under the pointer, which rests where maximize was: nothing is lit (YGG-347)
     let (x, y, ww, _) = rect(&comp);
     let at = |pic: &Picture, dx: i32, dy: i32| pic.at((x + ww - dx) as usize, (y + dy) as usize);
+    comp.wait(5, "maximize no longer lit", |c| near(at(&c.screenshot("HEADLESS-1"), 80, 4), RGB_DARK));
     comp.wait(5, "restore's two squares", |c| {
         let p = c.screenshot("HEADLESS-1");
         light(at(&p, 74, 11)) && light(at(&p, 65, 9)) && near(at(&p, 74, 9), RGB_DARK)
@@ -195,6 +195,75 @@ fn the_windows_style_layout_gives_windows_11_buttons() {
     comp.must(&format!("pointer {} {}", x + ww - 23, y + 14));
     comp.must("click");
     c.until("the program asked to close", |s| s.wins[w.index].close_asked);
+}
+
+/// YGG-347: a window button does what it is for when the mouse button is let go on it. Held, it is drawn pressed; let go beside it,
+/// nothing happens, and no other button answers meanwhile. The other mouse buttons do nothing there.
+#[test]
+fn a_window_button_acts_when_it_is_let_go() {
+    let _l = limit(60, "window buttons held down");
+    let comp = Compositor::start_env(&["--size", "1600x900"], &[("YGGDRASIL_COMPOSITOR_DECORATE", "all")], |dir| {
+        std::fs::write(dir.join("home/.config/yggdrasil/panel.conf"), "reduce_motion = yes\nlayout = windows\n").unwrap();
+    });
+    let mut c = comp.connect();
+    let w = c.window("test.app", "Held");
+    c.draw(&w, SIZE, DARK);
+    comp.wait(5, "the window is listed", |c| c.window("test.app").is_some());
+    let (x, y, ww, _) = rect(&comp);
+    let to = |dx: i32| comp.must(&format!("pointer {} {}", x + ww - dx, y + 22));
+    // what is behind close, and behind maximize
+    let behind = |c: &Compositor| {
+        let p = c.screenshot("HEADLESS-1");
+        [38, 80].map(|dx| p.at((x + ww - dx) as usize, (y + 4) as usize))
+    };
+    let (red, held) = ((0xc4, 0x2b, 0x1c), (0xb0, 0x27, 0x19));
+    to(23);
+    comp.wait(5, "close's red", |c| near(behind(c)[0], red));
+    comp.must("press");
+    comp.wait(5, "darker while it is held", |c| near(behind(c)[0], held));
+    to(69);
+    comp.wait(5, "nothing lit beside it", |c| near(behind(c)[0], RGB_DARK) && near(behind(c)[1], RGB_DARK));
+    to(23);
+    comp.wait(5, "back on it", |c| near(behind(c)[0], held));
+    to(69);
+    comp.must("release");
+    comp.wait(5, "maximize under the pointer", |c| near(behind(c)[1], (38, 38, 42)));
+    to(23);
+    for other in ["right", "middle"] {
+        comp.must(&format!("click {other}"));
+    }
+    comp.wait(5, "close's red again", |c| near(behind(c)[0], red));
+    c.roundtrip();
+    assert!(!c.state.wins[w.index].close_asked, "let go beside it, or another mouse button");
+    assert!(comp.window("test.app").is_some_and(|w| !w.has("maximized")), "nor was the one it was let go on pressed");
+    comp.must("press");
+    comp.must("release");
+    c.until("the program asked to close", |s| s.wins[w.index].close_asked);
+}
+
+/// YGG-347: on a screen at scale 2 the buttons are drawn at that scale: maximize's square is two sharp pixels thick.
+#[test]
+fn the_window_buttons_are_sharp_on_a_scaled_screen() {
+    let _l = limit(60, "window buttons at scale 2");
+    let comp = Compositor::start_env(&["--output", "1600x1200@2"], &[("YGGDRASIL_COMPOSITOR_DECORATE", "all")], |dir| {
+        std::fs::write(dir.join("home/.config/yggdrasil/panel.conf"), "reduce_motion = yes\nlayout = windows\n").unwrap();
+    });
+    let mut c = comp.connect();
+    let w = c.window("test.app", "Sharp");
+    c.draw(&w, (500, 300), DARK);
+    comp.wait(5, "the window is listed", |c| c.window("test.app").is_some());
+    let (x, y, ww, _) = rect(&comp);
+    // maximize's cell is 92 to 46 from the right: its square from 74 to 64, and 9 to 19 down
+    let row = |c: &Compositor| {
+        let p = c.screenshot("HEADLESS-1");
+        (0..24).map(|i| p.at(((x + ww - 75) * 2 + i) as usize, ((y + 14) * 2) as usize)).collect::<Vec<_>>()
+    };
+    let light = |p: &(u8, u8, u8)| p.0 > 200 && p.1 > 200 && p.2 > 200;
+    comp.wait(8, "the square", |c| row(c).iter().any(light));
+    let row = row(&comp);
+    let want: Vec<bool> = (0..24).map(|i| [2, 3, 20, 21].contains(&i)).collect();
+    assert_eq!(row.iter().map(light).collect::<Vec<_>>(), want, "{row:?}");
+    assert!(row.iter().all(|p| light(p) || near(*p, RGB_DARK)), "nothing half drawn: {row:?}");
 }
 
 /// YGG-499: another layout chosen in Settings (panel.conf written) while a window is open: its controls change over, there and
