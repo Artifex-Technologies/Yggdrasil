@@ -773,6 +773,43 @@ mod tests {
         assert_eq!(w.at(), "Scan again");
     }
 
+    /// A network that is not heard any more: the row in its place has the keyboard, the last one is Hidden network. One whose
+    /// password is being typed stays, and so does what was typed.
+    #[test]
+    fn a_network_that_goes_does_not_take_the_keyboard_along() {
+        fn without(gone: &[&str]) -> yggdrasil_netjoin::list::Snapshot {
+            let mut s = network::demo_snapshot();
+            s.networks.retain(|w| !gone.contains(&w.ssid.as_str()));
+            s
+        }
+        let mut w = Window::page("network");
+        w.app.net.snap = Some(without(&[]));
+        w.app.net.form = None;
+        w.settle();
+        let names: Vec<String> = w.app.net.snap.as_ref().unwrap().networks.iter().map(|n| n.ssid.clone()).collect();
+        assert!(names.len() > 2, "{names:?}");
+        w.go_to(&names[0]);
+        w.app.net.heard(without(&[&names[0]]));
+        w.settle();
+        assert_eq!(w.at(), names[1]);
+        // the last of them
+        let last = names.last().unwrap();
+        w.app.net.heard(without(&[]));
+        w.go_to(last);
+        w.app.net.heard(without(&[last]));
+        w.settle();
+        assert_eq!(w.at(), "Hidden network…");
+        // a form that is open
+        w.app.net.heard(without(&[]));
+        w.app.net.open(yggdrasil_netjoin::join::Request::new(last, ""));
+        w.settle();
+        let field = w.at();
+        w.write("abc");
+        w.app.net.heard(without(&[last]));
+        w.settle();
+        assert_eq!((w.at(), w.app.net.form.as_ref().map(|f| f.password.as_str())), (field, Some("abc")));
+    }
+
     /// Lists are one stop: in the languages, the keyboards and the time zones the arrow keys go from line to line, in sight, and
     /// Enter picks the one they are on; a search for a city and Enter picks it and goes to it.
     #[test]
