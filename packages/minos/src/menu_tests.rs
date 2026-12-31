@@ -97,3 +97,38 @@ fn an_action_of_ones_own_gets_the_files() {
         w.until("it is copied", |w| w.home.join("Other/it's $(a) b.txt").exists());
     });
 }
+
+#[test]
+fn a_strangers_file_opens_in_a_throwaway_guest() {
+    apart("menu_tests::a_strangers_file_opens_in_a_throwaway_guest", |d| {
+        const ENTRY: &str = "Open in a throwaway guest";
+        let (says, limbo) = (d.join("viewer.json"), d.join("bin/limbo"));
+        // SAFETY: nothing else runs in this process yet
+        unsafe { std::env::set_var("MINOS_LIMBO_VIEWER", &says) };
+        std::fs::create_dir_all(d.join("home/.local/share/mime")).unwrap();
+        std::fs::write(d.join("home/.local/share/mime/globs2"), "90:a/bill:*.bill\n90:a/other:*.other\n").unwrap();
+        std::fs::write(&limbo, format!("#!/bin/sh\nprintf '%s\\n' \"$@\" > '{}'\n", d.join("asked").display())).unwrap();
+        std::fs::set_permissions(&limbo, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        let mut w = Window::new(d);
+        for name in ["my $(a).bill", "b.other"] {
+            w.file(&format!("Documents/{name}"), "1");
+        }
+        w.until("the list is there", |w| w.says("my $(a).bill") && w.says("b.other"));
+        menu_of(&mut w, "my $(a).bill");
+        assert!(!w.tells(ENTRY), "Limbo has no such guest");
+        w.tap(egui::Key::Escape, Default::default());
+
+        std::fs::write(&says, r#"{"format": 1, "types": ["A/Bill"]}"#).unwrap();
+        menu_of(&mut w, "b.other");
+        assert!(!w.tells(ENTRY), "nothing in the guest shows it");
+        w.tap(egui::Key::Escape, Default::default());
+        for (entry, extra) in [(ENTRY, ""), ("Open in a throwaway guest with internet", "--internet\n")] {
+            menu_of(&mut w, "my $(a).bill");
+            w.click(entry);
+            w.until("limbo is asked", |_| d.join("asked").exists());
+            let want = format!("view\n{extra}--\n{}\n", w.home.join("Documents/my $(a).bill").display());
+            w.until("with the file as one word", |_| std::fs::read_to_string(d.join("asked")).unwrap() == want);
+            std::fs::remove_file(d.join("asked")).unwrap();
+        }
+    });
+}

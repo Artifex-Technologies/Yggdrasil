@@ -83,6 +83,7 @@ use minos_core::state::{
     preview_width_for, sidebar_width_for, SavedTab, State, ViewMode, GALLERY_SIZES, PREVIEW_MAX, PREVIEW_MIN, SIDEBAR_MAX, SIDEBAR_MIN,
 };
 use minos_core::tagged;
+use minos_core::throwaway;
 use minos_core::undo::{self, Deed, Journal, Pair, Side, Step};
 use minos_core::{expand_address, trash, History, Tab};
 use notify::{RecommendedWatcher, RecursiveMode, Watcher};
@@ -445,6 +446,8 @@ enum Action {
     CloudUnmount(String),
     /// Settings > Cloud Storage.
     ManageCloud,
+    /// In a guest that is gone with its window (throwaway.rs), with the internet or without.
+    OpenThrowaway(PathBuf, bool),
     /// One's own action (own_actions.rs) with these files.
     Own(OwnAction, Vec<PathBuf>),
     /// The left pane's trash (foot.rs).
@@ -1257,9 +1260,20 @@ fn entry_interact(
                 if e.usage.is_none() && !archive::inside(&e.path) && runnable() && ui.entry("Run in terminal") {
                     actions.push(Action::RunInTerminal(e.path.clone()));
                 }
-                // Privacy: one file at a time, on this computer (not inside an archive, not a cloud file not downloaded yet)
+                // one file at a time, on this computer (not inside an archive, not a cloud file not downloaded yet)
                 let local = !matches!(drive_avail(cx.st, e), Some(cloud::Avail::Cloud | cloud::Avail::Partial));
-                if targets.len() == 1 && e.usage.is_none() && !archive::inside(&e.path) && local && !in_bin {
+                let one = targets.len() == 1 && e.usage.is_none() && !archive::inside(&e.path) && local;
+                if one && throwaway::opens(&e.name) {
+                    let what = "For a file you do not trust: it opens in a sealed guest that is gone when you close it";
+                    if ui.entry_if(true, "Open in a throwaway guest", what) {
+                        actions.push(Action::OpenThrowaway(e.path.clone(), false));
+                    }
+                    let what = "The same, and the file may load what it wants from the internet. Asks for your password";
+                    if ui.entry_if(true, "Open in a throwaway guest with internet", what) {
+                        actions.push(Action::OpenThrowaway(e.path.clone(), true));
+                    }
+                }
+                if one && !in_bin {
                     privacy_menu(ui, e, actions);
                 }
             }
@@ -4558,6 +4572,12 @@ impl App {
                 Action::ManageCloud => {
                     if let Err(e) = cloudside::open_settings() {
                         self.status = e;
+                    }
+                }
+                Action::OpenThrowaway(file, internet) => {
+                    // (what happens from here on Limbo says itself, in a notification)
+                    if let Err(e) = throwaway::open(&file, internet) {
+                        self.status = format!("Limbo could not be started: {e}");
                     }
                 }
                 Action::Own(a, files) => {

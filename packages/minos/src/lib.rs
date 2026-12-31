@@ -36,6 +36,7 @@ pub mod search;
 pub mod small;
 pub mod state;
 pub mod tagged;
+pub mod throwaway;
 pub mod trash;
 pub mod undo;
 
