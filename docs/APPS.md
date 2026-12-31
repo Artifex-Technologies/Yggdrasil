@@ -16,7 +16,8 @@ security monitor) appear only when it provides them. Every page with a picture: 
 
 Tabs, places, details with chosen columns, colored tags, a preview pane, queued copies and moves, and cloud drives. It is also
 every program's open and save dialog (through the portal). Right-click > Remove hidden info and Scrub location sounds write a cleaned
-copy beside a file, and Convert to one in another format, without sending it anywhere. Keys and menus: [keys/minos.md](keys/minos.md).
+copy beside a file, and Convert to one in another format, without sending it anywhere. A drive that cannot be ejected says which
+programs still use it, and can show or end them. Keys and menus: [keys/minos.md](keys/minos.md).
 
 ![Minos: tabs, places, details](../assets/screenshots/minos-explorer.png)
 

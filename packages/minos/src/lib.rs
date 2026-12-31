@@ -21,6 +21,7 @@ pub mod grouping;
 pub mod held;
 pub mod hibernated;
 pub mod hidden;
+pub mod inuse;
 pub mod later;
 pub mod listing;
 pub mod names;

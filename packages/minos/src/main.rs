@@ -55,6 +55,7 @@ mod trashask;
 mod undo_tests;
 mod undoing;
 mod unlock;
+mod usedby;
 mod views;
 #[cfg(test)]
 mod views_tests;
@@ -459,6 +460,9 @@ enum Action {
     Mount(usize, String),
     /// Unmount and power off a removable drive (its device name).
     Eject(String),
+    /// Which programs use these files and folders, or this drive (its name).
+    UsedBy(Vec<PathBuf>),
+    DriveUsedBy(String),
     /// Ask how to format a removable drive.
     FormatAsk(String),
     /// Start a tool for a drive (program, package); a missing one is offered for install.
@@ -583,6 +587,8 @@ enum DevEvent {
     Done(String, Option<(usize, PathBuf)>),
     /// A job that was to open a disk stopped: a hibernated system has it open, or may have.
     Held(DiskAsk),
+    /// A drive (its name) was not taken out, or formatted: something uses it. What to say.
+    InUse(String, String, bool),
     /// The password for an encrypted disk was the wrong one: it is asked for again.
     Locked(UnlockAsk),
     /// A drive that was plugged in (its name) is opened by itself, as far as it may be: what to say. No job of `dev_job` was that.
@@ -1375,6 +1381,9 @@ pub(crate) fn file_entries(
     }
     if ui.entry("Copy path") {
         actions.push(Action::CopyPath(e.path.clone()));
+    }
+    if !in_bin && e.usage.is_none() && !archive::inside(&e.path) && ui.entry("Programs using it") {
+        actions.push(Action::UsedBy(targets.to_vec()));
     }
     if e.usage.is_none() && !archive::inside(&e.path) && ui.entry("Properties") {
         actions.push(Action::Properties(cx.pi));
@@ -3074,6 +3083,7 @@ struct App {
     tag_ask: Option<tagging::TagAsk>,
     /// The ask before a disk is opened that a hibernated system may have open.
     disk_ask: Option<DiskAsk>,
+    used_by: Option<usedby::UsedBy>,
     /// The ask for the password of an encrypted disk.
     unlock_ask: Option<UnlockAsk>,
     /// The disk this window was started for (`--open-disk`), until its first frame opens it.
@@ -3260,6 +3270,7 @@ impl App {
             renames: None,
             tag_ask: None,
             disk_ask: None,
+            used_by: None,
             unlock_ask: None,
             open_disk: None,
             drive_trashes: Default::default(),
@@ -4233,9 +4244,28 @@ impl App {
             let fsname = devices::FORMATS[f.fs].0;
             self.dev_job(ctx, format!("Formatting {} as {fsname}", d.display_name()), move || match devices::format(&d, f.fs, &f.label) {
                 Ok(()) => DevEvent::Done(format!("Formatted as {fsname}"), None),
+                Err(e @ devices::Stuck::InUse(_)) => DevEvent::InUse(d.name, format!("Could not format: {e}"), false),
                 Err(e) => DevEvent::Done(format!("Could not format: {e}"), None),
             });
         }
+    }
+
+    /// Which programs use the drive `name`; `eject`: it was to be taken out.
+    fn drive_used_by(&mut self, ctx: &egui::Context, name: &str, eject: bool) {
+        let Some(d) = self.disks.iter().find(|d| d.name == name) else { return };
+        let mounts: Vec<PathBuf> = d.parts.iter().flat_map(|p| p.mounts.iter().map(PathBuf::from)).collect();
+        if !mounts.is_empty() {
+            self.used_by = Some(usedby::UsedBy::new(ctx, d.display_name(), mounts, eject.then(|| name.into())));
+        }
+    }
+
+    fn used_by_dialog(&mut self, ctx: &egui::Context, pal: &Palette, actions: &mut Vec<Action>) {
+        match self.used_by.as_mut().and_then(|u| u.show(ctx, pal)) {
+            None => return,
+            Some(usedby::Answer::Close) => {}
+            Some(usedby::Answer::Eject(drive)) => actions.push(Action::Eject(drive)),
+        }
+        self.used_by = None;
     }
 
     /// The disks again.
@@ -4603,10 +4633,19 @@ impl App {
                         }
                         self.dev_job(ctx, format!("Ejecting {shown}"), move || match devices::eject(&d) {
                             Ok(()) => DevEvent::Done(format!("{shown} can be removed safely"), None),
+                            Err(e @ devices::Stuck::InUse(_)) => DevEvent::InUse(d.name, format!("Could not eject {shown}: {e}"), true),
                             Err(e) => DevEvent::Done(format!("Could not eject {shown}: {e}"), None),
                         });
                     }
                 }
+                Action::UsedBy(paths) => {
+                    let name = match &paths[..] {
+                        [one] => minos_core::inuse::name_of(one),
+                        more => format!("{} items", more.len()),
+                    };
+                    self.used_by = Some(usedby::UsedBy::new(ctx, name, paths, None));
+                }
+                Action::DriveUsedBy(name) => self.drive_used_by(ctx, &name, false),
                 Action::FormatAsk(name) => {
                     let label = self
                         .disks
@@ -5245,6 +5284,10 @@ impl App {
                 actions.push(Action::Eject(d.name.clone()));
                 ui.close();
             }
+            if d.parts.iter().any(|p| !p.mounts.is_empty()) && ui.button("Programs using it").clicked() {
+                actions.push(Action::DriveUsedBy(d.name.clone()));
+                ui.close();
+            }
             ui.separator();
             if ui.add_enabled(!busy, egui::Button::new("Format...")).clicked() {
                 actions.push(Action::FormatAsk(d.name.clone()));
@@ -5559,6 +5602,12 @@ impl eframe::App for App {
                     self.dev_busy = None;
                     self.status = format!("{} was not opened", ask.name);
                     self.disk_ask = Some(ask);
+                }
+                DevEvent::InUse(drive, msg, eject) => {
+                    self.dev_busy = None;
+                    self.status = msg;
+                    (changed, done) = (true, true);
+                    self.drive_used_by(&ctx, &drive, eject);
                 }
                 DevEvent::Locked(ask) => {
                     self.dev_busy = None;
@@ -6030,7 +6079,11 @@ impl eframe::App for App {
         });
         ctx.data_mut(|d| d.insert_temp(egui::Id::unique(CUT_ID), cut));
         let focus = self.focus;
-        let asking = self.disk_ask.is_some() || self.unlock_ask.is_some() || self.trash_ask.is_some() || self.finder.is_some();
+        let asking = self.disk_ask.is_some()
+            || self.used_by.is_some()
+            || self.unlock_ask.is_some()
+            || self.trash_ask.is_some()
+            || self.finder.is_some();
         if let Some(pk) = self.picker.as_mut() {
             let t = &self.panes[focus].tabs[self.panes[focus].active];
             let cur = t.dir();
@@ -6210,6 +6263,7 @@ impl eframe::App for App {
         self.trash_ask_dialog(&ctx);
         self.disk_ask_dialog(&ctx);
         self.unlock_dialog(&ctx, &pal);
+        self.used_by_dialog(&ctx, &pal, &mut actions);
         self.renames_dialog(&ctx, &pal);
         self.tag_dialog(&ctx, &pal);
         self.show_look(&ctx, &pal, &mut actions);
