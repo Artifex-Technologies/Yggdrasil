@@ -10,6 +10,8 @@ use std::time::{Duration, Instant};
 
 use resvg::tiny_skia::Pixmap;
 
+use yggdrasil_conf::size::human_size;
+
 use crate::drawn::Key;
 use crate::fylgja::{fit, over, FAct, FHit};
 use crate::paint::{self, Fonts, Icons, Rgba};
@@ -66,8 +68,9 @@ pub struct StatsSnap {
     pub mem_total_mb: u64,
     pub mem_free_mb: u64,
     pub disk_name: String,
-    pub disk_used_gb: u64,
-    pub disk_total_gb: u64,
+    /// In bytes.
+    pub disk_used: u64,
+    pub disk_total: u64,
     pub down_bps: u64,
     pub up_bps: u64,
     pub uptime_s: u64,
@@ -403,8 +406,8 @@ pub fn spawn_poller(active: Arc<AtomicBool>, wanted: Arc<AtomicBool>, shared: Ar
             let df = out("df", &["-B1", "--output=used,size", "/"]);
             let n: Vec<u64> = df.lines().nth(1).unwrap_or("").split_whitespace().filter_map(|v| v.parse().ok()).collect();
             if n.len() == 2 {
-                snap.disk_used_gb = n[0] >> 30;
-                snap.disk_total_gb = n[1] >> 30;
+                snap.disk_used = n[0];
+                snap.disk_total = n[1];
             }
             let net = parse_net_dev(&std::fs::read_to_string("/proc/net/dev").unwrap_or_default());
             if let Some((p, at)) = prev_net {
@@ -676,7 +679,7 @@ pub fn reader_lines(m: &Model) -> Vec<(&'static str, String)> {
         ("cpu", format!("Processor {}%, {}, {cpu}", st.cpu_percent, st.cpu_name)),
         ("gpu", gpu),
         ("ram", format!("Memory {} of {} used, {ram}", fmt_mb(st.mem_used_mb), fmt_mb(st.mem_total_mb))),
-        ("disk", format!("{}: {} of {} GB used", st.disk_name, st.disk_used_gb, st.disk_total_gb)),
+        ("disk", format!("{}: {} of {} used", st.disk_name, human_size(st.disk_used), human_size(st.disk_total))),
         ("network", format!("Network: {} down, {} up", fmt_rate(st.down_bps), fmt_rate(st.up_bps))),
         ("uptime", format!("Up for {}", fmt_uptime(st.uptime_s))),
         ("top", format!("Top apps: {}", top.collect::<Vec<_>>().join(", "))),
@@ -771,7 +774,7 @@ pub fn paint(
     );
     // under them: disk, network, uptime
     let by = y0 + th + 6.0;
-    small_tile(pix, s, fonts, (x0, by, tw, 44.0), &st.disk_name, &format!("{} / {} GB", st.disk_used_gb, st.disk_total_gb));
+    small_tile(pix, s, fonts, (x0, by, tw, 44.0), &st.disk_name, &format!("{} / {}", human_size(st.disk_used), human_size(st.disk_total)));
     {
         // what comes in and what goes out, side by side (the type shrinks a little if the pair is wide)
         let (nx, ny) = (x0 + tw + 6.0, by);

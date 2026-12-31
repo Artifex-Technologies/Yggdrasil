@@ -17,11 +17,11 @@ use std::sync::Arc;
 use eframe::egui::{self, pos2, vec2, CornerRadius, FontId, Rect, RichText, Sense, Stroke, StrokeKind};
 use yggdrasil_cleanup::map::{self, Map, Said, Thing};
 use yggdrasil_cleanup::{self as cleanup, Stop};
+use yggdrasil_conf::size::human_size;
 use yggdrasil_ui::theme::Palette;
 
 use crate::cleanup_ui::Here;
 use crate::general::Disk;
-use crate::sysupdate::size;
 use crate::{ui, App, Page};
 
 pub const TITLE: &str = "Storage analyzer";
@@ -221,7 +221,7 @@ impl Panel {
                 let words = match (self.waits, self.counted) {
                     (true, _) => "A game is running: counting goes on when it has ended.".to_string(),
                     (_, 0) => "Counting\u{2026}".into(),
-                    (_, b) => format!("Counting\u{2026} {} of {} so far", size(b.min(self.disk.used)), size(self.disk.used)),
+                    (_, b) => format!("Counting\u{2026} {} of {} so far", human_size(b.min(self.disk.used)), human_size(self.disk.used)),
                 };
                 ui.add(egui::Label::new(words).wrap());
             });
@@ -238,7 +238,7 @@ impl Panel {
             // (the words in the middle of the buttons' height)
             ui.spacing_mut().interact_size.y = 28.0;
             ui::line(ui, |ui| {
-                ui::words(ui, RichText::new(if top { format!("{} used", size(all)) } else { size(all) }).size(15.0).strong());
+                ui::words(ui, RichText::new(if top { format!("{} used", human_size(all)) } else { human_size(all) }).size(15.0).strong());
                 if ui::quiet(ui, pal, "Show in Files").clicked() && matches!(self.source, Source::Here(_)) {
                     crate::sys::spawn("minos", &[&self.folder().to_string_lossy()]);
                 }
@@ -253,7 +253,7 @@ impl Panel {
             into = picture(ui, pal, &name, &blocks);
             ui::group(ui, pal, Some("The biggest first"), |ui| {
                 for (n, b) in blocks.iter().take(self.listed).enumerate() {
-                    let words = format!("{} · {}", size(b.bytes), share(b.bytes, all));
+                    let words = format!("{} · {}", human_size(b.bytes), share(b.bytes, all));
                     match &b.what {
                         What::Folder(id) => {
                             if ui::nav_row(ui, pal, n == 0, &b.name, Some(&words), |_| {}) {
@@ -272,7 +272,7 @@ impl Panel {
             ui::group(ui, pal, Some("The biggest kinds of files"), |ui| {
                 for (n, (end, bytes)) in map.kinds.iter().take(KINDS).enumerate() {
                     ui::row(ui, pal, n == 0, &format!("{} files", end.to_uppercase()), None, |ui| {
-                        ui.label(size(*bytes));
+                        ui.label(human_size(*bytes));
                     });
                 }
             });
@@ -412,7 +412,7 @@ fn draw(p: &egui::Painter, pal: &Palette, blocks: &[Block], rects: &[Rect], fain
         let Some(title) = line(b.name.clone(), 13.0) else { continue };
         let mut under = room.top() + title.size().y + 1.0;
         p.galley(room.min, title, ink);
-        if let Some(words) = line(size(b.bytes), 12.0).filter(|w| under + w.size().y <= room.bottom() + 2.0) {
+        if let Some(words) = line(human_size(b.bytes), 12.0).filter(|w| under + w.size().y <= room.bottom() + 2.0) {
             p.galley(pos2(room.left(), under), words.clone(), ink);
             under += words.size().y;
         }
@@ -441,7 +441,7 @@ fn picture(ui: &mut egui::Ui, pal: &Palette, name: &str, blocks: &[Block]) -> Op
     let b = &blocks[over?];
     let clicked = resp.clicked();
     let sum: u64 = blocks.iter().map(|b| b.bytes).sum();
-    resp.on_hover_text_at_pointer(format!("{}\n{} · {}", b.name, size(b.bytes), share(b.bytes, sum)));
+    resp.on_hover_text_at_pointer(format!("{}\n{} · {}", b.name, human_size(b.bytes), share(b.bytes, sum)));
     match &b.what {
         What::Folder(id) if clicked => Some(id.clone()),
         _ => None,
@@ -454,7 +454,7 @@ mod tests {
     use std::time::{Duration, Instant};
     use yggdrasil_ui::theme::{contrast, palette, palette_with};
 
-    const GB: u64 = 1_000_000_000;
+    const GB: u64 = 1 << 30;
 
     fn disk(mount: &str, used: u64) -> Disk {
         Disk { source: "/dev/x".into(), mount: mount.into(), size: used * 2, used, avail: used }
@@ -523,7 +523,7 @@ mod tests {
     fn a_click_on_a_block_goes_into_the_folder_and_back_goes_up() {
         let mut r = Rig::new(Source::MadeUp(example()), disk("/", 100 * GB));
         let texts = r.frame(vec![]);
-        assert!(has(&texts, "100.0 GB used") && has(&texts, "70.0 GB · 70 %"));
+        assert!(has(&texts, "100 GB used") && has(&texts, "70.0 GB · 70 %"));
         // what is used and was not found has its block, on the first level only
         assert!(has(&texts, "Not looked into") && has(&texts, "2.0 GB · 2 %"));
         assert!(has(&texts, "MKV files") && has(&texts, "60.0 GB"));

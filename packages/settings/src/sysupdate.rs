@@ -364,15 +364,6 @@ pub fn group(u: &Update) -> &'static str {
 
 pub const GROUPS: [&str; 4] = ["Kernel", "Drivers and firmware", "System", "Apps and libraries"];
 
-/// A download size: kB under a megabyte, MB under a gigabyte, else gigabytes with one decimal.
-pub fn size(bytes: u64) -> String {
-    match bytes {
-        0..=999_999 => format!("{} kB", bytes.div_ceil(1000)),
-        1_000_000..=999_999_999 => format!("{:.0} MB", bytes as f64 / 1e6),
-        _ => format!("{:.1} GB", bytes as f64 / 1e9),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -582,9 +573,6 @@ mod tests {
         assert_eq!(checked_at(s.checked, s.checked + 3 * 86_400, true).split(' ').count(), 2, "a date: \"Nov 17\"");
         assert!(checked_at(s.checked, s.checked, false).ends_with('M'), "12-hour clock");
         assert_eq!(day(s.checked).split(' ').count(), 3, "\"Mon, Nov 17\"");
-        assert_eq!(size(1), "1 kB");
-        assert_eq!(size(182_400_000), "182 MB");
-        assert_eq!(size(2_500_000_000), "2.5 GB");
     }
 
     /// YGG-353: whichever of the operating system's `packages` files names the command, it is asked (Labyrinth's first one, by

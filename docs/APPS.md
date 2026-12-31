@@ -4,6 +4,9 @@ The apps that come with Yggdrasil, each in the same egui look (packages/yggdrasi
 operating system's catalog lists them. Every picture is a 1920×1080 desktop with made-up data (an example account, computer,
 files and numbers); how they are made: [SCREENSHOTS.md](SCREENSHOTS.md). Each app's keys: [SHORTCUTS.md](SHORTCUTS.md).
 
+A file, a disk and a download have the same size everywhere: counted in steps of 1024 as Windows does, so a disk sold as 1 TB has
+932 GB (`yggdrasil_conf::size::human_size`).
+
 ## Settings
 
 Every setting of the desktop and the computer in one window: Wi-Fi & Network, Bluetooth, Displays, Sound, Peripherals, Power,

@@ -189,7 +189,7 @@ impl App {
             if chosen != kept.days {
                 acts.push(Act::RecordDays(chosen));
             }
-            if kept.bytes > 0 && ui.button("Delete the record").on_hover_text(format!("It takes {}.", size(kept.bytes))).clicked() {
+            if kept.bytes > 0 && ui.button("Delete the record").on_hover_text(format!("It takes {}.", human_size(kept.bytes))).clicked() {
                 acts.push(Act::DeleteRecord);
             }
         });

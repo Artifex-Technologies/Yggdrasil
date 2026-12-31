@@ -281,6 +281,6 @@ fn what_the_tools_print_is_read() {
     assert_eq!(bytes("1.2\u{a0}GB"), Some(1_200_000_000));
     assert_eq!(bytes("much"), None);
     assert_eq!(size_words(10), "less than 1 MB");
-    assert_eq!(size_words(81_900_000), "82 MB");
-    assert_eq!(size_words(1_200_000_000), "1.2 GB");
+    assert_eq!(size_words(81_900_000), "78.1 MB");
+    assert_eq!(size_words(1_200_000_000), "1.1 GB");
 }

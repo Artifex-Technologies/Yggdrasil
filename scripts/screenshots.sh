@@ -216,12 +216,13 @@ shots() {
     shot minos-transfers-failed         desktop app minos /home/example/Documents --demo-transfers=failed
     shot minos-transfers-light          desktop app minos /home/example/Documents --demo-transfers
     shot taskmanager-processes          desktop app yggdrasil-taskmanager --demo
-    shot taskmanager-narrow             desktop app yggdrasil-taskmanager --demo
     shot taskmanager                    desktop app yggdrasil-taskmanager --tab gpu
     shot taskmanager-tree               desktop app yggdrasil-taskmanager --demo --tab details
     shot taskmanager-disk               desktop app yggdrasil-taskmanager --demo --tab performance
     shot taskmanager-connections        desktop app yggdrasil-taskmanager --demo --tab connections
     shot taskmanager-history            desktop app yggdrasil-taskmanager --demo --tab history
+    # (last: the next window would open as narrow as this one was left)
+    shot taskmanager-narrow             desktop app yggdrasil-taskmanager --demo
     shot events                         desktop app yggdrasil-events --demo
     shot events-security                desktop app yggdrasil-events --demo security
     shot events-setup-light             desktop app yggdrasil-events --demo setup

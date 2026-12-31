@@ -11,7 +11,8 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use crate::devices::size_text;
+use yggdrasil_conf::size::human_size;
+
 use crate::notify::{self, NMsg, Notif};
 use crate::{quick, slideshow};
 
@@ -22,7 +23,8 @@ const ROOM_PERCENT: u64 = 15;
 /// A low drive with less than this is told once more, as critical.
 const LAST_PERCENT: u64 = 3;
 const LAST_BYTES: u64 = 3 * 1024 * 1024 * 1024;
-/// A smaller file system is a part of the system's own (/boot), not a drive to tell about.
+/// A smaller file system is a part of the system's own (/boot), not a drive to tell about (7.5 GB; a card sold
+/// as 8 GB is a drive).
 const SMALL: u64 = 8_000_000_000;
 
 /// How little is left on a drive: what it has now, and what was told of it.
@@ -220,7 +222,7 @@ fn is_number(name: &str) -> bool {
 }
 
 fn notice(drive: &Drive, level: Level, free: u64, total: u64) -> Notif {
-    let (name, free, total) = (&drive.name, size_text(free), size_text(total));
+    let (name, free, total) = (&drive.name, human_size(free), human_size(total));
     let last = level == Level::Last;
     Notif {
         id: notify::next_id(),
@@ -315,7 +317,7 @@ mod tests {
     use super::*;
     use std::cell::{Cell, RefCell};
 
-    const GB: u64 = 1_000_000_000;
+    const GB: u64 = 1 << 30;
 
     /// A made-up computer: what is mounted, the devices that stay in it, and each place's (free, total). It counts the reads.
     #[derive(Default)]
@@ -401,7 +403,7 @@ mod tests {
         pc.set("/", 50, 500);
         assert_eq!(look(&mut w, &pc), [], "10 % is not under it");
         pc.set("/", 49, 500);
-        assert_eq!(look(&mut w, &pc), [("The system drive is nearly full".into(), "49 GB of 500 GB left.".into(), 1)]);
+        assert_eq!(look(&mut w, &pc), [("The system drive is nearly full".into(), "49.0 GB of 500 GB left.".into(), 1)]);
         for free in [49, 40, 60, 48, 75, 45] {
             pc.set("/", free, 500);
             assert_eq!(look(&mut w, &pc), [], "{free} GB: told already, and never over 15 % since");
@@ -419,7 +421,7 @@ mod tests {
         pc.set("/mnt/games", 150, 2000);
         assert_eq!(look(&mut w, &pc), [("The drive “games” is nearly full".into(), "150 GB of 2.0 TB left.".into(), 1)]);
         pc.set("/", 20, 500);
-        assert_eq!(look(&mut w, &pc), [("The system drive is nearly full".into(), "20 GB of 500 GB left.".into(), 1)]);
+        assert_eq!(look(&mut w, &pc), [("The system drive is nearly full".into(), "20.0 GB of 500 GB left.".into(), 1)]);
     }
 
     #[test]
@@ -463,7 +465,7 @@ mod tests {
         pc.set("/", 40, 500);
         assert_eq!(look(&mut w, &pc)[0].2, 1);
         pc.set("/", 14, 500);
-        assert_eq!(look(&mut w, &pc), [("Running out of space".into(), "The system drive has 14 GB of 500 GB left.".into(), 2)]);
+        assert_eq!(look(&mut w, &pc), [("Running out of space".into(), "The system drive has 14.0 GB of 500 GB left.".into(), 2)]);
         pc.set("/", 20, 500);
         assert_eq!(look(&mut w, &pc), []);
         pc.set("/", 10, 500);
