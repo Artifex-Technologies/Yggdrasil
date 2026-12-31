@@ -190,9 +190,14 @@ history as always.
   installed", "Agora was closed before the rest was removed. Tarot was removed; Sarina is still installed." A job that was still
   waiting its turn is forgotten.
 - **yay's builds and Flatpak end with the desktop.** They change nothing of the system. The card says "Installing Krita was cut
-  off" and "Agora was closed before it was done", with Retry. So it does when the password had not been given yet.
+  off" and "Agora was closed before it was done", with Retry. So it does when the password had not been given yet. When only
+  Agora was killed, yay can build on for a while; the next Agora stops it first, so a Retry never runs beside it. An app from
+  the AUR whose packages were all installed by then is shown as installed.
 - **What Settings or the device offer asked for** is shown as well, with the packages' names as its title. It has no
-  notification of Agora's and is not in the history.
+  notification of Agora's and is not in the history. A component's setup, which is a request of its own right after its packages,
+  is shown when it begins.
+- **What a cancel says.** yay and a component's command ask for several things one after the other, and a cancel takes back only
+  the one that runs: "what it was downloading or installing was removed, what it had installed before that stays".
 - **After a restart** nothing is left to follow, so a job that ran until then is shown as cut off, also when its pacman came to
   its end before the computer switched off. Retry finds that part done then.
 

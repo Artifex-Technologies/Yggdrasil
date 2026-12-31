@@ -33,8 +33,10 @@ pub mod props;
 pub mod queue;
 pub mod run;
 pub mod search;
+pub mod small;
 pub mod state;
 pub mod tagged;
+pub mod throwaway;
 pub mod trash;
 pub mod undo;
 

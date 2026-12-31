@@ -25,7 +25,7 @@ yggdrasil-trash = { path = "../trash" }
 yggdrasil-clouddrives = { path = "../clouddrives" }
 # the tags of files, shared with Saga
 yggdrasil-tags = { path = "../tags" }
-egui_extras = { version = "0.38.0", features = ["file", "image"] }
+egui_extras = "0.38.0"
 image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp"] }
 lofty = "0.25.4"
 notify = "8.2.0"

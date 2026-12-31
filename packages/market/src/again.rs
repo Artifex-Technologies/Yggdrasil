@@ -4,11 +4,14 @@
 //! with a lock on it that ends with the program: a note that nobody holds is of an Agora that is gone. What had not begun by then
 //! is not begun here either. The card says what was not done, and Retry does it.
 
+use std::ffi::OsStr;
 use std::fs::{self, File};
 use std::io::{Read, Seek, Write};
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use pkg_root::service::{self, Transaction};
 use serde_json::{from_value, json, Value};
@@ -34,6 +37,12 @@ impl Place {
         restart::job_notes(&self.state)
     }
 
+    /// The names of the notes.
+    fn noted(&self) -> Vec<String> {
+        let files = fs::read_dir(self.notes()).into_iter().flatten().flatten().filter_map(|f| f.file_name().into_string().ok());
+        files.filter_map(|name| name.strip_suffix(".json").map(str::to_string)).collect()
+    }
+
     /// This account's transactions, the oldest first.
     fn transactions(&self) -> Vec<Transaction> {
         service::all(&self.run).into_iter().filter(|t| t.uid == self.uid).collect()
@@ -52,6 +61,12 @@ impl Place {
         file.read_to_string(&mut text).ok()?;
         Some((text.lines().map(str::to_string).collect(), file))
     }
+}
+
+/// Whether the helper does, or did, something for this account that no Agora shows and no note speaks of.
+pub fn another(place: &Place) -> bool {
+    let (seen, notes) = (place.seen(), place.noted());
+    place.transactions().iter().any(|t| !seen.contains(&t.id) && !notes.iter().any(|note| is(t, note)))
 }
 
 /// Whether a transaction is the note's: every request of a job names the job's cancel file, and so does its note. A transaction
@@ -160,14 +175,15 @@ pub struct Found {
     /// An Agora began it, as its note says; else Settings did, or the device offer.
     pub ours: bool,
     transaction: Option<Transaction>,
+    /// What the helper installed for the step the job was at, by name.
+    installed: Vec<String>,
     note: Note,
 }
 
 /// The jobs that no Agora follows, and what of this account's nobody has shown the end of.
 pub fn find(place: &Place) -> Vec<Found> {
     let mine = place.transactions();
-    let files = fs::read_dir(place.notes()).into_iter().flatten().flatten().filter_map(|f| f.file_name().into_string().ok());
-    let mut notes: Vec<String> = files.filter_map(|name| name.strip_suffix(".json").map(str::to_string)).collect();
+    let mut notes = place.noted();
     for t in &mine {
         if !notes.iter().any(|note| is(t, note)) {
             notes.push(t.id.clone());
@@ -180,7 +196,8 @@ fn found(place: &Place, name: &str, mine: &[Transaction]) -> Option<Found> {
     let mut note = Note::take(place, name)?;
     // read with the lock held: another Agora may have been through with it just now
     let seen = place.seen();
-    let transaction = mine.iter().rfind(|t| is(t, name) && !seen.contains(&t.id)).cloned();
+    let its = || mine.iter().filter(|t| is(t, name) && !seen.contains(&t.id));
+    let transaction = its().next_back().cloned();
     let kept = note.read();
     let ours = kept.is_some();
     let Some(k) = kept.or_else(|| unnamed(transaction.as_ref()?)) else {
@@ -197,7 +214,56 @@ fn found(place: &Place, name: &str, mine: &[Transaction]) -> Option<Found> {
             g.cancel_file = t.argv[0].clone().into();
         }
     }
-    Some(Found { job, steps: k.steps, undo: k.undo, ours, transaction, note })
+    Some(Found { job, steps: k.steps, undo: k.undo, ours, transaction, installed: vec![], note })
+}
+
+/// The packages that a transaction which ended well installed.
+fn installed(t: &Transaction) -> Vec<String> {
+    let plan = pkg_root::plan(&t.argv, &t.uid.to_string(), &|_| true).ok().filter(|p| p.installing);
+    plan.filter(|_| t.end.is_some_and(|(code, _)| code == 0)).map_or(vec![], |p| p.packages.iter().map(|p| package(p)).collect())
+}
+
+/// The programs that a dead Agora's job of this name left running: yay and what it started, which may build on for a while when
+/// only Agora was killed. Each has the job's cancel file in its environment. One that made itself a session of its own is a
+/// daemon that stays for others (gpg's agent).
+fn left_running(name: &str) -> Vec<i32> {
+    let of_the_job = |pid: &i32| {
+        let environ = fs::read(format!("/proc/{pid}/environ")).unwrap_or_default();
+        let files = environ.split(|b| *b == 0).filter_map(|v| v.strip_prefix(b"AGORA_CANCEL_FILE="));
+        files.into_iter().any(|f| Path::new(OsStr::from_bytes(f)).file_stem().is_some_and(|stem| stem == name))
+    };
+    let daemon = |pid: &i32| {
+        let stat = fs::read_to_string(format!("/proc/{pid}/stat")).unwrap_or_default();
+        // after the name, which can hold anything: state, parent, group, session
+        stat.rsplit(')').next().and_then(|rest| rest.split_whitespace().nth(3)?.parse().ok()) == Some(*pid)
+    };
+    let all = fs::read_dir("/proc").into_iter().flatten().flatten().filter_map(|e| e.file_name().to_str()?.parse().ok());
+    all.filter(|pid| of_the_job(pid) && !daemon(pid)).collect()
+}
+
+extern "C" {
+    fn kill(pid: i32, sig: i32) -> i32;
+}
+
+/// Ends them, as Cancel does; whoever is still there after five seconds is killed.
+fn stop_the_rest(name: &str) {
+    let until = Instant::now() + Duration::from_secs(5);
+    let mut told = vec![];
+    loop {
+        let left = left_running(name);
+        if left.is_empty() || Instant::now() > until + Duration::from_secs(5) {
+            return;
+        }
+        let late = Instant::now() > until;
+        for pid in left {
+            if late || !told.contains(&pid) {
+                // SAFETY: a signal to a process of this account, by the number it has now
+                unsafe { kill(pid, if late { 9 } else { 15 }) };
+                told.push(pid);
+            }
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
 }
 
 /// What a transaction says of itself where no note does: the packages' names are the title.
@@ -229,10 +295,17 @@ fn package(given: &str) -> String {
 }
 
 /// Shows a job that was found, to its end, as `install::run` does it with one of this Agora's own.
-pub fn run(f: Found, system: System, repaint: impl Fn() + Send + Sync + 'static, done: impl FnOnce(Status) + Send + 'static) {
+pub fn run(mut f: Found, system: System, repaint: impl Fn() + Send + Sync + 'static, done: impl FnOnce(Status) + Send + 'static) {
     let repaint: Arc<dyn Fn() + Send + Sync> = Arc::new(repaint);
     std::thread::spawn(move || {
+        if f.ours {
+            // its Agora is gone, and what it asked for next would find nobody: no Retry starts beside it
+            stop_the_rest(&f.note.name);
+        }
         let code = f.transaction.as_ref().map(|t| follow(&f.note.place.run, &t.id, &f.job, &repaint));
+        let (seen, name) = (f.note.place.seen(), &f.note.name);
+        let its = f.note.place.transactions().into_iter().filter(|t| is(t, name) && !seen.contains(&t.id));
+        f.installed = its.flat_map(|t| installed(&t)).collect();
         let end = end(&f, code, &system);
         // a transaction may have ended long before this Agora began
         let over = f.transaction.as_ref().and_then(|t| f.note.place.transactions().into_iter().find(|n| n.id == t.id)?.end);
@@ -258,12 +331,13 @@ fn follow(run: &Path, id: &str, job: &Shared, repaint: &Arc<dyn Fn() + Send + Sy
 fn end(f: &Found, code: Option<i32>, system: &System) -> Result<Option<i32>, String> {
     let after_update = |step: usize| f.steps.get(step).is_some_and(|(prog, _)| [JOINED, AUR].contains(&prog.as_str()));
     let mut g = f.job.lock().unwrap();
-    // a request to the helper is all of a step; of the several that yay and a component's command make only the setup is known to
-    // be the last
+    // a request to the helper is all of a step; of the several that yay and a component's command make the setup is known to be the
+    // last, and so is the one after which every app that yay was asked for is installed
+    let all_in = |names: &[&str]| !names.is_empty() && names.iter().all(|n| f.installed.iter().any(|i| i == n));
     let setup = f.transaction.as_ref().is_some_and(|t| t.argv[1..].starts_with(&["component", "setup"].map(String::from)));
     g.cut = false;
     match code {
-        Some(0) if f.steps[g.step].0 == "pkexec" || setup => {
+        Some(0) if f.steps[g.step].0 == "pkexec" || setup || all_in(&install::aur_apps(&f.steps[g.step])) => {
             g.names.step_done();
             g.next_step();
         }
@@ -292,9 +366,11 @@ fn end(f: &Found, code: Option<i32>, system: &System) -> Result<Option<i32>, Str
     drop(g);
     // the update is done; whether there is anything left to do after it, this computer knows
     let mut left: Vec<(usize, String)> = vec![];
-    for (n, (prog, _)) in f.steps.iter().enumerate().skip(step) {
+    for (n, (prog, known)) in f.steps.iter().enumerate().skip(step) {
         if prog == JOINED && !(system.joined)().is_empty() {
             left.push((n, format!("what is new in {} was installed", crate::catalog::system_name())));
+        } else if prog == AUR && n == step && all_in(&known.iter().map(String::as_str).collect::<Vec<_>>()) {
+            // the updates that were known before are all in
         } else if prog == AUR && (system.outside)().is_none_or(|o| !o.foreign.iter().all(|p| o.skip.contains(p))) {
             left.push((n, "the apps from the AUR were updated".into()));
         }
@@ -314,7 +390,6 @@ fn end(f: &Found, code: Option<i32>, system: &System) -> Result<Option<i32>, Str
 pub mod tests {
     use super::*;
     use crate::catalog::{system_name, Joined, Outside};
-    use std::time::{Duration, Instant};
 
     /// The folders of a computer: the helper's transactions as root writes them down, and an Agora's own state.
     pub struct World(PathBuf);
@@ -672,6 +747,87 @@ pub mod tests {
         let j = w.ends(0, &[]);
         assert_eq!((j.status, j.cut), (Status::Failed("it stopped with an error (code 3)".into()), false));
         assert_eq!(j.log, ["no such group"], "what it says of an error is shown too");
+    }
+
+    /// YGG-583: after yay's last transaction there is nothing to do, though yay did not live to say so: what it was asked for is
+    /// installed. As long as one of several is not, the job was cut off.
+    #[test]
+    fn an_aur_app_whose_last_step_ended_is_installed() {
+        let file = |name: &str| format!("/home/x/.cache/yay/{name}/{name}-6.1-1-x86_64.pkg.tar.zst");
+        let (zoom, slack) = (file("zoom"), file("slack-desktop"));
+        let yay = |apps: &[&str]| -> Step {
+            let words = ["-S", "--needed", "--noconfirm", "--sudo", install::SUDO_WRAPPER, "base-devel"];
+            ("yay".into(), words.iter().chain(apps).map(|w| w.to_string()).collect())
+        };
+        fn built<'a>(files: &[&'a str]) -> Vec<&'a str> {
+            [&["pacman", "-U", "--noconfirm", "--config", "/etc/pacman.conf", "--"], files].concat()
+        }
+        let needs = ["pacman", "-S", "--needed", "--noconfirm", "base-devel", "libfoo"].to_vec();
+        let both = ["zoom", "slack-desktop"];
+        for (apps, asked, code, done) in [
+            (&both[..1], vec![needs.clone(), built(&[&zoom])], 0, true),
+            (&both[..1], vec![built(&[&zoom])], 0, true),
+            (&both, vec![built(&[&zoom, &slack])], 0, true),
+            (&both, vec![built(&[&slack]), built(&[&zoom])], 0, true),
+            (&both, vec![built(&[&zoom])], 0, false),
+            (&both[..1], vec![needs], 0, false),
+            (&both[..1], vec![built(&[&zoom])], 1, false),
+        ] {
+            let w = World::new("aur-app");
+            w.was_at("zoom-7", ("zoom", "Zoom", Op::Install), &[yay(apps)], 0);
+            for (n, words) in asked.iter().enumerate() {
+                let code = if n + 1 == asked.len() { code } else { 0 };
+                w.transaction(&format!("1-{n}"), &cancel("zoom-7"), words, Some(code));
+            }
+            let j = w.ends(0, &["zoom"]);
+            assert_eq!((j.status == Status::Done, j.cut), (done, !done && code == 0), "{apps:?} {asked:?} {code}");
+        }
+        // the last step of a full update, by the updates that were known when it began
+        for (known, cut) in [(&["zoom"][..], false), (&both, true), (&[], true)] {
+            let w = World::new("aur-last");
+            let steps = install::update_steps(vec![], known.iter().map(|p| p.to_string()).collect());
+            w.was_at("_update_-7", ("*update*", "All updates", Op::UpdateAll), &steps, 2);
+            w.transaction("1-1", &cancel("_update_-7"), &built(&[&zoom]), Some(0));
+            let j = w.ends(0, &["zoom"]);
+            assert_eq!((&j.status, j.cut, j.note.is_empty()), (&Status::Done, cut, !cut), "{known:?}");
+        }
+    }
+
+    /// YGG-583: yay builds on for a while when only Agora was killed. It is stopped before the card says that the job was cut off
+    /// and offers a Retry, however little it listens; another job's programs and a daemon that it started are left alone.
+    #[test]
+    fn what_a_killed_agora_left_running_is_stopped_first() {
+        use std::os::unix::process::CommandExt;
+        let me = std::process::id();
+        let (mine, other) = (format!("zoom-{me}"), format!("zoom-{me}0"));
+        let start = |name: &str, script: &str| {
+            let mut c = std::process::Command::new("sh");
+            c.args(["-c", script]).env("AGORA_CANCEL_FILE", cancel(name)).process_group(0).stdout(std::process::Stdio::null());
+            c.spawn().unwrap()
+        };
+        let w = World::new("left");
+        let ready = w.0.join("ready");
+        let mut yay = start(&mine, &format!("trap '' TERM; sleep 60 & touch '{}'; while :; do sleep 0.1; done", ready.display()));
+        let mut others = start(&other, "exec sleep 60");
+        let pid = w.0.join("agent");
+        let mut agent = start(&mine, &format!("exec setsid -f sh -c 'echo $$ > {0}.new; mv {0}.new {0}; exec sleep 60'", pid.display()));
+        let of = |name: &str| left_running(name).len();
+        agent.wait().unwrap();
+        soon("all of them", || ready.exists() && pid.exists() && of(&mine) >= 2 && of(&other) == 1);
+        w.was_at(&mine, ("zoom", "Zoom", Op::Install), &[("yay".into(), vec!["-S".into(), "zoom".into()])], 0);
+        let f = w.found();
+        let job = f.job.clone();
+        // a parent that lives has to take their ends, or they stay in /proc
+        let reaped = std::thread::spawn(move || yay.wait().unwrap());
+        run_to_its_end(f, 0, &[]);
+        assert_eq!((of(&mine), of(&other)), (0, 1));
+        assert!(job.lock().unwrap().cut);
+        reaped.join().unwrap();
+        others.kill().unwrap();
+        others.wait().unwrap();
+        let daemon = fs::read_to_string(pid).unwrap();
+        let ended = std::process::Command::new("kill").arg(daemon.trim()).status().unwrap();
+        assert!(ended.success(), "it still ran");
     }
 
     /// A removal of several things that was cut off between two of them names what is gone and what is not.

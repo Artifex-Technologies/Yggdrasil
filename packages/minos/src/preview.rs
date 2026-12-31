@@ -141,7 +141,29 @@ fn common_details(p: &Path, meta: Option<&std::fs::Metadata>, kind_label: &str) 
 /// (original width, original height, scaled width, scaled height, RGBA pixels, format name)
 type Decoded = (u32, u32, u32, u32, Vec<u8>, String);
 
+/// Of the small pictures that are made side by side, one with more than this many bytes of pixels is made alone.
+const LARGE_PIXEL_BYTES: u64 = 96 * 1024 * 1024;
+
+/// The picture in the file `p`, its longer side at most `px` (small.rs).
+pub fn small(p: &Path, px: u32) -> Option<crate::small::Small> {
+    static LARGE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let file = std::io::BufReader::new(std::fs::File::open(p).ok()?);
+    let mut alone = None;
+    let large = |bytes: u64| {
+        if bytes > LARGE_PIXEL_BYTES {
+            alone = Some(LARGE.lock().unwrap_or_else(|e| e.into_inner()));
+        }
+    };
+    let (_, _, w, h, rgba, _) = decode_reader_told(file, px, large).ok()?;
+    Some(crate::small::Small { size: [w as usize, h as usize], rgba })
+}
+
 fn decode_reader<R: std::io::BufRead + std::io::Seek>(r: R, max_px: u32) -> Result<Decoded, String> {
+    decode_reader_told(r, max_px, |_| {})
+}
+
+/// `told` hears how many bytes the pixels take before they are read.
+fn decode_reader_told<R: std::io::BufRead + std::io::Seek>(r: R, max_px: u32, told: impl FnOnce(u64)) -> Result<Decoded, String> {
     use image::ImageDecoder;
     let reader = image::ImageReader::new(r).with_guessed_format().map_err(|e| e.to_string())?;
     let format = reader.format().map(|f| format!("{f:?}")).unwrap_or_default();
@@ -149,6 +171,7 @@ fn decode_reader<R: std::io::BufRead + std::io::Seek>(r: R, max_px: u32) -> Resu
     if decoder.total_bytes() > MAX_PIXEL_BYTES {
         return Err("it has too many pixels".into());
     }
+    told(decoder.total_bytes());
     // a phone held upright writes the picture lying down and says so
     let turned = decoder.orientation().unwrap_or(image::metadata::Orientation::NoTransforms);
     let mut img = image::DynamicImage::from_decoder(decoder).map_err(|e| e.to_string())?;

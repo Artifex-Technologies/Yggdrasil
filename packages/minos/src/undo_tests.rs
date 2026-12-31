@@ -45,7 +45,6 @@ impl Window {
     pub fn new(d: &Path) -> Self {
         let home = d.join("home");
         let ctx = egui::Context::default();
-        egui_extras::install_image_loaders(&ctx);
         ctx.run_ui(Default::default(), |_| {}).textures_delta.clear();
         let mut w = Window { app: App::new(), ctx, tall: 760.0, since: Instant::now(), words: vec![], home };
         w.act(vec![Action::Go(0, w.home.join("Documents"))]);
