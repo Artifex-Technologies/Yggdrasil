@@ -492,7 +492,8 @@ which Wine disables while the box is up, looked frozen. Wine's helper windows (a
 which Wine marks skip-taskbar and skip-pager; a 1x1 window; one whose input hint says it takes no keyboard) are drawn, but take
 no keyboard when shown while a window has it, get no window controls and are in neither the dock's window list nor the
 switcher; a click on one still gives it the keyboard. `_NET_ACTIVE_WINDOW` (Wine 10 and later bring a window forward so) is
-granted to the program that has the keyboard (the request names its active window, or comes from the same `_NET_WM_PID`);
+granted to the program that has the keyboard (the request names its active window, or comes from the same `_NET_WM_PID`, unless
+the X server knows the two as different processes: the number a program in a sandbox gives itself is that inside its sandbox);
 from any other the window is marked as wanting attention instead. Proof, in
 `tests/x11.rs`: `a_dialog_stays_in_front_of_its_full_screen_window_and_takes_the_keyboard` and the two tests after it.
 
