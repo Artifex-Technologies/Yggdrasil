@@ -1065,11 +1065,15 @@ About only when switched on, have no picture.
   - **New guests get:** the processors and memory a guest gets when its description names none (0 is Limbo's own, 2 and
     4096 MiB; `pkexec limbo settings defaults CPUS MEMORY_MB`, read from `limbo settings show`'s status; needs a Limbo
     with 37099a0). Not looked at on screen.
-  - **Start, Stop, Free space** on the person's own guests: run as the person; when Limbo answers `password_required` the
+  - **Start, Stop, Free space…** on the person's own guests: run as the person; when Limbo answers `password_required` the
     same command runs again through pkexec. A held guest has no buttons; its row says "held by Heimdall". Nor has any guest while
     libvirt does not answer (Limbo's state `unknown`, LIM-65): the page says so above the guests, and calls none of them stopped.
   - When Limbo has something to say of a change to a guest (`note` in its answer, e.g. that Windows' installation was begun
     before), it stands under that guest until the next change, and a screen reader says it.
+  - **More…** on a stopped guest holds what is needed less often: Start without network, Snapshots… and Free space….
+  - **Start without network** on a guest that has one starts it without for this once (`limbo instance start NAME --no-network`; needs a
+    Limbo with LIM-37). It then needs no password, also with the switch on, unless the guest gets a device or a shared folder it can
+    write to. While it runs so, its line says "no network this time", and what it gets at its next start (Limbo's `started_network`).
   - **Snapshots…** on a stopped guest that has a disk of its own (Limbo's LIM-21; needs a Limbo with
     37bdb43). The window lists the guest's snapshots, oldest first, with their times in UTC (`limbo instance snapshots NAME
     --json`, as the person). Take a snapshot now is greyed out at Limbo's limit of 8. Each snapshot has Go back… (what
