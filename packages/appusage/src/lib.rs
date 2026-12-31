@@ -12,6 +12,8 @@
 //!
 //! Without a cgroup v2 user tree (no systemd user manager) it falls back to the script's way: systemctl every 30 seconds.
 
+pub mod appbytes;
+pub mod counters;
 pub mod watch;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -214,7 +216,28 @@ fn truthy(v: &Value) -> bool {
 /// Adds whole seconds to each app in the usage file, keeping every other key; the script's sample() after it had worked out
 /// which apps were running. An unreadable or broken file counts as empty (as it did for the script).
 pub fn add_seconds(path: &Path, add: &BTreeMap<String, i64>) -> Result<(), WriteError> {
-    if add.is_empty() {
+    write_down(path, add, &BTreeMap::new(), "")
+}
+
+/// How many days of an app's bytes are kept, and shown.
+pub const NET_DAYS: usize = 30;
+
+/// Adds an app's bytes to its `net`, a list of days: {"2026-12-31": [received, sent]}. Of what is not such a list nothing is kept.
+fn add_net(e: &mut Map<String, Value>, (received, sent): appbytes::Bytes, day: &str) {
+    let mut days: BTreeMap<String, Value> =
+        e.get("net").and_then(|n| n.as_object()).into_iter().flatten().map(|(d, b)| (d.clone(), b.clone())).collect();
+    let before = |i: usize| days.get(day).and_then(|b| b.get(i)?.as_u64()).unwrap_or(0);
+    let now = vec![Value::from(before(0).saturating_add(received)), Value::from(before(1).saturating_add(sent))];
+    days.insert(day.to_string(), Value::Array(now));
+    while days.len() > NET_DAYS {
+        days.pop_first();
+    }
+    e.insert("net".into(), Value::Object(days.into_iter().collect()));
+}
+
+/// Writes both down in one go: whole seconds, and what was received and sent on `day`.
+pub fn write_down(path: &Path, add: &BTreeMap<String, i64>, net: &BTreeMap<String, appbytes::Bytes>, day: &str) -> Result<(), WriteError> {
+    if add.is_empty() && net.is_empty() {
         return Ok(());
     }
     let mut usage = match fs::read(path).ok().and_then(|b| String::from_utf8(b).ok()).and_then(|t| json::loads(&t).ok()) {
@@ -222,7 +245,7 @@ pub fn add_seconds(path: &Path, add: &BTreeMap<String, i64>) -> Result<(), Write
         Some(_) => return Err(WriteError::Unusable(format!("{} does not hold an object", path.display()))),
         None => Map::new(),
     };
-    for (app, secs) in add {
+    for app in add.keys().chain(net.keys().filter(|a| !add.contains_key(*a))) {
         let mut e = match usage.get(app) {
             Some(v) if truthy(v) => match v {
                 Value::Object(m) => m.clone(),
@@ -230,13 +253,18 @@ pub fn add_seconds(path: &Path, add: &BTreeMap<String, i64>) -> Result<(), Write
             },
             _ => Map::new(),
         };
-        let before = match e.get("seconds") {
-            None => 0,
-            Some(v) => py_int(v).ok_or_else(|| WriteError::Unusable(format!("{app}'s seconds is not a number")))?,
-        };
-        let total = before.saturating_add(*secs as i128);
-        let total = Value::from(i64::try_from(total).unwrap_or(if total < 0 { i64::MIN } else { i64::MAX }));
-        e.insert("seconds".into(), total);
+        if let Some(secs) = add.get(app) {
+            let before = match e.get("seconds") {
+                None => 0,
+                Some(v) => py_int(v).ok_or_else(|| WriteError::Unusable(format!("{app}'s seconds is not a number")))?,
+            };
+            let total = before.saturating_add(*secs as i128);
+            let total = Value::from(i64::try_from(total).unwrap_or(if total < 0 { i64::MIN } else { i64::MAX }));
+            e.insert("seconds".into(), total);
+        }
+        if let Some(bytes) = net.get(app) {
+            add_net(&mut e, *bytes, day);
+        }
         usage.insert(app.clone(), Value::Object(e));
     }
     if let Some(dir) = path.parent() {

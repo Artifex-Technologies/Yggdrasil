@@ -358,7 +358,8 @@ launch = /usr/bin/labyrinth-launch                 # + a desktop id; exits 0 whe
 unit_prefix = lapp_                                # its systemd units: PREFIXid.slice per app, PREFIXid_N.scope per run
 settings = %h/.config/labyrinth/apps               # ID.json per app, read by the launcher: {"sandbox", "files": "all" | "folders",
                                                    #   "folders", "see_others"}; written by Settings > Apps
-usage = %h/.local/share/labyrinth/app-usage.json   # {ID: {"launches", "last", "seconds"}}: "sort by usage"
+usage = %h/.local/share/labyrinth/app-usage.json   # {ID: {"launches", "last", "seconds"}}: "sort by usage"; optional
+                                                   #   "net": {"2026-12-31": [received, sent]} in bytes: "sort by internet"
 network = /usr/bin/labyrinth-appnet                # run with pkexec: `set ID allow|block|ethernet|wifi|ask`
                                                    #   optional: `viewers status --json` (no pkexec) prints {"on": bool, "apps": [ids]},
                                                    #   `viewers on|off` (pkexec): viewer apps start on "ask" (Security > Privacy)
