@@ -2721,13 +2721,13 @@ mod icon_tests {
     #[test]
     fn a_folder_pack_installs_into_the_home_folder_and_can_be_removed() {
         let _g = crate::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        let home = std::env::temp_dir().join(format!("lf-icons-home-{}", std::process::id()));
-        let src = std::env::temp_dir().join(format!("lf-icons-src-{}/TestPack", std::process::id()));
-        let _ = std::fs::remove_dir_all(&home);
+        let home = crate::testkit::Scratch::new("icons-home");
+        let from = crate::testkit::Scratch::new("icons-from");
+        let src = from.join("TestPack");
         std::fs::create_dir_all(src.join("apps/scalable")).unwrap();
         std::fs::write(src.join("index.theme"), "[Icon Theme]\nName=Test Pack\nDirectories=apps/scalable\n").unwrap();
         std::fs::write(src.join("apps/scalable/x.svg"), "<svg xmlns='http://www.w3.org/2000/svg'/>").unwrap();
-        std::env::set_var("HOME", &home);
+        std::env::set_var("HOME", home.as_os_str());
         assert_eq!(install_icon_pack(&src.to_string_lossy()).unwrap(), vec!["TestPack".to_string()]);
         assert!(home.join(".local/share/icons/TestPack/apps/scalable/x.svg").is_file());
         let packs = icon_packs();
@@ -2736,6 +2736,7 @@ mod icon_tests {
         remove_icon_pack("TestPack").unwrap();
         assert!(!home.join(".local/share/icons/TestPack").exists());
         assert!(remove_icon_pack("../etc").is_err());
+        home.until_the_end();
     }
 }
 

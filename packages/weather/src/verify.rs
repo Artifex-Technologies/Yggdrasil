@@ -157,5 +157,6 @@ mod tests {
         assert_eq!(back.len(), 2);
         assert_eq!(back[1].source, "b");
         assert!(read_jsonl::<Record>(&dir.join("missing.jsonl")).is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

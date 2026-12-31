@@ -103,8 +103,7 @@ mod tests {
 
     #[test]
     fn finds_nested_matches_and_respects_hidden() {
-        let d = std::env::temp_dir().join(format!("lf-search-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&d);
+        let d = crate::scratch::Scratch::new("search");
         std::fs::create_dir_all(d.join("a/b")).unwrap();
         std::fs::create_dir_all(d.join(".hid")).unwrap();
         std::fs::write(d.join("a/b/Song One.flac"), "").unwrap();

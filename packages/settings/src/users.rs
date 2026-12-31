@@ -329,8 +329,17 @@ mod tests {
         assert_eq!(strength("correct horse battery staple").0, "Strong");
     }
 
+    /// The stand-in below, deleted when dropped.
+    struct Script(std::path::PathBuf);
+
+    impl Drop for Script {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_file(&self.0);
+        }
+    }
+
     /// A stand-in for `passwd` that asks the same three questions and fails in the same ways.
-    fn fake_passwd() -> std::path::PathBuf {
+    fn fake_passwd() -> Script {
         static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
         let p = std::env::temp_dir().join(format!(
             "fake-passwd-{}-{}.sh",
@@ -350,20 +359,20 @@ read -r -s -p "Retype new password: " again; echo
 echo "passwd: password updated successfully"
 "#,
         );
-        p
+        Script(p)
     }
 
     #[test]
     fn the_right_answers_change_the_password() {
         let f = fake_passwd();
-        assert_eq!(change_password_with(f.to_str().unwrap(), "cur-pass", "a-new-pass-1"), Ok(()));
+        assert_eq!(change_password_with(f.0.to_str().unwrap(), "cur-pass", "a-new-pass-1"), Ok(()));
     }
 
     #[test]
     fn a_wrong_current_password_is_reported() {
         let f = fake_passwd();
         assert_eq!(
-            change_password_with(f.to_str().unwrap(), "nope", "a-new-pass-1"),
+            change_password_with(f.0.to_str().unwrap(), "nope", "a-new-pass-1"),
             Err("The current password is not right.".to_string())
         );
     }
@@ -371,7 +380,7 @@ echo "passwd: password updated successfully"
     #[test]
     fn a_weak_new_password_is_reported_with_the_reason() {
         let f = fake_passwd();
-        let e = change_password_with(f.to_str().unwrap(), "cur-pass", "short").unwrap_err();
+        let e = change_password_with(f.0.to_str().unwrap(), "cur-pass", "short").unwrap_err();
         assert!(e.contains("too weak"), "{e}");
     }
 }

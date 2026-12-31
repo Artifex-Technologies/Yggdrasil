@@ -160,7 +160,8 @@ fn keep(dir: &Path, base: &Path) -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::archive::tests::{script, spec, zip_claiming, Scratch};
+    use crate::archive::tests::{script, spec, zip_claiming};
+    use crate::scratch::Scratch;
     use std::time::{Duration, SystemTime};
 
     /// A ZIP `name` in `d` with one file.

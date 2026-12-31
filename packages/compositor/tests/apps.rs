@@ -881,6 +881,9 @@ fn a_full_screen_window_keeps_notifications_quiet() {
     };
     let close = |id: &str| bus.call(&["call", N, PATH, N, "CloseNotification", "u", id]).expect("CloseNotification");
     let toast = |c: &Compositor| layer(&c.layers(), "yggdrasil-toast").filter(|l| l.size.0 > 0).map(|l| l.output.clone());
+    // the bar is there on both screens again: the panel has heard that no full screen window has the keyboard (the compositor says
+    // so first, and a message in between still counts as one over the game)
+    let bars = |c: &Compositor| c.layers().iter().filter(|l| l.namespace == "yggdrasil-panel" && l.size.0 > 0).count() == 2;
     let kept = |summary: &str| {
         let list = comp.dir.join("home/.local/state/yggdrasil/notifications.json");
         std::fs::read_to_string(list).is_ok_and(|t| t.contains(summary))
@@ -955,6 +958,7 @@ fn a_full_screen_window_keeps_notifications_quiet() {
     other.toplevel.set_fullscreen(None);
     c.roundtrip();
     assert_eq!(settle(&comp, &mut c, &other, "test.other", RED).rect(), (1280, 0, 1280, 720), "full screen on the second screen");
+    wait_for(&comp, &mut p, 10, "the bar steps aside there", |c| !bars(c));
     quiet(&mut p, "beside the other game", &[]);
     // a click on the window on the main screen: that is what I work in now, and the game is still full screen
     let w = comp.window("test.game").expect("the window");
@@ -962,6 +966,7 @@ fn a_full_screen_window_keeps_notifications_quiet() {
     comp.must("click");
     comp.wait(10, "the window with the keyboard", |c| c.focus() == "window\ttest.game\tGame");
     assert!(comp.window("test.other").is_some_and(|w| w.has("fullscreen")));
+    wait_for(&comp, &mut p, 10, "the bars back", bars);
     shows(&mut p, "while I work beside it", "1", &[], "-1");
     // none of the players keeps its place in the list of processes
     let pid = p.child.id();

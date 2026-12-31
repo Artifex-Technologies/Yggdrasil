@@ -458,12 +458,10 @@ fn sep(ui: &mut egui::Ui, pal: &Palette) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::scratch::Scratch;
 
-    fn tmp(tag: &str) -> PathBuf {
-        let p = std::env::temp_dir().join(format!("minos-bar-{tag}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&p);
-        std::fs::create_dir_all(&p).unwrap();
-        p
+    fn tmp(tag: &str) -> Scratch {
+        Scratch::new(&format!("bar-{tag}"))
     }
 
     fn wait_for(bar: &mut StatusBar, ctx: &egui::Context, v: &View) {

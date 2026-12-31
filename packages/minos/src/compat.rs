@@ -40,8 +40,7 @@ mod tests {
 
     #[test]
     fn falls_back_only_when_new_is_missing() {
-        let d = std::env::temp_dir().join(format!("compat-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&d);
+        let d = crate::scratch::Scratch::new("compat");
         std::fs::create_dir_all(d.join("labyrinth-files")).unwrap();
         std::fs::write(d.join("labyrinth-files/a.json"), "old").unwrap();
         let new = d.join("minos/a.json");

@@ -1286,6 +1286,7 @@ pub fn create(dest_archive: &Path, sources: &[PathBuf], format: Format, on: &mut
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    use crate::scratch::Scratch;
 
     const ZIP: &str = include_str!("../tests/fixtures/7z_list_zip.txt");
     const SEVENZ: &str = include_str!("../tests/fixtures/7z_list_7z.txt");
@@ -1745,24 +1746,6 @@ pub(crate) mod tests {
         assert_eq!(expected(&tgz, ""), (1_600_000, 8));
         watched(Some(slow_guard(&s.0)), &tgz, "", &s.0.join("out"), &prog).1.unwrap();
         assert_eq!((prog.total_bytes.load(Relaxed), prog.total_files.load(Relaxed)), (1_600_000, 8));
-    }
-
-    /// A fresh folder under the temp dir, removed when dropped.
-    pub(crate) struct Scratch(pub PathBuf);
-    impl Scratch {
-        pub(crate) fn new(what: &str) -> Self {
-            let d = std::env::temp_dir().join(format!("minos-{what}-{}", std::process::id()));
-            let _ = std::fs::remove_dir_all(&d);
-            std::fs::create_dir_all(&d).unwrap();
-            Scratch(d)
-        }
-    }
-    impl Drop for Scratch {
-        fn drop(&mut self) {
-            // opened copies are in folders that cannot be written to
-            let _ = Command::new("chmod").args(["-R", "u+w"]).arg(&self.0).status();
-            let _ = std::fs::remove_dir_all(&self.0);
-        }
     }
 
     /// Runs the extraction on a thread and reads what `prog` says every 20 ms until it ends: the readings and the result.
@@ -2531,8 +2514,7 @@ pub(crate) mod tests {
 
     #[test]
     fn split_finds_the_archive_inside_a_path() {
-        let d = std::env::temp_dir().join(format!("arc-split-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&d);
+        let d = Scratch::new("arc-split");
         std::fs::create_dir_all(d.join("real.zip.d")).unwrap();
         std::fs::write(d.join("a.zip"), "x").unwrap();
         assert_eq!(split(&d.join("a.zip")), Some((d.join("a.zip"), String::new())));
@@ -2587,8 +2569,7 @@ pub(crate) mod tests {
             eprintln!("SKIPPED: 7-Zip not installed");
             return;
         }
-        let d = std::env::temp_dir().join(format!("arc-rt-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&d);
+        let d = Scratch::new("arc-rt");
         std::fs::create_dir_all(d.join("src/sub dir")).unwrap();
         std::fs::write(d.join("src/a.txt"), "alpha").unwrap();
         std::fs::write(d.join("src/sub dir/b.txt"), "bravo").unwrap();

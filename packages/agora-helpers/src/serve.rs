@@ -117,8 +117,24 @@ mod tests {
         r
     }
 
+    /// The stand-in below, in a folder of its own that is deleted when this is dropped.
+    struct StandIn(std::path::PathBuf);
+
+    impl std::ops::Deref for StandIn {
+        type Target = std::path::Path;
+        fn deref(&self) -> &std::path::Path {
+            &self.0
+        }
+    }
+
+    impl Drop for StandIn {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(self.0.parent().unwrap());
+        }
+    }
+
     /// A stand-in for pkg-root: prints its arguments and exits with the number in its last one.
-    fn stand_in(tag: &str) -> std::path::PathBuf {
+    fn stand_in(tag: &str) -> StandIn {
         let d = std::env::temp_dir().join(format!("agora-serve-test-{tag}-{}", std::process::id()));
         std::fs::create_dir_all(&d).unwrap();
         let text = d.join("stand-in.txt");
@@ -126,7 +142,7 @@ mod tests {
         let p = d.join("stand-in");
         // written by another program, so no thread here holds it open for writing (ETXTBSY when it is run)
         assert!(Command::new("install").args(["-m", "755"]).arg(&text).arg(&p).status().unwrap().success());
-        p
+        StandIn(p)
     }
 
     #[test]

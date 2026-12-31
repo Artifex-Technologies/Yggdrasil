@@ -162,5 +162,6 @@ mod tests {
         assert!(load(&f).is_none());
         std::fs::write(&f, "garbage").unwrap();
         assert!(load(&f).is_none());
+        let _ = std::fs::remove_dir_all(&d);
     }
 }

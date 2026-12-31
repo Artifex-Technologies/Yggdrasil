@@ -325,7 +325,7 @@ mod tests {
 
     #[test]
     fn roundtrip_and_missing_fields() {
-        let dir = std::env::temp_dir().join(format!("lf-state-{}", std::process::id()));
+        let dir = crate::scratch::Scratch::new("state");
         let file = dir.join("state.json");
         let mut s = State::default();
         s.tabs.push(SavedTab { path: "/a".into(), pinned: true });
