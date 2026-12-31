@@ -1081,6 +1081,15 @@ fn more() -> Vec<(&'static str, Page, &'static str, &'static str, Setup)> {
         ("parts", Page::Security, "Remove a license?", "Remove Windows 11 Pro?", |r| {
             press(r, &["Limbo", "Remove Windows 11 Pro", "Remove Windows 11 Pro: press again to go on"]);
         }),
+        ("parts", Page::Security, "a guest's snapshots", "Snapshots of windows-11-for-the-scanner", |r| {
+            press(r, &["Limbo", "More for windows-11-for-the-scanner", "Snapshots…"]);
+        }),
+        ("parts", Page::Security, "Go back to a snapshot?", "Go back", |r| {
+            press(r, &["Limbo", "More for windows-11-for-the-scanner", "Snapshots…", "Go back…"]);
+        }),
+        ("parts", Page::Security, "Free the space of a guest?", "Free space", |r| {
+            press(r, &["Limbo", "More for windows-11-for-the-scanner", "Free space…"]);
+        }),
         ("system", Page::Bluetooth, "Forget?", "Forget “Example Headphones”?", |r| press(r, &["Example Headphones details", "Forget"])),
         ("system", Page::Bluetooth, "a new controller", "8BitDo", |r| r.app.pad_add = Some(Some(gamepads::Model::EightBitDo))),
         ("system", Page::Vpn, "OpenVPN", "Import", |r| press(r, &["Add VPN Configuration…", "OpenVPN"])),

@@ -676,8 +676,13 @@ pub fn icon_button(ui: &mut egui::Ui, pal: &Palette, icon: crate::icons::Icon, t
 
 /// A quiet button for secondary actions.
 pub fn quiet(ui: &mut egui::Ui, pal: &Palette, label: &str) -> egui::Response {
+    quiet_if(ui, pal, label, true)
+}
+
+/// The same, only `enabled` at times.
+pub fn quiet_if(ui: &mut egui::Ui, pal: &Palette, label: &str, enabled: bool) -> egui::Response {
     let button = egui::Button::new(in_the_middle(RichText::new(label)));
-    ui.add(button.fill(pal.hover).corner_radius(CornerRadius::same(8)).min_size(vec2(80.0, 28.0)))
+    ui.add_enabled(enabled, button.fill(pal.hover).corner_radius(CornerRadius::same(8)).min_size(vec2(80.0, 28.0)))
 }
 
 /// A button with `words` on it that opens a menu, whose items are in `add`. To screen readers it is named `name`, and has a menu.
