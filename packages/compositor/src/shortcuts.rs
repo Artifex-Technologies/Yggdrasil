@@ -14,6 +14,9 @@
 //!     Alt+Tab = next-window         # one of the actions below
 //!     Super+Q = none                # removes a built-in binding
 //!
+//! A `#` begins a comment at the start of a line and after a space; one behind a program is its name in the lists. A later line for the same keys counts. Settings > Peripherals >
+//! Keyboard > Shortcuts writes the file too (`listed_all` is what it shows, through the control socket's `shortcuts`).
+//!
 //! Actions: start, clipboard, assistant, calendar, fylgja N, close, maximize, restore, fullscreen, minimize, minimized (show the
 //! minimized windows, again: hide them), snap-left, snap-right, next-window, prev-window, task-view (Win+Tab: for now a hint
 //! that it is not available yet), toggle-float, workspace N, move-to-workspace N, next-workspace, prev-workspace, lock, osk (the
@@ -83,6 +86,8 @@ pub struct Binding {
     pub desc: String,
     /// Runs again while the key is held.
     pub repeat: bool,
+    /// The keys as shortcuts.conf has them, for one of its lines; None: built in.
+    pub own: Option<String>,
 }
 
 impl Binding {
@@ -216,7 +221,7 @@ const OSK: &str = "On-screen keyboard (again: hides it)";
 
 fn b(combo: &str, action: Action, desc: &str) -> Binding {
     let (mods, sym) = parse_combo(combo).expect("built-in shortcut");
-    Binding { mods, sym, action, desc: desc.into(), repeat: false }
+    Binding { mods, sym, action, desc: desc.into(), repeat: false, own: None }
 }
 
 fn exec(cmd: &str) -> Action {
@@ -313,10 +318,13 @@ pub fn defaults() -> Vec<Binding> {
 
 /// The built-in table with the user's lines applied. Lines that make no sense are skipped (and listed in the second value).
 pub fn load(text: &str) -> (Vec<Binding>, Vec<String>) {
-    let mut v = defaults();
+    let built_in = defaults();
+    let mut v = built_in.clone();
     let mut bad = vec![];
     for line in text.lines() {
-        let line = line.split('#').next().unwrap_or("").trim();
+        let command = without_comment(line);
+        let comment = line[command.len()..].trim_start_matches('#').trim();
+        let line = command.trim();
         if line.is_empty() {
             continue;
         }
@@ -328,14 +336,86 @@ pub fn load(text: &str) -> (Vec<Binding>, Vec<String>) {
             (Some((mods, sym)), Some(action)) => {
                 v.retain(|x| !(x.mods == mods && x.sym == sym));
                 if action != Action::None {
-                    let desc = describe(&action);
-                    v.push(Binding { mods, sym, action, desc, repeat: false });
+                    // a built-in shortcut on other keys keeps its words, and goes on repeating
+                    let (desc, repeat) = match built_in.iter().find(|x| x.action == action) {
+                        Some(x) => (x.desc.clone(), x.repeat && !is_modifier(sym)),
+                        None => (Some(comment).filter(|c| !c.is_empty()).map_or_else(|| describe(&action), str::to_string), false),
+                    };
+                    v.push(Binding { mods, sym, action, desc, repeat, own: Some(combo.trim().to_string()) });
                 }
             }
             _ => bad.push(line.to_string()),
         }
     }
     (v, bad)
+}
+
+/// A line up to its comment. (In a command, `#` in the middle of a word is a part of it, as in the shell.)
+fn without_comment(line: &str) -> &str {
+    let at = line.char_indices().find(|(i, c)| *c == '#' && !line[..*i].ends_with(|c: char| !c.is_whitespace())).map(|(i, _)| i);
+    &line[..at.unwrap_or(line.len())]
+}
+
+/// The keys of a binding as shortcuts.conf has them.
+pub fn combo_text(mods: Mods, sym: u32) -> String {
+    let held = [(mods.logo, "Super+"), (mods.ctrl, "Ctrl+"), (mods.alt, "Alt+"), (mods.shift, "Shift+")];
+    let held: String = held.iter().filter(|m| m.0).map(|m| m.1).collect();
+    held + &xkb::keysym_get_name(xkb::Keysym::new(sym))
+}
+
+/// An action as shortcuts.conf has it (`parse_action` reads it again).
+fn action_text(a: &Action) -> String {
+    match a {
+        Action::ToggleStart => "start".into(),
+        Action::Clipboard => "clipboard".into(),
+        Action::Assistant => "assistant".into(),
+        Action::Calendar => "calendar".into(),
+        Action::Fylgja(n) => format!("fylgja {n}"),
+        Action::Close => "close".into(),
+        Action::Maximize => "maximize".into(),
+        Action::Restore => "restore".into(),
+        Action::Fullscreen => "fullscreen".into(),
+        Action::Minimize => "minimize".into(),
+        Action::ShowMinimized => "minimized".into(),
+        Action::SnapLeft => "snap-left".into(),
+        Action::SnapRight => "snap-right".into(),
+        Action::NextWindow => "next-window".into(),
+        Action::PrevWindow => "prev-window".into(),
+        Action::TaskView => "task-view".into(),
+        Action::ToggleFloat => "toggle-float".into(),
+        Action::Workspace(n) => format!("workspace {}", n + 1),
+        Action::MoveToWorkspace(n) => format!("move-to-workspace {}", n + 1),
+        Action::WorkspaceNext => "next-workspace".into(),
+        Action::WorkspacePrev => "prev-workspace".into(),
+        Action::Lock => "lock".into(),
+        Action::Osk => "osk".into(),
+        Action::Quit => "quit".into(),
+        Action::Exec(cmd) => format!("exec {cmd}"),
+        // (the switcher's own, on no keys)
+        Action::None | Action::CommitSwitcher | Action::CancelSwitcher => "none".into(),
+    }
+}
+
+/// Every shortcut as Settings changes them: the keys and the action as shortcuts.conf has them, what it does, its kinds (as
+/// `listed`) and where it comes from: `-` (built in), `own KEYS` (the file's line for KEYS), or a built-in one that does nothing
+/// now: `off KEYS` (the file's line KEYS = none) or `taken` (its keys do something else).
+pub fn listed_all(bindings: &[Binding], text: &str) -> Vec<[String; 5]> {
+    let line = |b: &Binding, from: String| [combo_text(b.mods, b.sym), action_text(&b.action), b.desc.clone(), listed(b).3, from];
+    let mut out: Vec<_> = bindings.iter().map(|b| line(b, b.own.as_ref().map_or("-".into(), |k| format!("own {k}")))).collect();
+    for b in defaults() {
+        match find(bindings, b.mods, b.sym) {
+            Some(now) if now.action == b.action => {}
+            Some(_) => out.push(line(&b, "taken".into())),
+            None => {
+                let by = text.lines().rev().find_map(|l| {
+                    let keys = without_comment(l).split_once('=')?.0.trim();
+                    (parse_combo(keys) == Some((b.mods, b.sym))).then(|| keys.to_string())
+                });
+                out.push(line(&b, format!("off {}", by.unwrap_or_default())));
+            }
+        }
+    }
+    out
 }
 
 pub fn config_path() -> std::path::PathBuf {
@@ -454,6 +534,44 @@ mod tests {
         let (m, x) = parse_combo("Alt+X").unwrap();
         assert_eq!(find(&v, m, x).unwrap().action, Action::Close);
         assert_eq!(bad, vec!["nonsense".to_string()]);
+    }
+
+    /// What Settings writes is read again as the same: each built-in shortcut's keys and action.
+    #[test]
+    fn every_shortcut_is_written_as_it_is_read() {
+        for b in defaults() {
+            assert_eq!(parse_combo(&combo_text(b.mods, b.sym)), Some((b.mods, b.sym)), "{b:?}");
+            assert_eq!(parse_action(&action_text(&b.action)), Some(b.action.clone()), "{b:?}");
+        }
+        for a in ["fylgja 3", "restore", "quit", "exec a b  c", "move-to-workspace 2"] {
+            assert_eq!(action_text(&parse_action(a).unwrap()), a);
+        }
+    }
+
+    #[test]
+    fn a_shortcut_on_other_keys_keeps_its_words() {
+        let (v, _) = load("Super+E = none\nSuper+Y = exec minos\nCtrl+F9 = exec yggdrasil-zoom in # closer\nF8 = exec show #a#b\n");
+        let on = |keys: &str| parse_combo(keys).and_then(|(m, s)| find(&v, m, s));
+        assert!(on("Super+E").is_none());
+        assert_eq!(on("Super+Y").map(|b| (b.desc.as_str(), b.repeat)), Some(("Files (Minos)", false)));
+        assert_eq!(on("Ctrl+F9").map(|b| b.repeat), Some(true), "the magnifier goes on while held");
+        assert_eq!(on("F8").map(|b| (b.action.clone(), b.desc.as_str())), Some((exec("show"), "a#b")));
+        let (v, _) = load("F8 = exec show a#b\n");
+        assert_eq!(v.last().unwrap().action, exec("show a#b"));
+    }
+
+    #[test]
+    fn what_was_changed_is_listed_with_its_line() {
+        let text = "super + e = none\nWin+Y = exec minos\nSuper+L = close\n";
+        let (v, _) = load(text);
+        let all = listed_all(&v, text);
+        let from =
+            |keys: &str| -> Vec<(&str, &str)> { all.iter().filter(|l| l[0] == keys).map(|l| (l[1].as_str(), l[4].as_str())).collect() };
+        assert_eq!(from("Super+y"), [("exec minos", "own Win+Y")]);
+        assert_eq!(from("Super+e"), [("exec minos", "off super + e")]);
+        assert_eq!(from("Super+l"), [("close", "own Super+L"), ("lock", "taken")]);
+        assert_eq!(from("Super+q"), [("close", "-")]);
+        assert_eq!(all.len(), defaults().len() + 2);
     }
 
     /// The bindings as the shortcut lists read them: the mouse's two, then the built-in table.

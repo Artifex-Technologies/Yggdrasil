@@ -214,6 +214,10 @@ impl Own {
         Some(self.ask("binds").ok()?.iter().filter_map(|l| parse_bind(l)).collect())
     }
 
+    pub fn shortcuts(&self) -> Option<Vec<yggdrasil_conf::shortcuts::Line>> {
+        Some(self.ask("shortcuts").ok()?.iter().filter_map(|l| yggdrasil_conf::shortcuts::Line::parse(l)).collect())
+    }
+
     pub fn set_cursor(&self, theme: &str, size: u32) -> bool {
         plain_word(theme) && self.act(&format!("cursor-theme {theme} {size}"))
     }

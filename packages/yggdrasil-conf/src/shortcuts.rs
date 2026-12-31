@@ -19,6 +19,102 @@ pub struct Shortcut {
     pub group: &'static str,
 }
 
+/// A shortcut as it can be changed: a line of the compositor's `shortcuts`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Line {
+    /// The keys and what they do, as ~/.config/yggdrasil/shortcuts.conf has them ("Super+Shift+s", "exec yggdrasil-shot").
+    pub keys: String,
+    pub action: String,
+    pub what: String,
+    /// A modifier pressed and let go by itself (Win for the start menu).
+    pub tap: bool,
+    pub from: Origin,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Origin {
+    BuiltIn,
+    /// A line of the person's, and its keys as they are written there.
+    Own(String),
+    /// Built in, and does nothing: the person's line "KEYS = none".
+    Off(String),
+    /// Built in, and does nothing: its keys do something else now.
+    Taken,
+}
+
+impl Line {
+    pub fn parse(line: &str) -> Option<Line> {
+        let p: Vec<&str> = line.split('\t').collect();
+        let [keys, action, what, kind, from] = p.as_slice() else { return None };
+        let from = match from.split_once(' ').unwrap_or((from, "")) {
+            ("-", _) => Origin::BuiltIn,
+            ("own", w) => Origin::Own(w.into()),
+            ("off", w) => Origin::Off(w.into()),
+            ("taken", _) => Origin::Taken,
+            _ => return None,
+        };
+        let tap = kind.split(',').any(|k| k == "release");
+        Some(Line { keys: keys.to_string(), action: action.to_string(), what: what.to_string(), tap, from })
+    }
+
+    /// As the lists have it.
+    pub fn bind(&self) -> Bind {
+        Bind { desc: self.what.clone(), release: self.tap, ..bind_of(&self.keys) }
+    }
+
+    pub fn works(&self) -> bool {
+        matches!(self.from, Origin::BuiltIn | Origin::Own(_))
+    }
+}
+
+/// Keys as shortcuts.conf has them ("Super+Shift+s") as a bind that does nothing yet.
+pub fn bind_of(combo: &str) -> Bind {
+    let mut parts = combo.split('+').rev();
+    let key = parts.next().unwrap_or_default().to_string();
+    let modmask = parts.fold(0, |m, p| {
+        m | match p {
+            "Super" => 64,
+            "Ctrl" => 4,
+            "Alt" => 8,
+            "Shift" => 1,
+            _ => 0,
+        }
+    });
+    Bind { modmask, key, desc: String::new(), release: false }
+}
+
+/// shortcuts.conf without its lines for the keys `gone` (as they are written there) and with a line for each of `new`: keys and
+/// what they do. Every other line, comments too, stays as it is.
+pub fn changed(old: &[u8], gone: &[String], new: &[(String, String)]) -> Vec<u8> {
+    let end = crate::conffile::end_of(old);
+    let is_gone = |line: &[u8]| {
+        let line = String::from_utf8_lossy(line);
+        let keys = line.split_once('=').map(|(k, _)| k.trim());
+        keys.is_some_and(|k| !k.starts_with('#') && (gone.iter().any(|g| g == k) || new.iter().any(|(n, _)| n == k)))
+    };
+    let mut out: Vec<u8> = crate::conffile::lines(old).filter(|l| !is_gone(l)).flatten().copied().collect();
+    if old.is_empty() && !new.is_empty() {
+        out.extend(HEAD.replace('\n', end).as_bytes());
+    }
+    for (keys, action) in new {
+        crate::conffile::add(&mut out, &format!("{keys} = {action}"), end);
+    }
+    out
+}
+
+/// What a new shortcuts.conf starts with: how to write a line (the compositor's own words, packages/compositor/src/shortcuts.rs).
+pub const HEAD: &str =
+    "# Your own keyboard shortcuts, one per line (they change Yggdrasil's built-in ones). Settings > Peripherals > Keyboard > Shortcuts\n\
+# writes them too. Lines that make no sense are skipped. # starts a comment; behind a program it is the name in the lists.\n\
+#\n\
+#   Super+E = exec minos          a program\n\
+#   Alt+Tab = next-window         one of the actions below\n\
+#   Super+Q = none                removes a built-in shortcut\n\
+#\n\
+# Actions: start, clipboard, assistant, calendar, fylgja N, close, maximize, restore, fullscreen, minimize, minimized,\n\
+# snap-left, snap-right, next-window, prev-window, task-view, toggle-float, workspace N, move-to-workspace N,\n\
+# next-workspace, prev-workspace, lock, osk, quit, exec COMMAND, none. Modifiers: Super (or Win), Ctrl, Alt, Shift.\n";
+
 /// Where the hand-written part of docs/SHORTCUTS.md starts: the apps' own keys.
 pub const APPS_HEADING: &str = "## In the apps";
 
@@ -42,6 +138,18 @@ pub fn key_name(key: &str) -> String {
         "DOWN" => "↓",
         "LEFT" => "←",
         "RIGHT" => "→",
+        "PRIOR" | "PAGE_UP" => "Page Up",
+        "NEXT" | "PAGE_DOWN" => "Page Down",
+        "BACKSPACE" => "Backspace",
+        "COMMA" => ",",
+        "PERIOD" => ".",
+        "SEMICOLON" => ";",
+        "APOSTROPHE" => "'",
+        "BRACKETLEFT" => "[",
+        "BRACKETRIGHT" => "]",
+        "BACKSLASH" => "\\",
+        "PLUS" => "+",
+        "NUMBERSIGN" => "#",
         "SLASH" => "/",
         "GRAVE" => "`",
         "MINUS" => "−",
@@ -202,7 +310,7 @@ pub fn markdown(list: &[Shortcut]) -> String {
          is made from the compositor's built-in table (`YGGDRASIL_WRITE_DOCS=1 cargo test the_shortcuts_doc_is_current` in\n\
          `packages/compositor` writes it again; a test fails while it is out of date); the apps' part, from \"In the apps\" on, is written\n\
          by hand. Settings > Peripherals > Keyboard > Shortcuts and the cheat sheet (Win + /) show the live list, your own additions\n\
-         included.\n",
+         included; in Settings a click on a shortcut's keys gives it others.\n",
     );
     for g in GROUPS {
         let rows: Vec<&Shortcut> = list.iter().filter(|x| x.group == g).collect();
@@ -226,6 +334,33 @@ mod tests {
     }
 
     #[test]
+    fn a_line_that_can_be_changed_is_read() {
+        let l = Line::parse("Super+Shift+s\texec yggdrasil-shot\tScreenshot\t-\toff win + shift + s").unwrap();
+        assert_eq!((l.from.clone(), l.works()), (Origin::Off("win + shift + s".into()), false));
+        assert_eq!(l.bind(), b(65, "s", "Screenshot"));
+        assert_eq!(keys(bind_of("Super+Ctrl+Alt+Shift+Left").modmask, "Left"), "Win + Ctrl + Alt + Shift + ←");
+        let tap = Line::parse("Super+Super_L\tstart\tStart menu\trelease\t-").unwrap();
+        assert!(tap.tap && tap.works() && tap.bind().release);
+        for bad in ["", "Super+x\tclose\tClose\t-", "Super+x\tclose\tClose\t-\tnew"] {
+            assert_eq!(Line::parse(bad), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn only_the_lines_for_changed_keys_change() {
+        let new = |keys: &str, action: &str| vec![(keys.to_string(), action.to_string())];
+        let old = b"# mine\nWin+Y = exec minos  # files\n\nsuper+q=none\n# Win+Y = close";
+        let now = changed(old, &["Win+Y".into()], &new("Super+u", "exec minos"));
+        assert_eq!(String::from_utf8(now).unwrap(), "# mine\n\nsuper+q=none\n# Win+Y = close\nSuper+u = exec minos\n");
+        // a line for the same keys is replaced
+        assert_eq!(changed(b"Super+u = close\r\n", &[], &new("Super+u", "none")), b"Super+u = none\r\n");
+        // a new file says how to write one, and one with nothing to say is not made
+        let first = String::from_utf8(changed(b"", &[], &new("Super+u", "none"))).unwrap();
+        assert!(first.starts_with("# Your own") && first.ends_with("\nSuper+u = none\n"));
+        assert!(changed(b"", &["x".into()], &[]).is_empty());
+    }
+
+    #[test]
     fn keys_read_like_a_keyboard() {
         assert_eq!(keys(65, "M"), "Win + Shift + M");
         assert_eq!(keys(68, "LEFT"), "Win + Ctrl + ←");
@@ -235,6 +370,7 @@ mod tests {
         assert_eq!(keys(64, "SLASH"), "Win + /");
         assert_eq!(keys(0, "XF86AudioRaiseVolume"), "Volume up");
         assert_eq!(keys(5, "ESCAPE"), "Ctrl + Shift + Esc");
+        assert_eq!(keys(64, "Prior"), "Win + Page Up");
     }
 
     #[test]

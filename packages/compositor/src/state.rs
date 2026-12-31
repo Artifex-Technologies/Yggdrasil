@@ -409,6 +409,9 @@ pub struct App {
     /// The pen near the glass, and who hears it (pen.rs).
     pub pen: crate::pen::Pen,
     pub bindings: Vec<Binding>,
+    /// Who is told the next keys (nextkeys.rs), and the keys told that are still down.
+    pub next_keys: Option<crate::nextkeys::NextKeys>,
+    pub keys_told: Vec<u32>,
     /// A modifier key with a tap binding went down and nothing else was pressed since (its key code and what letting go does):
     /// Super on its own opens the start menu, Ctrl on its own is a tap of Find my mouse.
     pub tap: Option<(u32, Action)>,
@@ -1469,6 +1472,8 @@ impl App {
                 b
             },
             tap: None,
+            next_keys: None,
+            keys_told: vec![],
             access: Default::default(),
             panel_hears: false,
             for_panel: vec![],
@@ -2543,6 +2548,12 @@ impl App {
                 }
             }
             return FilterResult::Forward;
+        }
+        // Settings records a shortcut: its keys go there and do nothing (the lock keys go on working)
+        if state == KeyState::Pressed && (shortcuts::is_modifier(sym) || !modifier) && self.shortcut_told(Mods::of(mods), sym) {
+            (self.tap, self.repeating) = (None, None);
+            self.taken.push(code);
+            return FilterResult::Intercept(Action::None);
         }
         if self.chooser.is_some() {
             // the profile question takes every key while it is open
@@ -4358,6 +4369,9 @@ impl App {
     pub fn key(&mut self, code: smithay::input::keyboard::Keycode, state: KeyState, time: InputTime) {
         if self.waits(None) {
             return self.later(move |app| app.key(code, state, time));
+        }
+        if self.key_told(code, state) {
+            return;
         }
         self.key_in(code, state, time);
     }

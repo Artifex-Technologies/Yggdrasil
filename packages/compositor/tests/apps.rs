@@ -1150,6 +1150,51 @@ fn settings_opens_centred_maximizes_and_closes() {
     assert!(comp.window("yggdrasil-settings").is_none());
 }
 
+/// YGG-61: a shortcut gets new keys in Settings by pressing them. While Settings waits for them they do nothing else, not even
+/// those that close the window in front.
+#[test]
+fn a_shortcut_gets_the_keys_pressed_in_settings() {
+    let Some(settings) = program("YGGDRASIL_TEST_SETTINGS") else { return };
+    let _l = limit(240, "a shortcut in settings");
+    let comp = Compositor::start(&["--size", "1600x900"]);
+    let file = comp.dir.join("home/.config/yggdrasil/shortcuts.conf");
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    std::fs::write(&file, "# mine\n").unwrap();
+    comp.must("reload");
+    let bus = Bus::start(&comp.dir);
+    let mut s = App::start_with(&comp, &settings, Some(&bus), &SOFT, &["shortcuts"]);
+    wait_for(&comp, &mut s, 120, "the Settings window, drawn", |c| c.window("yggdrasil-settings").is_some_and(|w| w.size.0 > 0));
+    let at = comp.window("yggdrasil-settings").unwrap().at;
+    std::thread::sleep(Duration::from_millis(1500));
+    // the keys of the second shortcut in the list, "Close the window"
+    let ask = || {
+        comp.must(&format!("pointer {} {}", at.0 + 974, at.1 + 249));
+        comp.must("click");
+        std::thread::sleep(Duration::from_millis(1000));
+    };
+    let listed = |c: &Compositor| c.must("shortcuts").into_iter().filter(|l| l.contains("\tclose\t")).collect::<Vec<_>>();
+    let before = listed(&comp);
+    assert!(before.iter().any(|l| l.starts_with("Super+q\t")), "{before:?}");
+
+    // the keys it has already: nothing changes, and the window stays
+    ask();
+    comp.must("key super+q");
+    std::thread::sleep(Duration::from_millis(1000));
+    assert!(comp.window("yggdrasil-settings").is_some(), "the keys were taken by Settings: {}", s.log());
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "# mine\n");
+
+    ask();
+    comp.must("key super+alt+j");
+    wait_for(&comp, &mut s, 10, "the new keys in the compositor", |c| listed(c).iter().any(|l| l.starts_with("Super+Alt+j\t")));
+    let text = std::fs::read_to_string(&file).unwrap();
+    assert_eq!(text, "# mine\nSuper+q = none\nSuper+Alt+j = close\n");
+    comp.must("key super+q");
+    std::thread::sleep(Duration::from_millis(500));
+    assert!(comp.window("yggdrasil-settings").is_some(), "the old keys do nothing any more");
+    comp.must("key super+alt+j");
+    assert_eq!(s.wait_exit(30), Some(0), "the new ones close the window: {}", s.log());
+}
+
 /// Settings dragged and resized by a finger on its own title area and edge (yggdrasil-ui's touchmove.rs). YGG-500: maximized, it
 /// goes back to its earlier size under the finger once dragged, not by the touch nor by a few pixels, and follows the finger
 /// until it lifts. A floating one follows the finger too, no further than the finger goes, and its left and top edges move with

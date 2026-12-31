@@ -66,6 +66,7 @@ SIZE=1920x1080
 # W H` (the app's window there, at that size), `draw X Y X Y...` (the button held from the first point through the others) or any
 # compositor control command (`yggdrasil-compositor ctl`, e.g. `type TEXT`); `agents-demo` writes the Agents item's made-up agents
 declare -A ACTIONS=(
+    [settings-shortcuts-keys]="pointer 1404 407; click; wait 1"
     [settings-cooling-curves]="tap 1408 273"
     [settings-peripherals-lighting-effect]="tap 1375 452; wait 1; tap 1344 598; wait 2"
     [settings-network-before-signin]="pointer 1088 600; scroll 250; wait 1; scroll 250; wait 2"
@@ -151,6 +152,7 @@ shots() {
     shot settings-peripherals-mouse     desktop settings peripherals:mouse peripherals
     shot settings-peripherals-razer     desktop settings peripherals:mouse peripherals 600
     shot settings-peripherals-keyboard  desktop settings peripherals:keyboard peripherals
+    shot settings-shortcuts-keys        desktop settings peripherals:shortcuts system
     shot settings-peripherals-lighting  desktop settings peripherals:lighting peripherals
     shot settings-peripherals-lighting-colour desktop settings peripherals:lighting peripherals
     shot settings-peripherals-lighting-effect desktop settings peripherals:lighting peripherals

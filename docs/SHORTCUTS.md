@@ -4,7 +4,7 @@ The desktop's own (Win is the Super key) as Yggdrasil's compositor sets them, th
 is made from the compositor's built-in table (`YGGDRASIL_WRITE_DOCS=1 cargo test the_shortcuts_doc_is_current` in
 `packages/compositor` writes it again; a test fails while it is out of date); the apps' part, from "In the apps" on, is written
 by hand. Settings > Peripherals > Keyboard > Shortcuts and the cheat sheet (Win + /) show the live list, your own additions
-included.
+included; in Settings a click on a shortcut's keys gives it others.
 
 ## Windows
 
