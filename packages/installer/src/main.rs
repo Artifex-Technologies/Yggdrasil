@@ -7694,7 +7694,7 @@ mod tests {
                 "as /, formatted as btrfs",
                 "as /home, formatted as ext4",
                 "Closing the installer after this leaves the disks changed",
-                "Labyrinth OS needs both disks to start.",
+                &format!("{} needs both disks to start.", os_name()),
             ] {
                 assert!(has(words), "{words}: {asked:?}");
             }
@@ -7706,11 +7706,11 @@ mod tests {
     fn a_disk_that_can_be_unplugged_is_named() {
         let mut app = App::new();
         app.demo("disk-two");
-        assert_eq!(app.needs_all_disks(), Some(("Labyrinth OS needs both disks to start.".into(), false)));
+        assert_eq!(app.needs_all_disks(), Some((format!("{} needs both disks to start.", os_name()), false)));
         app.disks[0].transport = "usb".into();
-        let line = "Labyrinth OS needs both disks to start, also Sample NVMe 1TB, 932 GB, which can be unplugged.";
-        assert_eq!(app.needs_all_disks(), Some((line.into(), true)));
-        assert!(window_says(&mut app).contains(&line.to_string()));
+        let line = format!("{} needs both disks to start, also Sample NVMe 1TB, 932 GB, which can be unplugged.", os_name());
+        assert_eq!(app.needs_all_disks(), Some((line.clone(), true)));
+        assert!(window_says(&mut app).contains(&line));
         app.demo("disk-manual");
         assert_eq!(app.needs_all_disks(), None);
     }
@@ -8024,8 +8024,8 @@ mod tests {
         app.disks.push(third);
         app.manual.show("/dev/sdb");
         app.manual.here().new_table = true;
-        let line = "Labyrinth OS needs Sample SSD 512GB, 477 GB and Sample NVMe 1TB, 932 GB to start.";
-        assert_eq!(app.needs_all_disks(), Some((line.into(), false)));
+        let line = format!("{} needs Sample SSD 512GB, 477 GB and Sample NVMe 1TB, 932 GB to start.", os_name());
+        assert_eq!(app.needs_all_disks(), Some((line, false)));
     }
 
     /// Step 1's answer is about the plan it was asked for: other partitions chosen meanwhile, and it opens no question.
