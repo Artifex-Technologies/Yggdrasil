@@ -4255,14 +4255,19 @@ impl App {
         let Some(d) = self.disks.iter().find(|d| d.name == name) else { return };
         let mounts: Vec<PathBuf> = d.parts.iter().flat_map(|p| p.mounts.iter().map(PathBuf::from)).collect();
         if !mounts.is_empty() {
-            self.used_by = Some(usedby::UsedBy::new(ctx, d.display_name(), mounts, eject.then(|| name.into())));
+            self.used_by = Some(usedby::UsedBy::new(ctx, d.display_name(), mounts, Some(usedby::Drive::new(d, eject))));
         }
     }
 
     fn used_by_dialog(&mut self, ctx: &egui::Context, pal: &Palette, actions: &mut Vec<Action>) {
+        // (it can come by itself while something else asks: that is first)
+        if self.finder.is_some() || self.disk_ask.is_some() || self.unlock_ask.is_some() || self.trash_ask.is_some() {
+            return;
+        }
         match self.used_by.as_mut().and_then(|u| u.show(ctx, pal)) {
             None => return,
             Some(usedby::Answer::Close) => {}
+            Some(usedby::Answer::Gone(name)) => self.status = format!("{name} was taken out"),
             Some(usedby::Answer::Eject(drive)) => actions.push(Action::Eject(drive)),
         }
         self.used_by = None;

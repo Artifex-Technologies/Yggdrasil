@@ -219,7 +219,7 @@ fn locks(node: &Path) -> Command {
 
 /// What tells the disk of `node` from another one that gets its name later. None when there is no such disk.
 /// (`MINOS_SYS_BLOCK` names another folder than the kernel's, for tests.)
-fn identity(node: &Path) -> Option<String> {
+pub fn identity(node: &Path) -> Option<String> {
     identity_in(&std::env::var_os("MINOS_SYS_BLOCK").map_or_else(|| "/sys/class/block".into(), PathBuf::from), node)
 }
 

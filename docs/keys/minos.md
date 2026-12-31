@@ -81,9 +81,10 @@ into a file. Ctrl+Z puts the picture in the Trash. Code: `fileops::new_picture`.
 
 **Programs using it** (right-click a file, a folder or a drive in the left pane) lists the programs that have it, or something in it,
 open, work in it or run from it. Show brings a program's window to the front, to save and close there; End asks once more and then
-ends the program, by force if it is still there after three seconds. The list follows by itself while it is open. When a drive
+ends the program: it gets three seconds to finish what it writes, then it is ended by force. The list follows by itself while it is open. When a drive
 is to be ejected and something still uses it, the list opens on its own, with Eject again. Parts of the desktop, and Minos itself,
-are listed without End. Programs of the system and of other accounts are not in it, since Linux does not show what those have open.
+are listed without End. Programs of the system and of other accounts are not in it, since Linux does not show what those have open;
+one's own that cannot be looked into are named below the list.
 
 **The drawer** collects files from different folders. Ctrl+D, "Put in the drawer" in the right-click menu, or letting files go on it
 puts them there; while files are dragged and it is empty, a field at the bottom of the window shows where. It holds where the files
