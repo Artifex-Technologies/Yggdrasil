@@ -2,6 +2,8 @@
 //! for a window of this computer. What a guest is called and which colour it has says the socket its programs come in through
 //! (wp_security_context_v1), which Limbo makes and names; nothing a program sends can change it, or take the frame away.
 //!
+//! In the lists of windows they have an app id of the guest's (`Guest::app_id`), so the dock and the switcher show the guest too.
+//!
 //! The frame is there in full screen and maximized too, inside the window's edges, and round every menu. A guest's picture never
 //! reaches past its frame: a menu is cut to the size it gave, a drag's picture to `ICON_MAX`, and a pointer's picture that is larger
 //! than `POINTER_MAX` or lies away from the pointer is not taken (`pointer_as_shown`).
@@ -20,6 +22,7 @@ use smithay::reexports::wayland_server::{Client, Resource};
 use smithay::utils::{Logical, Physical, Point, Rectangle, Size};
 use smithay::wayland::compositor::with_states;
 use tiny_skia::Pixmap;
+use yggdrasil_conf::guest;
 
 use crate::draw::{draw_text, fill_rounded, text_width, Fonts};
 use crate::look::{Look, Strip};
@@ -29,7 +32,7 @@ use crate::state::ClientState;
 pub const LIMBO: &str = "io.github.artifex_technologies.limbo";
 /// How an app id of Limbo's begins when a guest is behind the socket: `guest/NAME/COLOUR`, for a throwaway one
 /// `guest/NAME/COLOUR/throwaway`.
-const GUEST: &str = "guest/";
+const GUEST: &str = guest::BEGINS;
 const THROWAWAY: &str = "/throwaway";
 
 /// How wide the frame is, and how high the tag, in logical pixels.
@@ -44,20 +47,6 @@ pub const TAG_FULL: Duration = Duration::from_secs(5);
 /// The largest picture a guest may show at the pointer, and beside it in a drag.
 pub const POINTER_MAX: i32 = 128;
 pub const ICON_MAX: i32 = 256;
-
-/// The colours a guest can have, by the words Limbo uses.
-pub const COLOURS: [(&str, [u8; 3]); 8] = [
-    ("blue", [61, 132, 245]),
-    ("teal", [38, 162, 158]),
-    ("green", [52, 168, 83]),
-    ("yellow", [230, 176, 30]),
-    ("orange", [240, 120, 40]),
-    ("red", [224, 60, 70]),
-    ("pink", [220, 90, 160]),
-    ("purple", [124, 84, 214]),
-];
-/// The colour of a guest whose own is not known here (a Limbo newer than this).
-const GREY: [u8; 3] = [140, 140, 150];
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Guest {
@@ -74,8 +63,7 @@ impl Guest {
         let (name, colour) = rest.split_once('/').unwrap_or((rest, ""));
         let good = (1..=64).contains(&name.len()) && name.bytes().all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b));
         let name = if good { name.to_string() } else { "a Limbo guest".into() };
-        let colour = COLOURS.iter().find(|(w, _)| *w == colour).map_or(GREY, |(_, c)| *c);
-        Some(Guest { name, colour })
+        Some(Guest { name, colour: guest::colour(colour) })
     }
 
     /// The guest whose program made `surface`.
@@ -87,6 +75,12 @@ impl Guest {
 
     pub fn of_window(w: &Window) -> Option<Guest> {
         Guest::of(w.toplevel()?.wl_surface())
+    }
+
+    /// The app id its windows have in those lists, whatever their programs call themselves: a guest is one group in the dock and
+    /// the switcher, and none of its windows is found under an app of this computer (YGG-747).
+    pub fn app_id(&self) -> String {
+        guest::app_id(&self.name, self.colour)
     }
 
     /// A window's title as the lists of windows have it: the guest's name first, where a long title does not cut it off.
@@ -102,6 +96,15 @@ impl Guest {
     pub fn look(&self, look: &Look) -> Look {
         let [r, g, b] = self.colour;
         Look { border: FRAME, active: [r, g, b, 255], inactive: [r, g, b, 255], ..look.clone() }
+    }
+}
+
+/// The app id of a program that is no guest's: not one that would put its windows with a guest's.
+pub fn own_app_id(app_id: String) -> String {
+    if app_id.starts_with(GUEST) {
+        app_id.replace('/', "-")
+    } else {
+        app_id
     }
 }
 
@@ -217,6 +220,7 @@ pub fn pointer_taken(size: Size<i32, Logical>, hot: Point<i32, Logical>) -> bool
 #[cfg(test)]
 mod tests {
     use super::*;
+    use guest::GREY;
 
     #[test]
     fn only_limbos_guests_are_guests_and_none_of_them_goes_without_a_frame() {
@@ -250,6 +254,17 @@ mod tests {
             assert!(!thrown(LIMBO, id), "{id}");
         }
         assert!(!thrown_away(None, Some("guest/lab/green/throwaway")) && !thrown_away(Some(LIMBO), None));
+    }
+
+    #[test]
+    fn a_guests_windows_have_the_guests_app_id_and_no_others() {
+        let g = Guest::named(Some(LIMBO), Some("guest/lab/green/throwaway")).unwrap();
+        assert_eq!(g.app_id(), "guest/lab/green");
+        assert_eq!(guest::of(&g.app_id()), Some(("lab", g.colour)));
+        let nameless = Guest::named(Some(LIMBO), Some("guest/a b/plaid")).unwrap();
+        assert_eq!(nameless.app_id(), "guest/a Limbo guest/grey");
+        assert_eq!(own_app_id("code".into()), "code");
+        assert_eq!(own_app_id("guest/lab/green".into()), "guest-lab-green");
     }
 
     #[test]

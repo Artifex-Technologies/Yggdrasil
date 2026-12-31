@@ -466,6 +466,11 @@ through the socket belongs to that guest: its windows get a frame in that colour
 `NAME: `. NAME has 1 to 64 letters, digits, `.`, `_` or `-`; COLOUR is `blue`, `teal`, `green`, `yellow`, `orange`, `red`, `pink` or
 `purple`. A colour this compositor does not know is shown as grey, and a name written in another way as "a Limbo guest": what says
 it is a guest never goes without a frame. Any other app id of Limbo's (a Wine profile's name) is an ordinary sandbox.
+**In the lists of windows** (`zwlr_foreign_toplevel_manager_v1`, `ext_foreign_toplevel_list_v1`, the control socket) each of its windows
+has the app id `guest/NAME/COLOUR`, with or without `/throwaway` on the socket, and never the one its program chose (YGG-747). The
+unknown colour is `grey` there, the badly written name `a Limbo guest`. No other window has an app id that begins with `guest/`: a program
+that asks for one gets it with `-` for each `/`. The dock, the taskbar, the switcher and the Task Manager show by it which guest
+it is; `yggdrasil_conf::guest` reads it.
 **A throwaway guest** has `guest/NAME/COLOUR/throwaway` (YGG-770). Nothing passes between its programs and any other: no clipboard, no
 primary selection and no drag, in either direction, nor between two programs of that guest. Such a program sees the global
 `yggdrasil_closed_selection_v1` (version 1, no requests), and no other program does: Limbo looks for it on the guest's socket before it

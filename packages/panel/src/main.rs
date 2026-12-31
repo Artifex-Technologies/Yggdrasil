@@ -969,6 +969,11 @@ fn dock_menu_items(running: bool, pinned: bool, taskbar: bool) -> Vec<tray::Menu
     menu
 }
 
+/// The menu of a guest of Limbo's: its windows belong to no app of this computer, so there is none to open, to set or to keep.
+fn guest_menu_items() -> Vec<tray::MenuItem> {
+    dock_menu_items(true, false, false).into_iter().filter(|i| [2, 5].contains(&i.id) && !i.separator).collect()
+}
+
 /// The trash's menu in the dock: open it and, while it holds something, empty it (hidden while it is empty). `label` is the
 /// layout's words for emptying it.
 fn trash_menu_items(full: bool, label: &str) -> Vec<tray::MenuItem> {
@@ -4304,6 +4309,8 @@ impl State {
         let pinned = self.model.pinned.iter().any(|p| p == app_id);
         let menu = if app_id == shell::TRASH_ID {
             trash_menu_items(self.model.trash_full, self.model.conf.layout.empty_trash_label())
+        } else if yggdrasil_conf::guest::of(app_id).is_some() {
+            guest_menu_items()
         } else {
             dock_menu_items(running, pinned, self.windows_layout())
         };
@@ -9276,6 +9283,7 @@ mod layout_tests {
             assert_eq!(ids(super::dock_menu_items(true, pinned, false)).first(), Some(&5));
             assert!(!ids(super::dock_menu_items(false, pinned, false)).contains(&5));
         }
+        assert_eq!(ids(super::guest_menu_items()), [5, 2], "a guest: its windows, and Close");
         let shut = super::dock_menu_items(false, true, false);
         assert_eq!(
             shut.iter().filter(|i| !i.separator).map(|i| i.label.as_str()).collect::<Vec<_>>(),

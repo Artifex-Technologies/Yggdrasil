@@ -687,3 +687,71 @@ mod drag;
 mod keys;
 #[path = "dock_shelf.rs"]
 mod shelf;
+
+/// Where `colour` is to be seen on the dock's (or the taskbar's) surface `name`.
+fn seen(t: &Dock, name: &str, colour: (u8, u8, u8)) -> Option<Place> {
+    let s = layer(&t.d.comp.layers(), name).cloned()?;
+    let pic = t.d.comp.screenshot(&s.output);
+    let mut r: Option<Place> = None;
+    for y in s.at.1..s.at.1 + s.size.1 {
+        for x in s.at.0..s.at.0 + s.size.0 {
+            if pic.at(x as usize, y as usize) == colour {
+                let (a, b, c, d) = r.unwrap_or((x, y, x, y));
+                r = Some((a.min(x), b.min(y), c.max(x), d.max(y)));
+            }
+        }
+    }
+    r.map(|(a, b, c, d)| (a, b, c - a + 1, d - b + 1))
+}
+
+/// Two guests of Limbo's with windows that call themselves what an app here is called: each guest is one thing in the dock, in its
+/// colour, and the app has its own window alone (YGG-747). The same on the taskbar.
+#[test]
+fn a_guest_stands_in_the_dock_as_itself() {
+    let Some(panel) = program("YGGDRASIL_TEST_PANEL") else { return };
+    let _l = limit(200, "guests in the dock");
+    const GREEN: (u8, u8, u8) = (52, 168, 83);
+    const RED: (u8, u8, u8) = (224, 60, 70);
+    let mut t = Dock::start(LAPTOP, &panel, 2, "");
+    let _app = t.open(0);
+    let (mut lab, _lab_open) = common::guest::guest(&t.d.comp, "guest/lab/green");
+    let (mut old, _old_open) = common::guest::guest(&t.d.comp, "guest/old/red/throwaway");
+    for (of_lab, n) in [(true, 1), (true, 2), (false, 1)] {
+        let c = if of_lab { &mut lab } else { &mut old };
+        let w = c.window(&id(0), &format!("A window of {n}"));
+        c.draw(&w, (200, 120), 0xff202020);
+    }
+    for name in ["yggdrasil-dock", "yggdrasil-taskbar"] {
+        if name == "yggdrasil-taskbar" {
+            std::fs::write(t.d.comp.dir.join("home/.config/yggdrasil/panel.conf"), "reduce_motion = yes\nlayout = windows\n").unwrap();
+        }
+        t.d.comp.wait(LONG, name, |_| seen(&t, name, GREEN).is_some() && seen(&t, name, RED).is_some());
+        t.d.at_rest();
+        let (green, red) = (seen(&t, name, GREEN).unwrap(), seen(&t, name, RED).unwrap());
+        keep_shot(&t.d.comp.screenshot("HEADLESS-1"), &format!("guests-{name}"));
+        assert_eq!((green.1, green.2, green.3), (red.1, red.2, red.3), "{name}: one picture each, its two windows in one");
+        assert!(red.0 > green.0, "{name}: in the order they were opened in");
+        if name == "yggdrasil-dock" {
+            assert_eq!((green.2, green.3, red.0 - green.0), (44, 44, 54), "as large as an icon, side by side");
+            assert_eq!(t.order(), [0, 1], "the app here is there once");
+        }
+        // the list of its windows, and its menu
+        let (at, away) = ((green.0 + green.2 / 2, green.1 + green.3 / 2), (640, 100));
+        for menu in [false, true] {
+            let what = format!("{name}, {}", if menu { "menu" } else { "list" });
+            t.ctl("pointer", at);
+            if menu {
+                t.d.comp.must("click right");
+            }
+            t.wait_popup(&what, true);
+            t.d.at_rest();
+            keep_shot(&t.d.comp.screenshot("HEADLESS-1"), &format!("guests-{name}-{}", if menu { "menu" } else { "list" }));
+            t.ctl("pointer", away);
+            if menu {
+                t.d.comp.must("click");
+            }
+            t.wait_popup(&what, false);
+        }
+    }
+    assert!(t.d.p.running(), "{}", t.d.p.log());
+}

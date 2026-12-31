@@ -1152,13 +1152,16 @@ fn in_px(p: Point<i32, Logical>, s: f64) -> Point<i32, smithay::utils::Physical>
 }
 
 /// A window's title and app id (for an X11 window: its WM_CLASS class, which is what desktop files match). The title of a guest's
-/// window begins with the guest's name (guests.rs).
+/// window begins with the guest's name, and its app id is the guest's own (guests.rs).
 pub fn title_app(w: &Window) -> (String, String) {
     match (w.x11_surface(), w.toplevel()) {
-        (Some(x), _) => (x.title(), x.class()),
+        (Some(x), _) => (x.title(), guests::own_app_id(x.class())),
         (_, Some(t)) => {
             let (title, app_id) = xdg_title_app(t.wl_surface());
-            (Guest::of(t.wl_surface()).map(|g| g.titled(&title)).unwrap_or(title), app_id)
+            match Guest::of(t.wl_surface()) {
+                Some(g) => (g.titled(&title), g.app_id()),
+                None => (title, guests::own_app_id(app_id)),
+            }
         }
         _ => Default::default(),
     }
@@ -1930,6 +1933,8 @@ impl App {
             || self.is_tiled(w, &s)
             || win_has(w, S::Maximized)
             || win_has(w, S::Fullscreen)
+            // (nothing of a throwaway guest is kept)
+            || s.client().is_some_and(|c| crate::guests::closed(&c))
         {
             return;
         }
@@ -3120,7 +3125,11 @@ impl App {
                 let (title, app_id) = windows.first().map(|(w, _)| title_app(w)).unwrap_or_default();
                 let title = if windows.len() > 1 { switcher::group_title(&title, windows.len() - 1) } else { title };
                 // a native Steam game names its window after itself: its program's SteamAppId says which game it is
-                let steam = windows.first().and_then(|(w, _)| self.window_pid(w)).and_then(crate::icons::steam_game_of);
+                let steam = windows
+                    .first()
+                    .filter(|_| yggdrasil_conf::guest::of(&app_id).is_none())
+                    .and_then(|(w, _)| self.window_pid(w))
+                    .and_then(crate::icons::steam_game_of);
                 switcher::Card { windows, title, app_id, steam }
             })
             .collect()

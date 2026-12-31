@@ -340,7 +340,7 @@ pub fn art_px(size: Size<i32, Logical>, scale: f64) -> (u32, u32) {
 }
 
 /// A card's frame, drawn as its key says (the card's size in logical pixels, the scale, the title and app, chosen or not): its background (the accent outline when chosen), the title
-/// bar with the icon (the app's, else its first letter in an accent circle) and the title, and the well its picture sits in.
+/// bar with the icon (the app's, a guest's own picture, else its first letter in an accent circle) and the title, and the well its picture sits in.
 /// Without a font (none found) the text is left out.
 fn card_art(fonts: Option<&Fonts>, key: &ArtKey, icon: Option<&Pixmap>, t: &Tones) -> MemoryRenderBuffer {
     let (title, app_id, size, chosen) = (key.title.as_str(), key.app_id.as_str(), key.size, key.chosen);
@@ -360,8 +360,9 @@ fn card_art(fonts: Option<&Fonts>, key: &ArtKey, icon: Option<&Pixmap>, t: &Tone
     fill_rounded(&mut pix, inset, inset + title_h, w - 2.0 * inset, h - 2.0 * inset - title_h, PICTURE_RADIUS as f32 * f, t.well);
     let side = ICON * f;
     let (ix, iy) = (inset + 3.0 * f, inset + (title_h - side) / 2.0);
-    match icon {
-        Some(p) => pix.draw_pixmap(
+    match (yggdrasil_conf::guest::of(app_id), icon) {
+        (Some((name, colour)), _) => guest_picture(&mut pix, fonts, (ix, iy, side), name, colour),
+        (_, Some(p)) => pix.draw_pixmap(
             ix.round() as i32,
             iy.round() as i32,
             p.as_ref(),
@@ -369,7 +370,7 @@ fn card_art(fonts: Option<&Fonts>, key: &ArtKey, icon: Option<&Pixmap>, t: &Tone
             tiny_skia::Transform::identity(),
             None,
         ),
-        None => {
+        _ => {
             fill_circle(&mut pix, ix + side / 2.0, iy + side / 2.0, side / 2.0, t.accent);
             if let Some(fonts) = fonts {
                 let letter = app_id
@@ -390,6 +391,22 @@ fn card_art(fonts: Option<&Fonts>, key: &ArtKey, icon: Option<&Pixmap>, t: &Tone
         draw_text(&mut pix, &fonts.regular, size, tx, inset + title_h / 2.0, t.text, &clip(fonts, size, title, w - tx - inset));
     }
     to_buffer(&pix)
+}
+
+/// The picture that stands for a guest of Limbo's (yggdrasil_conf::guest), as the dock draws it.
+fn guest_picture(pix: &mut Pixmap, fonts: Option<&Fonts>, (x, y, side): (f32, f32, f32), name: &str, colour: [u8; 3]) {
+    use yggdrasil_conf::guest::{GROUND, INSIDE, LETTER};
+    let solid = |[r, g, b]: [u8; 3]| (r, g, b, 255);
+    let (edge, top, round) = (side * INSIDE.0, side * INSIDE.1, side * 0.25);
+    let (w, h) = (side - 2.0 * edge, side - top - edge);
+    fill_rounded(pix, x, y, side, side, round, solid(colour));
+    fill_rounded(pix, x + edge, y + top, w, h, round - edge, solid(GROUND));
+    if let Some(fonts) = fonts {
+        let letter: String = name.chars().next().map(|c| c.to_uppercase().to_string()).unwrap_or_default();
+        let size = side * 0.5;
+        let lx = x + (side - text_width(&fonts.bold, size, &letter)) / 2.0;
+        draw_text(pix, &fonts.bold, size, lx, y + top + h / 2.0, solid(LETTER), &letter);
+    }
 }
 
 /// A group card's title: "Group | TITLE and N other window(s)".

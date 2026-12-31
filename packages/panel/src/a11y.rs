@@ -142,7 +142,8 @@ pub fn describe(a: &Action, m: &Model) -> Option<(Role, String, String)> {
             } else {
                 ""
             };
-            button(format!("{}{}", it.name, state))
+            let whose = if it.guest.is_some() { ", Limbo guest" } else { "" };
+            button(format!("{}{whose}{state}", it.name))
         }
         Action::DockWin(_, wi) => {
             let w = m.wins.get(*wi)?;
