@@ -2110,6 +2110,7 @@ impl State {
                 c.calm = if c.calm == yggdrasil_conf::Calm::Off { yggdrasil_conf::Calm::On } else { yggdrasil_conf::Calm::Off };
             }),
             QAct::Refresh => self.quick_rescan.store(true, Ordering::Relaxed),
+            QAct::InUse(..) => {}
             QAct::Network(ssid) => {
                 // a network joined before joins again; any other asks in Settings (a password, a sign-in page)
                 let known = self.model.fylgja.quick.networks.iter().any(|n| n.ssid == ssid && n.known);

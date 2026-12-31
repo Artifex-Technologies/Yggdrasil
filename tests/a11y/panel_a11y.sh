@@ -500,6 +500,13 @@ check "its Bluetooth tile, on" quick 'button "Bluetooth, on" - Turns Bluetooth o
 check "its Airplane mode tile, off" quick 'button "Airplane mode, off" actions=click'
 check "the dots: the page of tiles shown" quick 'button "Tiles, page 1 of 2, shown" actions=click'
 check "and the other page" quick 'button "Tiles, page 2 of 2" actions=click'
+after_tiles() {
+    sed -n '/^    dialog "Quick settings"/,$p' "$W/tree" | awk '
+        /^      button "Tiles, page/ { dots = 1; next }
+        /^      slider "Brightness/ { exit !dots }
+        dots { exit 1 }'
+}
+check "the dots come after every tile, before the sliders" after_tiles
 check "the brightness, a slider with its level" quick 'slider "Brightness, 70%"'
 check "the volume, a slider with its level" quick 'slider "Volume, 64%"'
 check "the volume's arrow" quick 'button "Sound output" - Opens the outputs and the volume mixer actions=click'
@@ -514,7 +521,14 @@ done
 check "a reader's click on the arrow opens the Wi-Fi page, with a way back" quick 'button "Back" actions=click'
 check "a network in reach, with its state" quick 'button "Library Guest, open, signal 64%" - Joins it actions=click'
 check "one joined before" quick 'button "Cafe Corner, secured, joined before, signal 52%" - Joins it actions=click'
+check "the network in use, read only" quick 'list item "Example Home, secured, connected, signal 86%"'
 check "the page's switch" quick 'button "Wi-Fi, on, connected to Example Home" - Turns Wi-Fi off actions=click'
+walk --press "Back"
+main_page() { grep -q '^      button "Sound output"' "$W/tree"; }
+check "a reader's click on Back" tree_until main_page
+walk --press "Sound output"
+output() { quick 'list item "Speakers, in use"'; }
+check "the sound output in use, read only" tree_until output
 ctl key Escape > /dev/null
 
 # the countdown before a restart (YGG-652), as Agora asks for it: told with the way to stop it, the focus where Enter goes
