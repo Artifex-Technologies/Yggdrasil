@@ -23,16 +23,11 @@ pub fn tones(pal: &Palette) -> Tones {
     }
 }
 
-/// What the graphics chips are called: "GPU" for the only one, "dGPU" and "iGPU" where a card and the processor's own graphics are both
-/// there, numbered where there is more than one of a kind.
+/// What the graphics chips are called: "GPU" for the only one; beside a card the processor's own graphics are "iGPU"; two or more cards
+/// are "GPU 0", "GPU 1" and so on.
 pub fn gpu_names(devices: &[gpu::Device]) -> Vec<String> {
-    let has = |integrated| devices.iter().any(|d| d.integrated == Some(integrated));
-    let both = has(true) && has(false);
-    let kind = |d: &gpu::Device| match d.integrated {
-        Some(true) if both => "iGPU",
-        Some(false) if both => "dGPU",
-        _ => "GPU",
-    };
+    let card = devices.iter().any(|d| d.integrated != Some(true));
+    let kind = |d: &gpu::Device| if card && d.integrated == Some(true) { "iGPU" } else { "GPU" };
     let of = |name: &str| devices.iter().filter(|d| kind(d) == name).count();
     let numbered = |(i, d): (usize, &gpu::Device)| match kind(d) {
         name if of(name) == 1 => name.to_string(),
@@ -323,12 +318,13 @@ impl App {
         let swap = if m.swap_total > 0 { format!(", {} swap", gib(m.swap_total)) } else { String::new() };
         part(ui, pal, t.mem, "Memory", &gib(m.total), &format!("{} free{swap}", gib(m.available)));
         for (g, name) in data.gpu.devices.iter().zip(gpu_names(&data.gpu.devices)) {
-            let what = match name.as_str() {
-                "iGPU" => "Graphics in the processor (iGPU)".to_string(),
-                "dGPU" => "Graphics card (dGPU)".to_string(),
-                "GPU" => "Graphics".to_string(),
-                more => format!("Graphics ({more})"),
+            let what = match g.integrated {
+                Some(true) => "Integrated graphics",
+                Some(false) => "Graphics card",
+                None => "Graphics",
             };
+            // (its number, where there is more than one)
+            let what = name.split_once(' ').map_or(what.to_string(), |(_, n)| format!("{what} {n}"));
             let own = g.dedicated_total.filter(|_| g.integrated != Some(true)).map(|m| format!("{} of its own memory", gib(m)));
             part(ui, pal, t.gpu, &what, &g.name, &own.unwrap_or_default());
         }
@@ -499,10 +495,11 @@ mod tests {
         let names = |of: &[Option<bool>]| gpu_names(&of.iter().map(|i| d(*i)).collect::<Vec<_>>());
         assert_eq!(names(&[Some(false)]), ["GPU"], "the only one, card or not");
         assert_eq!(names(&[Some(true)]), ["GPU"]);
-        assert_eq!(names(&[Some(false), Some(true)]), ["dGPU", "iGPU"]);
-        assert_eq!(names(&[Some(true), Some(false), Some(false)]), ["iGPU", "dGPU 0", "dGPU 1"]);
+        assert_eq!(names(&[Some(false), Some(true)]), ["GPU", "iGPU"]);
+        assert_eq!(names(&[Some(true), Some(false), Some(false)]), ["iGPU", "GPU 0", "GPU 1"]);
         assert_eq!(names(&[Some(false), Some(false)]), ["GPU 0", "GPU 1"]);
         assert_eq!(names(&[Some(false), None]), ["GPU 0", "GPU 1"], "one that does not say what it is");
+        assert_eq!(names(&[None, Some(true)]), ["GPU", "iGPU"]);
         assert!(names(&[]).is_empty());
     }
 

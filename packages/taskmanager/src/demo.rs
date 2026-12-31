@@ -143,8 +143,8 @@ fn data() -> Data {
     };
     d.gpu.per_process = true;
     d.gpu.devices = vec![
-        card("card", "Sample RX 12 GB", false, 42.0, 12 * gb, 3 * gb, 52.0, 86.0),
         card("chip", "Sample Graphics", true, 7.0, gb / 2, gb / 8, 44.0, 9.0),
+        card("card", "Sample RX 12 GB", false, 42.0, 12 * gb, 3 * gb, 52.0, 86.0),
     ];
     (d.cpu_temp, d.disk_temp) = (Some(54.0), Some(("nvme0n1".into(), 41.0)));
     let fine = |used, written, hours| sensors::Health { used, written, hours: Some(hours), temp: Some(33.0), ..Default::default() };

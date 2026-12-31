@@ -235,7 +235,7 @@ fn a_made_up_system_ends_nothing() {
     let _ = child.wait();
     assert!(runs, "a real process was ended");
     let names: Vec<_> = gpu_names(&app.shared.data.lock().unwrap().gpu.devices);
-    assert_eq!(names, ["dGPU", "iGPU"]);
+    assert_eq!(names, ["iGPU", "GPU"]);
 }
 
 /// A process of the test's own as the sampler sees it.

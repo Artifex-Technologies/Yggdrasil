@@ -10,7 +10,7 @@ from Settings). Ctrl+Shift+Esc opens it; pressing it again brings the open one t
 
 | Tab | What it shows and does |
 |:--|:--|
-| Processes | On top a tile each for the processor, memory, disk, network and every graphics card, with the last minute in it; a click opens its page. With a card and graphics in the processor the tiles are called dGPU and iGPU. Below, apps (a window's process with all its helpers), background processes and the system's, with CPU, memory, disk, network and graphics (GPU, GPU engine, GPU memory) shaded by how busy they are, and what each section uses together. At the right (in a window from about 920 points wide) this computer's parts, or the chosen program with its shares and what can be done with it. End task, force it to end, suspend and resume, Efficiency mode, bring to front, close its windows, properties, search online |
+| Processes | On top a tile each for the processor, memory, disk, network and every graphics card, with the last minute in it; a click opens its page. Beside a card, the processor's own graphics are called iGPU. Below, apps (a window's process with all its helpers), background processes and the system's, with CPU, memory, disk, network and graphics (GPU, GPU engine, GPU memory) shaded by how busy they are, and what each section uses together. At the right (in a window from about 920 points wide) this computer's parts, or the chosen program with its shares and what can be done with it. End task, force it to end, suspend and resume, Efficiency mode, bring to front, close its windows, properties, search online |
 | Performance | Live graphs over a minute: CPU (overall or each logical processor, and its temperature), memory, each disk (with its temperature, its health, how much of its rated life is used and how long it has run), each network adapter, each graphics card (its engines, memory, sensors and link; the AI models Ollama has loaded) |
 | App history | Processor time and disk read and written for each app since it started |
 | Startup apps | Autostart entries and the background services switched on in your account: enable or disable them |
@@ -102,13 +102,13 @@ the limit, capability and message checks.
 
 ## Graphics cards
 
-Each card gets its own entry on the Performance tab ("GPU", or "iGPU" and "dGPU" on a computer with both; two of a kind are
-numbered by where they sit), with a graph per engine (3D, compute, copy, video encode, video
+Each card gets its own entry on the Performance tab ("GPU"; "iGPU" for the processor's own graphics beside a
+card; "GPU 0", "GPU 1" and so on for several cards, by where they sit), with a graph per engine (3D, compute, copy, video encode, video
 decode, and the memory controller where the driver says how busy it is), dedicated and shared memory over the minute, then
 utilization, memory, temperature, power and its limit, core and memory clock (with the top clock), fan, PCIe link (and on
 NVIDIA its traffic), driver and location. Below them, when Ollama runs, the models it has loaded and how much of each sits in
 the card's memory (asked from Ollama's own API on 127.0.0.1:11434 every 5 seconds while that page is open; nothing when it does
-not answer). Per process (Processes and Details): GPU is its busiest engine's share, GPU engine names that engine ("dGPU -
+not answer). Per process (Processes and Details): GPU is its busiest engine's share, GPU engine names that engine ("GPU -
 3D"), GPU memory what it holds on the card, Shared GPU what the card holds for it in system memory; Properties adds the graphics
 libraries it has loaded (CUDA, Vulkan, OpenGL, OpenCL, ggml, ONNX Runtime, PyTorch, NVENC, VA-API, read from /proc/PID/maps at
 most every 30 seconds). A process that holds no card has empty cells, not 0 %.
