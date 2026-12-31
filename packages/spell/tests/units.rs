@@ -39,3 +39,13 @@ fn systemd_skips_it_for_a_system_account_and_starts_it_for_a_person() {
         _ => eprintln!("skipped: systemd-analyze in a user namespace is not available here"),
     }
 }
+
+/// YGG-776: at systemd's own start limit the merge's service fails, its path unit with it, and no word is shared until a restart.
+#[test]
+fn no_number_of_offers_stops_the_shared_list() {
+    let service = include_str!("../yggdrasil-spell-global.service");
+    let (unit, rest) = service.split_once("\n[Service]\n").unwrap();
+    assert!(unit.lines().any(|l| l == "StartLimitIntervalSec=0"));
+    assert!(rest.lines().any(|l| l == "ExecStartPre=/usr/bin/sleep 1"), "it gathers what comes in a burst");
+    assert!(!rest.contains("\nExecStopPost="), "a change during a rest after the run would start nothing");
+}
