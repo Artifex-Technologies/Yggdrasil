@@ -8,7 +8,7 @@ use yggdrasil_wm::{Desk, Window};
 
 /// The screen that has the focus: its name.
 pub fn focused_monitor() -> Option<String> {
-    Desk::detect()?.focused_screen().map(|s| s.name)
+    Desk::detect()?.focused_screen_name()
 }
 
 /// Since when this screen shows the desktop: just now, while it is dark or something covers it, or when no answer came

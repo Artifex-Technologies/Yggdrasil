@@ -96,7 +96,7 @@ impl Silent {
 }
 
 /// The panel behind such a compositor, which is silent as it starts.
-fn behind(screens: &[&str], panel: &Path, conf: &str) -> (Asked, Silent) {
+fn behind(screens: &[&str], panel: &Path, conf: &str, setup: impl FnOnce(&Path)) -> (Asked, Silent) {
     let comp = Compositor::start_with(screens, |dir| {
         let home = dir.join("home/.config/yggdrasil");
         std::fs::write(home.join("panel.conf"), conf).unwrap();
@@ -105,6 +105,7 @@ fn behind(screens: &[&str], panel: &Path, conf: &str) -> (Asked, Silent) {
         std::fs::write(dir.join("ding.oga"), "x").unwrap();
         std::fs::create_dir_all(dir.join("bin")).unwrap();
         std::os::unix::fs::symlink("/usr/bin/fc-match", dir.join("bin/fc-match")).unwrap();
+        setup(dir);
     });
     let silent = Silent::before(&comp);
     let (bus, eye) = (Bus::start(&comp.dir), Eye::new(&comp));
@@ -119,7 +120,7 @@ fn behind(screens: &[&str], panel: &Path, conf: &str) -> (Asked, Silent) {
 fn the_panel_draws_on_while_the_compositor_keeps_silent() {
     let Some(panel) = program("YGGDRASIL_TEST_PANEL") else { return };
     let _l = limit(240, "a silent compositor");
-    let (mut t, mut silent) = behind(ONE_SCREEN, &panel, NOTCH.conf);
+    let (mut t, mut silent) = behind(ONE_SCREEN, &panel, NOTCH.conf, |_| {});
     let mut q = t.ask("Firewall", "Asked in silence", &ALLOW_OR_DENY);
     t.wait(10, "its pop-up", |t| t.has_buttons(&[3]));
     let (allow, deny) = (t.card_buttons()[0][0], t.card_buttons()[0][2]);
@@ -160,7 +161,7 @@ fn the_panel_draws_on_while_the_compositor_keeps_silent() {
 fn what_a_silent_compositor_is_asked_is_done_later() {
     let Some(panel) = program("YGGDRASIL_TEST_PANEL") else { return };
     let _l = limit(240, "asked of a silent compositor");
-    let (mut t, mut silent) = behind(&["--outputs", "2", "--size", "1600x900"], &panel, NOTCH.conf);
+    let (mut t, mut silent) = behind(&["--outputs", "2", "--size", "1600x900"], &panel, NOTCH.conf, |_| {});
     silent.speaks();
     let mut c = t.comp.connect();
     let w = c.window("test.terminal", "Terminal");
@@ -190,6 +191,32 @@ fn what_a_silent_compositor_is_asked_is_done_later() {
     assert!(t.comp.must("workspace") == ["1"] && !shows(&t, "yggdrasil-shortcuts"));
     silent.speaks();
     t.wait(10, "the new desktop and the shortcuts", |t| t.comp.must("workspace") == ["2"] && shows(t, "yggdrasil-shortcuts"));
+}
+
+/// The network and Bluetooth come from other programs: what these say is in the bar while the compositor says nothing (YGG-829).
+#[test]
+fn the_bar_knows_the_network_while_the_compositor_keeps_silent() {
+    let Some(panel) = program("YGGDRASIL_TEST_PANEL") else { return };
+    let _l = limit(120, "the network in silence");
+    let (mut t, silent) = behind(ONE_SCREEN, &panel, NOTCH.conf, |dir| {
+        // an adapter that is found once the bar was looked at without it
+        let (there, sleep) = (dir.join("adapter"), "/usr/bin/sleep 0.1");
+        let find = format!("while ! [ -e '{}' ]; do {sleep}; done", there.display());
+        let show = format!("#!/bin/sh\n[ \"$3\" = show ] || exit 0\n{find}\necho 'Controller AA:BB'\necho ' Powered: yes'\n");
+        write_script(&dir.join("bin/timeout"), &show);
+    });
+    // how far the pills at the bar's right end reach to the left
+    let reach = |t: &Asked| {
+        let p = t.eye.look((1000, 4, 600, 20));
+        (0..600).find(|x| (0..20).any(|y| p.at(*x, y) != p.at(0, y))).unwrap_or(600)
+    };
+    t.wait(10, "the bar with its clock", |t| reach(t) < 600);
+    std::thread::sleep(Duration::from_secs(1));
+    let before = reach(&t);
+    std::fs::write(t.comp.dir.join("adapter"), "").unwrap();
+    // (the clock's next minute moves them less than that)
+    t.wait(10, "Bluetooth beside the network", |t| reach(t) + 15 < before);
+    silent.for_so_long(LONG_SILENCE, &t.p.log());
 }
 
 /// The frozen picture is there without the compositor, and an area of it can be taken. A click waits until it is known where the windows

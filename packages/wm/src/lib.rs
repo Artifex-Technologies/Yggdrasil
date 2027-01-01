@@ -223,6 +223,11 @@ impl Desk {
         self.screens().into_iter().find(|s| s.focused)
     }
 
+    /// Its name alone: one question, where all there is to know of the screens takes three.
+    pub fn focused_screen_name(&self) -> Option<String> {
+        self.0.focused_screen_name()
+    }
+
     /// How long this screen has shown the desktop: no time while it is off, or covered by the lock screen, the idle watch (dimmed or
     /// black), the splash, the screensaver, the frozen picture of a screenshot or something the compositor draws over the panels (its
     /// window switcher for one), and when no answer comes. None: the compositor cannot tell.
@@ -519,5 +524,29 @@ mod tests {
             ["start\n", "locked", "unlocked", "desktops"].map(panel_word),
             [Some(PanelWord::Start), Some(PanelWord::Locked), Some(PanelWord::Unlocked), None]
         );
+    }
+
+    /// YGG-829: a compositor that does not answer is not asked again for it.
+    #[test]
+    fn the_screen_in_use_is_one_question() {
+        use std::io::{BufRead, Write};
+        let d = std::env::temp_dir().join(format!("yggdrasil-wm-focus-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        let listener = std::os::unix::net::UnixListener::bind(d.join("yggdrasil-compositor-wayland-1.ctl")).unwrap();
+        let (run, answers) = (d.clone(), ["", "A\t0,0\t1600x900\t1\t0,0,0,0\t-\nB\t1600,0\t1600x900\t1\t0,0,0,0\tfocused\nok\n"]);
+        let asks = std::thread::spawn(move || {
+            let env = |k: &str| Some(if k == "XDG_RUNTIME_DIR" { run.clone().into() } else { "wayland-1".into() });
+            let desk = Desk::from_env(env).unwrap();
+            [desk.focused_screen_name(), desk.focused_screen_name()]
+        });
+        for answer in answers {
+            let mut s = listener.accept().unwrap().0;
+            let mut line = String::new();
+            std::io::BufReader::new(&s).read_line(&mut line).unwrap();
+            assert_eq!(line, "screens\n");
+            s.write_all(answer.as_bytes()).unwrap();
+        }
+        assert_eq!(asks.join().unwrap(), [None, Some("B".into())]);
+        std::fs::remove_dir_all(&d).unwrap();
     }
 }

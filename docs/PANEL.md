@@ -368,6 +368,10 @@ after the other, and the answer comes back to the panel like any other event. Th
 
 - **The bar goes on with what it knew.** The desktops, and whether the bar and the dock make way for a full-screen window, stay as they
   were until the answer is there. An answer gets a minute. What is asked again and again (where the pointer is) is on its way once at most.
+- **The network and Bluetooth do not wait for it**: they are read on another thread than the desktops, and each goes to the bar by
+  itself. (The other way round, too: a slow bluetoothctl does not hold up the desktops.)
+- **Which screen has the focus is one question.** The card that counts down to a restart, for one, waits for that one answer. If none
+  comes in the minute, it is on the dock's screen.
 - **What I asked for comes late, not never**: another desktop, the shortcuts, the spotlight on the pointer, the zones and the windows
   offered after them.
 - **A press on a question answers it only once it is known how long it was in sight** ([NOTIFICATIONS.md](NOTIFICATIONS.md)). After ten

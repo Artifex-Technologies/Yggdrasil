@@ -10,8 +10,10 @@
 //!   yggdrasil-spell electron on|off|status   autocorrect in Electron apps (VS Code, Obsidian): their --enable-wayland-ime flag
 
 use std::collections::BTreeSet;
-use std::path::PathBuf;
-use yggdrasil_spell::{apps, conf::SpellConf, dicts, words::WordList, Speller};
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+use yggdrasil_spell::{apps, conf::SpellConf, dicts, words, words::WordList, Speller};
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -289,59 +291,104 @@ fn own_program() -> Option<(PathBuf, u64)> {
     Some((p.clone(), std::fs::metadata(&p).ok()?.ino()))
 }
 
+/// The folders the lists are in, watched from now on, and what in them is not news.
+struct Watch {
+    fd: OwnedFd,
+    /// The watch of the program file itself: replacing it changes the old file's link count.
+    program: Option<i32>,
+    names: BTreeSet<String>,
+    /// The latest file that this process put in place (inotify's number for the two halves of a rename).
+    own: u32,
+}
+
+impl Watch {
+    fn start(program: Option<&Path>) -> std::io::Result<Watch> {
+        let (dirs, names) = targets();
+        // SAFETY: a plain call; the descriptor it returns is nobody else's
+        let fd = unsafe { libc::inotify_init1(libc::IN_CLOEXEC) };
+        if fd < 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        // SAFETY: see above
+        let fd = unsafe { OwnedFd::from_raw_fd(fd) };
+        let add = |path: &Path, what: u32| {
+            let c = std::ffi::CString::new(path.as_os_str().as_encoded_bytes()).ok()?;
+            // SAFETY: a descriptor that is open and a string that ends with a zero
+            Some(unsafe { libc::inotify_add_watch(fd.as_raw_fd(), c.as_ptr(), what) }).filter(|wd| *wd >= 0)
+        };
+        for d in &dirs {
+            add(d, libc::IN_CLOSE_WRITE | libc::IN_MOVED_FROM | libc::IN_MOVED_TO);
+        }
+        let program = program.and_then(|p| add(p, libc::IN_ATTRIB | libc::IN_DELETE_SELF | libc::IN_MOVE_SELF));
+        Ok(Watch { fd, program, names, own: 0 })
+    }
+
+    /// Waits until one of the lists or the program file changes, or the hour is over (then newly installed apps are looked for). What
+    /// was written since `start` counts, but not by this process. True: a list changed.
+    fn wait(&mut self) -> bool {
+        let end = Instant::now() + Duration::from_secs(3600);
+        loop {
+            let left = end.saturating_duration_since(Instant::now());
+            let mut pfd = libc::pollfd { fd: self.fd.as_raw_fd(), events: libc::POLLIN, revents: 0 };
+            // (a millisecond more: poll takes whole ones, and a part of one left would be a wait of none, over and over)
+            // SAFETY: one pollfd, which outlives the call
+            let ready = unsafe { libc::poll(&mut pfd, 1, left.as_millis() as i32 + 1) };
+            if ready == 0 {
+                return false;
+            }
+            let mut buf = [0u8; 8192];
+            // SAFETY: reads no more than the buffer holds
+            let n = if ready > 0 { unsafe { libc::read(self.fd.as_raw_fd(), buf.as_mut_ptr().cast(), buf.len()) } } else { 0 };
+            let (mut list, mut program) = (false, false);
+            let mut rest = &buf[..n.max(0) as usize];
+            while let Some((head, more)) = rest.split_first_chunk::<16>() {
+                let field = |i: usize| [head[i], head[i + 1], head[i + 2], head[i + 3]];
+                let (wd, what, pair) = (i32::from_ne_bytes(field(0)), u32::from_ne_bytes(field(4)), u32::from_ne_bytes(field(8)));
+                let (name, next) = more.split_at((u32::from_ne_bytes(field(12)) as usize).min(more.len()));
+                let name = String::from_utf8_lossy(name);
+                let name = name.trim_end_matches('\0');
+                rest = next;
+                if self.program == Some(wd) {
+                    program = true;
+                } else if what & libc::IN_MOVED_FROM != 0 {
+                    if words::is_own_draft(name) {
+                        self.own = pair;
+                    }
+                } else if what & libc::IN_Q_OVERFLOW != 0 {
+                    list = true; // (more happened than is kept: one of the lists may be among it)
+                } else if what & libc::IN_MOVED_TO == 0 || pair != self.own {
+                    list |= self.names.contains(name);
+                }
+            }
+            if list || program {
+                return list;
+            }
+        }
+    }
+}
+
 fn watch() -> i32 {
     use std::os::unix::fs::MetadataExt;
     let me = own_program();
     // updated: exit with a code that is not 0, so systemd (Restart=on-failure) starts the new program; checked before every sync
     let updated = || me.as_ref().is_some_and(|(path, ino)| std::fs::metadata(path).map(|m| m.ino()).ok() != Some(*ino));
-    sync(false);
     loop {
-        let (dirs, names) = targets();
-        // SAFETY: plain inotify calls on a descriptor this function owns and closes
-        let fd = unsafe { libc::inotify_init1(libc::IN_CLOEXEC) };
-        if fd < 0 {
-            eprintln!("yggdrasil-spell: inotify is not available");
-            return 1;
-        }
-        for d in &dirs {
-            let c = std::ffi::CString::new(d.as_os_str().as_encoded_bytes()).unwrap_or_default();
-            unsafe { libc::inotify_add_watch(fd, c.as_ptr(), libc::IN_CLOSE_WRITE | libc::IN_MOVED_TO) };
-        }
-        // the program file itself: replacing it changes the old file's link count, which wakes the loop
-        let mut program_wd = -1;
-        if let Some((path, _)) = &me {
-            let c = std::ffi::CString::new(path.as_os_str().as_encoded_bytes()).unwrap_or_default();
-            program_wd = unsafe { libc::inotify_add_watch(fd, c.as_ptr(), libc::IN_ATTRIB | libc::IN_DELETE_SELF | libc::IN_MOVE_SELF) };
-        }
-        // wait for a change to one of the lists, or an hour (then look for newly installed apps)
-        let mut relevant = false;
-        let mut pfd = libc::pollfd { fd, events: libc::POLLIN, revents: 0 };
-        if unsafe { libc::poll(&mut pfd, 1, 3_600_000) } > 0 {
-            let mut buf = [0u8; 8192];
-            let n = unsafe { libc::read(fd, buf.as_mut_ptr().cast(), buf.len()) };
-            let mut off = 0usize;
-            while n > 0 && off + 16 <= n as usize {
-                let wd = i32::from_ne_bytes([buf[off], buf[off + 1], buf[off + 2], buf[off + 3]]);
-                // the program file changed: no sleep, the update check below ends this run
-                if wd == program_wd {
-                    break;
-                }
-                let len = u32::from_ne_bytes([buf[off + 12], buf[off + 13], buf[off + 14], buf[off + 15]]) as usize;
-                let name_bytes = &buf[off + 16..(off + 16 + len).min(n as usize)];
-                let name = String::from_utf8_lossy(name_bytes).trim_end_matches('\0').to_string();
-                relevant |= names.contains(&name);
-                off += 16 + len;
+        // (before the lists are read: what an app writes from here on is seen)
+        let mut watch = match Watch::start(me.as_ref().map(|(path, _)| path.as_path())) {
+            Ok(w) => w,
+            Err(e) => {
+                eprintln!("yggdrasil-spell: the word lists cannot be watched: {e}");
+                return 1;
             }
-        }
-        unsafe { libc::close(fd) };
-        if relevant {
-            // an app may write several files in a row; one sync after it is done
-            std::thread::sleep(std::time::Duration::from_millis(1500));
-        }
+        };
         if updated() {
             eprintln!("yggdrasil-spell: updated; starting again with the new version");
             return 75;
         }
         sync(false);
+        if watch.wait() {
+            // an app may write several files in a row; one sync after it is done
+            std::thread::sleep(Duration::from_millis(1500));
+        }
     }
 }
