@@ -1,7 +1,7 @@
 //! Frame pacing per screen (YGG-151), on the headless backend with screens of their own rates: each screen sends the frame
 //! callbacks of what it shows at its own (simulated) flips; a window takes the rate of the screen that shows the most of it,
 //! steadily when it straddles two; a commit draws only its own screen, a menu's and a resize's too; a commit right after a key press is shown at the next
-//! vblank, not a refresh later; a program that commits nothing in a loop gets at most a pass a refresh; a covered window and
+//! vblank, not a refresh later, and a full screen game's frame is not kept back by what was drawn over it before (YGG-445); a program that commits nothing in a loop gets at most a pass a refresh; a covered window and
 //! one on a dark screen get about one frame a second while they ask, and nothing runs once they stop; a wallpaper gets its next
 //! frame only when somebody sees it; the frame-times
 //! stream; a colour filter keeps each screen's rate. The ctl client runs only with --socket (the harness's own socket).
@@ -421,8 +421,12 @@ fn a_commit_right_after_a_key_is_shown_at_the_next_vblank() {
         let commit = field(&flip, "commit_us").unwrap_or_else(|| panic!("commit_us in {flip}"));
         assert!(commit < 150_000, "try {i}: from the commit to the flip {commit} µs (a refresh later would be about 200000): {flip}");
     }
-    // a window not in full screen: its frame callback comes at the next vblank too
+    // a window not in full screen: its frame callback comes at the next vblank too (the game leaves full screen once it has drawn
+    // itself at its own size)
     w.toplevel.unset_fullscreen();
+    c.until("its own size", |s| s.wins[w.index].size != (640, 480));
+    c.draw(&w, (200, 100), BLUE);
+    comp.wait(10, "the game out of full screen", |comp| comp.window("test.game").is_some_and(|i| !i.has("fullscreen")));
     let v = c.window("test.win", "Win");
     c.draw(&v, (200, 200), BLUE);
     comp.wait(5, "the window", |c| c.window("test.win").is_some());
@@ -577,6 +581,57 @@ fn the_frame_times_stream_tells_each_flip_of_its_screen() {
     let mut answer = String::new();
     BufReader::new(s).read_line(&mut answer).unwrap();
     assert_eq!(answer, "error: no output NOPE\n");
+}
+
+/// Over a full screen game something else changes right after a flip (here a small layer surface: the pointer is no damage on the
+/// headless backend), then the game commits: its frame is shown at the next vblank, not a refresh later. What changes alone is
+/// shown at the next vblank as well, again and again with the game standing still; then nothing runs.
+#[test]
+fn what_changes_over_a_full_screen_game_does_not_keep_its_frame_back() {
+    let _l = limit(60, "a change over a full screen game");
+    // 5 Hz: a refresh is 200 ms
+    let comp = Compositor::start(&["--output", "640x480@1@5"]);
+    let mut c = comp.connect();
+    let w = full_screen(&comp, &mut c, "test.game", (640, 480));
+    let over = c.layer_with(0, Layer::Overlay, "test-over", Anchor::Top | Anchor::Left, (40, 20), 0, KeyboardInteractivity::None);
+    c.draw_layer(&over, RED);
+    settle(&comp);
+    let rx = frame_times(&comp, "HEADLESS-1");
+    assert_eq!(rx.recv_timeout(Duration::from_secs(2)).unwrap(), "frame-times HEADLESS-1 refresh_mhz=5000");
+    let ms = Duration::from_millis;
+    let games_flip = || std::iter::repeat_with(|| next_flip(&rx, 2.0)).find(|l| field(l, "game") == Some(1)).unwrap();
+    // (the best of three: a busy computer can be late)
+    let mut took = vec![];
+    for (i, colour) in [RED, GREEN, YELLOW].into_iter().enumerate() {
+        // a flip just now, so the vblanks are known
+        settle(&comp);
+        while rx.try_recv().is_ok() {}
+        c.draw(&w, (640, 480), BLUE);
+        games_flip();
+        std::thread::sleep(ms(10));
+        c.draw_layer(&over, if i % 2 == 0 { GREEN } else { RED });
+        std::thread::sleep(ms(30));
+        c.draw(&w, (640, 480), colour);
+        let flip = games_flip();
+        took.push(field(&flip, "commit_us").unwrap_or_else(|| panic!("commit_us in {flip}")));
+    }
+    assert!(took.iter().any(|t| *t < 200_000), "from the game's commit to its flip, at 200000 µs a refresh: {took:?}");
+    // the game stands still: each change is shown by itself, at the vblank after it
+    settle(&comp);
+    while rx.try_recv().is_ok() {}
+    let mut took = vec![];
+    for i in 0..6 {
+        std::thread::sleep(ms(10));
+        let t = Instant::now();
+        c.draw_layer(&over, if i % 2 == 0 { BLUE } else { YELLOW });
+        let flip = next_flip(&rx, 2.0);
+        assert_eq!(field(&flip, "game"), Some(0), "{flip}");
+        took.push(t.elapsed());
+    }
+    assert!(took.iter().filter(|t| **t < ms(230)).count() >= 3, "from a change to its flip: {took:?}");
+    settle(&comp);
+    let idle = (0..3).map(|_| idle_for(&comp, 1000)).find(|n| *n == (0, 0));
+    assert!(idle.is_some(), "passes or wake-ups in a second with nothing going on");
 }
 
 /// Under a colour filter drawn through its shader (OpenGL ES on Mesa's software device; skipped without it) the windows are

@@ -209,7 +209,8 @@ fails otherwise.
    field as a text field with what is in it. A countdown is told in whole minutes. Fylgja's open section is a group, "Fylgja,
    Controls" to "Fylgja, Power": the values it shows as text (all of Stats, for example), its switches with their state, its
    sliders with their level. The small card with the music is "Now playing". What a reader's click opens has the keyboard, so
-   Escape closes it and a field can be typed in.
+   Escape closes it and a field can be typed in. On an add-on's card Tab and the arrows go through the buttons, and the reader
+   follows them.
    The countdown before a restart, a shutdown or a sign-out (YGG-652) is an alert: the reader says at once how long it takes, that
    Escape cancels and that Enter does it now, says the time left again at 20 and 10 seconds, and has the focus on the button that
    Enter presses.

@@ -4974,6 +4974,8 @@ impl Asked {
             ("PATH", path.as_str()),
             ("YGGDRASIL_PANEL_TOAST_MS", stays.as_str()),
             ("YGGDRASIL_PANEL_SEEN_MS", seen.as_str()),
+            // (the list's file is how these tests look into the list: written at once)
+            ("YGGDRASIL_PANEL_SAVE_MS", "0"),
         ];
         let mut p = App::start(comp, panel, Some(bus), &[&own, env].concat());
         wait_for(comp, &mut p, 60, "the panel and its notifications", |c| {
@@ -7107,7 +7109,7 @@ fn a_warning_of_the_security_monitor_pops_up() {
     t.wait(5, "two questions, and nothing raised yet", |t| t.shows(&[true, true]));
     RAISED.store(1, Ordering::SeqCst);
     t.wait(10, "its pop-up beside them", |t| t.shows(&[true, true, false]));
-    assert!(t.kept("Stand-in Monitor") && t.kept("stand-in-watch"), "in the list under the monitor's name");
+    t.wait(5, "in the list under the monitor's name", |t| t.kept("Stand-in Monitor") && t.kept("stand-in-watch"));
 }
 
 // ------------------------------------------------------------------ notifications longer than a line (YGG-550)
@@ -7382,6 +7384,79 @@ fn pop_ups_are_whole_on_a_small_screen_with_large_text() {
     }
     let its = |what: &str| (true, what.to_string());
     assert_eq!(told, [[its("no"), its("2")], [its("sure"), its("2")]]);
+}
+
+/// On the smallest screen with the largest text each list shows an ordinary notification, and a pop-up too high for the screen gives up
+/// its text and has its title, its buttons and its reply field. A click on the pane's date brings the month that made way.
+#[test]
+fn the_smallest_screen_has_room_for_a_notification() {
+    let Some(panel) = program("YGGDRASIL_TEST_PANEL") else { return };
+    let _l = limit(120, "a notification on the smallest screen");
+    let all = [said(1, "Mail", "Lunch at noon?", "At the corner"), said(2, "Updates", "Three updates", "They wait")];
+    let mut t = Asked::start_on(ONE_SCREEN, &panel, "", &[("YGGDRASIL_PANEL_TOAST_MS", "60000")], |dir| kept_before(dir, &all));
+    for l in [NOTCH, CENTRE, PANE] {
+        let (w, _) = t.on_screen("1024x600", 250, l);
+        t.panel_call(l.open);
+        // the light letters of a title and of its text, each in a row of its own: how many such lines are in this place
+        let lines = |t: &Asked, (x, y, w, h): (i32, i32, i32, i32)| {
+            let pic = t.eye.look((x, y, w, h));
+            let bright = |y: i32| {
+                (0..w).any(|x| {
+                    let c = pic.at(x as usize, y as usize);
+                    c.0.min(c.1).min(c.2) > 200
+                })
+            };
+            (1..h).filter(|y| !bright(*y) && bright(*y - 1)).count()
+        };
+        let z = |n: i32| n * LARGEST / 100;
+        // the newest one's title: under the notch's titles, under the centre's head and the app's name, under the pane's date
+        let title = match l.what {
+            "the notch" => (w / 2 - z(150), z(42), z(200), z(54)),
+            "the centre" => (w - z(350), z(10 + 52 + 34), z(200), z(30)),
+            _ => (w - z(330), z(28 + 59), z(200), z(54)),
+        };
+        t.wait(10, &format!("{}: its title", l.what), |t| lines(t, title) >= 1);
+        std::thread::sleep(Duration::from_millis(300));
+        t.shot(&format!("smallest-{}", l.what.replace("the ", "")));
+        if l.what == PANE.what {
+            // (the ground of the first one's card, left of its picture, and that of the pane over it: no letter is at either, whatever
+            // the fonts and the icons)
+            let ground = |t: &Asked, y: i32| t.eye.look((w - z(375), z(y), 1, 1)).at(0, 0);
+            let card = |t: &Asked| ground(t, 107) != ground(t, 83);
+            let month = |t: &Asked| !card(t) && lines(t, (w - z(352), z(28 + 82), z(20), z(150))) >= 2;
+            assert!(card(&t), "the month made way");
+            t.click((w - z(300), z(28 + 30)));
+            t.wait(5, "the month, once the date is clicked", month);
+            t.shot("smallest-pane-month");
+            t.click((w - z(300), z(28 + 30)));
+            t.wait(5, "the list again, at a second click", |t| !month(t) && lines(t, title) >= 1);
+        }
+        t.comp.must("key Escape");
+        t.wait(5, "closed", |t| layer(&t.comp.layers(), "yggdrasil-popup").is_none());
+    }
+
+    t.on_screen("1024x600", 250, NOTCH);
+    t.comp.must("scale HEADLESS-1 1.5");
+    // (a pop-up keeps the height it came with: the bar and the dock take their room first)
+    t.wait(10, "the bar and the dock on a screen of 683 x 400", |t| {
+        let all = t.comp.layers();
+        let has = |name: &str| layer(&all, name).is_some_and(|l| l.size.0 > 0 && l.at.0 + l.size.0 <= 683 && l.at.1 + l.size.1 <= 400);
+        has("yggdrasil-panel") && has("yggdrasil-dock")
+    });
+    let mut system = Caller::new(&t.bus);
+    let title = "May this program see what is on all of your screens and hear what they play?";
+    system.notify(0, ["Chat", title, WARNING], &["yes=Yes", "no=No", "inline-reply=Reply"], true);
+    // (cut off at its top, it filled the surface: now the ground is over it)
+    t.wait(10, "its pop-up, whole", |t| {
+        let toast = layer(&t.comp.layers(), "yggdrasil-toast").filter(|l| l.size.0 > 0).cloned();
+        toast.is_some_and(|l| {
+            let pic = t.comp.screenshot("HEADLESS-1");
+            let at = |y: i32| pic.at(((l.at.0 + l.size.0 / 2) * 3 / 2) as usize, (y * 3 / 2) as usize);
+            at(l.at.1 + 4).2 > 150 && at(l.at.1 + l.size.1 - 30).2 < 70
+        })
+    });
+    std::thread::sleep(Duration::from_millis(500));
+    t.shot("smallest-pop-up");
 }
 
 /// Where three pop-ups have no room even with a line of their text each there are two, both of them whole: on a screen that small, and
@@ -7713,6 +7788,110 @@ fn a_tiling_screens_bar_shows_the_sign() {
     }
 }
 
+/// A right-click menu and an add-on's card have the keyboard as they open: Escape closes them before anything on them was pressed, and the
+/// keys go through what is on them. A press on another button of the bar opens that one's card in the place of the open one, a second
+/// press closes it. Beside a dock down the left side a menu hangs from its button too.
+#[test]
+fn a_menu_and_a_card_take_the_keyboard_and_another_press_opens_the_other() {
+    let Some(panel) = program("YGGDRASIL_TEST_PANEL") else { return };
+    let _l = limit(120, "menus and cards with the keyboard");
+    let mut t = Asked::start_on(LAPTOP, &panel, "reduce_motion = yes\ndock_pos = left\n", &[], |dir| {
+        crowd(dir);
+        for id in ["controllers", "health", "timer", "trash", "updates", "weather"] {
+            std::fs::remove_file(dir.join(format!("addons/{id}.conf"))).unwrap();
+        }
+    });
+    t.wait(20, "the sign and another add-on", |t| t.on_bar(ALERT).is_some() && t.on_bar(WARN).is_some());
+    let middle = |(from, to): (i32, i32)| ((from + to) / 2, 14);
+    let (sign, agents) = (middle(t.on_bar(ALERT).unwrap()), middle(t.on_bar(WARN).unwrap()));
+
+    // the menu of the desktop that is shown, under its button
+    let mut c = t.comp.connect();
+    for n in 1..=8 {
+        let w = c.window("far", &format!("far {n}"));
+        c.draw(&w, (200, 100), BLUE);
+    }
+    t.wait(10, "eight windows", |t| t.comp.must("clients").len() == 8);
+    for (line, desktop) in t.comp.must("clients").iter().zip(1..) {
+        t.comp.must(&format!("send {} {desktop}", line.split('\t').next().unwrap()));
+    }
+    t.comp.must("workspace 9");
+    const ACCENT: (u8, u8, u8) = (124, 86, 214);
+    t.wait(10, "the ninth desktop's button", |t| t.on_bar(ACCENT).is_some_and(|(from, to)| from > 220 && to - from < 40));
+    let desktop = middle(t.on_bar(ACCENT).unwrap());
+    t.moved_onto(desktop);
+    t.comp.must("click right");
+    t.wait(5, "the desktop's menu", |t| t.card().is_some());
+    t.shot("menu-beside-a-left-dock");
+    let (x, _, w, _) = t.card().unwrap();
+    let left = free_of(&t.comp).0;
+    assert!(left > 40, "a dock down the left side: {left}");
+    assert!((x + w / 2 - desktop.0).abs() <= 2, "the menu, {x} and {w} wide, hangs from its button at {}", desktop.0);
+    t.comp.must("key Escape");
+    t.wait(5, "Escape closes the menu", |t| !t.popup());
+
+    // the same with the card: Escape alone, then its button by the keys alone
+    t.click(agents);
+    t.wait(5, "the card", |t| t.card().is_some());
+    t.comp.must("key Escape");
+    t.wait(5, "Escape closes the card", |t| !t.popup());
+    t.click(agents);
+    t.wait(5, "the card again", |t| t.card().is_some());
+    t.comp.must("key Tab");
+    std::thread::sleep(Duration::from_millis(300));
+    t.shot("card-by-keys");
+    t.comp.must("key Return");
+    t.wait(5, "its button, by the keys", |t| t.pressed_on_cards() == ["agents"]);
+
+    // with a text field over the button: what is typed while the keys are on the button goes to the field, its space too
+    let before = t.card().unwrap().3;
+    let card = r#"[{"field": {"id": "text", "hint": "Words"}}, {"buttons": [{"id": "agents", "label": "Press"}]}]"#;
+    let text = format!(r#"{{"text": "78%", "state": "warn", "card": {card}}}"#);
+    std::fs::write(t.comp.dir.join("home/.local/state/yggdrasil/agents.json"), text).unwrap();
+    t.wait(5, "the field", |t| t.card().is_some_and(|c| c.3 > before + 20));
+    for (key, pressed) in [("Home", 1), ("Tab", 1), ("a", 2), ("space", 3), ("Tab", 3), ("space", 4)] {
+        t.comp.must(&format!("key {key}"));
+        t.wait(5, &format!("{key}: {pressed} presses"), |t| t.pressed_on_cards().len() == pressed);
+    }
+    assert_eq!(t.pressed_on_cards(), ["agents", "text", "text", "agents"]);
+    t.shot("card-with-a-field");
+
+    // the sign's card in its place at one press, and away at the next
+    t.click(sign);
+    std::thread::sleep(Duration::from_millis(500));
+    t.wait(5, "the other card", |t| t.card().is_some());
+    t.card_button("stop", &|t, at| t.click(at));
+    t.wait(10, "its button closes it, and the sign goes", |t| !t.popup() && t.on_bar(ALERT).is_none());
+    let agents = middle(t.on_bar(WARN).unwrap());
+    t.click(agents);
+    t.wait(5, "the card once more", |t| t.card().is_some());
+    t.click(agents);
+    t.wait(5, "a second press closes it", |t| !t.popup());
+}
+
+/// Alt+Tab while a list of the panel has the keyboard: the window that comes forward has it, and the list closes.
+#[test]
+fn a_window_that_comes_forward_gets_the_keys_from_an_open_list() {
+    let Some(panel) = program("YGGDRASIL_TEST_PANEL") else { return };
+    let _l = limit(120, "Alt+Tab from an open list");
+    for l in [NOTCH, CENTRE, PANE] {
+        let mut t = Asked::start(&panel, l.conf);
+        let mut c = t.comp.connect();
+        for id in ["one", "two"] {
+            let w = c.window(id, id);
+            c.draw(&w, (200, 100), BLUE);
+        }
+        t.wait(10, "two windows", |t| t.comp.must("clients").len() == 2);
+        t.panel_call(l.open);
+        t.wait(10, &format!("{} has the keyboard", l.what), |t| t.comp.must("focus").concat().contains("yggdrasil-popup"));
+        t.comp.must("key alt+Tab");
+        t.wait(5, &format!("{} closes", l.what), |t| !t.popup());
+        std::thread::sleep(Duration::from_millis(300));
+        let has = t.comp.must("focus").concat();
+        assert!(has.contains("one"), "{}: the keys go to the window that came forward: {has}", l.what);
+    }
+}
+
 /// A line of an add-on's card with rows of its own (the weather's rain): a click opens them under it, another closes them, and the card
 /// opens with them closed.
 #[test]
@@ -7748,7 +7927,6 @@ fn a_line_of_a_card_opens_its_rows() {
         t.wait(5, "the card is closed", |t| !t.popup());
         press(&t, ((from + to) / 2, 14));
         t.wait(5, "its card, as at first", |t| height(t) == closed);
-        // (it has the keyboard only after a press on it)
         press(&t, ((from + to) / 2, 14));
         t.wait(5, "the card is closed", |t| !t.popup());
     }

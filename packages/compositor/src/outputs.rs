@@ -37,7 +37,7 @@ use smithay::desktop::{layer_map_for_output, LayerSurface};
 use smithay::output::{Mode, Output, Scale};
 use smithay::reexports::calloop::RegistrationToken;
 use smithay::reexports::wayland_server::backend::GlobalId;
-use smithay::utils::{Logical, Point, Rectangle, Transform};
+use smithay::utils::{Logical, Point, Rectangle, Size, Transform};
 use smithay::wayland::shell::wlr_layer::Layer;
 
 use crate::state::{self, App};
@@ -52,6 +52,8 @@ pub struct Head {
     global: Option<GlobalId>,
     /// the scale it has when nothing says otherwise (headless: the command line's)
     pub default_scale: f64,
+    /// the scale asked for; its output may have one beside it (`Want::drawn_scale`)
+    scale: f64,
     /// placed where Settings' file or a program said; None: to the right of the others
     pub fixed_at: Option<Point<i32, Logical>>,
     /// on although Settings' file has it off, since no other screen had a link (`stand_in`)
@@ -81,6 +83,14 @@ pub struct Want {
     /// the screen to show a copy of, by name
     pub copy_of: Option<String>,
     pub vrr: Option<VrrPolicy>,
+}
+
+impl Want {
+    /// The scale the screen gets: the one asked for, moved a little where whole points would leave its last column or row of pixels
+    /// uncovered (175 % at 1280x720). Turned or not, it is the same.
+    fn drawn_scale(&self) -> f64 {
+        yggdrasil_conf::display::covering_scale(self.scale, (self.mode.size.w, self.mode.size.h))
+    }
 }
 
 /// One `hl.monitor({ ... })` of monitors.lua. None: what the screen has by itself (its preferred mode, its default scale, the
@@ -368,6 +378,12 @@ impl Head {
         self.output.preferred_mode().or_else(|| self.output.current_mode()).unwrap_or(Mode { size: (1920, 1080).into(), refresh: 60_000 })
     }
 
+    /// Its size in points at the scale asked for.
+    fn size_asked(&self) -> Size<i32, Logical> {
+        let size = self.output.current_mode().map(|m| m.size).unwrap_or_default();
+        self.output.current_transform().transform_size(size.to_f64().to_logical(self.scale).to_i32_round())
+    }
+
     /// The screen it shows a copy of, while it does.
     pub fn copies(&self) -> Option<&Output> {
         self.copies.as_ref()
@@ -383,7 +399,7 @@ impl Head {
         Want {
             enabled: self.is_used(),
             mode: self.output.current_mode().unwrap_or_else(|| self.preferred()),
-            scale: self.output.current_scale().fractional_scale(),
+            scale: self.scale,
             at: self.fixed_at,
             transform: Some(self.output.current_transform()),
             copy_of: self.copy_of.clone(),
@@ -399,6 +415,35 @@ impl Head {
         check(&w).map_err(|e| format!("{}: {e}", self.output.name()))?;
         Ok(w)
     }
+}
+
+/// Where a screen was put, the size that place was counted with, and the size it has, in points.
+type Counted = (Option<Point<i32, Logical>>, Size<i32, Logical>, Size<i32, Logical>);
+
+/// Where the screens go when some have another size than their places were counted with (`Want::drawn_scale`): one put against
+/// another's right or bottom edge stands against it still. Saved places would otherwise leave a strip between two screens, or lay
+/// one over the other. A place counted with the size the other one has is left alone.
+fn edges_kept(screens: &[Counted]) -> Vec<Option<Point<i32, Logical>>> {
+    let mut to: Vec<Option<[i32; 2]>> = screens.iter().map(|s| s.0.map(|p| [p.x, p.y])).collect();
+    let was: Vec<_> = (screens.iter().zip(&to)).filter_map(|(s, p)| Some((*p)?).map(|p| (p, [s.1.w, s.1.h], [s.2.w, s.2.h]))).collect();
+    let placed: Vec<usize> = (0..to.len()).filter(|&i| to[i].is_some()).collect();
+    for (along, across) in [(0, 1), (1, 0)] {
+        // the nearest to the left (the top) first: the one a screen stands against has its new place before it
+        let mut order: Vec<usize> = (0..was.len()).collect();
+        order.sort_by_key(|&i| was[i].0[along]);
+        for &i in &order {
+            let (at, size, _) = was[i];
+            let against = order.iter().copied().find(|&j| {
+                let (a, s, _) = was[j];
+                a[along] + s[along] == at[along] && a[across] < at[across] + size[across] && at[across] < a[across] + s[across]
+            });
+            let edge = against.and_then(|j| Some(to[placed[j]]?[along] + was[j].2[along]));
+            if let (Some(edge), Some(p)) = (edge, &mut to[placed[i]]) {
+                p[along] = edge;
+            }
+        }
+    }
+    to.into_iter().map(|p| p.map(|[x, y]| (x, y).into())).collect()
 }
 
 fn check(w: &Want) -> Result<(), String> {
@@ -427,6 +472,7 @@ impl App {
             enabled: false,
             global: None,
             default_scale,
+            scale: default_scale,
             fixed_at: None,
             stands_in: false,
             shown_since: None,
@@ -711,10 +757,10 @@ impl App {
         // `tell_x11_mode`), and Smithay's `done` gives it that with the screen's new size. Smithay is given the mode only when
         // it is another: it tells every client the mode it is given, and Xwayland 26.1 would make the X screen that large
         // for a moment
-        let x11 = crate::xwayland::x11_scale_now(to_be.iter().filter(|(_, w)| w.enabled).map(|(_, w)| w.scale));
+        let x11 = crate::xwayland::x11_scale_now(to_be.iter().filter(|(_, w)| w.enabled).map(|(_, w)| w.drawn_scale()));
         for (h, w) in &to_be {
-            if h.output.current_mode() == Some(w.mode) && h.output.current_scale().fractional_scale() != w.scale {
-                self.tell_x11_mode(&h.output, w.scale, x11, true, false);
+            if h.output.current_mode() == Some(w.mode) && h.output.current_scale().fractional_scale() != w.drawn_scale() {
+                self.tell_x11_mode(&h.output, w.drawn_scale(), x11, true, false);
             }
         }
         let was = std::mem::take(&mut self.heads.list);
@@ -724,9 +770,11 @@ impl App {
         let mut came = vec![];
         for (mut h, w) in to_be {
             let new_mode = h.output.current_mode() != Some(w.mode);
-            if new_mode || h.output.current_scale().fractional_scale() != w.scale {
-                h.output.change_current_state(new_mode.then_some(w.mode), None, Some(Scale::Fractional(w.scale)), None);
+            let scale = w.drawn_scale();
+            if new_mode || h.output.current_scale().fractional_scale() != scale {
+                h.output.change_current_state(new_mode.then_some(w.mode), None, Some(Scale::Fractional(scale)), None);
             }
+            h.scale = w.scale;
             if let Some(t) = w.transform.filter(|t| *t != h.output.current_transform()) {
                 h.output.change_current_state(None, Some(t), None, None);
             }
@@ -794,8 +842,9 @@ impl App {
 
     /// The screens that are on, in the space: each where it was put, the others side by side to the right of them all.
     fn layout_outputs(&mut self) {
-        let on: Vec<(Output, Option<Point<i32, Logical>>)> =
-            self.heads.list.iter().filter(|h| h.enabled).map(|h| (h.output.clone(), h.fixed_at)).collect();
+        let heads: Vec<&Head> = self.heads.list.iter().filter(|h| h.enabled).collect();
+        let places = edges_kept(&heads.iter().map(|h| (h.fixed_at, h.size_asked(), state::logical_size(&h.output))).collect::<Vec<_>>());
+        let on: Vec<(Output, Option<Point<i32, Logical>>)> = heads.iter().map(|h| h.output.clone()).zip(places).collect();
         let mut right = on.iter().filter_map(|(o, at)| at.map(|p| p.x + state::logical_size(o).w)).max().unwrap_or(0);
         for (o, at) in &on {
             let p = at.unwrap_or_else(|| {
@@ -947,7 +996,7 @@ impl App {
         }
         if !back.is_empty() {
             // first out of the way, to the right of them all, so no two screens lie over each other
-            let right = back.iter().map(|(_, w)| w.at.map_or(0, |p| p.x) + (w.mode.size.w as f64 / w.scale).ceil() as i32).max();
+            let right = back.iter().map(|(_, w)| w.at.map_or(0, |p| p.x) + (w.mode.size.w as f64 / w.drawn_scale()).ceil() as i32).max();
             let mut changes = back.clone();
             changes.push((name.to_string(), Want { at: Some((right.unwrap_or(0).clamp(0, 65536), 0).into()), ..own }));
             self.configure_outputs(changes, false)?;
@@ -1022,6 +1071,35 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Where a screen was placed (None: nowhere), the size it was counted with then, and its size now.
+    type Placed = (Option<(i32, i32)>, (i32, i32), (i32, i32));
+
+    #[test]
+    fn screens_beside_one_of_another_size_than_counted_stand_against_it_still() {
+        let run = |screens: &[Placed]| -> Vec<Option<(i32, i32)>> {
+            let s: Vec<_> = screens.iter().map(|(p, was, is)| (p.map(Into::into), (*was).into(), (*is).into())).collect();
+            edges_kept(&s).into_iter().map(|p| p.map(|p| (p.x, p.y))).collect()
+        };
+        let (moved, now) = ((1289, 859), (1302, 868)); // 2256x1504 at 175 %
+        let same = (1920, 1080);
+        // one beside it, one beside that one, and one below it
+        assert_eq!(
+            run(&[
+                (Some((3209, 0)), same, same),
+                (Some((0, 0)), moved, now),
+                (Some((1289, 0)), same, same),
+                (Some((0, 859)), same, same),
+                (None, same, same)
+            ]),
+            [Some((3222, 0)), Some((0, 0)), Some((1302, 0)), Some((0, 868)), None]
+        );
+        // counted with the size it has (Settings wrote the file since): as written
+        assert_eq!(run(&[(Some((0, 0)), moved, now), (Some((1302, 0)), same, same)]), [Some((0, 0)), Some((1302, 0))]);
+        // to the left of it, or apart from it on purpose: as written
+        assert_eq!(run(&[(Some((0, 0)), moved, now), (Some((-1920, 0)), same, same)]), [Some((0, 0)), Some((-1920, 0))]);
+        assert_eq!(run(&[(Some((0, 0)), moved, now), (Some((1289, 4000)), same, same)]), [Some((0, 0)), Some((1289, 4000))]);
+    }
 
     fn mode(w: i32, h: i32, mhz: i32) -> Mode {
         Mode { size: (w, h).into(), refresh: mhz }

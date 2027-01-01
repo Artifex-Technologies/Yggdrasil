@@ -479,7 +479,8 @@ flip seq=N t_us=N since_us=N game=0|1 game_since_us=N commit_us=N direct=0|1 vrr
 - `game`: the flip shows a new frame of the full screen window. `game_since_us`, since the last flip that showed one, and
   `commit_us`, from that window's last commit before the frame was queued to the flip, come only with `game=1`, each only
   when known.
-- `direct`: the frame went to the screen directly (scanout); `vrr`: variable refresh was on.
+- `direct`: the frame went to the screen directly (scanout); `vrr`: variable refresh was on. A frame sent again while a game stands still under
+  variable refresh is a flip like any other, with `game=0 direct=0 vrr=1`.
 - An unknown screen answers `error: no output NAME`. A reader that stops reading is let go once its socket is full; the
   compositor never waits for it. Nothing is measured for a screen no one watches.
 

@@ -19,8 +19,9 @@ use crate::shell::{Action, CardHit, Model, PowerAct, StartAct};
 pub enum Card<'a> {
     /// The calendar, this many months from the present one, with what can be pressed on the notifications under it (when they are there).
     Calendar(i32, Vec<NAct>),
-    /// An add-on's card, by its index in `Model::addons`, and the field that is typed in: its id and what it holds.
-    Addon(usize, Option<&'a (String, String)>),
+    /// An add-on's card, by its index in `Model::addons`, and the field that is typed in, its id and what it holds, and what
+    /// the keys have reached.
+    Addon(usize, Option<&'a (String, String)>, Option<&'a CardHit>),
     Fylgja(&'a FyState, &'a [FHit]),
 }
 
@@ -83,15 +84,15 @@ impl Said<'_> {
 pub fn say(update: &mut TreeUpdate, table: &mut HashMap<u64, Action>, m: &Model, card: &Card, (today, stats): (NodeId, NodeId)) {
     let name = match card {
         Card::Calendar(..) => "calendar".to_string(),
-        Card::Addon(i, _) => format!("add-on {}", m.addons.get(*i).map_or("", |a| &a.id)),
+        Card::Addon(i, ..) => format!("add-on {}", m.addons.get(*i).map_or("", |a| &a.id)),
         Card::Fylgja(..) => "fylgja".into(),
     };
     let said = Said { update, table, kids: vec![], card: name };
     match card {
         Card::Calendar(offset, notes) => month(said, m, *offset, notes),
-        Card::Addon(i, field) => {
+        Card::Addon(i, field, on) => {
             if let Some(a) = m.addons.get(*i) {
-                addon(said, a, m.now_secs, *field);
+                addon(said, a, m.now_secs, *field, *on);
             }
         }
         Card::Fylgja(st, hits) => section(said, m, st, hits, (today, stats)),
@@ -152,13 +153,17 @@ fn joined(parts: &[&str]) -> String {
     parts.iter().copied().filter(|p| !p.is_empty()).collect::<Vec<_>>().join(", ")
 }
 
-fn addon(mut said: Said, a: &View, now: i64, typed: Option<&(String, String)>) {
+fn addon(mut said: Said, a: &View, now: i64, typed: Option<&(String, String)>, on: Option<&CardHit>) {
     // a card's button is told by its place and its name: when the add-on puts another one there, a reader's click on the one that
     // was read finds nothing
     let mut place = 0;
     let mut press = |said: &mut Said, role: Role, name: &str, about: &str, hit: CardHit| {
         place += 1;
         let id = hashed(&format!("{} {place} {name} {hit:?}", said.card));
+        // the reader follows the keys
+        if on == Some(&hit) {
+            said.update.focus = id;
+        }
         said.press(id, role, name, about, Action::Card(hit));
         id
     };
@@ -214,8 +219,8 @@ fn addon(mut said: Said, a: &View, now: i64, typed: Option<&(String, String)>) {
                 if let Some((_, n)) = said.update.nodes.iter_mut().find(|(j, _)| *j == node) {
                     n.set_value(here.map_or(value.as_str(), |(_, t)| t.as_str()));
                 }
-                // the reader follows the typing
-                if here.is_some() {
+                // and the typing
+                if here.is_some() && on.is_none() {
                     said.update.focus = node;
                 }
             }
@@ -403,7 +408,7 @@ mod tests {
         m.addons = vec![crate::addons::parse("weather", "Weather", &format!(r#"{{"text":"1","lines":[{rain}]}}"#))];
         for open in [false, true] {
             m.addons[0].opened = open.then(|| "Rain".into());
-            let (says, does, update) = told(&m, &Card::Addon(0, None));
+            let (says, does, update) = told(&m, &Card::Addon(0, None, None));
             assert_eq!(does.get("Rain, 0 to 2 mm/h"), Some(&Action::Card(CardHit::Fold("Rain".into()))), "{says:?}");
             let button = update.nodes.iter().find(|(_, n)| n.label() == Some("Rain, 0 to 2 mm/h")).unwrap();
             assert_eq!((button.1.is_expanded(), button.1.description()), (Some(open), Some("3 mm in all")));
@@ -437,7 +442,7 @@ mod tests {
             settings: Some(vec!["true".into()]),
             ..Default::default()
         }];
-        let (says, does, update) = told(&m, &Card::Addon(0, None));
+        let (says, does, update) = told(&m, &Card::Addon(0, None, None));
         for want in [
             "Label This week, 3 h, 40%",
             "Label 2 minutes left, Tea",
@@ -468,9 +473,13 @@ mod tests {
         assert_eq!(field(&update), (Some("Tea".into()), false));
         // typed in: what stands there now, and the reader's focus
         let typed = ("name".to_string(), "Gre".to_string());
-        assert_eq!(field(&told(&m, &Card::Addon(0, Some(&typed))).2), (Some("Gre".into()), true));
+        assert_eq!(field(&told(&m, &Card::Addon(0, Some(&typed), None)).2), (Some("Gre".into()), true));
+        // the keys went on from there, to the settings
+        let (_, _, update) = told(&m, &Card::Addon(0, Some(&typed), Some(&CardHit::Settings)));
+        let focus = update.nodes.iter().find(|(id, _)| *id == update.focus).unwrap();
+        assert_eq!(focus.1.label(), Some("Settings"));
         // a card that went meanwhile
-        assert!(told(&m, &Card::Addon(4, None)).0.is_empty());
+        assert!(told(&m, &Card::Addon(4, None, None)).0.is_empty());
     }
 
     /// Every part of Fylgja as it is drawn: whatever can be pressed there has a name, or is told elsewhere.

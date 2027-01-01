@@ -34,6 +34,7 @@ use resvg::tiny_skia::Pixmap;
 use crate::drawn::{Counted, Key};
 use crate::paint::{self, Fonts, Icons, Rgba};
 use crate::quick::{self, Pal};
+use crate::saver::Later;
 use crate::tones::{self, WHITE};
 
 pub const MAX_KEPT: usize = 200;
@@ -215,9 +216,16 @@ pub struct Group {
     pub items: Vec<Notif>,
 }
 
+/// The file the list is kept in, and the thread that writes it.
+struct Kept {
+    file: PathBuf,
+    later: Later,
+}
+
 #[derive(Default)]
 pub struct Store {
-    items: Vec<Notif>,
+    /// (Each shared with the write that waits, so that a change copies no text.)
+    items: Vec<Arc<Notif>>,
     /// Groups the user opened out.
     pub expanded: HashSet<String>,
     /// Where the open list starts.
@@ -241,39 +249,44 @@ pub struct Store {
     pub dnd: Dnd,
     /// Arrived since the list was last looked at (in memory only: after a restart everything counts as seen).
     unread: HashSet<u32>,
-    path: Option<PathBuf>,
+    /// None: kept nowhere.
+    kept: Option<Kept>,
 }
 
-pub fn state_path() -> Option<PathBuf> {
-    Some(yggdrasil_conf::dirs::state().join("notifications.json"))
+pub fn state_path() -> PathBuf {
+    yggdrasil_conf::dirs::state().join("notifications.json")
 }
 
 impl Store {
-    pub fn load(path: Option<PathBuf>) -> Store {
-        let mut st = Store { path, ..Store::default() };
-        if let Some(p) = &st.path {
-            if let Ok(t) = std::fs::read_to_string(p) {
-                if let Ok(v) = serde_json::from_str::<serde_json::Value>(&t) {
-                    st.items = v.as_array().map(|a| a.iter().filter_map(Notif::from_json).collect()).unwrap_or_default();
-                }
-            }
-        }
-        st
+    pub fn load(file: PathBuf, later: Later) -> Store {
+        let text = std::fs::read_to_string(&file).unwrap_or_default();
+        let all: Vec<serde_json::Value> = serde_json::from_str(&text).unwrap_or_default();
+        let items = all.iter().filter_map(Notif::from_json).map(Arc::new).collect();
+        Store { items, kept: Some(Kept { file, later }), ..Store::default() }
     }
 
-    /// Whether it is written.
-    pub fn save(&self) -> bool {
-        let Some(p) = &self.path else { return false };
-        if let Some(dir) = p.parent() {
-            let _ = std::fs::create_dir_all(dir);
-        }
-        let text = serde_json::Value::Array(self.items.iter().map(Notif::to_json).collect()).to_string();
-        let tmp = p.with_extension("json.tmp");
-        std::fs::write(&tmp, text).is_ok() && std::fs::rename(&tmp, p).is_ok()
+    /// Has the list written within a second, with what else changes until then. `tell` hears whether it is, or nothing when the list
+    /// is kept nowhere.
+    pub fn save(&self, tell: Option<std::sync::mpsc::Sender<bool>>) {
+        let Some(Kept { file, later }) = &self.kept else { return };
+        // (without who waits for an answer, which is not written: one that is over would seem to go on until then, `Numbers::anothers`)
+        let plain = |n: &Arc<Notif>| match n.asks {
+            Some(_) => Arc::new(Notif { asks: None, ..Notif::clone(n) }),
+            None => n.clone(),
+        };
+        let (file, items) = (file.clone(), self.items.iter().map(plain).collect::<Vec<_>>());
+        later.save("the notifications were", tell, move || {
+            if let Some(dir) = file.parent() {
+                let _ = std::fs::create_dir_all(dir);
+            }
+            let text = serde_json::Value::Array(items.iter().map(|n| n.to_json()).collect()).to_string();
+            let tmp = file.with_extension("json.tmp");
+            std::fs::write(&tmp, text).and_then(|()| std::fs::rename(&tmp, &file)).map_err(|e| e.to_string())
+        });
     }
 
     pub fn iter(&self) -> impl Iterator<Item = &Notif> {
-        self.items.iter()
+        self.items.iter().map(|n| &**n)
     }
 
     pub fn ids(&self) -> impl Iterator<Item = u32> + '_ {
@@ -290,25 +303,24 @@ impl Store {
         self.view.rows.iter().map(|r| r.id).collect()
     }
 
-    #[cfg(test)]
     pub fn is_empty(&self) -> bool {
         self.items.is_empty()
     }
 
     pub fn get(&self, id: u32) -> Option<&Notif> {
-        self.items.iter().find(|n| n.id == id)
+        self.iter().find(|n| n.id == id)
     }
 
     /// Adds a notification; one with the same id (an app updating its own) is replaced in place, and one with other buttons
     /// takes the keyboard off them. A question with only its text changed stays where it is, with its time. A full list drops its
-    /// oldest, but no question that waits, and a further question than those is not kept. Whether it is written.
-    pub fn add(&mut self, mut n: Notif) -> bool {
+    /// oldest, but no question that waits, and a further question than those is not kept.
+    pub fn add(&mut self, mut n: Notif) {
         let id = n.id;
         let waiting = |n: &&Notif| n.asks.is_some();
-        if n.asks.is_some() && self.items.iter().filter(waiting).filter(|o| o.id != id).count() >= MAX_KEPT {
+        if n.asks.is_some() && self.iter().filter(waiting).filter(|o| o.id != id).count() >= MAX_KEPT {
             self.remove(id);
             drop_image(&n);
-            return false;
+            return;
         }
         self.unread.insert(id);
         let goes_on = self.get(id).filter(|old| same_question(old, &n)).map(|old| old.time);
@@ -317,7 +329,7 @@ impl Store {
             if old.image != n.image {
                 drop_image(old);
             }
-            let old = std::mem::replace(old, n);
+            let old = std::mem::replace(old, Arc::new(n));
             self.texts.remove(&id);
             if self.focus.is_some_and(|f| f.0 == id && f.1.answers())
                 && self.get(id).is_none_or(|n| n.list_buttons() != old.list_buttons() || n.list_reply() != old.list_reply())
@@ -329,7 +341,7 @@ impl Store {
                 self.reply = None;
             }
         } else {
-            self.items.push(n);
+            self.items.push(Arc::new(n));
             while self.items.len() > MAX_KEPT {
                 let Some(oldest) = self.items.iter().position(|o| o.asks.is_none() && o.id != id) else { break };
                 let o = self.items.remove(oldest);
@@ -341,7 +353,7 @@ impl Store {
         if self.focus.is_none_or(|f| f.0 == id) && goes_on.is_none() && self.get(id).is_some_and(|n| n.asks.is_some()) {
             self.seek = Some((id, Side::Top));
         }
-        self.save()
+        self.save(None);
     }
 
     /// What goes with a notification that left the list: its picture, its unread mark, its opened row and the keyboard's place on it.
@@ -367,8 +379,8 @@ impl Store {
         let n = self.items.remove(i);
         self.forget(&n);
         self.forget_empty_groups();
-        self.save();
-        Some(n)
+        self.save(None);
+        Some(Arc::unwrap_or_clone(n))
     }
 
     pub fn unread_count(&self) -> usize {
@@ -381,7 +393,7 @@ impl Store {
     }
 
     pub fn clear_group(&mut self, key: &str) -> Vec<Notif> {
-        let (gone, kept): (Vec<Notif>, Vec<Notif>) = std::mem::take(&mut self.items).into_iter().partition(|n| n.group_key() == key);
+        let (gone, kept): (Vec<_>, Vec<_>) = std::mem::take(&mut self.items).into_iter().partition(|n| n.group_key() == key);
         self.items = kept;
         self.cleared(gone)
     }
@@ -393,11 +405,11 @@ impl Store {
     }
 
     /// These were cleared from the list.
-    fn cleared(&mut self, gone: Vec<Notif>) -> Vec<Notif> {
+    fn cleared(&mut self, gone: Vec<Arc<Notif>>) -> Vec<Notif> {
         gone.iter().for_each(|n| self.forget(n));
         self.forget_empty_groups();
-        self.save();
-        gone
+        self.save(None);
+        gone.into_iter().map(Arc::unwrap_or_clone).collect()
     }
 
     /// The groups, the one with the newest notification first; inside a group the newest first too.
@@ -416,7 +428,7 @@ impl Store {
             if n.app.len() > g.name.len() && g.name.is_empty() {
                 g.name = n.app.clone();
             }
-            g.items.push(n.clone());
+            g.items.push(Notif::clone(n));
         }
         let mut out: Vec<Group> = map.into_values().collect();
         for g in &mut out {
@@ -427,6 +439,11 @@ impl Store {
         }
         out.sort_by(|a, b| b.items[0].time.cmp(&a.items[0].time).then(b.items[0].id.cmp(&a.items[0].id)));
         out
+    }
+
+    /// How high the list has to be to show one of its notifications whole, a question that waits with its buttons.
+    pub fn needs(&self) -> f32 {
+        HEAD_H + if self.waits() { BUTTONS_H } else { 0.0 } + FOOT_H
     }
 
     /// Whether a question in it waits for an answer.
@@ -444,12 +461,14 @@ impl Store {
     pub fn sender_gone(&mut self, sender: &str) -> Vec<u32> {
         let mut deaf = vec![];
         for n in self.items.iter_mut().filter(|n| n.from.as_deref() == Some(sender)) {
+            let n = Arc::make_mut(n);
             n.from = None;
             deaf.push(n.id);
         }
         let its = self.items.iter_mut().filter(|n| n.asks.as_ref().is_some_and(|a| a.name == sender));
         let ids: Vec<u32> = its
             .map(|n| {
+                let n = Arc::make_mut(n);
                 n.asks = None;
                 n.id
             })
@@ -1784,10 +1803,16 @@ fn judged_files(addr: &str) -> Vec<Judged> {
     v.as_array().into_iter().flatten().filter_map(judged).collect()
 }
 
-/// Hands a notification on and waits until the list has kept it; false when it could not (a full disk, a panel that ends).
-fn hand_on(tx: &calloop::channel::Sender<NMsg>, n: Notif) -> bool {
-    let (kept, answer) = std::sync::mpsc::channel();
-    tx.send(NMsg::Alert(Box::new(n), kept)).is_ok() && answer.recv().unwrap_or(false)
+/// Hands the notifications on together, as the list is written once for them all, and waits until it has kept them. The marks of
+/// those it has: none of one it could not keep (a full disk, a panel that ends).
+fn hand_on(tx: &calloop::channel::Sender<NMsg>, all: Vec<Told>) -> Vec<String> {
+    let waits = all.into_iter().map(|Told { note, marks }| {
+        let (kept, answer) = std::sync::mpsc::channel();
+        let _ = tx.send(NMsg::Alert(Box::new(note), kept));
+        (answer, marks)
+    });
+    let waits: Vec<_> = waits.collect();
+    waits.into_iter().filter(|(answer, _)| answer.recv() == Ok(true)).flat_map(|(_, marks)| marks).collect()
 }
 
 /// The security monitor's alerts, from its local API (its integration's `api`), as notifications. The panel waits on the
@@ -1820,12 +1845,10 @@ pub fn spawn_security_alerts(tx: calloop::channel::Sender<NMsg>) {
                 std::thread::sleep(Duration::from_secs(5));
                 continue;
             };
-            for told in feed.read(&list, min, &|| judged_files(&addr)) {
-                // written down as known only now: a panel that ends in between tells it again
-                if hand_on(&tx, told.note) {
-                    feed.known.note(told.marks);
-                }
-            }
+            let told = feed.read(&list, min, &|| judged_files(&addr));
+            // written down as known only once they are kept: a panel that ends in between tells them again
+            let kept = hand_on(&tx, told);
+            feed.known.note(kept);
         }
     });
 }
@@ -1882,8 +1905,6 @@ const ITEM_H: f32 = 46.0;
 const FOOT_H: f32 = 34.0;
 /// What a line of buttons adds to its row's height, and the reply field too, in this list and in the notification centre's.
 pub const BUTTONS_H: f32 = 32.0;
-/// How high the list has to be to show a waiting question whole.
-pub const QUESTION_LIST_H: f32 = HEAD_H + BUTTONS_H + FOOT_H;
 
 /// From one line of an opened row's text to the next.
 pub const LINE_H: f32 = 16.0;
@@ -2144,6 +2165,10 @@ pub fn paint_list(
 ) -> Vec<(Rect, NAct)> {
     let mut hits: Vec<(Rect, NAct)> = vec![];
     let (ax, ay, aw, ah) = area;
+    // (on a very small screen the month reaches down to here: its days are not drawn over)
+    if ah < FOOT_H {
+        return hits;
+    }
     let groups = store.groups();
     if groups.is_empty() {
         let msg = "No notifications";
@@ -2571,7 +2596,7 @@ pub fn seen_for() -> Duration {
 
 /// A time the tests give their panel in place of its own, in milliseconds (packages/compositor/tests/apps.rs); a release build
 /// never looks.
-fn tests_ms(var: &str) -> Option<Duration> {
+pub fn tests_ms(var: &str) -> Option<Duration> {
     let ms = cfg!(debug_assertions).then(|| std::env::var(var).ok()).flatten()?;
     ms.parse().ok().map(Duration::from_millis)
 }
@@ -2735,8 +2760,8 @@ struct Toast {
     high: Heights,
 }
 
-/// How high a pop-up is with at most one line of its text, two, and so on (`toast_heights`).
-type Heights = [f32; TOAST_LINES];
+/// How high a pop-up is with its title alone, with at most one line of its text, two, and so on (`toast_heights`).
+type Heights = [f32; TOAST_LINES + 1];
 
 /// How high pop-ups of these heights are together.
 fn stacked(heights: impl Iterator<Item = f32>) -> f32 {
@@ -2836,7 +2861,7 @@ impl Toasts {
                 self.0[i].high = if t.place == Place::Up { std::array::from_fn(|l| now[l].max(t.high[l])) } else { now };
             }
             let with = up.iter().copied().chain([i]).chain(other);
-            if up.is_empty() || stacked(with.map(|i| self.0[i].high[0])) <= room + 0.5 {
+            if up.is_empty() || stacked(with.map(|i| self.0[i].high[1])) <= room + 0.5 {
                 asking += usize::from(ask);
                 up.push(i);
             } else if ask {
@@ -2862,10 +2887,11 @@ impl Toasts {
         new
     }
 
-    /// How many lines of their text the pop-ups have at most on a surface this high, all of them as many.
+    /// How many lines of their text the pop-ups have at most on a surface this high, all of them as many. None: one alone that has no
+    /// room for more than a line of its title.
     fn lines(&self, room: f32) -> usize {
-        let high = |lines: &usize| stacked(self.0.iter().filter(|t| t.place == Place::Up).map(|t| t.high[lines - 1]));
-        (2..=TOAST_LINES).rev().find(|l| high(l) <= room + 0.5).unwrap_or(1)
+        let high = |lines: &usize| stacked(self.0.iter().filter(|t| t.place == Place::Up).map(|t| t.high[*lines]));
+        (1..=TOAST_LINES).rev().find(|l| high(l) <= room + 0.5).unwrap_or(0)
     }
 
     /// The pop-ups were drawn at `now`: the ones that came on screen with it, whose time starts.
@@ -2893,6 +2919,8 @@ pub fn toast_time(n: &Notif) -> Duration {
 pub const TOAST_W: u32 = 360;
 /// A pop-up with one line of its title and one of its text.
 const TOAST_H: f32 = 78.0;
+/// One with a line of its title alone: its icon, and as much under it as over it.
+const TOAST_LEAST: f32 = 64.0;
 /// The most lines of its text it has, and of its title.
 const TOAST_LINES: usize = 3;
 const TOAST_TITLE: usize = 2;
@@ -2944,12 +2972,15 @@ fn button_widths(wanted: &[f32], room: f32) -> Vec<f32> {
     wanted.to_vec()
 }
 
-/// The lines of a pop-up: its title, which takes a second only when it needs it, and up to `most` of its text. A text without a title
-/// has the title's place.
+/// The lines of a pop-up: its title, which takes a second only when it needs it, and up to `most` of its text; with none of that the
+/// title has one. A text without a title has the title's place.
 fn toast_words(n: &Notif, most: usize, fonts: &Fonts) -> (Vec<String>, Vec<String>) {
     let lines = |font, size, text: &str, most| crate::fylgja::wrap(font, size, text, TOAST_RIGHT - TOAST_LEFT, most).0;
     if n.summary.is_empty() {
-        return (lines(&fonts.bold, 13.0, &n.body, most), vec![]);
+        return (lines(&fonts.bold, 13.0, &n.body, most.max(1)), vec![]);
+    }
+    if most == 0 {
+        return (lines(&fonts.bold, 13.0, &n.summary, 1), vec![]);
     }
     (lines(&fonts.bold, 13.0, &n.summary, TOAST_TITLE), lines(&fonts.regular, 12.0, &n.body, most))
 }
@@ -2957,10 +2988,10 @@ fn toast_words(n: &Notif, most: usize, fonts: &Fonts) -> (Vec<String>, Vec<Strin
 /// How high a pop-up is: its lines, a row for the app's buttons when it has any, and one for the reply field when it takes a reply.
 pub fn toast_heights(n: &Notif, fonts: &Fonts) -> Heights {
     let rows = usize::from(!toast_actions(n).is_empty()) + usize::from(n.takes_reply());
-    std::array::from_fn(|i| {
-        let (title, text) = toast_words(n, i + 1, fonts);
+    std::array::from_fn(|most| {
+        let (title, text) = toast_words(n, most, fonts);
         let words = toast_line((title.len() + text.len()).saturating_sub(1), !text.is_empty()) + 20.0;
-        words.max(TOAST_H) + rows as f32 * TOAST_ACTIONS_H
+        words.max(if most == 0 { TOAST_LEAST } else { TOAST_H }) + rows as f32 * TOAST_ACTIONS_H
     })
 }
 
@@ -3050,8 +3081,9 @@ pub fn paint_toasts(
     let mut bottom = h;
     for t in toasts.0.iter().rev().filter(|t| t.place == Place::Up) {
         let Some(n) = store.get(t.id) else { continue };
-        let ch = t.high[lines - 1];
-        let y = bottom - ch;
+        let ch = t.high[lines];
+        // (where even that has no room, what is cut off is its foot)
+        let y = if lines == 0 { (bottom - ch).max(0.0) } else { bottom - ch };
         bottom = y - TOAST_GAP;
         let r = (0.0, y, w, ch);
         let first_hit = hits.len();
@@ -3145,6 +3177,7 @@ pub fn toast_part(a: &crate::shell::Action) -> Option<NAct> {
 #[cfg(test)]
 pub mod tests {
     use super::*;
+    use crate::saver::Saver;
 
     /// A stand-in for the security monitor's API on loopback: answers each request with the next of `answers` (a status and
     /// a body) and notes the paths asked.
@@ -3626,7 +3659,8 @@ pub mod tests {
     #[test]
     fn a_waiting_question_has_its_buttons_in_the_list() {
         let dir = std::env::temp_dir().join(format!("ygg-notify-asks-{}", std::process::id()));
-        let mut s = Store::load(Some(dir.join("n.json")));
+        let saver = Saver::start(|| {});
+        let mut s = Store::load(dir.join("n.json"), saver.later());
         s.add(question(1, "Firewall", 10, ":1.5"));
         s.add(n(2, "Mail", "a letter", 20));
         s.add(question(3, "Backup", 30, ":1.6"));
@@ -3658,7 +3692,8 @@ pub mod tests {
         assert_eq!(shown(&s), [(4, true, HEAD_H), (2, true, HEAD_H), (1, true, HEAD_H + BUTTONS_H)]);
 
         // the panel starts again: the question is kept, its buttons are not shown
-        let back = Store::load(Some(dir.join("n.json")));
+        saver.flush();
+        let back = Store::load(dir.join("n.json"), saver.later());
         assert!(back.get(1).is_some() && back.questions().is_empty());
         assert_eq!(shown(&back).last(), Some(&(1, true, HEAD_H)));
         let _ = std::fs::remove_dir_all(dir);
@@ -3669,7 +3704,7 @@ pub mod tests {
     fn laid_out(rows: &[(u32, f32, bool, usize)], room: f32) -> Store {
         let asks = |buttons: usize| (buttons > 0).then(|| Asker::from(":1.5"));
         let its = rows.iter().filter(|r| r.0 > 0).map(|r| Notif { asks: asks(r.3), ..n(r.0, "App", "Title", 0) });
-        let mut s = Store { items: its.collect(), ..Store::default() };
+        let mut s = Store { items: its.map(Arc::new).collect(), ..Store::default() };
         let line = |r: &(u32, f32, bool, usize)| Line {
             id: Some(r.0).filter(|id| *id > 0),
             height: r.1,
@@ -3687,11 +3722,10 @@ pub mod tests {
     #[test]
     fn a_key_goes_to_no_question_that_was_answered() {
         use crate::fylgja::{DOWN, TAB};
-        let dir = std::env::temp_dir().join(format!("ygg-notify-gone-{}", std::process::id()));
         let line = |id: u32| Line { id: Some(id), height: 86.0, buttons: 3, ..Line::default() };
         for key in [DOWN, TAB] {
-            let mut s = Store::load(Some(dir.join("n.json")));
-            [1, 2, 3].into_iter().for_each(|id| _ = s.add(question(id, "Firewall", 10 + u64::from(id), ":1.5")));
+            let mut s = Store::default();
+            [1, 2, 3].into_iter().for_each(|id| s.add(question(id, "Firewall", 10 + u64::from(id), ":1.5")));
             s.place(vec![line(3), line(2), line(1)], 400.0, false);
             s.remove(3);
             assert_eq!(s.key(key, false), ListKey::Focus(2, On::Button(0)));
@@ -3701,7 +3735,6 @@ pub mod tests {
             [2, 1].into_iter().for_each(|id| _ = s.remove(id));
             assert_eq!(s.key(key, false), ListKey::Nothing, "none is left");
         }
-        let _ = std::fs::remove_dir_all(dir);
     }
 
     /// The keyboard among the list's buttons: into them with Down or Tab, along one question and from one to the next, out above
@@ -3996,7 +4029,7 @@ pub mod tests {
     fn on_a_low_screen_there_are_fewer_pop_ups() {
         let (mut s, mut t) = (Store::default(), Toasts::default());
         // a question is 100 high here, one with a long title 150, anything else 80
-        let high = |n: &Notif| [if n.asks.is_none() { 80.0 } else { 100.0 + n.body.len() as f32 }; TOAST_LINES];
+        let high = |n: &Notif| [if n.asks.is_none() { 80.0 } else { 100.0 + n.body.len() as f32 }; TOAST_LINES + 1];
         let fill = |t: &mut Toasts, s: &Store, room: f32| (t.fill(s, None, room, high), t.up());
         let two = 200.0 + TOAST_GAP;
         for id in 1..=4 {
@@ -4268,11 +4301,11 @@ pub mod tests {
         assert_eq!(first(&s), 6, "it is the last of what fits: 400 less the foot, itself and five headings");
         settle(&mut s, FOOT_H + 20.0);
         assert_eq!(first(&s), 1, "less room than it needs: as much of it as fits");
-        settle(&mut s, QUESTION_LIST_H);
+        settle(&mut s, HEAD_H + BUTTONS_H + FOOT_H);
         assert_eq!((first(&s), s.scroll.into), (1, 0.0), "room for it alone");
         // the wheel: it stays where the person put it, within its rows
         s.wheel(-5);
-        settle(&mut s, QUESTION_LIST_H);
+        settle(&mut s, HEAD_H + BUTTONS_H + FOOT_H);
         assert_eq!(first(&s), 6);
         s.wheel(100);
         settle(&mut s, 400.0);
@@ -4315,7 +4348,7 @@ pub mod tests {
         s.add(n(2, "Mail", "newer", 2));
         s.opened();
         let p = quick::pal(true);
-        for (h, buttons) in [(QUESTION_LIST_H, 3), (QUESTION_LIST_H - 20.0, 0), (FOOT_H + 30.0, 0)] {
+        for (h, buttons) in [(s.needs(), 3), (s.needs() - 20.0, 0), (FOOT_H + 30.0, 0)] {
             let mut pix = Pixmap::new(400, h as u32).unwrap();
             s.settle((400.0, h), &fonts);
             let hits = paint_list(&mut pix, 1.0, (0.0, 0.0, 400.0, h), &s, &p, (0.0, 0.0), 9, &fonts, &mut icons);
@@ -4400,7 +4433,7 @@ pub mod tests {
         // the monitor restarts: its session's alerts come back with the times of the replay
         let replay = [alert("2026-11-24T03:00:00Z", "old"), alert("2026-11-24T03:00:01Z", "A")];
         assert!(fresh_alerts(&replay, &mut seen, false).is_empty(), "nothing announced twice");
-        let mut store = Store::load(None);
+        let mut store = Store::default();
         store.add(shown);
         assert_eq!(store.len(), 1, "one notification kept");
         // a different alert after the replay is new
@@ -4582,21 +4615,27 @@ pub mod tests {
             assert_eq!(me.signs_in().read(&list, "warning", &Vec::new).len(), 1);
             assert_eq!(marks(), "[]", "not before it is kept");
         }
-        // the panel's side: it answers once the list is written
+        // the panel's side: it answers once the list is written, and has all of them before that
+        let saver = Saver::start(|| {});
         let hands_on = |store: Option<Store>| {
             let (tx, rx) = calloop::channel::channel();
             std::thread::spawn(move || {
-                let Ok(NMsg::Alert(n, kept)) = rx.recv() else { panic!("an alert") };
-                if let Some(mut store) = store {
-                    let _ = kept.send(store.add(*n));
+                let Ok(NMsg::Alert(first, kept)) = rx.recv() else { panic!("an alert") };
+                let Some(mut store) = store else { return };
+                let Ok(NMsg::Alert(second, also)) = rx.recv() else { panic!("another") };
+                for (n, kept) in [(first, kept), (second, also)] {
+                    store.add(*n);
+                    store.save(Some(kept));
                 }
             });
-            hand_on(&tx, n(1, "Monitor", "A", 1))
+            let told = |id: u32, mark: &str| Told { note: n(id, "Monitor", mark, 1), marks: vec![mark.into()] };
+            hand_on(&tx, vec![told(1, "A"), told(2, "B")])
         };
-        assert!(!hands_on(None), "the panel ended");
-        assert!(!hands_on(Some(Store::load(Some(me.file().join("notifications.json"))))), "it could not be written");
-        assert!(hands_on(Some(Store::load(Some(me.0.join("notifications.json"))))));
-        assert!(std::fs::read_to_string(me.0.join("notifications.json")).unwrap().contains("Monitor"));
+        let file = me.0.join("notifications.json");
+        assert!(hands_on(None).is_empty(), "the panel ended");
+        assert!(hands_on(Some(Store::load(me.file().join("notifications.json"), saver.later()))).is_empty(), "it could not be written");
+        assert_eq!(hands_on(Some(Store::load(file.clone(), saver.later()))), ["A", "B"]);
+        assert_eq!(std::fs::read_to_string(file).unwrap().matches("Monitor").count(), 2);
     }
 
     #[test]
@@ -4940,15 +4979,62 @@ pub mod tests {
     fn saved_and_loaded_back() {
         let dir = std::env::temp_dir().join(format!("lab-notify-{}", std::process::id()));
         let path = dir.join("n.json");
-        let mut s = Store::load(Some(path.clone()));
+        let saver = Saver::start(|| {});
+        let mut s = Store::load(path.clone(), saver.later());
         let mut a = n(7, "Mail", "hello", 55);
         a.actions = vec![("default".into(), "Open".into()), (INLINE_REPLY.into(), "Reply".into())];
         a.reply = "Write back".into();
         a.urgency = 2;
         s.add(a.clone());
-        let back = Store::load(Some(path));
+        saver.flush();
+        let back = Store::load(path, saver.later());
         assert_eq!(back.get(7), Some(&a));
         assert_eq!(back.ids().collect::<Vec<_>>(), [7]);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Each change wrote the whole list, 424 KB of 200 long ones (YGG-608).
+    #[test]
+    fn many_changes_are_one_write_and_none_is_lost_at_the_end() {
+        let dir = std::env::temp_dir().join(format!("ygg-notify-writes-{}", std::process::id()));
+        let path = dir.join("n.json");
+        let (tx, writes) = std::sync::mpsc::channel();
+        let saver = Saver::start(move || _ = tx.send(()));
+        // (held up, so that a slow computer makes no second write of it)
+        let (go, wait) = std::sync::mpsc::channel::<()>();
+        saver.save("the first was", move || wait.recv().map_err(|e| e.to_string()));
+        let mut s = Store::load(path.clone(), saver.later());
+        (1..=30).for_each(|id| s.add(n(id, if id % 2 == 0 { "Mail" } else { "Chat" }, "hello", u64::from(id))));
+        s.add(n(30, "Mail", "changed", 31));
+        s.remove(2);
+        s.clear_group("chat");
+        assert!(!path.exists(), "the panel's own thread writes nothing");
+        go.send(()).unwrap();
+        // the panel's end
+        drop(saver);
+        let writes = writes.try_iter().count();
+        assert!((2..=3).contains(&writes), "the one that held up, the list, and the end's own, if it told already: {writes}");
+        let text = std::fs::read_to_string(&path).unwrap();
+        let all: Vec<Notif> = serde_json::from_str::<Vec<serde_json::Value>>(&text).unwrap().iter().filter_map(Notif::from_json).collect();
+        assert_eq!(all.iter().map(|n| n.id).collect::<Vec<_>>(), (4..=30).step_by(2).collect::<Vec<_>>());
+        assert_eq!(all.last().unwrap().body, s.get(30).unwrap().body);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A write that waits knows nothing of who waits for an answer: a question whose program went is over at once, or nobody could close
+    /// it until then (`Numbers::anothers`).
+    #[test]
+    fn a_write_that_waits_keeps_no_question_open() {
+        let dir = std::env::temp_dir().join(format!("ygg-notify-over-{}", std::process::id()));
+        let saver = Saver::start(|| {});
+        let mut s = Store::load(dir.join("n.json"), saver.later());
+        let q = question(1, "Firewall", 10, ":1.5");
+        let waits = Arc::downgrade(&q.asks.as_ref().unwrap().waits);
+        s.add(q);
+        assert_eq!(waits.strong_count(), 1, "the list's own");
+        s.sender_gone(":1.5");
+        assert_eq!(waits.strong_count(), 0);
+        drop(saver);
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -5179,6 +5265,8 @@ mod render {
             (2.0 * 166.0 + TOAST_GAP, 2, 166.0),
             (300.0, 1, 198.0),
             (170.0, 1, 166.0),
+            (165.0, 1, 136.0),
+            (136.0, 1, 136.0),
         ] {
             let (s, t) = pop_ups(&all, room, &fonts);
             let mut pix = Pixmap::new(2 * TOAST_W, 2 * room as u32).unwrap();
@@ -5188,7 +5276,9 @@ mod render {
             for card in hits.chunks(6).map(|c| c[5].rect) {
                 assert!(card.1 >= 0.0 && card.3 == 2.0 * high, "{card:?} in {room}");
                 let words = (TOAST_LEFT, card.1 / 2.0 + 28.0, TOAST_RIGHT - TOAST_LEFT, high - 2.0 * TOAST_ACTIONS_H - 32.0);
-                assert_eq!(lines_in(&pix, words), 2 + ((high - 150.0) / LINE_H) as usize, "in {room}");
+                // (the lowest has one line of its title, and no text)
+                let lines = if high < 166.0 { 1 } else { 2 + ((high - 150.0) / LINE_H) as usize };
+                assert_eq!(lines_in(&pix, words), lines, "in {room}");
             }
         }
     }
@@ -5207,7 +5297,7 @@ mod render {
             (4, "Mail", "Again", WARNING, false),
             (5, "Mail", "Erase it?", WARNING, true),
         ]);
-        s.items.iter_mut().for_each(|n| n.actions[1].1 = long_label.into());
+        s.items.iter_mut().for_each(|n| Arc::make_mut(n).actions[1].1 = long_label.into());
         s.toggle_group("mail");
         for width in [400.0, 372.0] {
             let mut draw = |s: &mut Store, pointer: (f32, f32)| {
@@ -5643,8 +5733,8 @@ mod render {
                 for open in ["closed", "open"] {
                     let fresh = || {
                         let mut s = notes(&kept);
-                        s.items.iter_mut().for_each(|n| n.time = now - 600 / u64::from(n.id));
-                        s.items[3].icon = "dialog-warning".into();
+                        s.items.iter_mut().for_each(|n| Arc::make_mut(n).time = now - 600 / u64::from(n.id));
+                        Arc::make_mut(&mut s.items[3]).icon = "dialog-warning".into();
                         s.toggle_group("mail");
                         s
                     };

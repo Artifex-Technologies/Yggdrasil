@@ -4299,12 +4299,12 @@ fn a_full_screen_game_covers_its_screen_as_that_changes() {
         covers(&format!("1280x720 picked at scale {scale}"), size, (1280, 720));
         game.pick("HEADLESS-1", (1024, 768));
     }
-    // 1280 pixels are 731 of the desktop's at 175 %, and those 1279: a resolution as wide as the screen is a pixel wider than
-    // its window
+    // 1280 pixels would be 731 of the desktop's at 175 %, and those 1279: the screen is drawn at 211/120, whose 728 are all of
+    // them, and a resolution as wide as the screen is as wide as its window
     comp.must("scale HEADLESS-1 1.75");
     comp.must("resize HEADLESS-1 1280x800");
     game.pick("HEADLESS-1", (1280, 720));
-    game.settles(&comp, "1280x720 at 175 % on a 1280x800 screen", true, (0, 0, 731, 457), (0, 0, 1280, 720));
+    game.settles(&comp, "1280x720 at 175 % on a 1280x800 screen", true, (0, 0, 728, 455), (0, 0, 1280, 720));
     // stretched by the compositor: X11 programs draw at scale 1, the X screen is 1120x840
     game.pick("HEADLESS-1", (1024, 768));
     comp.must("resize HEADLESS-1 1400x1050");

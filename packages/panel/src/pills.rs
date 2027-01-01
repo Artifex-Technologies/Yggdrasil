@@ -107,6 +107,14 @@ pub fn key(k: &mut Key, m: &Model) {
     }
 }
 
+/// Draws an add-on's ring, if it has one, around `at` (pixels) with the radius `r` (units): all of it faint in `ink`, and as far as it
+/// is filled in `col`.
+pub fn draw_ring(pix: &mut Pixmap, s: f32, a: &View, (x, y): (f32, f32), r: f32, ink: Rgba, col: Rgba) {
+    let Some(filled) = a.ring else { return };
+    paint::stroke_arc(pix, x, y, r * s, 2.2 * s, 1.0, (ink.0, ink.1, ink.2, 60));
+    paint::stroke_arc(pix, x, y, r * s, 2.2 * s, filled / 100.0, col);
+}
+
 /// Draws an add-on's icon, `size` units across, from `x` on and around the line `cy` (pixels); false when there is none to draw. A
 /// sign has the panel's own picture, whatever the icon pack.
 pub fn draw_icon(pix: &mut Pixmap, s: f32, icons: &mut Icons, a: &View, (x, cy): (i32, f32), size: f32, c: Rgba) -> bool {
@@ -334,11 +342,7 @@ impl Bar<'_> {
         if !a.icon.is_empty() {
             draw_icon(self.pix, s, self.icons, a, (from as i32, cy), ICON, if sign { col } else { ink });
         }
-        if let Some(p) = a.ring {
-            let (cx, r) = (from + (before - ICON_SLOT + ICON / 2.0) * s, (ICON / 2.0 - 1.5) * s);
-            paint::stroke_arc(self.pix, cx, cy, r, 2.2 * s, 1.0, (ink.0, ink.1, ink.2, 60));
-            paint::stroke_arc(self.pix, cx, cy, r, 2.2 * s, p / 100.0, col);
-        }
+        draw_ring(self.pix, s, a, (from + (before - ICON_SLOT + ICON / 2.0) * s, cy), ICON / 2.0 - 1.5, ink, col);
         paint::draw_text(self.pix, &self.fonts.regular, 12.0 * s, from + before * s, cy, col, &text);
     }
 
