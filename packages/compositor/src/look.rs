@@ -123,17 +123,27 @@ pub fn ease(t: f64) -> f64 {
 pub struct Clock {
     start: Instant,
     stopped: Option<Duration>,
+    pass: Duration,
 }
 
 impl Default for Clock {
     fn default() -> Self {
-        Clock { start: Instant::now(), stopped: None }
+        Clock { start: Instant::now(), stopped: None, pass: Duration::ZERO }
     }
 }
 
 impl Clock {
     pub fn now(&self) -> Duration {
         self.stopped.unwrap_or_else(|| self.start.elapsed())
+    }
+    /// A pass over the screens begins.
+    pub fn begin_pass(&mut self) {
+        self.pass = self.now();
+    }
+    /// When this pass began: every screen drawn in it shows the animations at this time. At its own time each, one could show a
+    /// window just before the end of its animation and the next one end it, and nothing would draw the first again.
+    pub fn pass(&self) -> Duration {
+        self.pass
     }
     pub fn running(&self) -> bool {
         self.stopped.is_none()
@@ -170,6 +180,25 @@ impl RectF {
     fn lerp(a: RectF, b: RectF, p: f64) -> RectF {
         let l = |x: f64, y: f64| x + (y - x) * p;
         RectF { x: l(a.x, b.x), y: l(a.y, b.y), w: l(a.w, b.w), h: l(a.h, b.h) }
+    }
+    /// The smallest rectangle around both.
+    pub fn with(self, other: RectF) -> RectF {
+        let (x, y) = (self.x.min(other.x), self.y.min(other.y));
+        let (right, bottom) = ((self.x + self.w).max(other.x + other.w), (self.y + self.h).max(other.y + other.h));
+        RectF { x, y, w: right - x, h: bottom - y }
+    }
+    /// `by` wider on every side.
+    pub fn grown(self, by: f64) -> RectF {
+        RectF { x: self.x - by, y: self.y - by, w: self.w + 2.0 * by, h: self.h + 2.0 * by }
+    }
+    pub fn overlaps(self, r: Rectangle<i32, Logical>) -> bool {
+        let r = RectF::of(r);
+        self.x < r.x + r.w && r.x < self.x + self.w && self.y < r.y + r.h && r.y < self.y + self.h
+    }
+    /// In whole coordinates.
+    pub fn rounded(self) -> Rectangle<i32, Logical> {
+        let n = |v: f64| v.round() as i32;
+        Rectangle::new((n(self.x), n(self.y)).into(), (n(self.w), n(self.h)).into())
     }
     /// The same middle at `f` of the size, at least 5 x 5 (where a window starts as it opens and ends as it closes).
     fn shrunk(self, f: f64) -> RectF {
@@ -327,7 +356,12 @@ pub fn animating(look: &WinLook) -> bool {
     look.anim.is_some()
 }
 
-/// Where a window was last drawn (for its closing animation).
+/// Whether a window stands at `goal`, as it was last drawn.
+pub fn rests(look: &WinLook, goal: RectF) -> bool {
+    look.anim.is_none() && look.shown == Some(goal)
+}
+
+/// Where a window was last drawn (for its closing animation, and where it is on its way from).
 pub fn shown(look: &WinLook) -> Option<RectF> {
     look.shown
 }
@@ -1034,6 +1068,19 @@ pub fn stretch(rect: RectF, size: Size<i32, Logical>) -> (f64, f64) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// (a screen drawn later in the pass ended an animation that the one before it had shown just before its end)
+    #[test]
+    fn every_screen_of_a_pass_is_drawn_at_the_same_time() {
+        let mut c = Clock::default();
+        c.begin_pass();
+        let first = c.pass();
+        std::thread::sleep(Duration::from_millis(2));
+        assert_eq!(c.pass(), first);
+        assert!(c.now() > first);
+        c.begin_pass();
+        assert!(c.pass() > first);
+    }
 
     #[test]
     fn the_curve_is_quick_at_first_then_eases_out() {

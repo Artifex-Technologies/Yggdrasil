@@ -157,10 +157,11 @@ impl App {
         }
     }
 
-    /// Send what changed (title, focus, maximized, minimized, ...) since last time.
-    pub fn foreign_refresh(&mut self) {
+    /// Send what changed (title, focus, maximized, minimized, ...) since last time: of every window, or of this one alone.
+    pub fn foreign_refresh(&mut self, only: Option<&WlSurface>) {
+        let meant = |s: &WlSurface| only.is_none_or(|o| o == s);
         // the standard list: titles and app ids
-        for (surface, _) in &self.toplevels.listed {
+        for (surface, _) in self.toplevels.listed.iter().filter(|(s, _)| meant(s)) {
             self.list_refresh(surface);
         }
         if self.toplevels.entries.is_empty() {
@@ -168,7 +169,7 @@ impl App {
         }
         let windows: Vec<(Window, bool)> = self.all_windows();
         let mut entries = std::mem::take(&mut self.toplevels.entries);
-        for e in entries.iter_mut() {
+        for e in entries.iter_mut().filter(|e| meant(&e.surface)) {
             let Some((w, min)) = windows.iter().find(|(w, _)| state::is_window_of(w, &e.surface)) else { continue };
             if let Some(new) = describe(self, w, *min) {
                 if new != e.told {

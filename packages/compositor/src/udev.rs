@@ -2238,6 +2238,7 @@ fn schedule(udev: &Rc<RefCell<Udev>>, handle: &LoopHandle<'static, App>) {
 /// Draw every screen that changed and is not waiting for its page flip, nor held after a pass that drew nothing
 /// (`pacing::held`). A screen whose hold ended first sends the frame callbacks it owes.
 fn draw_all(udev: &Rc<RefCell<Udev>>, app: &mut App) {
+    app.clock.begin_pass();
     if !udev.borrow().session.is_active() {
         // another terminal shows: nothing is drawn on the screens, but copies are still made (grim from another session)
         serve_copies(udev, app);
@@ -2509,11 +2510,9 @@ fn note_stuck(b: &mut Udev, now: Instant, again: bool) {
 /// What follows a pass that drew: the window list and the menus are brought up to date, an animation asks for its next frame.
 /// The programs hear that their frame was shown from its page flip (`frame_shown`), not from here.
 fn after_frame(app: &mut App) {
-    if app.animating() {
-        app.wake();
-    }
+    app.keep_moving();
     app.refresh_space();
-    app.foreign_refresh();
+    app.foreign_refresh(None);
     app.workspaces_refresh();
     app.popups.cleanup();
     let _ = app.display_handle.flush_clients();

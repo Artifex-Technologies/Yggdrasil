@@ -260,3 +260,66 @@ fn a_screen_is_copied_as_the_screenshot_shows_it() {
     comp.must("remove-output HEADLESS-2");
     p.until("the second screen's session stopped", |s| s.caps[i2].stopped);
 }
+
+/// A window shared in a call goes on drawing while another one covers it, at its screen's rate. Also where the shadow its program
+/// draws reaches the next screen, which its pictures do not draw: each window has its frames from a screen that they do draw.
+#[test]
+fn a_covered_window_that_is_shared_goes_on_drawing_beside_another_screen() {
+    let _l = limit(60, "a shared window's frames");
+    let comp = Compositor::start(&["--output", "640x480", "--output", "640x480"]);
+    let (mut c, mut p) = (comp.connect(), comp.connect());
+    let _list = p.toplevel_list();
+    let mut told = vec![];
+    for n in 0..5 {
+        let app = format!("test.shared{n}");
+        let w = c.window(&app, "Shared");
+        // 25 pixels of shadow on each side of 200x200
+        w.xdg.set_window_geometry(25, 25, 200, 200);
+        let pictures = [c.buffer(250, 250, RED), c.buffer(250, 250, GREEN)];
+        let show = |c: &mut Client, n: u32| {
+            w.surface.frame(&c.qh, w.index);
+            w.surface.attach(Some(&pictures[n as usize % 2]), 0, 0);
+            w.surface.damage_buffer(0, 0, 250, 250);
+            w.surface.commit();
+            let _ = c.conn.flush();
+        };
+        show(&mut c, 0);
+        comp.wait(5, "the window", |comp| comp.window(&app).is_some());
+        comp.must(&format!("place {} 645 100 200 200", client_id(&comp, &app)));
+        // (over its shadow as well, or a strip of that would show and its screen time it)
+        let cover = c.window("test.cover", "Cover");
+        let region = c.compositor.create_region(&c.qh, ());
+        region.add(0, 0, 440, 400);
+        cover.surface.set_opaque_region(Some(&region));
+        c.draw(&cover, (440, 400), BLUE);
+        comp.must(&format!("place {} 600 50 440 400", client_id(&comp, "test.cover")));
+        c.roundtrip();
+        c.draw(&cover, (440, 400), BLUE);
+        p.roundtrip();
+        let listed = p.listed(&app).expect("the window listed");
+        let (_, session) = p.capture_window(&listed.handle);
+        settle(&comp);
+        let start = c.frames(&w);
+        let mut seen = start;
+        show(&mut c, seen);
+        let end = std::time::Instant::now() + Duration::from_millis(800);
+        while std::time::Instant::now() < end {
+            c.roundtrip();
+            if c.frames(&w) > seen {
+                seen = c.frames(&w);
+                show(&mut c, seen);
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        told.push(seen - start);
+        session.destroy();
+        for w in [&w, &cover] {
+            w.toplevel.destroy();
+            w.xdg.destroy();
+            w.surface.destroy();
+        }
+        c.roundtrip();
+        comp.wait(5, "both gone", |comp| comp.windows().is_empty());
+    }
+    assert!(told.iter().all(|n| *n >= 12), "frames in 0.8 s at 60 Hz, window by window: {told:?}");
+}

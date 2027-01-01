@@ -953,8 +953,12 @@ fn copy_of_the_first(renderer: &str) {
     assert_eq!(pic.count((323, 290, 154, 90), (0, 0, 255)), 154 * 90, "{renderer}: the window from 320,256 to 480,416");
     assert_eq!((pic.at(316, 330).2, pic.at(484, 330).2), (0, 0), "{renderer}: nothing of it beside, its shadow apart");
 
-    // what changes is changed there too, and nothing is drawn once nothing does
+    // what changes is changed there too, by itself (a screenshot draws every screen), and nothing is drawn once nothing does
+    nothing_is_old(&comp, "the copy at rest");
+    let drawn = counts(&comp, "HEADLESS-2").1;
     c.draw(&w, (100, 100), YELLOW);
+    comp.wait(5, "the copy drawn", |c| counts(c, "HEADLESS-2").1 > drawn);
+    nothing_is_old(&comp, "the copy");
     comp.wait(5, "the new colour on the copy", |c| c.screenshot("HEADLESS-2").at(400, 330) == (255, 255, 0));
     let drawn = |comp: &Compositor| comp.must("frames")[0].clone();
     comp.wait(5, "rest", |c| {
