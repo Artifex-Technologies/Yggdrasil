@@ -781,3 +781,94 @@ fn the_magnifier_draws_the_screen_larger_about_the_pointer() {
     assert_eq!(after.count((0, 0, 800, 600), RGB_BLUE), before.count((0, 0, 800, 600), RGB_BLUE));
     assert!(comp.ctl("zoom 9").is_err() && comp.ctl("zoom 0.5").is_err() && comp.ctl("zoom x").is_err());
 }
+
+/// A surface made see-through by the program (wp_alpha_modifier_v1, YGG-638), at each step: drawn in software and with OpenGL ES.
+/// What lies behind it is mixed in and drawn on when it changes, though the surface says that it is opaque; a
+/// change of the factor alone is drawn, without a new picture; a window goes by it as a panel does; nothing behind the lock is
+/// ever seen through a lock surface; and the factor ends with its object.
+fn see_through(renderer: &str) {
+    let comp = Compositor::start_env(&["--size", "640x400"], &[("YGGDRASIL_COMPOSITOR_RENDERER", renderer)], |_| {});
+    let mut c = comp.connect();
+    let all = Anchor::Top | Anchor::Bottom | Anchor::Left | Anchor::Right;
+    let back = c.layer_with(0, Layer::Background, "test-back", all, (0, 0), -1, KeyboardInteractivity::None);
+    c.draw_layer(&back, 0xffff0000);
+    let front = c.layer_with(0, Layer::Overlay, "test-front", Anchor::Top | Anchor::Left, (200, 200), 0, KeyboardInteractivity::None);
+    // it says itself that it covers what is behind it, so nothing there is drawn while it is whole
+    let whole = c.compositor.create_region(&c.qh, ());
+    whole.add(0, 0, 200, 200);
+    front.surface.set_opaque_region(Some(&whole));
+    c.draw_layer(&front, 0xff0000ff);
+    let shows = |what: &str, at: (usize, usize), want: (u8, u8, u8)| {
+        let (mut have, end) = ((0, 0, 0), Instant::now() + Duration::from_secs(5));
+        while Instant::now() < end {
+            have = comp.screenshot("HEADLESS-1").at(at.0, at.1);
+            if near(have, f(want), 2.0) {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        panic!("{renderer}: {what}: {have:?}, not {want:?}");
+    };
+    shows("whole at first", (100, 100), (0, 0, 255));
+    let manager = c.alpha_modifier();
+    let part = manager.get_surface(&front.surface, &c.qh, ());
+    part.set_multiplier(u32::MAX / 2);
+    c.roundtrip();
+    shows("nothing before the commit", (100, 100), (0, 0, 255));
+    // no new picture comes with any of these commits
+    front.surface.commit();
+    c.roundtrip();
+    shows("half", (100, 100), (128, 0, 127));
+    c.draw_layer(&back, 0xff00ff00);
+    shows("half, over what changed behind it", (100, 100), (0, 128, 127));
+    part.set_multiplier(u32::MAX / 4);
+    front.surface.commit();
+    c.roundtrip();
+    shows("a quarter", (100, 100), (0, 191, 64));
+    part.set_multiplier(0);
+    front.surface.commit();
+    c.roundtrip();
+    shows("gone", (100, 100), (0, 255, 0));
+    part.destroy();
+    front.surface.commit();
+    c.roundtrip();
+    shows("whole again without its object", (100, 100), (0, 0, 255));
+    front.layer.destroy();
+    front.surface.destroy();
+    // a window
+    let w = c.window("test.glass", "Glass");
+    c.draw(&w, (200, 150), 0xff0000ff);
+    let info = settle(&comp, &mut c, &w, "test.glass", 0xff0000ff);
+    let middle = ((info.at.0 + info.size.0 / 2) as usize, (info.at.1 + info.size.1 / 2) as usize);
+    shows("a window", middle, (0, 0, 255));
+    let part = manager.get_surface(&w.surface, &c.qh, ());
+    part.set_multiplier(u32::MAX / 2);
+    w.surface.commit();
+    c.roundtrip();
+    shows("a window, half", middle, (0, 128, 127));
+    // the lock: black is behind its surface, and nothing else
+    let mut l = Locker::ask(&comp);
+    l.draw(0, 0xff0000ff);
+    let part = l.c.alpha_modifier().get_surface(&l.surfaces[0].0, &l.c.qh, ());
+    shows("the lock", middle, (0, 0, 255));
+    part.set_multiplier(u32::MAX / 2);
+    l.surfaces[0].0.commit();
+    l.c.roundtrip();
+    shows("the lock, half", middle, (0, 0, 127));
+}
+
+#[test]
+fn a_surface_is_as_see_through_as_its_program_sets_it() {
+    let _l = limit(90, "see-through surfaces");
+    see_through("pixman");
+}
+
+#[test]
+fn a_surface_is_as_see_through_as_its_program_sets_it_with_the_graphics_card() {
+    if !smithay::backend::egl::EGLDevice::enumerate().is_ok_and(|mut all| all.any(|d| d.is_software())) {
+        eprintln!("no software EGL device (Mesa): skipped");
+        return;
+    }
+    let _l = limit(90, "see-through surfaces with OpenGL ES");
+    see_through("gles");
+}
