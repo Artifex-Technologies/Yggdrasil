@@ -272,8 +272,15 @@ fn check(plan: &str) -> Result<(), TestCaseError> {
             continue;
         }
         for a in argv.iter().filter(|a| a.starts_with("/dev")) {
-            let fine = a == "/dev" || chosen.iter().any(|disk| a.starts_with(disk)) || a == "/dev/mapper/example-root";
+            // (or what the install itself has opened as that)
+            let opened = |name: &str| f.calls.iter().any(|(c, _)| c[..2] == ["cryptsetup", "open"] && c.last().unwrap() == name);
+            let fine = a == "/dev" || chosen.iter().any(|disk| a.starts_with(disk)) || a.strip_prefix("/dev/mapper/").is_some_and(opened);
             prop_assert!(fine, "{:?} touched {}", argv, a);
+        }
+        // an encrypted system writes in the clear to nothing but what the firmware and systemd-boot read (YGG-785)
+        let makes = argv[0] == "mkswap" || argv[0].starts_with("mkfs.") && argv[0] != "mkfs.vfat";
+        if makes && p.at("encrypt").truthy() {
+            prop_assert!(argv.last().unwrap().starts_with("/dev/mapper/"), "{:?} is not encrypted", argv);
         }
     }
     for (d, before) in f.disks.iter().zip(&before) {

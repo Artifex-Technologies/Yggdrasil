@@ -400,7 +400,11 @@ small window stayed drawn while clicks passed through it into the game. It comes
   locked; a hidden pointer stays hidden, a dark screen dark, and nothing wakes for it (`renew_pointer` in `src/state.rs`, tests
   `pointer.rs` and `input.rs`). An X11 window that only moved or changed its size under the pointer is told nothing: the X server
   works out the place in it itself. One that comes under a mouse at rest from elsewhere gets the pointer once the X server has taken
-  the window's new place (`x11_taken`: its ConfigureNotify is there), after 100 ms at the latest.
+  the window's new place (`x11_taken`: its ConfigureNotify is there), after 100 ms at the latest. Before the next
+  click or turn of the wheel it is told the place again, with no movement of the mouse, when the X server may have the mouse
+  elsewhere: the window moved within 100 ms after the mouse did, as the X server hears of the two over two connections and may have
+  read them the other way round (the click then landed beside the mouse, in up to 17 of 300 tries made for it), or a finger
+  touched the screen since, which takes XWayland's only pointer along.
 - **What lights a dark screen does nothing else** (YGG-567): with the screens off after the idle time, the first key, click or turn of
   the wheel turns them on and reaches no program, no shortcut and no password field, and neither does its release; the next one
   counts. A modifier is passed on, as it may stay held, but what is pressed while it is held is not. The media keys work in the dark
@@ -655,6 +659,9 @@ connects (below). `YGGDRASIL_COMPOSITOR_XWAYLAND=0` leaves it out. What is writt
   from its edges (`tests/x11.rs` drags the compositor's grip).
 - Small gaps seen: the dock shows a plain icon for xterm (its desktop entry names an XPM picture the panel does not load). The
   dock's hover preview of an X11 window, once empty, shows it (tests/x11.rs and tests/apps.rs).
+- At 175 % a full-screen window and the wallpaper leave the last column or row of pixels uncovered on a few sizes of screen (the last
+  column at 1280x800): 1280 / 1.75 is 731.4, programs are told whole numbers, and 731 points are 1279 pixels. Wayland programs and X11
+  ones alike; the rounding is Smithay's too.
 
 X11 programs are told the desktop's pointer theme and size (Xcursor.theme and Xcursor.size in XWayland's X resources, at
 X11's scale, set again when the theme changes; `tests/x11.rs`). X11 programs draw at the screens' resolution (since
@@ -687,6 +694,10 @@ time does not hold up the desktop: the compositor does not wait for XWayland's a
 that is there. (It waits in two places, where the answer decides the first size a window is told: as a window is shown, and when a
 full screen one gets a new place while an answer is on its way.) A menu the game opens as a window of its own is not stretched with
 it: it is drawn, and clicked, at its place on the X screen.
+
+**An X11 menu that is open while the scale changes** stays at its place on the X screen, where its program put it, and is drawn and
+clicked there, in the size that its picture has at the new scale (`overlay_rect` and `recount_picture` in `src/xwayland.rs`,
+`tests/x11.rs`).
 
 The game hears the pointer and a finger at its own resolution's places. XWayland works that out only when the pointer moves: a
 press right as the pointer came in, or with a pointer that rested while the game became full screen or picked another resolution,
@@ -952,6 +963,18 @@ XWayland starts with the first X11 program, so without one it costs nothing.
 A program's window shows its first picture 0.12 to 0.15 s after its start (Calculator 117 ms, Settings 126 ms, Minos 131 ms, Agora
 145 ms; headless, Mesa drawing on the processor, shaders compiled at an earlier start). The very first start compiles them and takes
 0.22 to 0.31 s. To measure again: the test `start_times` in `tests/look.rs`.
+How it is built (YGG-89): opt-level 2 and thin LTO, since more of either made nothing measurably quicker. Eight rounds in turn of
+`idle_cost`, headless, drawn on the processor; the median of a frame with an 800x600 window, and the lowest and the highest round:
+
+| opt-level, LTO, units | a frame | this program | the panel | building them, in turn |
+|---|---|---|---|---|
+| 2, thin, 16 (as it is) | 0.93 ms (0.77 to 1.17) | 17.0 MB | 15.1 MB | 98 s and 100 s |
+| 3, thin, 16 | 1.03 ms (0.78 to 1.79) | 16.8 MB | 15.2 MB | 104 s and 116 s |
+| 2, fat, 1 | 0.86 ms (0.74 to 1.61) | 14.1 MB | 11.9 MB | 207 s and 178 s |
+| 3, fat, 1 | 0.85 ms (0.74 to 1.56) | 14.7 MB | 12.3 MB | 200 s and 210 s |
+
+At rest each takes nothing, and the memory is the same within 0.1 MB. The rounds of one build lie further apart than the builds do.
+Fat LTO would make the two programs 6 MB smaller and their build twice as long.
 The config files are watched, not looked at now and then (`packages/compositor/src/configs.rs`): a change to one of them is in force a
 moment later (below), and nothing wakes the compositor while none changes (`tests/headless.rs`).
 A file saved in steps (YGG-138): Vim and Emacs save by renaming the file to a backup, then making, writing and

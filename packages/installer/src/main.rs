@@ -10,6 +10,7 @@
 //! output and standard error is kept as the install's log (src/install_log.rs), which the failure and Done pages save. See
 //! docs/INSTALLER.md.
 
+mod graphics;
 mod install_log;
 mod instance;
 mod keyboard;
@@ -712,6 +713,27 @@ fn run_lines(cmd: &str, args: &[&str]) -> Vec<String> {
         .unwrap_or_default()
 }
 
+/// What the disk's password is for: the whole disk, or what is encrypted with it, as OWN are kept with a password of their own.
+fn password_note(whole_disk: bool, own: &[String]) -> String {
+    let (part, but) = match own {
+        _ if whole_disk => ("the disk", String::new()),
+        [] => ("what is encrypted", String::new()),
+        [one] => ("what is encrypted with it", format!(" {one} keeps its own password, and whoever knows that one can read it.")),
+        some => {
+            ("what is encrypted with it", format!(" {} keep their own passwords, and whoever knows those can read them.", listed(some)))
+        }
+    };
+    format!("Without this password nobody can read {part}, even with the computer in hand. It is asked each time the computer starts. If you forget it, the data cannot be recovered.{but}")
+}
+
+/// What an encrypted install says of the mount points OPEN, whose partitions it keeps.
+fn kept_open(open: &[String]) -> String {
+    match open {
+        [one] => format!("{one} is kept as it is and not encrypted"),
+        some => format!("{} are kept as they are and not encrypted", listed(some)),
+    }
+}
+
 /// The warning for an encrypted disk with a keyboard that is not plain US: the boot menu (GRUB) reads the password with the US
 /// layout, so letters that sit elsewhere on this keyboard come out differently there. None for US, and with systemd-boot,
 /// whose start-up image asks for the password with the keyboard chosen (the new system's vconsole.conf).
@@ -921,6 +943,8 @@ struct App {
     /// The OS's boot loader (its installer integration's `boot_loader`): GRUB, or systemd-boot with a boot partition beside
     /// Windows.
     boot_loader: Loader,
+    /// What the OS keeps on / (its installer integration's `on_root`): no partition of its own is offered for it.
+    on_root: Vec<String>,
     /// What this computer says of Secure Boot, when the OS has the install set it up (its integration's `secure_boot`).
     secure_boot: Option<secure_boot::Here>,
     manual: partitions::Layout,
@@ -1000,6 +1024,8 @@ struct App {
     medium_check: Option<std::process::ChildStdin>,
     /// Why that check failed, when it did (YGG-294): said quietly on the Summary (the install goes on without the check).
     medium_problem: Arc<Mutex<Option<String>>>,
+    /// This computer's graphics chips and their drivers, as the OS's program names them (the Summary).
+    graphics: Arc<Mutex<graphics::Graphics>>,
     /// The install program's `--preflight` (YGG-272): step 1's checks, asked before anything is agreed. Without a plan as the
     /// window opens (the computer started in legacy mode: said on the Welcome page), and with the Disk page's plan before the
     /// question that starts the disk work (a damaged medium, a mounted disk, a layout that does not fit: said on the Disk page).
@@ -1240,7 +1266,13 @@ impl App {
             | "disk-bitlocker-erase"
             | "disk-none" => Page::Disk,
             "account" | "error-account-passwords-differ" => Page::Account,
-            "summary" | "summary-two" | "summary-beside" | "summary-beside-shrink" | "summary-battery" | "summary-started" => Page::Summary,
+            "summary"
+            | "summary-graphics"
+            | "summary-two"
+            | "summary-beside"
+            | "summary-beside-shrink"
+            | "summary-battery"
+            | "summary-started" => Page::Summary,
             "summary-updates" | "summary-updates-waiting" => Page::Summary,
             // `done` and `failed` leave it as an install does, by what is reported
             "installing" | "done" | "failed" => Page::Installing,
@@ -1253,6 +1285,11 @@ impl App {
         if self.page == Page::Summary {
             self.started = true;
             self.ready = what != "summary-started";
+            if what == "summary-graphics" {
+                let said =
+                    "Intel, driver Mesa (vulkan-intel)\nNVIDIA, no driver\nNOTE: This NVIDIA card is older than its driver supports.";
+                self.graphics = Arc::new(Mutex::new(graphics::read(said)));
+            }
         }
         self.demo_reports(what);
         // the window closed while the system is copied (the disk part, during the Account page)
@@ -1342,6 +1379,7 @@ impl App {
             mode_chosen: false,
             min_bytes: u64::try_from(settings.min_bytes).unwrap_or(u64::MAX),
             boot_loader: settings.boot_loader,
+            on_root: settings.on_root,
             // (the tests say themselves what the computer is)
             secure_boot: if cfg!(test) {
                 None
@@ -1402,6 +1440,7 @@ impl App {
             ),
             medium_check: None,
             medium_problem: Default::default(),
+            graphics: Default::default(),
             computer_check: None,
             computer_problem: None,
             disk_check: None,
@@ -1453,6 +1492,31 @@ impl App {
         };
         let argv: Vec<String> = std::iter::once("pkexec".to_string()).chain(cmd).chain(["--check-medium".to_string()]).collect();
         self.run_medium_check(&argv);
+    }
+
+    /// Asks the OS's program (`graphics` in its installer integration) which drivers this computer's graphics chips will get, as
+    /// the window opens; the Summary shows the answer. It only looks, as the live user. Not for `--demo`.
+    fn start_graphics(&mut self, ctx: &egui::Context) {
+        let named = yggdrasil_conf::integrations::first("installer").and_then(|i| i.command("graphics"));
+        if let Some(argv) = named.filter(|_| !self.demo) {
+            self.ask_graphics(ctx, argv);
+        }
+    }
+
+    fn ask_graphics(&mut self, ctx: &egui::Context, argv: Vec<String>) {
+        let (log, graphics, ctx) = (self.install_log.clone(), self.graphics.clone(), ctx.clone());
+        std::thread::spawn(move || {
+            let said = graphics::ask(&argv);
+            let line = match &said {
+                Ok(g) => format!("graphics: {}", [&g.chips[..], &g.notes[..]].concat().join("; ")),
+                Err(why) => format!("the graphics chips' drivers are not known ({}): {why}", argv.join(" ")),
+            };
+            *graphics.lock().unwrap_or_else(|p| p.into_inner()) = said.unwrap_or_default();
+            if let Ok(mut l) = log.lock() {
+                l.push(format!("installer: {line}"));
+            }
+            ctx.request_repaint();
+        });
     }
 
     /// Runs `argv` as the check of the medium: its standard input held (closed when the window closes), what it writes on
@@ -1800,7 +1864,7 @@ impl App {
         shown.filter(|_| self.mode_chosen && self.way == Way::Manual).or(self.chosen_disk())
     }
 
-    /// Only / is encrypted: the parts of the new system on partitions of their own that are not, while encryption is on ("/home").
+    /// What is formatted is encrypted: the parts of the new system on partitions that are kept as they are, while encryption is on ("/home").
     fn left_open(&self) -> Vec<String> {
         let layout = self.layout().filter(|_| self.encrypt);
         layout.map(|l| l.unencrypted(&self.disks)).unwrap_or_default()
@@ -2311,7 +2375,7 @@ impl App {
                     Some((_, why)) => Some(format!("Windows' C: could not be checked, so it cannot be shrunk ({why})")),
                     None => self.probing(shown).then(|| "Checking whether Windows' C: can be shrunk…".into()),
                 };
-                partitions::ui(ui, pal, &mut self.manual, &self.disks, unread.as_deref());
+                partitions::ui(ui, pal, &mut self.manual, &self.disks, unread.as_deref(), &self.on_root, self.encrypt);
                 if let Some((needs_all, unplugged)) = self.needs_all_disks() {
                     ui.add_space(6.0);
                     ui.add(egui::Label::new(RichText::new(needs_all).color(if unplugged { pal.amber } else { pal.dim })).wrap());
@@ -2319,28 +2383,17 @@ impl App {
             }
         }
         ui.add_space(16.0);
-        let what = if self.way == Way::Erase { "Encrypt the disk (recommended)" } else { "Encrypt the system partition (/, recommended)" };
+        let what = if self.way == Way::Erase { "Encrypt the disk (recommended)" } else { "Encrypt the system's partitions (recommended)" };
         steady(ui, "encrypt", |ui| ui.checkbox(&mut self.encrypt, what));
-        let part = if self.way == Way::Erase { "disk" } else { "system partition" };
-        ui.label(RichText::new(format!("Without this password nobody can read the {part}, even with the computer in hand. It is asked each time the computer starts. If you forget it, the data cannot be recovered.")).color(pal.dim));
+        let own = self.layout().map(|l| l.with_own_password(&self.disks)).unwrap_or_default();
+        ui.label(RichText::new(password_note(self.way == Way::Erase, &own)).color(pal.dim));
         let open = self.left_open();
         if !open.is_empty() {
-            let words = |n: usize| if n == 1 { ("is", "it") } else { ("are", "them") };
-            let (is, it) = words(open.len());
-            // (swap is a partition or nothing: it cannot go onto /)
-            let on_root: Vec<String> = open.iter().filter(|m| *m != "swap").cloned().collect();
-            let advice = match &on_root[..] {
-                [] => String::new(),
-                some => format!(" Leave {} on the system partition (/) to encrypt {} too.", listed(some), words(some.len()).1),
-            };
+            // (without the advice to format it, which would erase the files it is kept for)
+            let it = if open.len() == 1 { "it" } else { "them" };
+            let said = format!("{}: anyone who has the disk can read {it}.", kept_open(&open));
             ui.add_space(4.0);
-            ui.add(
-                egui::Label::new(
-                    RichText::new(format!("{} {is} not encrypted: anyone who has the disk can read {it}.{advice}", listed(&open)))
-                        .color(pal.amber),
-                )
-                .wrap(),
-            );
+            ui.add(egui::Label::new(RichText::new(said).color(pal.amber)).wrap());
         }
         if self.encrypt {
             ui.add_space(6.0);
@@ -2881,7 +2934,8 @@ impl App {
 
     /// Keeps the passwords typed now for `start_saving`: another can be typed after a failure and Back, and the log goes on.
     fn remember_passwords(&mut self) {
-        for typed in [&self.pw, &self.pw2, &self.crypt_pw, &self.crypt_pw2] {
+        let fields = [&self.pw, &self.pw2, &self.crypt_pw, &self.crypt_pw2];
+        for typed in fields.into_iter().chain(self.manual.passwords()) {
             if !typed.is_empty() && !self.passwords.contains(typed) {
                 self.passwords.push(typed.clone());
             }
@@ -3876,9 +3930,9 @@ impl App {
                         let encryption = match (self.encrypt, &open[..]) {
                             (false, _) => "off".to_string(),
                             (true, []) => "on".to_string(),
-                            (true, [_]) => format!("on, for the system partition: {} is not encrypted", listed(&open)),
-                            (true, _) => format!("on, for the system partition: {} are not encrypted", listed(&open)),
+                            (true, _) => format!("on; {}", kept_open(&open)),
                         };
+                        let graphics = self.graphics.lock().map(|g| g.clone()).unwrap_or_default();
                         let rows = [
                             ("Language", self.languages.label(&self.locale)),
                             ("Keyboard", self.kb_chosen().map(KbChoice::label).unwrap_or_else(|| self.keymap.clone())),
@@ -3888,6 +3942,7 @@ impl App {
                             ("Encryption", encryption),
                             ("Account", format!("{} ({})", self.name.trim(), self.login)),
                             ("Computer's name", self.hostname.clone()),
+                            ("Graphics", graphics.chips.join("\n")),
                             ("Layout", layout_summary(self.layout).to_string()),
                             ("Font", if font_page_wanted(&self.font_found) { font_summary(self.font, self.font_mono) } else { String::new() }),
                             ("Browsers", if self.browsers.is_empty() {
@@ -3931,6 +3986,10 @@ impl App {
                                     ui.add(egui::Label::new(format!("•  {line}")).wrap());
                                 }
                             }
+                        }
+                        for note in &graphics.notes {
+                            ui.add_space(10.0);
+                            ui.add(egui::Label::new(RichText::new(note).color(pal.amber)).wrap());
                         }
                         if let Some(note) = network::summary_note(self.net.snap.as_ref()) {
                             ui.add_space(10.0);
@@ -4119,7 +4178,7 @@ fn main() -> eframe::Result {
             .with_decorations(false),
         ..Default::default()
     };
-    eframe::run_native(
+    yggdrasil_ui::drawing::run(
         "Install",
         options,
         Box::new(|cc| {
@@ -4128,6 +4187,7 @@ fn main() -> eframe::Result {
             let mut app = App::new();
             app.start_medium_check();
             app.start_computer_check(&cc.egui_ctx);
+            app.start_graphics(&cc.egui_ctx);
             Ok(Box::new(app))
         }),
     )
@@ -4275,7 +4335,7 @@ fn small_window(app: impl eframe::App + 'static) -> eframe::Result {
         viewport: egui::ViewportBuilder::default().with_inner_size([520.0, 260.0]).with_title("Install").with_app_id("yggdrasil-installer"),
         ..Default::default()
     };
-    eframe::run_native(
+    yggdrasil_ui::drawing::run(
         "Install",
         options,
         Box::new(move |cc| {
@@ -7390,6 +7450,34 @@ mod tests {
         assert!(commands.contains(&egui::ViewportCommand::Close), "Close");
     }
 
+    /// YGG-276: what the OS's program says of the graphics chips stands on the Summary, its note in full; without such a program,
+    /// or when it fails, there is no Graphics line, and the log says why.
+    #[test]
+    fn the_summary_names_the_graphics_chips_and_their_drivers() {
+        let asked = |script: &str| {
+            let mut app = App::new();
+            app.demo("summary");
+            app.ask_graphics(&egui::Context::default(), vec!["/bin/sh".into(), "-c".into(), script.into()]);
+            let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+            while !app.install_log.lock().unwrap().text().contains("installer: graphics: ")
+                && !app.install_log.lock().unwrap().text().contains("drivers are not known")
+            {
+                assert!(std::time::Instant::now() < until, "the program ended");
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            let log = app.install_log.lock().unwrap().text();
+            (window_says(&mut app), log)
+        };
+        let (says, log) = asked("echo 'Intel, driver Mesa'; echo 'NVIDIA, no driver'; echo 'NOTE: This card is too old.'");
+        for words in ["Graphics", "Intel, driver Mesa\nNVIDIA, no driver", "This card is too old."] {
+            assert!(says.iter().any(|s| s == words), "{words:?} in {says:?}");
+        }
+        assert!(log.contains("installer: graphics: Intel, driver Mesa; NVIDIA, no driver; This card is too old.\n"), "{log}");
+        let (says, log) = asked("echo 'AMD, driver Mesa'; exit 1");
+        assert!(!says.iter().any(|s| s == "Graphics"), "{says:?}");
+        assert!(log.contains("drivers are not known (/bin/sh -c "), "{log}");
+    }
+
     /// YGG-294: the check of the medium failing (a stand-in that writes on standard error and exits 1, run as the window runs
     /// the real one): what it wrote is in the install's log, and the Summary says why the stick was not checked.
     #[test]
@@ -7726,21 +7814,53 @@ mod tests {
         assert_eq!(app.needs_all_disks(), None);
     }
 
-    /// Only / is encrypted: the page and the Summary say which of the partitions chosen are not, and nothing of the kind without them.
+    /// What is formatted is encrypted: the page and the Summary say which of the partitions chosen are kept and are not, and nothing of the kind
+    /// without them.
     #[test]
     fn what_is_not_encrypted_is_said() {
         let mut app = App::new();
         app.demo("disk-two");
         assert!(app.encrypt);
-        let note = "/home is not encrypted";
-        assert!(window_says(&mut app).iter().any(|t| t.starts_with(note)));
+        assert!(!window_says(&mut app).iter().any(|t| t.contains("not encrypted")), "a new /home is encrypted too");
+        // /home, and then swap as well, on partitions that are kept
+        let keep = |app: &mut App, uses: &[(usize, &str)]| {
+            let home = &app.disks[0];
+            app.manual.show(&home.path);
+            let here = app.manual.here();
+            here.create.clear();
+            for (n, mount) in uses {
+                here.set_use(&home.parts[*n].path, Some(partitions::Use { mount: mount.to_string(), format: None }));
+            }
+        };
+        keep(&mut app, &[(1, "/home")]);
+        let note = "/home is kept as it is and not encrypted";
+        let said = window_says(&mut app);
+        assert!(said.contains(&format!("{note}: anyone who has the disk can read it.")));
+        assert!(said.iter().any(|t| t.starts_with("Without this password nobody can read what is encrypted, ")), "{said:?}");
+        // (one that is encrypted keeps its own password, which opens it)
+        app.disks[0].parts[1].fstype = "crypto_LUKS".into();
+        let said = window_says(&mut app);
+        let note_on_it = "Without this password nobody can read what is encrypted with it, ";
+        assert!(
+            said.iter()
+                .any(|t| t.starts_with(note_on_it) && t.ends_with("/home keeps its own password, and whoever knows that one can read it.")),
+            "{said:?}"
+        );
+        assert!(!said.iter().any(|t| t.contains("not encrypted")), "{said:?}");
+        app.disks[0].parts[1].fstype = "ext4".into();
+        assert!(password_note(false, &["/home".into(), "/srv".into()])
+            .ends_with("/home and /srv keep their own passwords, and whoever knows those can read them."));
+        keep(&mut app, &[(1, "/home"), (2, "swap")]);
+        let both = "/home and swap are kept as they are and not encrypted: anyone who has the disk can read them.";
+        assert!(window_says(&mut app).contains(&both.to_string()));
         app.encrypt = false;
-        assert!(!window_says(&mut app).iter().any(|t| t.contains(note)));
+        assert!(!window_says(&mut app).iter().any(|t| t.contains("not encrypted")));
         let mut app = App::new();
         app.demo("summary-two");
         let said = window_says(&mut app);
-        assert!(said.iter().any(|t| t == "on, for the system partition: /home is not encrypted"), "{said:?}");
-        assert!(said.contains(&"Changes to the disks".to_string()));
+        assert!(said.contains(&"on".to_string()) && said.contains(&"Changes to the disks".to_string()), "{said:?}");
+        keep(&mut app, &[(1, "/home")]);
+        assert!(window_says(&mut app).contains(&format!("on; {note}")));
         let mut app = App::new();
         app.demo("disk-manual");
         assert!(app.left_open().is_empty());
@@ -8055,16 +8175,5 @@ mod tests {
             wait_for_checks(&mut app);
             assert_eq!(app.confirm_erase, asks);
         }
-    }
-
-    /// Swap is a partition or nothing: nobody is told to leave it on /.
-    #[test]
-    fn the_advice_about_encryption_leaves_swap_out() {
-        let mut app = App::new();
-        app.demo("disk-two");
-        app.manual.show("/dev/nvme0n1");
-        app.manual.here().uses[0].1 = partitions::Use { mount: "swap".into(), format: Some("swap".into()) };
-        let said = window_says(&mut app);
-        assert!(said.contains(&"swap is not encrypted: anyone who has the disk can read it.".to_string()), "{said:?}");
     }
 }

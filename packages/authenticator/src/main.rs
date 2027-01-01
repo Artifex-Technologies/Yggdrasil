@@ -420,7 +420,7 @@ fn main() -> eframe::Result {
             .with_decorations(false),
         ..Default::default()
     };
-    eframe::run_native(
+    yggdrasil_ui::drawing::run(
         "Authenticator",
         options,
         Box::new(|cc| {

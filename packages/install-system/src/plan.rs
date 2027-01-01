@@ -221,6 +221,13 @@ pub fn check_plan(p: &Py, os: &Os, ask: &mut Ask) -> Option<String> {
         if let Some(problem) = check_manual(p, os.boot_loader) {
             return Some(problem);
         }
+        let uses = p.at("use").as_list().unwrap_or(&[]).iter();
+        if let Some(mount) = uses.filter_map(|u| u.at("mount").as_str()).find(|m| os.on_root.iter().any(|r| r == m)) {
+            return Some(format!(
+                "{mount} cannot have a partition of its own: {}'s snapshots and its package database count on it being part of /",
+                os.name
+            ));
+        }
     } else if *p.at("more_disks") != Py::None {
         return Some("the whole disk is erased on one disk only: choose partitions by hand to use more than one".into());
     }
@@ -363,6 +370,14 @@ pub fn disk_paths(p: &Py) -> Vec<&str> {
     on_disks(p).map(|d| d.at("disk").as_str().unwrap_or("")).collect()
 }
 
+/// What an encrypted partition can be kept as, when its password is typed.
+pub const KEPT_ENCRYPTED: [&str; 4] = ["/home", "/var", "/srv", "/opt"];
+
+/// The password typed for a partition of the plan that is encrypted and kept as it is.
+pub fn kept_password(u: &Py) -> Option<&str> {
+    u.at("password").as_str()
+}
+
 /// The shape of a manual plan for an OS on `loader` (the disks themselves are checked in preflight): an error, or None. Something that
 /// is not an object where an object belongs reads as an empty one. A boot partition (/boot, XBOOTLDR) only with systemd-boot,
 /// always made new (an earlier system's start-up files never stay there), and needed beside an EFI partition kept as it is; a
@@ -408,6 +423,17 @@ pub fn check_manual(p: &Py, loader: Loader) -> Option<String> {
         }
         if *fmt != Py::None && !fmt.as_str().is_some_and(|f| formats.contains(&f)) {
             return Some(format!("{} cannot be formatted as {}", m.py_str(), fmt.py_str()));
+        }
+        if *u.at("password") != Py::None {
+            if *fmt != Py::None || part.starts_with("new:") {
+                return Some(format!("a password is typed for {part}, which is not kept as it is"));
+            }
+            if !m.as_str().is_some_and(|m| KEPT_ENCRYPTED.contains(&m)) {
+                return Some(format!("an encrypted partition cannot be kept as {}", m.py_str()));
+            }
+            if !kept_password(u).is_some_and(|typed| !typed.is_empty() && !typed.contains(['\r', '\n', '\0'])) {
+                return Some(format!("the password of the encrypted partition {part} is missing, or it has a line break"));
+            }
         }
         if let Some(id) = part.strip_prefix("new:") {
             if !ids.contains(&id) {

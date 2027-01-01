@@ -14,7 +14,7 @@ screen (Split by default). It talks to **greetd**, which runs PAM and starts the
   account drop-down, below); **Tab** and
   **Shift+Tab** move between the password field and the power buttons; Escape takes a question back, then clears.
 - After a wrong password nothing is revealed beyond "Wrong password"; from the fourth in a row the screen makes you wait (2 s doubling to 60 s).
-- Settings: `/etc/yggdrasil/greeter.conf` (`design`, `session`, `wallpaper`, `numlock`). `session` names a file in `/usr/share/wayland-sessions`
+- Settings: `/etc/yggdrasil/greeter.conf` (`design`, `session`, `wallpaper`, `numlock`, which a choice in Settings > Keyboard goes before). `session` names a file in `/usr/share/wayland-sessions`
   (e.g. `yggdrasil-compositor`); F2 on the login screen picks another when more are installed (by touch, the session
   drop-down: "Session and account by touch", below). The greeter starts its `Exec` and gives greetd the session's environment (`XDG_SESSION_TYPE=wayland`,
   `XDG_CURRENT_DESKTOP` and `XDG_SESSION_DESKTOP` from `DesktopNames`), as SDDM does.
@@ -59,12 +59,20 @@ each of them.
 
 ## Num Lock at the login screen
 
-The login screen takes Num Lock as on, so the number pad types digits in a password; `numlock = off` in greeter.conf leaves it as
-cage has it (off). The greeter is a client of cage, which owns the keyboard and its lights, so it sets Num Lock in its own copy
-of the key state (`locked_with_numlock`: the Num Lock key in cage turns it round, to off and on again); the keyboard's light is
-cage's and is not touched. The account's choice in Settings > Keyboard ("Num Lock at sign-in") is for the desktop session: the
-login screen runs as `greeter` and does not read it. The disk-unlock prompt before the system starts is a step of its own (the
-initramfs), which neither this screen nor the session sets: its Num Lock is whatever the firmware left. Test:
+The login screen takes Num Lock as on, so the number pad types digits in a password; with `numlock = off` it is as cage has it
+(off). The greeter is a client of cage, which owns the keyboard, so it sets Num Lock in its own copy of the key state
+(`locked_with_numlock`: the Num Lock key in cage turns it round, to off and on again). cage lights the keyboard by its own state,
+so the login screen lights Num Lock and Caps Lock anew through its virtual terminal after each change (`lights.rs`, KDSETLED) and
+leaves that to the terminal again when it ends.
+
+A change of "Num Lock at sign-in" in Settings > Keyboard is handed over, since the login screen runs as `greeter` and cannot read
+the account's input.conf: `pkexec /usr/lib/yggdrasil/greeter-display --numlock on|off` (the main display's helper and polkit
+action: no password for who is signed in at this computer) writes `/var/lib/yggdrasil/greeter/numlock.conf`, which goes before
+greeter.conf's `numlock`. The latest change of any account wins, and Remember counts as on. A choice made before this existed is
+handed over at its next change.
+
+The disk-unlock prompt before the system starts is a step of its own (the initramfs), which neither this screen nor the session
+sets: its Num Lock is whatever the firmware left. Test:
 `the_number_pad_types_digits_with_num_lock_set_and_the_key_turns_it_round` in greeter.rs.
 
 ## Power buttons and the default picture (YGG-34)

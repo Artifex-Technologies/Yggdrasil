@@ -3,7 +3,7 @@
 
 mod fake;
 
-use fake::{first_part, manual_plan, plain, plan_with, sd_beside_windows, Disk, Fake, Live, GB};
+use fake::{first_part, manual_plan, plain, plan_with, sd_beside_windows, two_disks, Disk, Fake, Live, GB};
 use install_system::updates::News;
 use std::sync::mpsc;
 
@@ -668,12 +668,20 @@ fn a_pacman_that_broke_off_has_the_system_made_again_without_the_updates() {
         (false, false, plan_with(&encrypted)),
         (true, true, sd_beside_windows()),
         (false, true, manual_plan(&encrypted)),
+        (true, false, two_disks(&encrypted)),
+        (false, false, two_disks(&encrypted)),
     ] {
+        let second = |f: &mut Fake| {
+            if plan.contains("/dev/vdy") {
+                f.disks.push(Disk::empty("/dev/vdy", 300_000_000_000));
+            }
+        };
         let once = {
             let (live, mut f) = ready(systemd_boot);
             if windows {
                 f.disks[0] = Disk::windows("/dev/vdz");
             }
+            second(&mut f);
             f.during.push((argv(&SU), new_kernel_and_image));
             assert_eq!(live.run(&mut f, &[], &plan), 0, "{:?}", f.out);
             f
@@ -682,6 +690,7 @@ fn a_pacman_that_broke_off_has_the_system_made_again_without_the_updates() {
         if windows {
             f.disks[0] = Disk::windows("/dev/vdz");
         }
+        second(&mut f);
         f.during.push((argv(&SU), started));
         // root reads the key file whatever its mode is; who runs this test does not
         f.during.push((argv(&SU), |target| {
@@ -698,7 +707,7 @@ fn a_pacman_that_broke_off_has_the_system_made_again_without_the_updates() {
             let own = f.target.trim_end_matches("target");
             f.program_calls(name).into_iter().map(|(a, _)| a.join(" ").replace(own, "")).collect::<Vec<_>>()
         };
-        for name in ["mkfs.btrfs", "mkfs.vfat", "unsquashfs"] {
+        for name in ["mkfs.btrfs", "mkfs.ext4", "mkfs.vfat", "unsquashfs"] {
             let first = calls(&once, name);
             assert_eq!(calls(&f, name), [first.clone(), first].concat(), "{name}, {what}");
         }
@@ -718,6 +727,8 @@ fn a_pacman_that_broke_off_has_the_system_made_again_without_the_updates() {
         assert!(at("umount", update) < at("mkfs.btrfs", update), "{what}");
         assert_eq!(said(&f, "WARN the updates could not be installed: ").len(), 1, "{what}");
         assert!(!std::path::Path::new(&live.dir.path("keys")).exists(), "{what}");
+        let key = std::path::Path::new(&f.target).join("etc/cryptsetup-keys.d/example-home.key");
+        assert_eq!(key.exists(), plan.contains("/dev/vdy"), "the second system has the key too: {what}");
         assert!(f.out.iter().any(|l| l.contains("the updates could not be installed; setting up the system without them")), "{what}");
     }
 }

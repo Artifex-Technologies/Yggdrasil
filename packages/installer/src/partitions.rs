@@ -6,7 +6,7 @@
 use eframe::egui::{self, pos2, vec2, Color32, Rect, RichText, Sense, Stroke, StrokeKind};
 use install_system::conf::Loader;
 use install_system::esp;
-use install_system::plan::BOOT_ROLE;
+use install_system::plan::{BOOT_ROLE, KEPT_ENCRYPTED};
 use yggdrasil_conf::size::human_size;
 use yggdrasil_ui::focus;
 use yggdrasil_ui::theme::Palette;
@@ -33,9 +33,11 @@ pub const USES: [(&str, &str, &[&str]); 8] = [
     ("/srv", "/srv", &["btrfs", "ext4", "xfs"]),
 ];
 
-/// The uses offered for an OS on `loader`: /boot only with systemd-boot, as GRUB's /boot is a folder of /.
-fn uses_for(loader: Loader) -> impl Iterator<Item = (&'static str, &'static str, &'static [&'static str])> {
-    USES.into_iter().filter(move |(m, _, _)| *m != BOOT_ROLE || loader == Loader::SystemdBoot)
+/// The uses offered for an OS on `loader`: /boot only with systemd-boot, as GRUB's /boot is a folder of /. None of those that the OS keeps
+/// on / (`on_root`, its installer integration's word).
+fn uses_for(loader: Loader, on_root: &[String]) -> impl Iterator<Item = (&'static str, &'static str, &'static [&'static str])> + '_ {
+    let offered = move |m: &str| (m != BOOT_ROLE || loader == Loader::SystemdBoot) && !on_root.iter().any(|r| r == m);
+    USES.into_iter().filter(move |(m, _, _)| offered(m))
 }
 
 fn fs_options(mount: &str) -> &'static [&'static str] {
@@ -124,6 +126,8 @@ pub struct Manual {
     pub create: Vec<NewPart>,
     /// By key (device or "new:id").
     pub uses: Vec<(String, Use)>,
+    /// The passwords typed for encrypted partitions that are kept (YGG-807), by device. Read one through `password_of`.
+    passwords: Vec<(String, String)>,
     pub selected: Option<String>,
     /// Windows' partition shrunk first, and its new size: by "Install beside Windows" (`beside`, YGG-309) or here (YGG-314). Read
     /// it through `shrunk`.
@@ -149,7 +153,13 @@ impl Manual {
         self.uses.iter().find(|(k, _)| k == key).map(|(_, u)| u)
     }
 
-    fn set_use(&mut self, key: &str, u: Option<Use>) {
+    /// The password typed for `p` when it is encrypted and kept as something that it can be kept as; None: it needs none.
+    fn password_of(&self, p: &Part, u: &Use) -> Option<&str> {
+        let kept = u.format.is_none() && p.fstype == "crypto_LUKS" && KEPT_ENCRYPTED.contains(&u.mount.as_str());
+        kept.then(|| self.passwords.iter().find(|(dev, _)| *dev == p.path).map_or("", |(_, typed)| typed))
+    }
+
+    pub fn set_use(&mut self, key: &str, u: Option<Use>) {
         self.uses.retain(|(k, _)| k != key);
         if let Some(u) = u {
             // a mount point belongs to one partition (swap may be several): the one chosen last keeps it
@@ -271,7 +281,13 @@ impl Manual {
             "new_table": self.new_table,
             "delete": deleted,
             "create": self.create.iter().map(|n| serde_json::json!({"id": n.id, "start": n.start, "size": n.size, "kind": kind(&format!("new:{}", n.id))})).collect::<Vec<_>>(),
-            "use": self.uses.iter().filter(|(k, u)| !u.mount.is_empty() && alive(k)).map(|(k, u)| serde_json::json!({"part": k, "mount": u.mount, "format": u.format})).collect::<Vec<_>>(),
+            "use": self.uses.iter().filter(|(k, u)| !u.mount.is_empty() && alive(k)).map(|(k, u)| {
+                let mut piece = serde_json::json!({"part": k, "mount": u.mount, "format": u.format});
+                if let Some(typed) = parts.iter().find(|p| p.path == *k).and_then(|p| self.password_of(p, u)) {
+                    piece["password"] = serde_json::json!(typed);
+                }
+                piece
+            }).collect::<Vec<_>>(),
         });
         if let (Some((p, size)), Some(obj)) = (self.shrunk(parts), plan.as_object_mut()) {
             obj.insert("shrink".into(), serde_json::json!({"part": p.path, "size": size}));
@@ -354,6 +370,7 @@ impl Manual {
             };
             let what = match &u.format {
                 Some(f) => format!("formatted as {}", fs_name(f)),
+                None if matches!(&s, Seg::Existing(p) if self.password_of(p, u).is_some()) => "kept as it is, encrypted".into(),
                 None => "kept as it is".into(),
             };
             let name = match &s {
@@ -463,18 +480,38 @@ impl Layout {
     }
 
     /// What a new partition is offered as first: / until the system has its place, then /home until that has one, then nothing.
-    fn next_use(&self) -> &'static str {
+    /// What the OS keeps on / (`on_root`) is not offered (`uses_for`).
+    fn next_use(&self, on_root: &[String]) -> &'static str {
         let taken = |mount: &str| self.on.iter().any(|(_, m)| m.uses.iter().any(|(_, u)| u.mount == mount));
-        ["/", "/home"].into_iter().find(|m| !taken(m)).unwrap_or("")
+        ["/", "/home"].into_iter().find(|m| !taken(m) && !on_root.iter().any(|r| r == m)).unwrap_or("")
     }
 
-    /// What of the new system lies outside its encryption, which is for / alone: the mount points on partitions of their own, but for the
-    /// start-up files' ("/home", "swap").
+    /// The passwords typed for the partitions that are kept.
+    pub fn passwords(&self) -> impl Iterator<Item = &String> {
+        self.on.iter().flat_map(|(_, m)| m.passwords.iter().map(|(_, typed)| typed)).filter(|typed| !typed.is_empty())
+    }
+
+    /// What of the new system stays encrypted with a password of its own, as it is kept ("/home").
+    pub fn with_own_password(&self, disks: &[Disk]) -> Vec<String> {
+        let used = self.used(disks).into_iter().flat_map(|(d, m)| m.used(d).into_iter().map(move |(s, u)| (m, s, u)));
+        let kept = used.filter(|(m, s, u)| matches!(s, Seg::Existing(p) if m.password_of(p, u).is_some()));
+        let mut out: Vec<String> = kept.map(|(_, _, u)| u.mount.clone()).collect();
+        out.sort();
+        out
+    }
+
+    /// What of the new system an encrypted install leaves unencrypted: the mount points on partitions that are kept as they are and are not
+    /// encrypted themselves, but for the start-up files' ("/home", "swap").
     pub fn unencrypted(&self, disks: &[Disk]) -> Vec<String> {
         let mut out: Vec<String> = vec![];
         for (d, m) in self.used(disks) {
-            let mounts = m.used(d).into_iter().map(|(_, u)| u.mount.clone());
-            out.extend(mounts.filter(|m| !["/", "/boot/efi", BOOT_ROLE].contains(&m.as_str())));
+            let kept = m
+                .used(d)
+                .into_iter()
+                .filter(|(s, _)| !matches!(s, Seg::Existing(p) if p.fstype == "crypto_LUKS"))
+                .map(|(_, u)| u)
+                .filter(|u| u.format.is_none() && !["/boot/efi", BOOT_ROLE].contains(&u.mount.as_str()));
+            out.extend(kept.map(|u| u.mount.clone()));
         }
         out.sort();
         out.dedup();
@@ -573,12 +610,14 @@ impl Layout {
                 return Some(sentence(why));
             }
         }
-        let mut pieces = used.iter().flat_map(|(d, m)| m.used(d));
-        pieces.find_map(|(s, u)| match s {
+        let mut pieces = used.iter().flat_map(|(d, m)| m.used(d).into_iter().map(move |(s, u)| (*m, s, u)));
+        pieces.find_map(|(m, s, u)| match s {
             Seg::Existing(p) if p.mounted => Some(format!("{} is in use (mounted)", p.path)),
             Seg::Existing(p) if install_system::disks::is_extended(p.number.into(), p.size.into()) => {
                 install_system::disks::extended_problem(&p.path, p.number.into(), p.size.into())
             }
+            // (whether it is the right one the install program sees, in step 1)
+            Seg::Existing(p) if m.password_of(&p, u).is_some_and(|typed| !typed.is_empty()) => None,
             Seg::Existing(p) if u.format.is_none() && u.mount != "/boot/efi" => {
                 install_system::disks::kept_problem(&p.path, &p.fstype, &u.mount)
             }
@@ -1046,6 +1085,18 @@ pub fn has_bitlocker(parts: &[Part]) -> bool {
     parts.iter().any(|p| p.fstype == "BitLocker")
 }
 
+/// The note under an encrypted partition that is kept: how it is opened from then on, in a new system that is encrypted or not.
+fn kept_encrypted_note(encrypt: bool) -> String {
+    let opened = if encrypt {
+        "the new system gets a key of its own for it, so you type only the new system's password when the computer starts"
+    } else {
+        "the new system asks for this password each time the computer starts, unless a key that this computer's TPM has for it opens it"
+    };
+    format!(
+        "Kept as it is, with its files and its password: {opened}. Another system that uses this partition too may have to ask for this password from then on, and has to find the partition by its UUID."
+    )
+}
+
 /// The note under an EFI partition kept as it is: what happens to it, and the free space it needs (install_system::esp); with
 /// systemd-boot, that the start-up files need a boot partition.
 pub fn kept_esp_note(p: &Part, loader: Loader) -> String {
@@ -1091,15 +1142,16 @@ fn disk_choice(ui: &mut egui::Ui, pal: &Palette, layout: &mut Layout, disks: &[D
     ui.add_space(8.0);
 }
 
-/// The manual partitioning editor: the disks to choose from when there is more than one, and the partitions of the one shown.
-pub fn ui(ui: &mut egui::Ui, pal: &Palette, layout: &mut Layout, disks: &[Disk], unread: Option<&str>) {
+/// The manual partitioning editor: the disks to choose from when there is more than one, and the partitions of the one shown. `on_root`: as in
+/// `uses_for`; `encrypt`: whether the new system is encrypted.
+pub fn ui(ui: &mut egui::Ui, pal: &Palette, layout: &mut Layout, disks: &[Disk], unread: Option<&str>, on_root: &[String], encrypt: bool) {
     if disks.len() > 1 {
         ui.scope_builder(egui::UiBuilder::new().id_salt("partitions-on"), |ui| disk_choice(ui, pal, layout, disks));
     }
     let Some(d) = disks.iter().find(|d| d.path == layout.shown) else { return };
     let problem = layout.problem(disks);
-    let next = layout.next_use();
-    editor(ui, pal, layout.here(), d, (problem, next), unread);
+    let next = layout.next_use(on_root);
+    editor(ui, pal, layout.here(), d, (problem, next, on_root, encrypt), unread);
     layout.settle();
 }
 
@@ -1111,7 +1163,7 @@ fn editor(
     pal: &Palette,
     m: &mut Manual,
     d: &Disk,
-    (problem, next): (Option<String>, &'static str),
+    (problem, next, on_root, encrypt): (Option<String>, &'static str, &[String], bool),
     unread: Option<&str>,
 ) {
     let (disk_size, parts, table) = (d.size, &d.parts[..], d.table.as_str());
@@ -1248,14 +1300,14 @@ fn editor(
             ui.horizontal(|ui| {
                 let label = ui.label("Size");
                 // the exact size of the gap is the most: "All of it" really takes all of it (not the whole GB below it)
-                let max = (size as f64 / GB as f64).max(0.3);
-                let field = ui.add(egui::DragValue::new(&mut m.form_size).range(0.3..=max).speed(1.0).suffix(" GB").max_decimals(1));
+                let max = (size as f64 / GB as f64).max(0.4);
+                let field = ui.add(egui::DragValue::new(&mut m.form_size).range(0.4..=max).speed(1.0).suffix(" GB").max_decimals(1));
                 sized = entered(&field.labelled_by(label.id));
                 if ui.small_button("All of it").clicked() {
                     m.form_size = size as f64 / GB as f64;
                 }
             });
-            let uses = use_choice(ui, "new-use", &mut m.form_use, &mut m.form_fs, true, loader);
+            let uses = use_choice(ui, "new-use", &mut m.form_use, &mut m.form_fs, true, (loader, on_root));
             if sized {
                 uses.request_focus();
             }
@@ -1272,7 +1324,7 @@ fn editor(
             ui.label(RichText::new(format!("New {} partition", human_size(n.size))).strong());
             let cur = m.use_of(&key).cloned().unwrap_or(Use { mount: String::new(), format: None });
             let (mut mount, mut fs) = (cur.mount.clone(), cur.format.clone().unwrap_or_default());
-            use_choice(ui, &format!("use-{key}"), &mut mount, &mut fs, true, loader);
+            use_choice(ui, &format!("use-{key}"), &mut mount, &mut fs, true, (loader, on_root));
             if mount != cur.mount || Some(fs.clone()) != cur.format {
                 m.set_use(&key, (!mount.is_empty()).then_some(Use { mount, format: Some(fs) }));
             }
@@ -1302,7 +1354,7 @@ fn editor(
                 if install_system::disks::is_extended(p.number.into(), p.size.into()) {
                     ui.label(RichText::new("An extended partition: it only holds others (from number 5 on)").color(pal.dim));
                 } else if m.shrunk(parts).is_none_or(|(c, _)| c.path != p.path) {
-                    use_choice(ui, &format!("use-{}", p.path), &mut mount, &mut fs, false, loader);
+                    use_choice(ui, &format!("use-{}", p.path), &mut mount, &mut fs, false, (loader, on_root));
                 }
                 if !mount.is_empty() {
                     // / and a boot partition are always made new; the EFI partition and /home may be kept as they are (Windows' EFI
@@ -1317,6 +1369,20 @@ fn editor(
                     }
                     if !format && mount == "/boot/efi" {
                         ui.label(RichText::new(kept_esp_note(p, loader)).color(pal.dim));
+                    }
+                    let kept = Use { mount: mount.clone(), format: None };
+                    if let Some(typed) = m.password_of(p, &kept).filter(|_| !format).map(str::to_string) {
+                        let mut now = typed.clone();
+                        let edit = egui::TextEdit::singleline(&mut now).id_salt(("kept password", &p.path)).desired_width(360.0);
+                        let edit = edit.hint_text("Password of this partition").margin(vec2(8.0, 6.0));
+                        let field = yggdrasil_ui::widgets::password(ui, edit).accessible_name("Password of this partition");
+                        let note = kept_encrypted_note(encrypt);
+                        crate::readers::describe(&field, &note);
+                        ui.label(RichText::new(note).color(pal.dim));
+                        if now != typed {
+                            m.passwords.retain(|(dev, _)| *dev != p.path);
+                            m.passwords.push((p.path.clone(), now));
+                        }
                     }
                 }
                 let new_use = (!mount.is_empty()).then(|| Use { mount: mount.clone(), format: format.then(|| fs.clone()) });
@@ -1383,13 +1449,20 @@ fn drop_down(ui: &mut egui::Ui, id: impl egui::AsIdSalt, width: f32, shown: &str
 
 /// "Use as" and, when it is made new, the file system. To screen readers the drop-downs are combo boxes named after the label
 /// before them ("Use as", "File system if formatted") or, beside "Use as", "File system". The uses are those for the OS's
-/// boot loader (`uses_for`). "Use as" is returned.
-fn use_choice(ui: &mut egui::Ui, id: &str, mount: &mut String, fs: &mut String, formatting: bool, loader: Loader) -> egui::Response {
+/// boot loader, without what it keeps on / (`uses_for`). "Use as" is returned.
+fn use_choice(
+    ui: &mut egui::Ui,
+    id: &str,
+    mount: &mut String,
+    fs: &mut String,
+    formatting: bool,
+    os: (Loader, &[String]),
+) -> egui::Response {
     let uses = ui.horizontal_wrapped(|ui| {
         let label = ui.label("Use as");
         let shown = USES.iter().find(|(m, _, _)| m == mount).map(|(_, l, _)| *l).unwrap_or("Not used");
         let uses = drop_down(ui, id, 260.0, shown, |ui| {
-            for (m, label, opts) in uses_for(loader) {
+            for (m, label, opts) in uses_for(os.0, os.1) {
                 if ui.selectable_label(*mount == m, label).clicked() {
                     *mount = m.to_string();
                     if !opts.contains(&fs.as_str()) {
@@ -1457,7 +1530,7 @@ mod tests {
     /// The editor as it is on a computer with one disk.
     fn on_one(ui: &mut egui::Ui, pal: &Palette, m: &mut Manual, (size, parts, table): (u64, &[Part], &str), unread: Option<&str>) {
         let mut layout = Layout::one("/dev/vda", m.clone());
-        super::ui(ui, pal, &mut layout, &[disk("/dev/vda", size, parts, table)], unread);
+        super::ui(ui, pal, &mut layout, &[disk("/dev/vda", size, parts, table)], unread, &[], true);
         *m = layout.here().clone();
     }
 
@@ -1892,9 +1965,12 @@ mod tests {
     fn with_systemd_boot_a_boot_partition() {
         let (size, parts) = windows_disk();
         let sd = Loader::SystemdBoot;
-        let offered = |loader| uses_for(loader).map(|(m, _, _)| m).collect::<Vec<_>>();
+        let offered = |loader| uses_for(loader, &[]).map(|(m, _, _)| m).collect::<Vec<_>>();
         assert_eq!(offered(sd), ["", "/", "/home", "/boot/efi", "/boot", "swap", "/var", "/srv"]);
         assert_eq!(offered(Loader::Grub), ["", "/", "/home", "/boot/efi", "swap", "/var", "/srv"]);
+        // what the OS keeps on / is not in the list
+        let on_root = ["/var", "/opt"].map(String::from);
+        assert_eq!(uses_for(sd, &on_root).map(|(m, _, _)| m).collect::<Vec<_>>(), ["", "/", "/home", "/boot/efi", "/boot", "swap", "/srv"]);
         // an existing partition chosen as /boot: its Format box is ticked and cannot be unticked
         let pal = yggdrasil_ui::theme::palette(true);
         let mut m = Manual::new(sd);
@@ -1981,9 +2057,18 @@ mod tests {
         assert_eq!(told.iter().map(|(d, _)| d.path.as_str()).collect::<Vec<_>>(), ["/dev/vdb", "/dev/vda"]);
         assert!(told[0].1.iter().any(|t| t.contains(" as /,")) && !told[0].1.iter().any(|t| t.contains("/home")), "{told:?}");
         assert_eq!(told[1].1, ["new 100 GB partition as /home, formatted as ext4"]);
-        // what lies outside an encrypted /
-        assert_eq!(l.unencrypted(&disks), ["/home"]);
-        assert_eq!(l.next_use(), "", "/ and /home have their places, on whichever disk");
+        assert!(l.unencrypted(&disks).is_empty(), "all of it is formatted");
+        assert_eq!(l.next_use(&[]), "", "/ and /home have their places, on whichever disk");
+    }
+
+    /// What a new partition is offered as first, without what the OS keeps on /.
+    #[test]
+    fn a_new_partition_is_offered_what_is_missing() {
+        let home = ["/home".to_string()];
+        let mut l = Layout::new(Loader::SystemdBoot, "/dev/vda");
+        assert_eq!((l.next_use(&[]), l.next_use(&home)), ("/", "/"));
+        l.here().set_use("/dev/vda2", Some(Use { mount: "/".into(), format: Some("btrfs".into()) }));
+        assert_eq!((l.next_use(&[]), l.next_use(&home)), ("/home", ""));
     }
 
     /// A disk that was only looked at is in neither the plan nor what is told.
@@ -2084,7 +2169,7 @@ mod tests {
         use egui::accesskit::Role;
         let pal = yggdrasil_ui::theme::palette(true);
         let (disks, mut l) = across();
-        let nodes = tree(|u| ui(u, &pal, &mut l, &disks, None));
+        let nodes = tree(|u| ui(u, &pal, &mut l, &disks, None, &[], true));
         assert!(nodes.iter().any(|(_, n)| n.role() == Role::RadioGroup && n.label() == Some("Partitions on")));
         let radios: Vec<(String, String, bool)> = nodes
             .iter()
@@ -2101,7 +2186,7 @@ mod tests {
                 ("Partitions on Sample vdb, 200 GB".to_string(), "/dev/vdb, used for /boot/efi, /".to_string(), true),
             ]
         );
-        let nodes = tree(|u| ui(u, &pal, &mut l, &disks[1..], None));
+        let nodes = tree(|u| ui(u, &pal, &mut l, &disks[1..], None, &[], true));
         assert!(!nodes.iter().any(|(_, n)| n.role() == Role::RadioButton));
     }
 
@@ -2138,12 +2223,61 @@ mod tests {
         keeping.show("/dev/vda");
         keeping.here().create.clear();
         keeping.here().set_use("/dev/vda6", Some(Use { mount: "/home".into(), format: None }));
-        assert_eq!(keeping.problem(&disks), None);
+        assert_eq!((keeping.problem(&disks), keeping.unencrypted(&disks)), (None, vec!["/home".to_string()]));
         disks[0].parts[1].fstype = "crypto_LUKS".into();
-        let said = "/dev/vda6 holds no file system that can be used as /home (crypto_LUKS): format it or choose another partition";
+        let said = "/dev/vda6 is encrypted: type its password to keep it as /home";
         assert_eq!(keeping.problem(&disks).as_deref(), Some(said));
+        // (and the page does not call it unencrypted)
+        assert_eq!(keeping.unencrypted(&disks), Vec::<String>::new());
+        // YGG-807: with its password it can be kept; the plan has it for this partition alone
+        keeping.here().passwords = vec![("/dev/vda6".into(), "its password".into())];
+        assert_eq!((keeping.problem(&disks), keeping.unencrypted(&disks)), (None, vec![]));
+        let lines = |l: &Layout| l.describe(&disks).into_iter().flat_map(|(_, lines)| lines).collect::<Vec<_>>();
+        assert!(lines(&keeping).contains(&"/dev/vda6 as /home, kept as it is, encrypted".to_string()), "{:?}", lines(&keeping));
+        let with_password = |l: &Layout| {
+            let plan = l.plan(&disks);
+            let uses = plan["use"].as_array().unwrap().clone();
+            uses.into_iter().filter(|u| u.get("password").is_some()).collect::<Vec<_>>()
+        };
+        let piece = serde_json::json!({"part": "/dev/vda6", "mount": "/home", "format": null, "password": "its password"});
+        assert_eq!(with_password(&keeping), [piece]);
+        assert_eq!(keeping.passwords().collect::<Vec<_>>(), ["its password"]);
+        assert_eq!(keeping.with_own_password(&disks), ["/home"]);
+        keeping.here().set_use("/dev/vda6", Some(Use { mount: "swap".into(), format: None }));
+        assert_eq!(keeping.problem(&disks).as_deref(), Some("/dev/vda6 is no swap partition: format it or choose another partition"));
         keeping.here().set_use("/dev/vda6", Some(Use { mount: "/home".into(), format: Some("ext4".into()) }));
         assert_eq!(keeping.problem(&disks), None);
+        assert!(with_password(&keeping).is_empty(), "formatted: the password typed before is not sent");
+    }
+
+    /// YGG-807: an encrypted partition that is kept has a field for its password, with what becomes of it; formatted, or kept as something
+    /// that it cannot be kept as, it has none.
+    #[test]
+    fn the_password_of_an_encrypted_partition_is_asked_for() {
+        use egui::accesskit::Role;
+        let pal = yggdrasil_ui::theme::palette(true);
+        let (mut disks, mut l) = across();
+        disks.truncate(1);
+        disks[0].parts[1].fstype = "crypto_LUKS".into();
+        let dev = disks[0].parts[1].path.clone();
+        l.show(&disks[0].path);
+        let mut shows = |mount: &str, format: Option<&str>, encrypt: bool| {
+            l.here().create.clear();
+            l.here().selected = Some(dev.clone());
+            l.here().set_use(&dev, Some(Use { mount: mount.into(), format: format.map(str::to_string) }));
+            let nodes = crate::readers::tests::tree(|u| ui(u, &pal, &mut l, &disks, None, &[], encrypt));
+            let field = nodes.iter().find(|(_, n)| n.role() == Role::PasswordInput);
+            field.map(|(_, n)| (n.label().unwrap_or_default().to_string(), n.description().unwrap_or_default().to_string()))
+        };
+        let (name, says) = shows("/home", None, true).unwrap();
+        assert_eq!(name, "Password of this partition");
+        assert!(
+            says.contains("you type only the new system's password") && says.contains("Another system that uses this partition"),
+            "{says}"
+        );
+        assert!(shows("/srv", None, false).unwrap().1.contains("asks for this password each time the computer starts"));
+        assert_eq!(shows("/home", Some("ext4"), true), None);
+        assert_eq!(shows("swap", None, true), None);
     }
 
     /// Free space in the extended partition of an old (MBR) table is offered with 1 MiB left before each logical partition, so what is
@@ -2189,7 +2323,7 @@ mod tests {
         m.selected = Some("/dev/vda2".into());
         let pal = yggdrasil_ui::theme::palette(true);
         let said = |l: &mut Layout| -> Vec<String> {
-            crate::readers::tests::tree(|u| ui(u, &pal, l, &disks[..1], None))
+            crate::readers::tests::tree(|u| ui(u, &pal, l, &disks[..1], None, &[], true))
                 .iter()
                 .filter_map(|(_, n)| n.label().or_else(|| n.value()))
                 .map(|t| t.to_string())

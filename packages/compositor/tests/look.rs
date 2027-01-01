@@ -344,6 +344,44 @@ fn a_window_opens_moves_and_closes_with_the_sessions_animations() {
     assert_eq!(comp.must("clock")[0].split(' ').next(), Some("stopped"));
 }
 
+/// A full-screen window that closes stays behind the bar and a pop-up from its first picture on: neither of them blinks while its
+/// last picture shrinks and fades.
+#[test]
+fn the_bar_and_a_pop_up_are_whole_while_a_full_screen_window_closes() {
+    let _l = limit(60, "the bar while a full-screen window closes");
+    let comp = animated(&["--size", "640x400"]);
+    let mut c = comp.connect();
+    let bar = c.layer_with(0, Layer::Top, "test-bar", Anchor::Top | Anchor::Left | Anchor::Right, (0, 30), 30, KeyboardInteractivity::None);
+    c.draw_layer(&bar, GREEN);
+    let popup = c.layer_with(0, Layer::Overlay, "test-popup", Anchor::Bottom | Anchor::Right, (120, 60), 0, KeyboardInteractivity::None);
+    c.draw_layer(&popup, YELLOW);
+    let w = c.window("test.game", "Game");
+    c.draw(&w, (200, 100), BLUE);
+    w.toplevel.set_fullscreen(None);
+    c.until("the full screen size", |s| s.wins[w.index].size == (640, 400));
+    let info = settle(&comp, &mut c, &w, "test.game", BLUE);
+    assert_eq!(info.rect(), (0, 0, 640, 400));
+    comp.must("clock +800");
+    let (at_bar, at_popup) = ((0, 0, 640, 30), (520, 340, 120, 60));
+    let pic = comp.screenshot("HEADLESS-1");
+    assert_eq!(pic.count(at_bar, RGB_BLUE), 640 * 30, "the window in full screen covers the bar");
+    assert_eq!(pic.count(at_popup, RGB_YELLOW), 120 * 60, "and not the pop-up");
+
+    w.toplevel.destroy();
+    w.xdg.destroy();
+    w.surface.destroy();
+    c.roundtrip();
+    comp.wait(5, "the window closed", |comp| comp.window("test.game").is_none());
+    for step in 0..18 {
+        let pic = comp.screenshot("HEADLESS-1");
+        let ms = step * 50;
+        assert_eq!(pic.count(at_bar, (0, 255, 0)), 640 * 30, "the bar, {ms} ms after the window closed");
+        assert_eq!(pic.count(at_popup, RGB_YELLOW), 120 * 60, "the pop-up, {ms} ms after the window closed");
+        assert_eq!(pic.at(320, 200) == BG, ms >= 800, "the window's last picture, {ms} ms after it closed");
+        comp.must("clock +50");
+    }
+}
+
 /// An animation draws a frame a refresh, and the compositor sleeps in between (YGG-336: it went round and round until the next
 /// vblank, a whole core for as long as anything moved). The refresh that never comes makes the wait long enough to measure.
 #[test]

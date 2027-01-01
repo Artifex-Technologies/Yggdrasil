@@ -763,7 +763,7 @@ fn main() -> eframe::Result {
             .with_decorations(false),
         ..Default::default()
     };
-    eframe::run_native(
+    yggdrasil_ui::drawing::run(
         "Sudoku",
         options,
         Box::new(|cc| {

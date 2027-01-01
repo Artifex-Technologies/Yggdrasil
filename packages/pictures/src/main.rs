@@ -35,7 +35,7 @@ fn main() -> eframe::Result {
     let start = args.into_iter().find(|a| a != "--").map(picker::path_of);
     let window = egui::ViewportBuilder::default().with_title(NAME).with_app_id(APP_ID).with_drag_and_drop(true).with_decorations(false);
     let options = eframe::NativeOptions { viewport: SIZES.open(window), ..Default::default() };
-    eframe::run_native(
+    yggdrasil_ui::drawing::run(
         NAME,
         options,
         Box::new(move |cc| {
