@@ -1125,8 +1125,10 @@ above:
 - Step 9, after the Install click, on an EFI partition kept as it is: no bootctl runs, since it would also replace the
   firmware's fallback copy (`EFI/BOOT/BOOTX64.EFI`), which is the other system's. What an earlier install of the same OS left
   there goes first: `EFI/Linux/<id>-*.efi`, and the snapshot entries `loader/entries/snapshot-*.conf` whose `sort-key` starts
-  with `<id>-snapshot-`, with the files under `snapshots/` they name (one `INFO` line names them all). Another system's files
-  stay, its snapshot entries and their files too. systemd-boot's program is copied to `EFI/systemd/systemd-bootx64.efi` as
+  with `<id>-snapshot-`, with the files under `snapshots/` they name (one `INFO` line names them all). The entries that a
+  hibernation of that install took out of the menu (`snapshot-*.conf.hibernated`) go in the same way. Another system's files
+  stay, its snapshot entries and their files too. A file that one of the remaining entries also names stays, and when an entry
+  cannot be read, all the files under `snapshots/` stay. systemd-boot's program is copied to `EFI/systemd/systemd-bootx64.efi` as
   bootctl would copy it (the `.efi.signed` file when there is one; a temporary file, written out to the disk, then renamed),
   `loader/entries.srel` says `type1`, and the check, loader.conf and the update unit follow as in step 7; the EFI partition's
   own loader.conf is kept first as `loader/loader.conf.before-<id>`, with an `INFO` line.
