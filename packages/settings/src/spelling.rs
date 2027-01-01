@@ -154,6 +154,7 @@ impl App {
             if self.spell.installed.is_empty() {
                 ui::row(ui, pal, true, "No language is installed", Some("Download one: \"Download more languages\" below"), |_| {});
             }
+            let codes: Vec<String> = self.spell.installed.iter().map(|d| d.code.clone()).collect();
             for (i, d) in self.spell.installed.iter().enumerate() {
                 let mut on = active.contains(&d.code);
                 let sub = if d.code.contains("-large") { Some("Also knows rarer words") } else { None };
@@ -164,7 +165,7 @@ impl App {
                             if conf.languages.is_empty() {
                                 conf.languages = active.clone();
                             }
-                            conf.languages.retain(|c| c != &d.code);
+                            conf.languages.retain(|c| dicts::meant(c, &codes) != Some(&d.code));
                             if on {
                                 conf.languages.push(d.code.clone());
                             }

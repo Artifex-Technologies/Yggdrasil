@@ -25,7 +25,8 @@ impl Installed {
     }
 }
 
-/// Every installed dictionary, sorted by its name; the first folder wins when two have the same code.
+/// Every installed dictionary, sorted by its name; the first folder wins when two have the same code. A large one that is the same file
+/// as its language's ordinary one (Arch's `en_US.dic` is a link to `en_US-large.dic`) is that one, and not listed again.
 pub fn installed() -> Vec<Installed> {
     installed_in(&dirs())
 }
@@ -46,8 +47,25 @@ pub fn installed_in(dirs: &[PathBuf]) -> Vec<Installed> {
             }
         }
     }
+    let same = |a: &Installed, b: &Installed| a.dic.canonicalize().is_ok_and(|a| b.dic.canonicalize().is_ok_and(|b| a == b));
+    let twice: Vec<String> = out
+        .iter()
+        .filter(|i| ordinary(&i.code).is_some_and(|o| out.iter().any(|x| x.code == o && same(x, i))))
+        .map(|i| i.code.clone())
+        .collect();
+    out.retain(|i| !twice.contains(&i.code));
     out.sort_by_key(|i| i.name());
     out
+}
+
+/// The code of the ordinary dictionary that a large one belongs to.
+fn ordinary(code: &str) -> Option<&str> {
+    code.strip_suffix("-large")
+}
+
+/// The installed dictionary that a chosen code means: itself, or for a large one that is not listed the ordinary one.
+pub fn meant<'a>(code: &'a str, installed: &[String]) -> Option<&'a str> {
+    [Some(code), ordinary(code)].into_iter().flatten().find(|c| installed.iter().any(|i| i == c))
 }
 
 pub fn find(code: &str) -> Option<Installed> {
@@ -281,6 +299,31 @@ mod tests {
         }
         let got: Vec<String> = installed_in(std::slice::from_ref(&d)).into_iter().map(|i| i.code).collect();
         assert_eq!(got, ["en_US"]);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_large_dictionary_that_is_the_ordinary_one_is_listed_once() {
+        let d = std::env::temp_dir().join(format!("ygg-spell-large-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        let codes = || installed_in(std::slice::from_ref(&d)).into_iter().map(|i| i.code).collect::<Vec<_>>();
+        for f in ["en_US-large", "en_GB-large", "en_GB", "de_DE"] {
+            std::fs::write(d.join(format!("{f}.aff")), "").unwrap();
+            std::fs::write(d.join(format!("{f}.dic")), "").unwrap();
+        }
+        assert_eq!(codes(), ["en_GB", "en_GB-large", "en_US-large", "de_DE"]);
+        for x in ["aff", "dic"] {
+            std::os::unix::fs::symlink(format!("en_US-large.{x}"), d.join(format!("en_US.{x}"))).unwrap();
+            // (a region that is another one's file keeps its name)
+            std::os::unix::fs::symlink(format!("de_DE.{x}"), d.join(format!("de_LU.{x}"))).unwrap();
+        }
+        let got = codes();
+        assert_eq!(got.len(), 5, "{got:?}");
+        assert!(!got.contains(&"en_US-large".to_string()) && got.contains(&"de_LU".to_string()), "{got:?}");
+        // one that was switched on by the name that is gone stays on
+        assert_eq!(meant("en_US-large", &got), Some("en_US"));
+        assert_eq!(meant("en_GB-large", &got), Some("en_GB-large"));
+        assert_eq!(meant("fr_FR-large", &got), None);
         let _ = std::fs::remove_dir_all(&d);
     }
 
