@@ -16,11 +16,11 @@ fn with_checksum(live: &Live, of: &[u8]) {
     live.dir.write("medium/airootfs.sha512", &format!("{}  airootfs.sfs\n", sum(of)));
 }
 
-/// Nothing ran but what every stop does (unmount the new system, which was never mounted, and close its mapper, never opened):
+/// Nothing ran but what every stop does (unmount the new system, which was never mounted):
 /// no lsblk, no disk tool.
 fn only_the_stops_cleanup(live: &Live, f: &fake::Fake) -> Result<(), String> {
     let calls: Vec<String> = f.calls.iter().map(|(a, _)| a.join(" ")).collect();
-    if calls == [format!("umount -R {}", live.target()), "cryptsetup close example-root".to_string()] {
+    if calls == [format!("umount -R {}", live.target())] {
         Ok(())
     } else {
         Err(format!("{calls:?}"))

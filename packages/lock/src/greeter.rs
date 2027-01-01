@@ -24,6 +24,7 @@ mod a11y;
 mod design;
 mod draw;
 mod greetd;
+mod lights;
 mod notice;
 mod osk;
 mod picker;
@@ -154,6 +155,7 @@ struct App {
     /// Num Lock at the login screen: on as greeter.conf's `numlock` says (on unless it says off), so the number pad types
     /// digits, until the compositor's agrees or the Num Lock key is pressed
     numlock: NumLock,
+    lights: lights::Lights,
     keyboard: Option<WlKeyboard>,
     pointer: Option<WlPointer>,
     touch: Option<WlTouch>,
@@ -412,6 +414,8 @@ impl Dispatch<WlKeyboard, ()> for App {
                     app.numlock.host_says(num_bit(&km).is_some_and(|bit| mods_locked & bit != 0));
                     let locked = locked_with_numlock(&km, mods_locked, &app.numlock);
                     t.told(mods_depressed, mods_latched, locked, group);
+                    let caps = km.mod_get_index(xkb::MOD_NAME_CAPS);
+                    app.lights.show(app.numlock.on(), caps != xkb::MOD_INVALID && locked & (1 << caps) != 0, app.numlock.host);
                 }
             }
             wl_keyboard::Event::Key { time, key, state: WEnum::Value(state), .. } => {
@@ -930,7 +934,9 @@ fn monotonic() -> u32 {
 /// Num Lock at the login screen. The compositor owns the keyboard and tells its own Num Lock: cage's is off, Yggdrasil's own
 /// compositor's may already be on. The greeter's copy of the state has it on as greeter.conf asks (`forced`) until the
 /// compositor's agrees, from when on the compositor's is followed. The Num Lock key turns the state the screen had round: kept
-/// so (forced) while the compositor's says otherwise (cage, which turned its own from off to on), followed once it agrees.
+/// so (forced) while the compositor's says otherwise (cage, which turned its own from off to on), followed once it agrees. What the
+/// compositor tells counts only when it is news: xkb turns Num Lock on when the key goes down and off when it comes up again, so
+/// at the press the compositor may say once more what was so before.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct NumLock {
     forced: Option<bool>,
@@ -945,8 +951,7 @@ impl NumLock {
 
     /// The compositor told its Num Lock.
     fn host_says(&mut self, on: bool) {
-        self.host = on;
-        if self.forced == Some(on) {
+        if std::mem::replace(&mut self.host, on) != on && self.forced == Some(on) {
             self.forced = None;
         }
     }
@@ -976,6 +981,21 @@ fn locked_with_numlock(keymap: &xkb::Keymap, locked: u32, num: &NumLock) -> u32 
         None => locked,
         Some(bit) if num.on() => locked | bit,
         Some(bit) => locked & !bit,
+    }
+}
+
+/// Num Lock when the login screen starts: as the latest account chose it in Settings (`handed`), else as greeter.conf says, else on.
+fn numlock_at_start(handed: Option<bool>, conf: Option<String>) -> bool {
+    handed.unwrap_or_else(|| conf.is_none_or(|v| !says_off(&v)))
+}
+
+/// What Settings handed over (`GREETER_NUMLOCK` overrides the path and takes this account's own file, for tests).
+fn handed_numlock() -> Option<bool> {
+    use yggdrasil_conf::greeter::{load_numlock, NUMLOCK_PATH};
+    match std::env::var_os("GREETER_NUMLOCK") {
+        // SAFETY: it only asks for this process's user id
+        Some(path) => load_numlock(path.as_ref(), unsafe { libc::geteuid() }),
+        None => load_numlock(NUMLOCK_PATH.as_ref(), 0),
     }
 }
 
@@ -1274,7 +1294,8 @@ fn main() {
             bounce: access.bounce_keys.map(u32::from),
             mouse: false,
         },
-        numlock: NumLock::new(conf("numlock").is_none_or(|v| !says_off(&v))),
+        numlock: NumLock::new(numlock_at_start(handed_numlock(), conf("numlock"))),
+        lights: Default::default(),
         keyboard: None,
         pointer: None,
         touch: None,
@@ -1433,6 +1454,7 @@ fn main() {
             break code;
         }
     };
+    app.lights.leave();
     std::process::exit(status);
 }
 
@@ -1545,12 +1567,45 @@ mod session_tests {
         num.host_says(false);
         assert_eq!(typed(0, &num), "");
 
+        // the key as a compositor has it, down and up (evdev KEY_NUMLOCK, 69), its own Num Lock on or off at the start
+        for (host_on, start) in [(false, true), (true, true), (false, false)] {
+            let mut host = xkb::State::new(&km);
+            host.update_mask(0, 0, if host_on { bit } else { 0 }, 0, 0, 0);
+            let told = |host: &xkb::State| host.serialize_mods(xkb::STATE_MODS_LOCKED) & bit != 0;
+            let mut num = NumLock::new(start);
+            num.host_says(told(&host));
+            assert_eq!(num.on(), start, "{host_on}");
+            for n in 1..=6 {
+                num.pressed();
+                for way in [xkb::KeyDirection::Down, xkb::KeyDirection::Up] {
+                    host.update_key(xkb::Keycode::new(69 + 8), way);
+                    num.host_says(told(&host));
+                }
+                assert_eq!(num.on(), start != (n % 2 == 1), "the compositor's {host_on}, press {n}");
+            }
+        }
+
         // off in greeter.conf: as the compositor says, whatever it is
         let mut num = NumLock::new(false);
         num.host_says(false);
         assert_eq!(typed(0, &num), "");
         num.host_says(true);
         assert_eq!(typed(bit, &num), "1");
+    }
+
+    #[test]
+    fn num_lock_starts_as_settings_handed_it_else_as_greeter_conf_says() {
+        let conf = |v: &str| Some(v.to_string());
+        for (handed, conf, want) in [
+            (None, None, true),
+            (None, conf("off"), false),
+            (None, conf("on"), true),
+            (Some(false), None, false),
+            (Some(false), conf("on"), false),
+            (Some(true), conf("off"), true),
+        ] {
+            assert_eq!(numlock_at_start(handed, conf.clone()), want, "{handed:?} {conf:?}");
+        }
     }
 
     #[test]

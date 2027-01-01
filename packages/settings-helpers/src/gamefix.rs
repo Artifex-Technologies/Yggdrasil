@@ -1,6 +1,6 @@
 //! yggdrasil-game-fix: per-game fixes for Steam games (Settings > Games > Game fixes). The Python script's behaviour
 //! (doc/game-fix.txt is its help): the fixes are data (game-fixes.json), a game's settings files are edited line by line
-//! (kv "Key = value" or ini), everything else in them kept byte for byte, a backup or a "made here" mark first, undo puts the
+//! (kv "Key = value", ini, or unity: the prefs file of a Unity game's Linux build), everything else in them kept byte for byte, a backup or a "made here" mark first, undo puts the
 //! files back. Nothing here needs administrator rights.
 
 use std::collections::BTreeMap;
@@ -135,7 +135,10 @@ fn realpath(p: &str) -> std::path::PathBuf {
 pub fn places(steamapps: &str, installdir: &str, appid: &str) -> Vec<(String, Value)> {
     let prefix = py::join(&py::join(&py::join(&py::join(steamapps, "compatdata"), appid), "pfx"), "drive_c");
     let user = py::join(&py::join(&prefix, "users"), "steamuser");
+    let config = py::env_or("XDG_CONFIG_HOME", "");
+    let config = if config.is_empty() { py::join(&py::env_or("HOME", ""), ".config") } else { config };
     vec![
+        ("config".into(), config.into()),
         ("game".into(), py::join(&py::join(steamapps, "common"), installdir).into()),
         ("prefix".into(), prefix.clone().into()),
         ("userprofile".into(), user.clone().into()),
@@ -400,6 +403,34 @@ pub fn ini_set(mut lines: Vec<String>, section: Option<&str>, key: &str, value: 
     Ok(lines)
 }
 
+/// The line `<pref name="KEY" type="int">` of a Unity game's prefs file, up to its value. (Each setting has a line of its own there, and the
+/// numbers are the only ones that a fix sets.)
+fn unity_line(key: &str) -> String {
+    let key = key.replace('&', "&amp;").replace('"', "&quot;").replace('<', "&lt;").replace('>', "&gt;");
+    format!("<pref name=\"{key}\" type=\"int\">")
+}
+
+pub fn unity_get(lines: &[String], key: &str) -> Option<String> {
+    let start = unity_line(key);
+    lines.iter().find_map(|l| l.trim_start().strip_prefix(&start)?.split_once("</pref>").map(|(v, _)| v.trim().to_string()))
+}
+
+/// Err: VALUE is no number, or this is no prefs file.
+pub fn unity_set(mut lines: Vec<String>, key: &str, value: &str) -> R<Vec<String>> {
+    if value.is_empty() || !value.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(Crash(format!("ValueError: {key} has to be a number: {value}")));
+    }
+    let start = unity_line(key);
+    let line = format!("\t{start}{value}</pref>");
+    if let Some(l) = lines.iter_mut().find(|l| l.trim_start().starts_with(&start)) {
+        *l = line;
+        return Ok(lines);
+    }
+    let end = lines.iter().rposition(|l| l.trim() == "</unity_prefs>");
+    lines.insert(end.ok_or_else(|| Crash("ValueError: the file is not a Unity game's prefs file".into()))?, line);
+    Ok(lines)
+}
+
 fn type_error(what: &str) -> Crash {
     Crash(format!("TypeError/KeyError: {what}"))
 }
@@ -432,8 +463,21 @@ pub fn wanted(spec: &Value, values: &[(String, Value)]) -> R<Vec<(Option<String>
     Ok(out)
 }
 
-fn is_ini(spec: &Value) -> R<bool> {
-    Ok(get(spec, "format")? == "ini")
+/// The value that a settings file of the spec's format has for a key, and the file's lines with another one.
+fn read_value(spec: &Value, lines: &[String], section: Option<&str>, key: &str) -> R<Option<String>> {
+    Ok(match get(spec, "format")?.as_str() {
+        Some("ini") => ini_get(lines, section, key)?,
+        Some("unity") => unity_get(lines, key),
+        _ => kv_get(lines, key),
+    })
+}
+
+fn with_value(spec: &Value, lines: Vec<String>, section: Option<&str>, key: &str, value: &str) -> R<Vec<String>> {
+    match get(spec, "format")?.as_str() {
+        Some("ini") => ini_set(lines, section, key, value),
+        Some("unity") => unity_set(lines, key, value),
+        _ => Ok(kv_set(lines, key, value)),
+    }
 }
 
 /// 'applied', 'not applied' or 'missing' (no file yet).
@@ -443,8 +487,7 @@ pub fn file_state(path: &str, spec: &Value, values: &[(String, Value)]) -> R<&'s
     }
     let (lines, _) = read_lines(path)?;
     for (section, key, value) in wanted(spec, values)? {
-        let now = if is_ini(spec)? { ini_get(&lines, section.as_deref(), &key)? } else { kv_get(&lines, &key) };
-        match now {
+        match read_value(spec, &lines, section.as_deref(), &key)? {
             Some(n) if lower(pycompat::strip(&n)) == lower(&value) => {}
             _ => return Ok("not applied"),
         }
@@ -580,9 +623,8 @@ pub fn apply(fix: &Value, games: &BTreeMap<String, Game>) -> Result<(), Stop> {
             let mark = format!("{path}{CREATED}");
             fs::write(&mark, "").map_err(|e| Crash(py::oserror(&e, Some(&mark))))?;
         }
-        let ini = is_ini(spec)?;
         for (section, key, value) in wanted(spec, &values)? {
-            lines = if ini { ini_set(lines, section.as_deref(), &key, &value)? } else { kv_set(lines, &key, &value) };
+            lines = with_value(spec, lines, section.as_deref(), &key, &value)?;
         }
         write_lines(&path, &lines, crlf)?;
     }
@@ -600,13 +642,37 @@ fn py_truthy(v: &Value) -> bool {
     }
 }
 
+/// A Unity game keeps everything in its prefs file, which may be the player's progress too, and has written more there since. So only the
+/// values that the fix set go back to what BACKUP has, or go when it has none; a file with nothing else in it goes as a whole.
+fn undo_unity(path: &str, backup: &str, set: &[(Option<String>, String, String)]) -> R<()> {
+    let before = if isfile(backup) { read_lines(backup)?.0 } else { vec![] };
+    let (mut lines, crlf) = read_lines(path)?;
+    for (_, key, _) in set {
+        match unity_get(&before, key) {
+            Some(was) => lines = unity_set(lines, key, &was)?,
+            None => lines.retain(|l| !l.trim_start().starts_with(&unity_line(key))),
+        }
+    }
+    if before.is_empty() && !lines.iter().any(|l| l.contains("<pref ")) {
+        return fs::remove_file(path).map_err(|e| Crash(py::oserror(&e, Some(path))));
+    }
+    write_lines(path, &lines, crlf)
+}
+
 pub fn undo(fix: &Value, games: &BTreeMap<String, Game>) -> Result<(), Stop> {
     let values = context(fix, games)?;
     for spec in files_of(fix)? {
         let path = fill(as_str(get(spec, "path")?, "path")?, &values);
         let backup = format!("{path}{BACKUP}");
         let created = format!("{path}{CREATED}");
-        if exists(&backup) {
+        if get(spec, "format")? == "unity" && isfile(&path) && (exists(&backup) || exists(&created)) {
+            undo_unity(&path, &backup, &wanted(spec, &values)?)?;
+            for p in [&backup, &created] {
+                if exists(p) {
+                    fs::remove_file(p).map_err(|e| Crash(py::oserror(&e, Some(p))))?;
+                }
+            }
+        } else if exists(&backup) {
             fs::rename(&backup, &path).map_err(|e| Crash(py::oserror(&e, Some(&backup))))?;
         } else if exists(&created) {
             for p in [&path, &created] {
