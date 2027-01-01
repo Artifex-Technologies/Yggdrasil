@@ -10,6 +10,10 @@ on:
 # the token can read the repository and nothing else
 permissions:
   contents: read
+# As in checks.yml.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
   look:
     runs-on: windows-latest

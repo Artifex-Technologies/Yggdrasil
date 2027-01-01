@@ -25,9 +25,9 @@ Installed as `/usr/bin/yggdrasil-install-system` (package `yggdrasil-installer`)
   `--secure-boot-enroll` (docs/INSTALLER.md, "Secure Boot");
 - an optional part not chosen never removes a package of the OS's base system (the list the OS names in `base_packages`);
 - an encrypted disk's key slots: the key file's made first with luksFormat and the password's (Argon2id) added before the
-  copy; on systemd-boot the key file never goes into the new system (`/etc/crypttab` names the disk for the start-up image)
-  and its slot is removed at the end of step 9, so the password's is the only one (docs/INSTALLER.md, "The encrypted disk's
-  key slots");
+  copy; on systemd-boot the key file of / never goes into the new system (`/etc/crypttab` names the disk for the start-up image)
+  and its slot is removed at the end of step 9, so the password's is the only one there (docs/INSTALLER.md, "The encrypted disk's
+  key slots"); the other partitions keep theirs, in `/etc/cryptsetup-keys.d` on the encrypted / ("The other encrypted partitions");
 - Windows' NTFS partition shrunk to make room beside it (a hand-made layout's `shrink`: ntfsresize's dry run, the file
   system, then the partition's end), refused with the reason when Windows is hibernated, kept its disk for a fast start, was
   not shut down properly or marked it to be checked.

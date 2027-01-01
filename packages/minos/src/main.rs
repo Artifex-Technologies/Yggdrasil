@@ -7112,7 +7112,7 @@ fn main() -> eframe::Result {
     tagged::keep_in(yggdrasil_tags::Tags::open());
     let jobs = Jobs::default();
     let of_window = jobs.clone();
-    let result = eframe::run_native(
+    let result = yggdrasil_ui::drawing::run(
         "Minos",
         options,
         Box::new(|cc| {

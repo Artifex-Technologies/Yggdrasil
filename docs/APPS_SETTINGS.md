@@ -752,7 +752,11 @@ settings (where it opens, hidden items, the see-through window) are in Minos its
   without Disconnect. While a display is scaled above 100 %, **Older programs (X11)** has a switch for how those are drawn: sharply, at
   the display's own resolution (as it comes), or enlarged with the desktop, all in their usual size but soft (`stretch = true` in
   xwayland.conf, [COMPOSITOR.md](COMPOSITOR.md)); it holds at once, though a program that is open may have to be
-  opened again to get its right size. On a 2-in-1, Lock rotation and the on-screen keyboard's switch ([LAPTOP.md](LAPTOP.md)). HDR is not
+  opened again to get its right size. **Drawing** has a switch for Yggdrasil's own apps: drawn by the processor instead of the graphics
+  card (`drawing = software` in appearance.conf), for a driver whose windows stay empty or flicker. It counts for apps opened from then
+  on. Where no window opens at all, an app starts itself once more that way without being asked (`yggdrasil-ui`'s `drawing.rs`; the
+  box of a waiting restart does not, as it has read its question by then), and a computer without a graphics card needs no switch:
+  Mesa draws on the processor there. On a 2-in-1, Lock rotation and the on-screen keyboard's switch ([LAPTOP.md](LAPTOP.md)). HDR is not
   offered. Dragging is unit-tested (`displays.rs`: the snapping, the joining up, the main display at 0,0).
 - **Games** (`yggdrasil-settings games`): the graphics cards a game can draw on, fixes for particular games, and frame generation.
   "Win key opens the start menu" (panel.conf's `start_over_fullscreen`, on at first): off, the key on its own does nothing while a
@@ -768,10 +772,12 @@ settings (where it opens, hidden items, the see-through window) are in Minos its
     a pretend two-card /sys (an RTX 2070 with an Arc B580); not on a real second card.
   - **Game fixes**: per-game fixes for installed Steam games, each with Apply / Undo. `helpers/game-fix`
     (/usr/lib/yggdrasil/game-fix) applies the catalogue `data/game-fixes.json` (/usr/share/yggdrasil/game-fixes.json): per game,
-    settings files ("Key = value" or ini) and the values to set, which can be the screen's size ({width}, {height}: the
+    settings files ("Key = value", ini, or the prefs file of a Unity game's Linux build) and the values to set, which can be the screen's size ({width}, {height}: the
     largest monitor, from the compositor through yggdrasil-wm, or xrandr). A file is backed up before its first change (FILE.yggdrasil-backup), or marked
-    as made (FILE.yggdrasil-created, from a template in the game's folder or lines in the catalogue); Undo restores it. A game
-    Proton has not started yet shows "Start the game once first". No administrator rights. First fixes: **Dead Space 2**
+    as made (FILE.yggdrasil-created, from a template in the game's folder or lines in the catalogue); Undo restores it (in a
+    Unity game's file, which may hold the player's progress too, only the values that the fix had set). A game
+    Proton has not started yet shows "Start the game once first". No administrator rights. The fixes: **Plague Inc: Evolved** (YGG-222: its Linux version
+    started in a window of 1024x768 the first time; full screen at the screen's size, also when the fix comes before the first start), **Dead Space 2**
     (its menu never offers 21:9; settings.txt at the screen's size, V-Sync off: true 21:9 tried at 3440x1440) and
     **Fallout 4** (the settings files its launcher would make, from its templates, at the screen's size, borderless; the
     world fills 21:9 (confirmed in play), the HUD stays 16:9 and stretched; and a launch option that starts the game without Bethesda's launcher, which kept the keyboard
@@ -1221,7 +1227,13 @@ The three pieces are Labyrinth OS's (`packages/tools`, `appnet_ask.rs`, in its r
 - Network rules cover apps started through labyrinth-launch (dock, start menu, Settings). An app started another way, or one
   that was already running, is not in its slice until restarted. Single-instance apps already running elsewhere (a browser)
   need a full restart.
-- The sandbox does not cover Flatpak apps (they have their own); Location is not controlled yet.
+- The sandbox does not cover Flatpak apps, which have Flatpak's own: their pages have **Privacy** in its place
+  (`src/flatpak.rs`). "Can see other programs" is there for an app that asks for the session bus or for a way to start programs
+  outside its sandbox; any other is told apart in words, as Flatpak hides them from it. "Location" is there on a computer with a
+  location service (GeoClue; Labyrinth OS has none): off is a "no" in the portal's list of answers and an override against talking
+  to the service directly. Both are Flatpak's own settings in your account (`flatpak override --user`, `flatpak permission-set`),
+  and turning a switch on again takes back only what turning it off wrote. A change counts from the app's next start.
+- An app that is not a Flatpak has no Location switch.
 - "Usage" is the time an app has been running (`labyrinth-appusage`, a user service from packages/appusage that follows each app's scopes in the cgroup tree and counts from an app's first scope to its last; apps running before it started are counted from then; it writes when an app stops and every five minutes while one runs), then launches. The sizes are the app's folders in your home, not the package.
 - "Internet" is what an app received and sent in the last 30 days: the kernel counts it for each app's folder in the cgroup tree
   (packages/appusage/README.md, "Bytes"). Only sums per day are kept, on this computer; no addresses. Counted from the first start
@@ -1231,7 +1243,8 @@ The three pieces are Labyrinth OS's (`packages/tools`, `appnet_ask.rs`, in its r
 
 ## Known limitations
 
-- Flatpak apps: no per-app Location or "which other apps it can see" here (Flatpak has its own permissions).
+- Flatpak apps: a Flatpak that uses the older window system (X11) can still look at the windows of other X11 programs; its page
+  does not say so. Its other permissions (files, devices, sockets) are not shown.
 - Software Update: the updates count as validated only when an assistant writes the `update_verdict` file (docs/INTEGRATIONS.md);
   there are no advanced options (check automatically, update source, AUR updates).
 - Firmware: one device at a time, always its newest release (fwupd's choice); no downgrades, no other branches, no LVFS
