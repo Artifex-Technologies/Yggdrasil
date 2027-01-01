@@ -172,6 +172,7 @@ impl World {
             .env("WAYLAND_DISPLAY", self.comp.wayland.file_name().unwrap())
             .env("YGGDRASIL_HOLD_PROGRESS", self.path("state.json"))
             .env("YGGDRASIL_HOLD_NOTE", self.path("note.json"))
+            .env("YGGDRASIL_START_ONCE", "/usr/bin/os-start-once")
             // for the box itself: drawn in software
             .env("LIBGL_ALWAYS_SOFTWARE", "1")
             .env("__EGL_VENDOR_LIBRARY_FILENAMES", "/usr/share/glvnd/egl_vendor.d/50_mesa.json")
@@ -282,6 +283,29 @@ fn a_restart_waits_for_the_update_and_then_goes_on_by_itself() {
     assert!(lines.windows(2).all(|l| l[0] != l[1]), "a line is a picture drawn, so it comes only when it is new: {shown}");
     assert_eq!(calls.matches("yggdrasil-polkit [--wait]").count(), 1, "one box for the whole wait: {calls}");
     assert!(calls.contains("[echo] [reboot waits: Updates in progress. 61 of 290 complete.]"), "{calls}");
+}
+
+/// The update that a restart into a restore point waits for takes that one out of the boot menu: nothing says before that the computer
+/// restarts.
+#[test]
+fn a_restart_into_a_restore_point_promises_nothing_before_the_boot_menu_was_asked() {
+    let Some(mut w) = World::new() else { return };
+    let _l = limit(90, "a restart into a restore point");
+    w.stand_in(
+        "pkexec",
+        &format!("#!/bin/sh\necho \"pkexec $*\" >> '{}/calls'\necho '{{\"points\":[7],\"chosen\":null}}'\n", w.comp.dir.display()),
+    );
+    let mut child = w.start_held("reboot-once");
+    w.holds(&[]);
+    let text = "Your computer will restart in a few seconds if the restore point is still in the boot menu.";
+    w.until(10, "the hold is gone", |w| w.read("box").contains(&format!("Checking your restore point\t{text}\t")));
+    assert_eq!(w.ends(40, &mut child), 1);
+    assert!(w.window.is_some() && !w.close_asked() && w.after_session().is_empty());
+    let (calls, shown) = (w.read("calls"), w.read("box"));
+    assert!(!calls.contains("Ready to restart") && !shown.contains("Ready to restart"), "{calls}{shown}");
+    assert_eq!(calls.matches("[--] [Checking your restore point]").count(), 1, "{calls}");
+    assert_eq!(calls.matches("[--] [Your computer wasn't restarted]").count(), 1, "{calls}");
+    assert!(calls.contains("os-start-once cancel"), "{calls}");
 }
 
 /// The copy has ended, which a notice said, and then an update takes the hold: that this has ended too is told again.

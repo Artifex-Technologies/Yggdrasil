@@ -491,7 +491,9 @@ restart while programs are updated"). A choice made without that restart stays f
 shows it with **Cancel**, also to somebody who may not see the restore points.
 
 Right before that restart `list` is asked once more, without waiting long for it. When `chosen` is null by then, because packages were
-changed and the restore point has left the boot menu, the computer is not restarted and a notification says why.
+changed and the restore point has left the boot menu, the computer is not restarted and a notification says why. An entry can be missing
+only for a moment while the boot menu is written anew, so after a null the question comes once more, 5 seconds later, and that answer
+counts. While the restart waits, Settings reads `list` again every 10 seconds if the page is open.
 
 **In an older version** the panel says so after the sign-in, and Settings > Restore points says it in place of the list. Both are the
 older version's own programs, so a restore point from before this version of Yggdrasil says nothing. An older version is a system whose

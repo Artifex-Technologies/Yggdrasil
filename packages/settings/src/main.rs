@@ -2248,6 +2248,12 @@ impl App {
         } else if page == Page::Bluetooth && self.data.bluetooth.as_ref().is_some_and(|b| !b.pads.is_empty() || !b.paired_pads.is_empty()) {
             // controllers listed: their battery (and whether they are connected) stays current
             (Some((page_key(page), every(5), read_page)), pointer_down || background)
+        } else if page == Page::Restore
+            && self.data.restore.as_ref().is_some_and(|r| r.once.chosen.is_some())
+            && yggdrasil_conf::start_once::on_its_way()
+        {
+            // the restart for it waits, behind its own window: what it waits for can take the restore point out of the boot menu
+            (Some((page_key(page), every(10), read_page)), false)
         } else if page == Page::Apps && self.app_tab == 0 && self.app_confirm.is_none() {
             // the app list: running or not, new launches, and changes made from the command line
             let list: refresh::Read = std::sync::Arc::new(|_| vec![Msg::Installed(appmgr::list_apps(&sys::current_icon_theme()))]);

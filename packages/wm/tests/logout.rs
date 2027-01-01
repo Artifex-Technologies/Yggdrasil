@@ -452,6 +452,7 @@ fn a_restart_into_a_restore_point_that_has_left_the_menu_is_not_done() {
     w.once("list", &answer("null"));
     let (code, calls) = w.run("reboot-once");
     assert_eq!((code, w.after(), calls.matches(TAKEN_BACK).count()), (Some(1), None, 1), "{calls}");
+    assert!(calls.find(TAKEN_BACK) < calls.find(LEFT), "the notice comes when it is true in Settings as well: {calls}");
     assert!(calls.contains(LEFT) && !calls.contains("every window closed") && !calls.contains("lock-session"), "{calls}");
     assert_eq!(w.heard(), [""; 0], "no window is asked to close");
     // it is chosen still; the program gives no answer, and one that says nothing of it, and it fails after one; any other restart does not ask
@@ -464,6 +465,20 @@ fn a_restart_into_a_restore_point_that_has_left_the_menu_is_not_done() {
     w.once("list", &answer("null"));
     let (code, calls) = w.run("reboot");
     assert_eq!((code, calls.matches(LEFT).count()), (Some(0), 1), "{calls}");
+}
+
+/// While the operating system writes its boot menu anew, the entry can be missing for a moment.
+#[test]
+fn a_restore_point_that_is_missing_for_a_moment_is_started_all_the_same() {
+    let w = World::new("once-moment", |_, _| says(""));
+    let first = w.dir.join("first");
+    w.once(
+        "list",
+        &format!("c=7; [ -e '{0}' ] || {{ : > '{0}'; c=null; }}; echo \"{{\\\"points\\\":[7],\\\"chosen\\\":$c}}\"", first.display()),
+    );
+    let (code, calls) = w.run("reboot-once");
+    assert_eq!((code, w.after().as_deref(), calls.contains(LEFT)), (Some(0), Some("reboot\n"), false), "{calls}");
+    assert_eq!(calls.matches("[list]").count(), 2, "{calls}");
 }
 
 /// One that was taken back by hand while the restart waits has no mark any more, and the restart goes on as its box says.

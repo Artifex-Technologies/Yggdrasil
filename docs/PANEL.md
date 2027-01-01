@@ -292,8 +292,8 @@ the choice is taken back, so the older version does not come up at a start days 
 out, shut down or choose an ordinary Restart in place of it. Should the session end in the middle of that, the program that started
 the session does it, or else the next session. A restart or a shutdown that goes past Yggdrasil may leave the choice:
 `systemctl poweroff` in a terminal, or the computer's own power button once nothing holds the computer on any more. When programs
-were changed while the restart waited, the restore point may have left the boot menu. Then the computer is not restarted, no window
-is closed, and a notification says why. A choice made in another way stays when I cancel an ordinary restart, and Settings shows it
+were changed while the restart waited, the restore point may have left the boot menu. So at the end the window says **Checking your restore point** instead of
+**Ready to restart**. When it has left the menu, the computer is not restarted, no window is closed, and a notification says why. A choice made in another way stays when I cancel an ordinary restart, and Settings shows it
 with **Cancel**.
 
 **A panel that is started anew** does not end the wait. `yggdrasil-logout` leaves the panel's unit at its start: it asks my user
