@@ -30,6 +30,7 @@
 //!   the disk's only slot (install.rs, `remove_install_key`).
 
 use std::io::Write;
+use std::path::Path;
 
 use crate::conf::Loader;
 use crate::install::{stop, strings, write_bytes, Ctx};
@@ -55,6 +56,9 @@ pub const UPDATE_UNIT: &str = "systemd-boot-update.service";
 /// OS's snapshot entries keep theirs (docs/CONTRACTS.md, "systemd-boot installs").
 pub const UKIS: &str = "/boot/EFI/Linux";
 pub const SNAPSHOT_UKIS: &str = "/boot/snapshots";
+/// What the name of a snapshot entry ends with, after .conf, while the OS keeps it out of the menu: from before the system
+/// hibernates until it is back (docs/CONTRACTS.md, "systemd-boot installs").
+const HIDDEN: &str = ".hibernated";
 
 /// bash: `hooks FILE...` prints the hooks mkinitcpio takes from FILE..., read as one file as it reads mkinitcpio.conf and its
 /// drop-ins (sourced, then a HOOKS string made a list: /usr/bin/mkinitcpio and `arrayize_config`), on one line. What the
@@ -258,9 +262,10 @@ impl Ctx<'_> {
 
     /// An EFI partition kept as it is, after the Install click. What an earlier install of this OS left on it goes, said in one
     /// INFO line: its UKIs (a newer one would sort first and start a / that is no longer there), and its snapshot entries (a
-    /// `sort-key` that starts with `<id>-snapshot-`, docs/CONTRACTS.md) with the files under snapshots/ they name; another
-    /// system's files stay, its snapshot entries too. Then systemd-boot's program as bootctl would copy it (`source`; a
-    /// temporary file, flushed to the disk, then renamed) and the Boot Loader Specification's marker (loader/entries.srel).
+    /// `sort-key` that starts with `<id>-snapshot-`, docs/CONTRACTS.md) with the files under snapshots/ they name
+    /// (`remove_snapshots`); another system's files stay, its snapshot entries too. Then systemd-boot's program as bootctl
+    /// would copy it (`source`; a temporary file, flushed to the disk, then renamed) and the Boot Loader Specification's marker
+    /// (loader/entries.srel).
     pub(crate) fn kept_esp(&mut self) -> R<()> {
         let source = self.source();
         let program = std::fs::read(self.t(source)).map_err(|e| py::oserror(&e, source))?;
@@ -273,27 +278,7 @@ impl Ctx<'_> {
             py::remove(&format!("{esp}/EFI/Linux/{n}"))?;
             gone.push(format!("EFI/Linux/{n}"));
         }
-        let entries = format!("{esp}/loader/entries");
-        let mut names = py::listdir(&entries).unwrap_or_default();
-        names.sort();
-        for n in names.into_iter().filter(|n| n.starts_with("snapshot-") && n.ends_with(".conf")) {
-            let text = std::fs::read_to_string(format!("{entries}/{n}")).unwrap_or_default();
-            if !entry_values(&text, "sort-key").any(|k| k.starts_with(&format!("{id}-snapshot-"))) {
-                continue;
-            }
-            py::remove(&format!("{entries}/{n}"))?;
-            gone.push(format!("loader/entries/{n}"));
-            for file in entry_values(&text, "uki").filter_map(snapshot_file) {
-                let path = format!("{esp}/{file}");
-                if py::isfile(&path) {
-                    py::remove(&path)?;
-                    gone.push(file.to_string());
-                    // its folder (snapshots/N) once empty
-                    let _ = std::fs::remove_dir(py::dirname(&path));
-                }
-            }
-        }
-        let _ = std::fs::remove_dir(format!("{esp}/snapshots"));
+        gone.extend(remove_snapshots(&esp, &id)?);
         if !gone.is_empty() {
             let name = self.os.name.clone();
             self.say(
@@ -347,7 +332,7 @@ impl Ctx<'_> {
 
 /// The kernel version a UKI says it was made for (its `.uname` section), read from the file's headers and that section only.
 /// None for a file that is no UKI or does not say.
-pub(crate) fn uname_of(path: &std::path::Path) -> Option<String> {
+pub(crate) fn uname_of(path: &Path) -> Option<String> {
     use std::os::unix::fs::FileExt;
     let file = std::fs::File::open(path).ok()?;
     let mut head = vec![0; 4096];
@@ -378,6 +363,62 @@ fn preset_value(text: &str, key: &str) -> Option<String> {
     (!v.is_empty()).then(|| v.to_string())
 }
 
+/// The snapshot entries that an earlier install of the OS ID left on the EFI partition at ESP go, also those out of the menu
+/// (`HIDDEN`), then the files under snapshots/ that they name. A file stays when an entry that stays names it too, and all of
+/// them stay when an entry cannot be read. What is a link, or is reached through one, is none of the OS's. Returns what went,
+/// as paths on the partition.
+fn remove_snapshots(esp: &str, id: &str) -> R<Vec<String>> {
+    let key = format!("{id}-snapshot-");
+    let top = std::fs::canonicalize(esp).map_err(|e| py::oserror(&e, esp))?;
+    let no_link = |path: &Path| std::fs::canonicalize(path).is_ok_and(|p| p == path);
+    let listed = std::fs::read_dir(top.join("loader/entries"));
+    let listed = listed.and_then(|dir| dir.map(|e| Ok(e?.path())).collect::<std::io::Result<Vec<_>>>());
+    let mut paths = listed.unwrap_or_default();
+    paths.sort();
+    let (mut gone, mut files, mut staying, mut all_read) = (vec![], vec![], vec![], true);
+    for path in paths.into_iter().filter(|p| !p.is_dir()) {
+        let Ok(text) = std::fs::read(&path) else {
+            all_read = false;
+            continue;
+        };
+        let text = String::from_utf8_lossy(&text);
+        let name = path.file_name().unwrap_or_default().to_string_lossy();
+        let named = name.starts_with("snapshot-") && name.strip_suffix(HIDDEN).unwrap_or(&name).ends_with(".conf");
+        let own = entry_values(&text, "sort-key").any(|k| k.starts_with(&key));
+        if !own || !named || !no_link(&path) {
+            // (under a hidden name the OS's own text is what a write that was cut short left: no entry)
+            if !own || !name.starts_with('.') {
+                staying.push(plain_paths(&text));
+            }
+            continue;
+        }
+        std::fs::remove_file(&path).map_err(|e| py::oserror(&e, &path.to_string_lossy()))?;
+        gone.push(format!("loader/entries/{name}"));
+        files.extend(entry_values(&text, "uki").filter_map(snapshot_file).map(str::to_string));
+    }
+    if !all_read {
+        return Ok(gone);
+    }
+    for file in files {
+        let path = top.join(&file);
+        if !path.is_file() || !no_link(&path) || staying.iter().any(|text| text.contains(&plain_paths(&file))) {
+            continue;
+        }
+        std::fs::remove_file(&path).map_err(|e| py::oserror(&e, &path.to_string_lossy()))?;
+        // its folder (snapshots/N) once empty
+        let _ = path.parent().map(std::fs::remove_dir);
+        gone.push(file);
+    }
+    let _ = std::fs::remove_dir(top.join("snapshots"));
+    Ok(gone)
+}
+
+/// TEXT with each path in it written in one way, to look for one: FAT finds a name in any case, and systemd-boot takes both
+/// slashes, and several of them, for one.
+fn plain_paths(text: &str) -> String {
+    text.to_lowercase().split(['/', '\\']).filter(|part| !part.is_empty() && *part != ".").collect::<Vec<_>>().join("/")
+}
+
 /// The values of a Boot Loader Specification entry's `key` lines (`key value`).
 fn entry_values<'a>(text: &'a str, key: &'a str) -> impl Iterator<Item = &'a str> {
     text.lines().filter_map(move |l| l.trim().split_once(char::is_whitespace).filter(|(k, _)| *k == key).map(|(_, v)| v.trim()))
@@ -404,7 +445,22 @@ fn write_synced(path: &str, data: &[u8]) -> R<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::{entry_values, preset_value, snapshot_file};
+    use super::{entry_values, preset_value, remove_snapshots, snapshot_file};
+    use crate::conf::tempdir;
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+    use std::path::Path;
+
+    fn put(esp: &Path, path: impl AsRef<Path>, text: &[u8]) {
+        let path = esp.join(path);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    }
+
+    /// An entry as Labyrinth OS's keeper writes it.
+    fn entry(id: &str, uki: &str) -> Vec<u8> {
+        format!("title Older version: today (linux)\nsort-key {id}-snapshot-older\nversion 3\nuki {uki}\n").into_bytes()
+    }
 
     #[test]
     fn a_preset_s_values_as_bash_leaves_them() {
@@ -427,5 +483,165 @@ mod tests {
         for elsewhere in ["/EFI/Microsoft/Boot/bootmgfw.efi", "/snapshots/../EFI/BOOT/BOOTX64.EFI", "/snapshots//x.efi", "/snapshots"] {
             assert_eq!(snapshot_file(elsewhere), None, "{elsewhere}");
         }
+    }
+
+    /// Entries that a hibernation took out of the menu go like those in it, and both may be there for one version. Another
+    /// system's stay, and so does what has only a similar name.
+    #[test]
+    fn entries_out_of_the_menu_go_with_their_images() {
+        let d = tempdir::Dir::new();
+        let esp = d.path();
+        put(esp, "loader/entries/snapshot-3-linux.conf", &entry("example", "/snapshots/3-linux.efi"));
+        put(esp, "loader/entries/snapshot-3-linux.conf.hibernated", &entry("example", "/snapshots/3-linux.efi"));
+        put(esp, "loader/entries/snapshot-4-linux.conf.hibernated", &entry("example", "/snapshots/4/linux.efi"));
+        let stay = [
+            ("snapshot-5-linux.conf.hibernated", "otheros", "/snapshots/5-linux.efi"),
+            ("snapshot-6-linux.conf.hibernated", "example-two", "/snapshots/6-linux.efi"),
+            ("snapshot-7-linux.hibernated", "example", "/snapshots/7-linux.efi"),
+            ("snapshot-8-linux.conf.hibernated.old", "example", "/snapshots/8-linux.efi"),
+            ("my-snapshot-9.conf.hibernated", "example", "/snapshots/9-linux.efi"),
+        ];
+        for (name, id, uki) in stay {
+            put(esp, format!("loader/entries/{name}"), &entry(id, uki));
+            put(esp, &uki[1..], b"MZ");
+        }
+        for image in ["3-linux.efi", "4/linux.efi", "nobodys.efi"] {
+            put(esp, format!("snapshots/{image}"), b"MZ");
+        }
+        assert_eq!(
+            remove_snapshots(esp.to_str().unwrap(), "example").unwrap(),
+            [
+                "loader/entries/snapshot-3-linux.conf",
+                "loader/entries/snapshot-3-linux.conf.hibernated",
+                "loader/entries/snapshot-4-linux.conf.hibernated",
+                "snapshots/3-linux.efi",
+                "snapshots/4/linux.efi",
+            ]
+        );
+        for (name, _, uki) in stay {
+            assert!(esp.join("loader/entries").join(name).exists() && esp.join(&uki[1..]).exists(), "{name}");
+        }
+        assert!(esp.join("snapshots/nobodys.efi").exists(), "an image that no entry names");
+        assert!(!esp.join("loader/entries/snapshot-4-linux.conf.hibernated").exists() && !esp.join("snapshots/4").exists());
+    }
+
+    /// A power cut while the keeper wrote an entry leaves that text under a hidden name, which no menu shows: it keeps none of the
+    /// earlier install's images.
+    #[test]
+    fn a_write_that_was_cut_short_keeps_no_image() {
+        let d = tempdir::Dir::new();
+        let esp = d.path();
+        put(esp, "loader/entries/snapshot-3-linux.conf", &entry("example", "/snapshots/3-linux.efi"));
+        put(esp, "loader/entries/snapshot-3-linux.conf.hibernated", b"");
+        put(esp, "loader/entries/.snapshot-3-linux.conf.hibernated.0a1b2c3d", &entry("example", "/snapshots/3-linux.efi"));
+        put(esp, "snapshots/3-linux.efi", b"MZ");
+        // another system's may be about to name its image
+        put(esp, "loader/entries/snapshot-4-linux.conf", &entry("example", "/snapshots/4-linux.efi"));
+        put(esp, "loader/entries/.snapshot-4-linux.conf.0a1b2c3d", &entry("otheros", "/snapshots/4-linux.efi"));
+        put(esp, "snapshots/4-linux.efi", b"MZ");
+        assert_eq!(
+            remove_snapshots(esp.to_str().unwrap(), "example").unwrap(),
+            ["loader/entries/snapshot-3-linux.conf", "loader/entries/snapshot-4-linux.conf", "snapshots/3-linux.efi"]
+        );
+        assert!(esp.join("snapshots/4-linux.efi").exists());
+    }
+
+    /// An image that an entry which stays names is kept, by whatever key and however that one writes the path.
+    #[test]
+    fn an_image_that_another_entry_names_stays() {
+        for line in [
+            "uki /snapshots/3-linux.efi",
+            "efi \\SNAPSHOTS\\3-Linux.EFI",
+            "initrd\t\"//snapshots/./3-linux.efi\"",
+            "devicetree-overlay /a.dtbo /snapshots/3-linux.efi",
+        ] {
+            let d = tempdir::Dir::new();
+            let esp = d.path();
+            put(esp, "loader/entries/snapshot-3-linux.conf.hibernated", &entry("example", "/snapshots/3-linux.efi"));
+            put(esp, "loader/entries/snapshot-4-linux.conf.hibernated", &entry("example", "/snapshots/4-linux.efi"));
+            // (its title is no UTF-8, and neither is its name)
+            put(esp, Path::new("loader/entries").join(OsStr::from_bytes(b"autre-\xe9.conf")), &[b"title \xe9\n", line.as_bytes()].concat());
+            put(esp, "snapshots/3-linux.efi", b"MZ");
+            put(esp, "snapshots/4-linux.efi", b"MZ");
+            let gone = remove_snapshots(esp.to_str().unwrap(), "example").unwrap();
+            assert_eq!(gone[2..], ["snapshots/4-linux.efi"], "{line}: {gone:?}");
+            assert!(esp.join("snapshots/3-linux.efi").exists(), "{line}");
+        }
+    }
+
+    #[test]
+    fn names_with_odd_letters() {
+        let d = tempdir::Dir::new();
+        let esp = d.path();
+        for name in ["3-linux é+~$(x) 'a'", "4-linux;*"] {
+            put(esp, format!("loader/entries/snapshot-{name}.conf.hibernated"), &entry("example", &format!("/snapshots/{name}.efi")));
+            put(esp, format!("snapshots/{name}.efi"), b"MZ");
+        }
+        // a name and a title that are no UTF-8: the sort-key says whose it is
+        let odd = Path::new("loader/entries").join(OsStr::from_bytes(b"snapshot-5-\xe9.conf.hibernated"));
+        put(esp, &odd, &[b"title \xe9\n".as_slice(), &entry("example", "/snapshots/5.efi")].concat());
+        put(esp, "snapshots/5.efi", b"MZ");
+        put(esp, "snapshots/4-linux;x.efi", b"MZ");
+        // paths that lead out of snapshots/
+        put(esp, "loader/entries/snapshot-6.conf.hibernated", &entry("example", "/snapshots/../EFI/BOOT/BOOTX64.EFI"));
+        put(esp, "EFI/BOOT/BOOTX64.EFI", b"MZ");
+        let gone = remove_snapshots(esp.to_str().unwrap(), "example").unwrap();
+        assert_eq!(gone.len(), 7, "{gone:?}");
+        assert_eq!(gone[4..], ["snapshots/3-linux é+~$(x) 'a'.efi", "snapshots/4-linux;*.efi", "snapshots/5.efi"]);
+        assert!(!esp.join(odd).exists());
+        assert!(esp.join("snapshots/4-linux;x.efi").exists() && esp.join("EFI/BOOT/BOOTX64.EFI").exists());
+    }
+
+    /// FAT has no links. Where there is one all the same, neither it nor what it leads to is taken for the earlier install's.
+    #[test]
+    fn nothing_goes_through_a_link() {
+        use std::os::unix::fs::symlink;
+        let d = tempdir::Dir::new();
+        let (esp, elsewhere) = (d.path().join("esp"), d.path().join("elsewhere"));
+        put(&elsewhere, "linux.efi", b"MZ");
+        put(&elsewhere, "entry", &entry("example", "/snapshots/6-linux.efi"));
+        put(&esp, "snapshots/6-linux.efi", b"MZ");
+        symlink(&elsewhere, esp.join("snapshots/3")).unwrap();
+        symlink(elsewhere.join("linux.efi"), esp.join("snapshots/4-linux.efi")).unwrap();
+        put(&esp, "loader/entries/snapshot-3-linux.conf.hibernated", &entry("example", "/snapshots/3/linux.efi"));
+        put(&esp, "loader/entries/snapshot-4-linux.conf.hibernated", &entry("example", "/snapshots/4-linux.efi"));
+        symlink(elsewhere.join("entry"), esp.join("loader/entries/snapshot-6-linux.conf.hibernated")).unwrap();
+        // (the partition itself may be reached through one)
+        symlink(&esp, d.path().join("efi")).unwrap();
+        put(&esp, "loader/entries/snapshot-7-linux.conf.hibernated", &entry("example", "/snapshots/7-linux.efi"));
+        put(&esp, "snapshots/7-linux.efi", b"MZ");
+        let gone = remove_snapshots(d.path().join("efi").to_str().unwrap(), "example").unwrap();
+        let entries = [3, 4, 7].map(|n| format!("loader/entries/snapshot-{n}-linux.conf.hibernated"));
+        assert_eq!(gone, [&entries[..], &["snapshots/7-linux.efi".to_string()]].concat());
+        assert!(elsewhere.join("linux.efi").exists() && elsewhere.join("entry").exists());
+        assert!(esp.join("snapshots/4-linux.efi").is_symlink() && esp.join("snapshots/6-linux.efi").exists());
+        assert!(esp.join("loader/entries/snapshot-6-linux.conf.hibernated").is_symlink());
+        // the entries' folder is one
+        let linked = d.path().join("linked");
+        put(&elsewhere, "entries/snapshot-3-linux.conf.hibernated", &entry("example", "/snapshots/3-linux.efi"));
+        put(&linked, "snapshots/3-linux.efi", b"MZ");
+        symlink(&elsewhere, linked.join("loader")).unwrap();
+        assert!(remove_snapshots(linked.to_str().unwrap(), "example").unwrap().is_empty());
+    }
+
+    /// An entry that cannot be read may be anybody's and may name any image: it stays, and all the images do.
+    #[test]
+    fn beside_an_entry_that_cannot_be_read_the_images_stay() {
+        let d = tempdir::Dir::new();
+        let esp = d.path();
+        put(esp, "loader/entries/snapshot-3-linux.conf.hibernated", &entry("example", "/snapshots/3-linux.efi"));
+        put(esp, "snapshots/3-linux.efi", b"MZ");
+        // (a folder is no entry; a link to nothing cannot be read by root either)
+        std::fs::create_dir(esp.join("loader/entries/snapshot-4-linux.conf.hibernated")).unwrap();
+        let unreadable = esp.join("loader/entries/snapshot-5-linux.conf.hibernated");
+        std::os::unix::fs::symlink("nothing", &unreadable).unwrap();
+        let esp_text = esp.to_str().unwrap();
+        assert_eq!(remove_snapshots(esp_text, "example").unwrap(), ["loader/entries/snapshot-3-linux.conf.hibernated"]);
+        assert!(unreadable.is_symlink() && esp.join("snapshots/3-linux.efi").exists());
+        std::fs::remove_file(&unreadable).unwrap();
+        put(esp, "loader/entries/snapshot-3-linux.conf.hibernated", &entry("example", "/snapshots/3-linux.efi"));
+        assert_eq!(remove_snapshots(esp_text, "example").unwrap().len(), 2, "the folder alone keeps nothing");
+        assert!(!esp.join("snapshots").exists(), "emptied");
+        assert!(remove_snapshots(esp_text, "example").unwrap().is_empty(), "nothing left");
     }
 }
