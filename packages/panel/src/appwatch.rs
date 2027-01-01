@@ -21,6 +21,8 @@ use crate::paint::ICON_CONTEXTS;
 
 /// A burst is over when no file has changed for this long.
 pub const QUIET: Duration = Duration::from_millis(500);
+/// How often what is to be watched is looked at again right after the watches were set, while folders are still being made.
+const ROUNDS: usize = 8;
 /// A burst that goes on is taken up at least this often.
 pub const LONGEST: Duration = Duration::from_secs(5);
 
@@ -155,15 +157,39 @@ struct Inner<S> {
     on_limit: Option<OnLimit>,
     /// gave up (the limit): no watching any more
     stopped: bool,
+    /// What a test does between the look at the folders and the watch on them.
+    #[cfg(test)]
+    between: Option<Box<dyn FnMut()>>,
 }
 
 impl<S> Inner<S> {
     /// Watch what is to be watched now and stop watching the rest. What a folder newly watched is for counts as changed (its files
     /// may have come before the watch did), except on the first look.
+    ///
+    /// A folder made after the look at what is there and before the watch on the folder it is in tells nobody: so the folders are
+    /// looked at again once the watches are set, until nothing new is there.
     fn resync(&mut self, first: bool) -> Result<Changed, std::io::Error> {
+        let mut fresh = Changed::default();
+        let mut want = wanted(&self.places);
+        for _ in 0..ROUNDS {
+            #[cfg(test)]
+            if let Some(f) = self.between.as_mut() {
+                f();
+            }
+            fresh.add(self.watch_these(&want, first)?);
+            let now = wanted(&self.places);
+            if now == want {
+                break;
+            }
+            want = now;
+        }
+        Ok(fresh)
+    }
+
+    fn watch_these(&mut self, want: &[(PathBuf, u8)], first: bool) -> Result<Changed, std::io::Error> {
         let mut now: HashMap<i32, (PathBuf, u8)> = HashMap::new();
         let mut fresh = Changed::default();
-        for (dir, k) in wanted(&self.places) {
+        for (dir, k) in want.iter().cloned() {
             let mask = if k & (APPS | ICONS) != 0 {
                 WatchFlags::CLOSE_WRITE
                     | WatchFlags::MOVED_TO
@@ -264,6 +290,8 @@ pub fn start<S: 'static>(
         on_change: Some(Box::new(on_change)),
         on_limit: None,
         stopped: false,
+        #[cfg(test)]
+        between: None,
     };
     if let Err(e) = inner.resync(true) {
         on_limit(e);
@@ -541,6 +569,27 @@ mod tests {
         std::fs::create_dir_all(&flatpak).unwrap();
         std::fs::write(flatpak.join("org.example.Third.desktop"), desktop("Third")).unwrap();
         assert!(run_until(&mut ev, &mut st, 10, |st| st.apps == ["Third"]), "{:?}", st.apps);
+    }
+
+    /// The folders below are made right between the look at what is there and the watch.
+    #[test]
+    fn a_folder_made_while_the_watch_is_set_is_not_missed() {
+        let s = Scratch::new("between");
+        let apps = s.0.join("share/applications");
+        let (mut ev, w, mut st) = watching(Places { apps: vec![apps.clone()], ..Default::default() });
+        assert_eq!(w.watched(), std::slice::from_ref(&s.0));
+        // the first folder wakes the watch; the next one and the app come while it moves down
+        let (a, mut times) = (apps.clone(), 0);
+        w.inner.borrow_mut().between = Some(Box::new(move || {
+            times += 1;
+            if times == 1 {
+                std::fs::create_dir_all(&a).unwrap();
+                std::fs::write(a.join("first.desktop"), desktop("First")).unwrap();
+            }
+        }));
+        std::fs::create_dir(s.0.join("share")).unwrap();
+        assert!(run_until(&mut ev, &mut st, 10, |st| st.apps == ["First"]), "{:?}, watched: {:?}", st.apps, w.watched());
+        assert_eq!(w.watched(), [apps]);
     }
 
     #[test]
