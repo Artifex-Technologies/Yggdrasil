@@ -338,7 +338,9 @@ impl DriveWatch {
     fn count(&mut self, added: bool) -> Option<held::NotIn> {
         let (start, drive) = (Instant::now(), CloudDrive::new(self.drive.clone())?);
         // a file that was set aside is counted there, until it is uploaded
-        let aside = held::waiting_names(&drive.places);
+        let mut aside = held::waiting_names(&drive.places);
+        let behind = if added { drive.left_behind() } else { vec![] };
+        let behind = behind.into_iter().filter(|rel| aside.insert(rel.clone())).count();
         let (here, cached) = if !added {
             (0, 0)
         } else if self.mount.is_some() {
@@ -350,7 +352,7 @@ impl DriveWatch {
             let cached = self.cached.get_or_insert_with(cached);
             (drive.saved_here(), cached.iter().filter(|rel| !aside.contains(*rel)).count())
         };
-        let not_in = held::not_in_drive(&drive.places, drive.folder(), here, cached);
+        let not_in = held::not_in_drive(&drive.places, drive.folder(), here, cached + behind);
         // a count that takes long, over many files, is made less often
         self.count_at = Some(start + COUNT_EVERY.max(start.elapsed() * 100));
         Some(not_in)

@@ -29,6 +29,7 @@ const RCLONE: &str = r#"#!/bin/bash
 case "$1" in
   rcd)
     [ -z "$RCLONE_RC$RCLONE_RC_ADDR$RCLONE_RC_NO_AUTH" ] || { echo "CRITICAL: Don't supply --rc flag when using rcd" >&2; exit 1; }
+    [ -e "$STANDIN/asking" ] && kill -0 "$(cat "$STANDIN/asking")" && { echo "CRITICAL: two at once" >&2; exit 1; }
     echo $$ > "$STANDIN/asking"
     # what the person does while the cloud is asked
     [ -e "$STANDIN/meanwhile" ] && (cd "$HOME" && bash "$STANDIN/meanwhile")
@@ -44,7 +45,10 @@ case "$1" in
     [ -e "$STANDIN/late" ] && mv "$STANDIN/late" "$3/late.txt"
     [ -z "$(ls -A "$3")" ] || { echo "Fatal error: directory is not empty: $3" >&2; exit 1; }
     cp -a "$STANDIN/drive/." "$3/"
-    echo "40 22 0:99 / $(readlink -f "$3") rw,nosuid shared:20 - fuse.rclone $2 rw,user_id=1000" > "$MINOS_MOUNTINFO"
+    echo "$RCLONE_CACHE_DIR" > "$STANDIN/cache"
+    # an alias is called by what it stands for
+    [ -e "$STANDIN/source" ] && source=$(cat "$STANDIN/source")
+    echo "40 22 0:99 / $(readlink -f "$3") rw,nosuid shared:20 - fuse.rclone ${source:-$2} rw,user_id=$EUID" > "$MINOS_MOUNTINFO"
     ;;
   listremotes) sed -n 's/^\[\(.*\)\]$/\1:/p' "$HOME/.config/rclone/rclone.conf" ;;
 esac
@@ -63,6 +67,14 @@ const NOTIFY: &str = r#"#!/bin/bash
 printf -v said '[%s]' "$@"
 # (in one piece: a test may read it at any moment)
 printf '%s\n' "$said" >> "$STANDIN/told"
+"#;
+
+/// Only `systemctl --user show -p Id -p ActiveState -p UnitFileState UNIT...`. A test writes the state of a unit into a file.
+const SYSTEMCTL: &str = r#"#!/bin/bash
+[ "$2" = show ] || exit 1
+for unit in "${@:9}"; do
+  printf 'Id=%s\nActiveState=%s\nUnitFileState=\n\n' "$unit" "$(cat "$STANDIN/$unit" 2>/dev/null || echo inactive)"
+done
 "#;
 
 /// Answers one question to rclone's control connection, and writes down in `log` what was asked for.
@@ -97,6 +109,9 @@ fn answer(mut s: UnixStream, rclone: &mut Rclone, log: &Path) {
 }
 
 const CACHE: &str = ".cache/rclone";
+/// In there: the cache of a drive that is an alias, and what rclone calls the files of [`World::alias`].
+const OWN: &str = "minos-cloud-caches/a_b-c";
+const SHARED: &str = "big/Team/Shared";
 
 /// A new folder on another file system than `w` is on.
 fn other_disk(w: &World, name: &str) -> Option<PathBuf> {
@@ -135,28 +150,47 @@ impl World {
         w
     }
 
+    /// The same for an alias of a folder of the remote "big".
+    fn alias(name: &str) -> World {
+        let mut w = World::other(name, STANDARD, |r| r.alias = Some(("big", "/Team/Shared")));
+        w.drive.kind = Kind::Remote { provider: "alias".into(), mount: w.folder() };
+        cd::save(&w.paths(), std::slice::from_ref(&w.drive)).unwrap();
+        fs::write(w.standin("source"), "big:Team/Shared").unwrap();
+        w
+    }
+
+    /// That remote as a drive.
+    fn big(&self) -> Drive {
+        Drive { name: "big".into(), kind: Kind::Remote { provider: "drive".into(), mount: self.home().join("Cloud/big") } }
+    }
+
     fn with(name: &str, drive: impl FnOnce(&Path) -> Drive, can: fn(&mut Rclone)) -> World {
         let dir = std::env::temp_dir().join(format!("minos-folder-{name}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         for d in ["bin", "standin/drive", "run", "home/.config/rclone"] {
             fs::create_dir_all(dir.join(d)).unwrap();
         }
-        for (prog, body) in [("rclone", RCLONE), ("fusermount3", FUSERMOUNT), ("notify-send", NOTIFY)] {
+        for (prog, body) in [("rclone", RCLONE), ("fusermount3", FUSERMOUNT), ("notify-send", NOTIFY), ("systemctl", SYSTEMCTL)] {
             write_script(&dir.join("bin").join(prog), body);
         }
         fs::write(dir.join("mountinfo"), "").unwrap();
         let w = World { drive: drive(&dir.join("home")), dir, can };
         w.remote(true);
-        let (socket, no_login, log) =
-            (UnixListener::bind(w.standin("cloud.sock")).unwrap(), w.standin("no-login"), w.standin("asked-login"));
-        let mut rclone = w.rclone();
+        w.answers();
+        w
+    }
+
+    /// From now on the rclone that asks the cloud before the mount is answered for this drive.
+    fn answers(&self) {
+        let _ = fs::remove_file(self.standin("cloud.sock"));
+        let socket = UnixListener::bind(self.standin("cloud.sock")).unwrap();
+        let (no_login, log, mut rclone) = (self.standin("no-login"), self.standin("asked-login"), self.rclone());
         std::thread::spawn(move || {
             for s in socket.incoming() {
                 rclone.down = no_login.exists().then_some("couldn't connect: login failed");
                 answer(s.unwrap(), &mut rclone, &log);
             }
         });
-        w
     }
 
     fn rclone(&self) -> Rclone {
@@ -234,18 +268,45 @@ impl World {
 
     /// A change to a file of the drive that had the text `from`. rclone did not upload it before it ended, and its cache keeps it.
     fn unsent(&self, rel: &str, from: &str, text: &str) {
-        let from = format!("{},1970-01-01 00:00:00 +0000 UTC", from.len());
+        self.unsent_in("", &self.drive.name, rel, from, text);
+    }
+
+    /// The same in the cache `cache`, where the drive's files have this name. A new file is from nothing.
+    fn unsent_in(&self, cache: &str, name: &str, rel: &str, from: &str, text: &str) {
+        let from = if from.is_empty() { String::new() } else { format!("{},1970-01-01 00:00:00 +0000 UTC", from.len()) };
         let record = format!(r#"{{"Size":{0},"Rs":[{{"Pos":0,"Size":{0}}}],"Fingerprint":"{from}","Dirty":true}}"#, text.len());
         for (part, text) in [("vfs", text), ("vfsMeta", record.as_str())] {
-            let p = self.home().join(CACHE).join(part).join(&self.drive.name).join(rel);
+            let p = self.home().join(CACHE).join(cache).join(part).join(name).join(rel);
             fs::create_dir_all(p.parent().unwrap()).unwrap();
             fs::write(p, text).unwrap();
         }
     }
 
+    /// A copy in rclone's cache of what the cloud has: `OWN/` before its name is in the drive's own.
+    fn seen(&self, file: &str) {
+        let (cache, file) = file.strip_prefix(OWN).map_or(("", file), |file| (OWN, &file[1..]));
+        for (part, text) in [("vfs", "a film"), ("vfsMeta", r#"{"Size":6,"Rs":[{"Pos":0,"Size":6}],"Dirty":false}"#)] {
+            let p = self.home().join(CACHE).join(cache).join(part).join(file);
+            fs::create_dir_all(p.parent().unwrap()).unwrap();
+            fs::write(p, text).unwrap();
+        }
+    }
+
+    /// The cache that the mount's rclone was told to take, the last time. Empty: the usual one.
+    fn rclones_cache(&self) -> PathBuf {
+        fs::read_to_string(self.standin("cache")).unwrap().trim_end().into()
+    }
+
     /// What rclone's cache holds: the files and their records.
     fn cached(&self) -> Vec<String> {
         tree(&self.home().join(CACHE))
+    }
+
+    /// The files and records in the cache that all drives share, without those of an alias.
+    fn shared(&self) -> Vec<String> {
+        let mut all = self.cached();
+        all.retain(|f| !f.starts_with("minos-") && self.home().join(CACHE).join(f).is_file());
+        all
     }
 
     fn cache_is_empty(&self) -> bool {
@@ -295,8 +356,9 @@ impl World {
             let name = if self.drive.is_proton() { "rclone-proton.sock".into() } else { format!("yggdrasil-cloud-{NAME}.sock") };
             let socket = UnixListener::bind(self.dir.join("run").join(name)).unwrap();
             let mut rclone = self.rclone();
-            let cache = format!("vfs/{}/", self.drive.name);
-            rclone.queue = self.cached().iter().filter_map(|f| f.strip_prefix(&cache)).map(String::from).collect();
+            let cache = [format!("vfs/{}/", self.drive.name), format!("{OWN}/vfs/{SHARED}/")];
+            let queued = |f: &String| cache.iter().find_map(|c| f.strip_prefix(c)).map(String::from);
+            rclone.queue = self.cached().iter().filter_map(queued).collect();
             let asked = self.standin("asked");
             std::thread::spawn(move || {
                 for s in socket.incoming() {
@@ -958,7 +1020,7 @@ fn the_uploads_of_another_drive_are_asked_about_first() {
     assert!(w.told(1)[0].contains(r#"1 file got "conflict" in the name"#));
     assert!(w.has("beside.txt", "the text of another computer"));
     // (the locks of the disks are for all of Minos)
-    let left: Vec<String> = tree(&w.dir.join("run")).into_iter().filter(|f| !f.starts_with("minos-drives/")).collect();
+    let left: Vec<String> = tree(&w.dir.join("run")).into_iter().filter(|f| !f.starts_with("minos-")).collect();
     let ours = ["yggdrasil-cloud-a_b-c.env", "yggdrasil-cloud-a_b-c.sock", "yggdrasil-cloud-a_b-c.stay"];
     assert_eq!(left, ours, "nothing is left of the one that asked");
 }
@@ -976,22 +1038,247 @@ fn it_is_known_of_a_drive_that_capitals_do_not_count_there() {
     }
 }
 
-/// An alias stands for a folder of another remote, and rclone's cache has its files under that one's name.
+/// An alias stands for a folder of another remote, and rclone's cache has its files under that one's name: those of both would be in the
+/// same place.
 #[test]
-fn the_uploads_of_an_alias_are_found_where_rclone_keeps_them() {
-    let w = World::other("alias", STANDARD, |r| r.alias = Some(("big", "/Team/Shared")));
+fn a_drive_that_is_an_alias_has_a_cache_of_its_own() {
+    let w = World::alias("alias");
     w.on_the_drive("beside.txt", "the text of another computer");
     assert!(w.start());
+    assert_eq!(w.rclones_cache(), w.home().join(CACHE).join(OWN), "from its first start");
     w.stop();
-    w.unsent("beside.txt", "old", "my edit");
-    for part in ["vfs", "vfsMeta"] {
-        let cache = w.home().join(CACHE).join(part);
-        fs::create_dir_all(cache.join("big/Team")).unwrap();
-        fs::rename(cache.join("a_b-c"), cache.join("big/Team/Shared")).unwrap();
-    }
+    w.unsent_in(OWN, SHARED, "beside.txt", "old", "my edit");
+    w.unsent_in(OWN, SHARED, "new.txt", "", "new");
+    assert_eq!(cd::not_in(&w, &w.drive).unwrap().files, 2);
     assert!(w.start());
     assert!(w.told(1)[0].contains(r#"1 file got "conflict" in the name"#));
-    assert!(w.has("beside.txt", "the text of another computer") && w.cached().iter().all(|f| !f.contains("beside")));
+    assert!(w.has("beside.txt", "the text of another computer"));
+    assert_eq!(w.cached(), [format!("{OWN}/vfs/{SHARED}/new.txt"), format!("{OWN}/vfsMeta/{SHARED}/new.txt")]);
+    w.stop();
+    // any other drive stays where it is
+    let other = World::other("noalias", STANDARD, |_| {});
+    assert!(other.start());
+    assert_eq!(other.rclones_cache(), Path::new(""));
+}
+
+/// The steps of its unit get the drive's own cache from the environment, as its rclone does. What waits beside the cache is beside the one
+/// that all share.
+#[test]
+fn what_waits_beside_the_cache_goes_into_an_alias_too() {
+    let w = World::alias("besidecache");
+    let waits = w.home().join(CACHE).join("minos-cloud-waiting/a_b-c/saved 2026-12-22 18-50-07");
+    fs::create_dir_all(&waits).unwrap();
+    fs::write(waits.join("note.txt"), "a note").unwrap();
+    assert!(w.start());
+    w.told(1);
+    assert!(w.has("note.txt", "a note") && !waits.exists());
+}
+
+/// Somebody made an alias of the remote with rclone itself: the list of drives does not say so, and its rclone does.
+#[test]
+fn a_remote_that_became_an_alias_gets_a_cache_of_its_own_with_the_next_start() {
+    let w = World::other("became", STANDARD, |r| r.alias = Some(("big", "/Team/Shared")));
+    fs::write(w.standin("source"), "big:Team/Shared").unwrap();
+    assert!(w.start());
+    assert_eq!(w.rclones_cache(), Path::new(""));
+    w.on_the_drive("edit.txt", "old");
+    w.unsent_in("", SHARED, "edit.txt", "old", "my edit");
+    w.stop();
+    assert_eq!(cd::not_in(&w, &w.drive).unwrap().files, 1);
+    assert!(w.start());
+    assert_eq!(w.rclones_cache(), w.home().join(CACHE).join(OWN));
+    assert!(w.shared().is_empty() && w.cached().contains(&format!("{OWN}/vfs/{SHARED}/edit.txt")));
+}
+
+/// They are from before the drive had a cache of its own: nobody lost them, and nobody would look for them there any more.
+#[test]
+fn the_uploads_of_an_alias_go_along_into_its_own_cache() {
+    // also when it was not noted yet where they are: an earlier version did not
+    for noted in [true, false] {
+        let w = World::alias(&format!("along{noted}"));
+        if noted {
+            assert!(w.start());
+            w.stop();
+            fs::remove_dir_all(w.home().join(CACHE)).unwrap_or_default();
+        }
+        w.on_the_drive("Docs/edit.txt", "old");
+        w.unsent_in("", SHARED, "Docs/edit.txt", "old", "my edit");
+        // rclone fetches what is missing before it uploads this one
+        w.on_the_drive("part.bin", "123456");
+        w.unsent_in("", SHARED, "part.bin", "123456", "12");
+        let record = w.home().join(CACHE).join("vfsMeta").join(SHARED).join("part.bin");
+        fs::write(&record, fs::read_to_string(&record).unwrap().replace(r#"{"Size":2,"#, r#"{"Size":6,"#)).unwrap();
+        fs::File::options().write(true).open(w.home().join(CACHE).join("vfs").join(SHARED).join("part.bin")).unwrap().set_len(6).unwrap();
+        // a copy of what the cloud has, and the files of the other drive
+        w.seen(&format!("{SHARED}/seen.mkv"));
+        w.unsent_in("", "big", "Other/mine.txt", "old", "of the other drive");
+        let before = fs::read(&record).unwrap();
+        assert!(w.start());
+        let own = |part: &str, rel: &str| format!("{OWN}/{part}/{SHARED}/{rel}");
+        let all = ["vfs", "vfsMeta"].map(|part| [own(part, "Docs/edit.txt"), own(part, "part.bin")]).concat();
+        assert_eq!(w.cached().into_iter().filter(|f| f.starts_with(OWN)).collect::<Vec<_>>(), all, "{noted}");
+        assert_eq!(w.shared(), ["vfs/big/Other/mine.txt", "vfsMeta/big/Other/mine.txt"], "{noted}");
+        assert_eq!(fs::read(w.home().join(CACHE).join(own("vfsMeta", "part.bin"))).unwrap(), before);
+        assert_eq!(w.rclones_cache(), w.home().join(CACHE).join(OWN));
+        let stay = fs::read_to_string(w.dir.join("run/yggdrasil-cloud-a_b-c.stay")).unwrap();
+        assert!(stay.contains("Docs/edit.txt") && stay.contains("part.bin"), "and the cloud was asked about them: {stay}");
+    }
+}
+
+/// Its rclone is at work on them, or it will be in a moment.
+#[test]
+fn what_another_drive_may_have_at_work_is_left_to_it() {
+    let w = World::alias("leftto");
+    assert!(w.start());
+    w.stop();
+    let big = w.big();
+    cd::save(&w.paths(), &[w.drive.clone(), big.clone()]).unwrap();
+    w.unsent_in("", SHARED, "edit.txt", "old", "my edit");
+    let there = ["vfs", "vfsMeta"].map(|part| format!("{part}/{SHARED}/edit.txt"));
+    let unit = w.standin(&big.unit().unwrap());
+    // (systemd says nothing of it in the last case)
+    for state in ["activating", "active", "deactivating", ""] {
+        fs::write(&unit, state).unwrap();
+        assert!(w.start(), "both may be on together");
+        assert_eq!(w.rclones_cache(), w.home().join(CACHE).join(OWN));
+        assert_eq!(w.shared(), there, "{state}");
+        w.stop();
+    }
+    fs::write(&unit, "inactive").unwrap();
+    // mounted by hand, as the whole remote or a folder in there. (Another account's is not this one's.)
+    for source in ["big:", "big:Team", "big:Team/Shared/Docs"] {
+        fs::write(w.dir.join("mountinfo"), format!("41 22 0:98 / /mnt/x rw - fuse.rclone {source} rw\n")).unwrap();
+        assert!(w.lines("ExecStartPre"));
+        assert_eq!(w.shared(), there, "{source}");
+    }
+    let others = "41 22 0:98 / /mnt/x rw - fuse.rclone big:Team/Sharedx rw\n42 22 0:98 / /mnt/y rw - fuse.rclone big: rw,user_id=4242\n";
+    fs::write(w.dir.join("mountinfo"), others).unwrap();
+    w.on_the_drive("edit.txt", "old");
+    assert!(w.start());
+    assert_eq!(w.shared(), Vec::<String>::new());
+    assert!(w.cached().contains(&format!("{OWN}/vfs/{SHARED}/edit.txt")));
+}
+
+/// Two aliases of one folder both start when the person signs in. Each has a cache of its own, so one of them takes what is there.
+#[test]
+fn another_alias_that_starts_at_the_same_time_keeps_nothing_back() {
+    let w = World::alias("aliases");
+    assert!(w.start());
+    w.stop();
+    let twin = Drive { name: "twin".into(), kind: Kind::Remote { provider: "alias".into(), mount: w.home().join("Cloud/twin") } };
+    cd::save(&w.paths(), &[w.drive.clone(), twin.clone()]).unwrap();
+    fs::write(w.standin(&twin.unit().unwrap()), "activating").unwrap();
+    w.on_the_drive("edit.txt", "old");
+    w.unsent_in("", SHARED, "edit.txt", "old", "my edit");
+    let here = || w.cached().contains(&format!("vfs/{SHARED}/edit.txt"));
+    // a unit of its own that is not known: nobody knows which cache that one has
+    assert!(w.start() && here());
+    w.stop();
+    cd::write_unit(&w.paths(), &twin, Path::new("/usr/bin/rclone"), Path::new("/usr/bin/fusermount3")).unwrap();
+    assert!(w.start() && !here());
+    assert!(w.cached().contains(&format!("{OWN}/vfs/{SHARED}/edit.txt")));
+}
+
+/// Who takes files over has seen that the other drive is off. So that one must not start before it is done.
+#[test]
+fn a_start_waits_while_another_drive_takes_files_over() {
+    let w = World::other("waits", STANDARD, |_| {});
+    fs::create_dir_all(w.folder()).unwrap();
+    let turn = fs::File::create(w.dir.join("run/minos-cloud.lock")).unwrap();
+    turn.lock().unwrap();
+    for name in ["yggdrasil-cloud-a_b-c", "yggdrasil-cloud-not-known"] {
+        let mut start = w.command(env!("CARGO_BIN_EXE_minos-cloud")).args(["park-uploads", name]).spawn().unwrap();
+        std::thread::sleep(Duration::from_millis(200));
+        assert!(start.try_wait().unwrap().is_none(), "{name}");
+        turn.unlock().unwrap();
+        assert!(start.wait().unwrap().success());
+        turn.lock().unwrap();
+    }
+}
+
+/// An alias of the other drive's folder is no reason any more to leave that one's uploads unasked.
+#[test]
+fn a_drive_with_an_alias_into_it_starts_as_any_other_while_that_is_on() {
+    let w = World::alias("bothon");
+    let big = World { dir: w.dir.clone(), drive: w.big(), can: |_| {} };
+    cd::save(&w.paths(), &[w.drive.clone(), big.drive.clone()]).unwrap();
+    big.write_unit();
+    assert!(w.start());
+    big.on_the_drive("Docs/edit.txt", "the text of another computer");
+    big.unsent("Docs/edit.txt", "old", "my edit");
+    let env = w.dir.join("run/yggdrasil-cloud-a_b-c.env");
+    let text = fs::read_to_string(&env).unwrap();
+    // one that an earlier version started has its files in the same place
+    fs::write(&env, text.lines().filter(|l| !l.contains("CACHE_DIR")).collect::<Vec<_>>().join("\n")).unwrap();
+    assert!(big.lines("ExecStartPre"));
+    assert!(big.cached().contains(&"vfs/big/Docs/edit.txt".to_string()), "it is left alone");
+    fs::write(&env, text).unwrap();
+    big.answers();
+    assert!(big.lines("ExecStartPre"));
+    assert!(!big.cached().iter().any(|f| f.ends_with("edit.txt")), "the cloud was asked, and has another one");
+    assert_eq!(moved_out(&w.home().join(".local/share/minos/cloud-waiting/big")), ["uploads/Docs/edit.txt"]);
+    assert!(!fs::read_to_string(w.dir.join("run/yggdrasil-cloud-big.env")).unwrap().contains("CACHE_DIR"));
+}
+
+/// Somebody changed it with rclone itself. In its own cache nobody would send the other drive's uploads any more.
+#[test]
+fn an_alias_that_stands_for_another_folder_now_takes_nothing_from_the_old_one() {
+    let w = World::alias("moved");
+    assert!(w.start());
+    w.stop();
+    w.unsent_in("", SHARED, "edit.txt", "old", "an edit in the other drive");
+    let there = ["vfs", "vfsMeta"].map(|part| format!("{part}/{SHARED}/edit.txt"));
+    let w = World { can: |r| r.alias = Some(("big", "/Plans")), dir: w.dir.clone(), drive: w.drive.clone() };
+    w.answers();
+    // nor while nobody can say what it stands for
+    fs::write(w.standin("no-login"), "").unwrap();
+    assert!(w.lines("ExecStartPre"));
+    assert_eq!(w.shared(), there);
+    fs::remove_file(w.standin("no-login")).unwrap();
+    assert!(w.start());
+    assert_eq!(w.shared(), there);
+}
+
+/// That one has the cache that all drives share, whatever the drive's own rclone had before.
+#[test]
+fn a_mount_by_hand_at_the_folder_of_an_alias_is_not_taken_for_its_own() {
+    let w = World::alias("byhand");
+    let big = World { dir: w.dir.clone(), drive: w.big(), can: |_| {} };
+    cd::save(&w.paths(), &[w.drive.clone(), big.drive.clone()]).unwrap();
+    big.write_unit();
+    assert!(w.start());
+    w.stop();
+    big.on_the_drive("Team/Shared/edit.txt", "the text of another computer");
+    big.unsent("Team/Shared/edit.txt", "old", "my edit");
+    let by_hand = format!("41 22 0:98 / {} rw - fuse.rclone big:Team/Shared rw\n", w.folder().display());
+    fs::write(w.dir.join("mountinfo"), by_hand).unwrap();
+    big.answers();
+    assert!(big.lines("ExecStartPre"));
+    assert_eq!(w.shared(), ["vfs", "vfsMeta"].map(|part| format!("{part}/{SHARED}/edit.txt")), "its rclone has it at work");
+}
+
+/// Its rclone would be at work on the files of the other drive.
+#[test]
+fn an_alias_that_cannot_be_given_its_cache_stays_off() {
+    let w = World::alias("noenv");
+    // as with a full runtime folder
+    let env = w.dir.join("run/yggdrasil-cloud-a_b-c.env");
+    fs::create_dir(&env).unwrap();
+    assert!(!w.start() && !w.standin("cache").exists());
+    fs::remove_dir(&env).unwrap();
+    assert!(w.start());
+}
+
+/// Their cloud has one file for both names, and its mount has the name of the other remote.
+#[test]
+fn it_is_known_of_an_alias_too_that_capitals_do_not_count_there() {
+    let w = World::alias("aliasfold");
+    let w = World { can: |r| (r.alias, r.fold) = (Some(("big", "/Team/Shared")), true), dir: w.dir.clone(), drive: w.drive.clone() };
+    w.answers();
+    assert!(w.start());
+    let (state, mounts) = (w.home().join(".local/state/yggdrasil"), fs::read_to_string(w.dir.join("mountinfo")).unwrap());
+    assert!(mounts.contains("big:Team/Shared"));
+    assert!(minos_core::drives::fold(&state, &mounts, &w.folder()) && !minos_core::drives::fold(&state, &mounts, &w.home()));
 }
 
 /// It starts as it did before there was a step of Minos, and nothing is taken.
@@ -1202,32 +1489,62 @@ fn the_copies_of_what_the_cloud_has_go_with_the_drive() {
     assert_eq!(left(&w), ["vfs/a_b-c/seen.mkv"]);
 }
 
-/// Their rclones keep the files in the same place.
+/// What is in the other drive's place goes up with that one.
 #[test]
 fn of_a_drive_that_is_an_alias_into_another_one_nothing_of_that_one_goes() {
-    let w = World::other("aliasout", STANDARD, |r| r.alias = Some(("big", "/Team/Shared")));
-    let big = Drive { name: "big".into(), kind: Kind::Remote { provider: "drive".into(), mount: w.home().join("Cloud/big") } };
-    cd::save(&w.paths(), &[w.drive.clone(), big]).unwrap();
+    let w = World::alias("aliasout");
+    cd::save(&w.paths(), &[w.drive.clone(), w.big()]).unwrap();
     assert!(w.start());
     w.stop();
-    w.unsent("edit.txt", "old", "my edit");
-    for part in ["vfs", "vfsMeta"] {
-        let cache = w.home().join(CACHE).join(part);
-        fs::create_dir_all(cache.join("big/Team")).unwrap();
-        fs::rename(cache.join("a_b-c"), cache.join("big/Team/Shared")).unwrap();
+    w.unsent_in(OWN, SHARED, "edit.txt", "old", "my edit");
+    w.seen(&format!("{OWN}/{SHARED}/seen.mkv"));
+    w.unsent_in("", SHARED, "theirs.txt", "old", "an edit in the other drive");
+    w.seen(&format!("{SHARED}/seen.mkv"));
+    // also while that one is on
+    fs::write(w.dir.join("mountinfo"), format!("40 22 0:98 / {} rw - fuse.rclone big: rw\n", w.big().path().display())).unwrap();
+    let left = cd::remove(&w, &w.paths(), &w.drive).unwrap().unwrap();
+    assert_eq!((left.files, moved_out(&left.to[0])), (1, vec!["uploads/edit.txt".to_string()]));
+    let theirs = ["vfs", "vfsMeta"].map(|part| ["seen.mkv", "theirs.txt"].map(|f| format!("{part}/{SHARED}/{f}"))).concat();
+    assert_eq!(w.shared(), theirs);
+    assert!(!w.home().join(CACHE).join(OWN).exists());
+}
+
+/// Nobody else would send them.
+#[test]
+fn the_uploads_that_an_alias_never_took_over_are_moved_out_when_it_is_removed() {
+    let w = World::alias("aliasnever");
+    assert!(w.start());
+    w.stop();
+    w.unsent_in(OWN, SHARED, "edit.txt", "old", "my edit");
+    w.unsent_in("", SHARED, "edit.txt", "old", "an older edit");
+    w.unsent_in("", SHARED, "before.txt", "old", "my edit");
+    w.seen(&format!("{SHARED}/seen.mkv"));
+    let left = cd::remove(&w, &w.paths(), &w.drive).unwrap().unwrap();
+    assert_eq!(left.files, 2);
+    assert_eq!(moved_out(&left.to[0]), ["uploads/before.txt", "uploads/edit.txt", "uploads/edit.txt"]);
+    assert_eq!(w.cached().iter().filter(|f| f.ends_with("seen.mkv")).count(), 2, "the other remote may be mounted by hand");
+}
+
+/// A new file name cannot be given on another disk: what has all its parts waits in the usual place instead.
+#[test]
+fn an_upload_that_cannot_go_along_is_set_aside_and_goes_into_the_cloud() {
+    let w = World::alias("otherdisk");
+    let Some(disk) = other_disk(&w, "own-cache") else { return };
+    assert!(w.start());
+    w.stop();
+    let caches = w.home().join(CACHE).join("minos-cloud-caches");
+    fs::remove_dir_all(&caches).unwrap_or_default();
+    fs::create_dir_all(w.home().join(CACHE)).unwrap();
+    std::os::unix::fs::symlink(&disk, &caches).unwrap();
+    w.on_the_drive("edit.txt", "old");
+    w.unsent_in("", SHARED, "edit.txt", "old", "my edit");
+    let (up, t) = (w.start(), Instant::now());
+    while !w.has("edit.txt", "my edit") && t.elapsed() < Duration::from_secs(20) {
+        std::thread::sleep(Duration::from_millis(50));
     }
-    fs::write(w.home().join(CACHE).join("vfs/big/Team/Shared/seen.mkv"), "a film").unwrap();
-    fs::write(w.home().join(CACHE).join("vfsMeta/big/Team/Shared/seen.mkv"), r#"{"Size":6,"Dirty":false}"#).unwrap();
-    let before = w.cached();
-    let big_on = format!("40 22 0:98 / {} rw shared:20 - fuse.rclone big: rw\n", w.home().join("Cloud/big").display());
-    fs::write(w.dir.join("mountinfo"), big_on).unwrap();
-    let args = ["move-out", "a_b-c", "drive", w.drive.path().to_str().unwrap()];
-    assert!(cd::Sys::act(&w, "minos-cloud", &args).unwrap_err().contains("big has its files in the same cloud folder"));
-    assert_eq!(w.cached(), before);
-    fs::write(w.dir.join("mountinfo"), "").unwrap();
-    let to = cd::remove(&w, &w.paths(), &w.drive).unwrap().unwrap().to;
-    assert_eq!(moved_out(&to[0]), ["uploads/edit.txt"]);
-    assert!(w.cached().contains(&"vfs/big/Team/Shared/seen.mkv".to_string()));
+    let (has, left) = (w.has("edit.txt", "my edit"), w.cached());
+    fs::remove_dir_all(&disk).unwrap();
+    assert!(up && has && !left.iter().any(|f| f.ends_with("edit.txt")), "{up} {has} {left:?}");
 }
 
 /// The table of mounts has those of every account of this computer.
