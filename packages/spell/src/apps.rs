@@ -175,9 +175,10 @@ pub struct Report {
 /// every app list (taking out only what the user removed in Yggdrasil and what a switched-off pack had put there).
 pub fn sync(list: &mut WordList, bridges: &[Bridge], packs: &PackWords) -> Report {
     let mut r = Report::default();
-    let mut seen: Vec<(&Bridge, BTreeSet<String>)> = vec![];
+    let mut seen: Vec<(&Bridge, BTreeSet<String>, BTreeSet<String>)> = vec![];
     for b in bridges {
-        let mut words = b.read();
+        let there = b.read();
+        let mut words = there.clone();
         let left = packs.left_by_packs(&words);
         words.retain(|w| !left.contains(w));
         for w in &words {
@@ -187,16 +188,20 @@ pub fn sync(list: &mut WordList, bridges: &[Bridge], packs: &PackWords) -> Repor
                 r.added.push((w.clone(), b.app.clone()));
             }
         }
-        seen.push((b, words));
+        seen.push((b, there, words));
     }
     let all: BTreeSet<String> = list.words().map(str::to_string).collect();
-    for (b, words) in seen {
+    for (b, there, words) in seen {
         // keep what the app has (unless removed in Yggdrasil, or left there by a pack that is off now), add everything the user has
         // and every word of the packs that are on
         let want: BTreeSet<String> =
             words.into_iter().filter(|w| !list.is_removed(w)).chain(all.iter().cloned()).chain(packs.on.iter().cloned()).collect();
         // no empty files where an app had none
         if !b.path.exists() && want.is_empty() {
+            continue;
+        }
+        // its app wrote it since it was read: what it added would be lost. The next sync takes it up (`watch` has seen the change)
+        if b.read() != there {
             continue;
         }
         match b.write(&want) {

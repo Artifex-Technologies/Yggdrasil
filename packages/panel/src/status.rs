@@ -1,8 +1,9 @@
 //! What the top bar shows besides the clock: the desktops (workspaces), the network and Bluetooth.
-//! Read on a worker thread when they change, so the bar never waits on them and nothing is read while nothing happens: the
-//! desktops from the compositor (yggdrasil-wm) after its events say they moved, the network and Bluetooth with the system's own
-//! tools after NetworkManager or BlueZ signal a change on the system bus. The parsing is separate from the commands so it can be
-//! tested.
+//! Read on threads of their own when they change, so the bar never waits on them and nothing is read while nothing happens: the
+//! desktops from the compositor (yggdrasil-wm) after its events say they moved, by the thread that hears those; the network and
+//! Bluetooth with the system's own tools after NetworkManager or BlueZ signal a change on the system bus. Neither waits for the
+//! other: a compositor that is busy may take long to answer, and so may bluetoothctl. The parsing is separate from the commands so
+//! it can be tested.
 
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
@@ -85,9 +86,31 @@ pub struct Status {
     /// The compositor says a window is being moved (its "move" and "moved"): only then does the panel look for a drag to the
     /// notch (YGG-145).
     pub moving: bool,
-    /// How often the compositor said that its desktops changed. A window that goes from one to another may change nothing above,
-    /// but what lies under the pop-ups.
-    pub changes: u32,
+}
+
+/// A part of it that was read again.
+#[derive(Clone, Debug, PartialEq)]
+pub enum News {
+    /// The compositor says that its desktops changed: what it has now, and which is shown. (None: no answer.) A window that goes from
+    /// one to another may change nothing of it, but what lies under the pop-ups.
+    Desktops(Option<(Vec<Desktop>, usize)>),
+    Moving(bool),
+    Links(Net, Bt),
+}
+
+impl Status {
+    /// True: the bar shows something else now. (A window that moves changes nothing drawn.)
+    pub fn take(&mut self, news: News) -> bool {
+        let before = self.clone();
+        match news {
+            News::Desktops(Some((desktops, current))) => (self.desktops, self.current) = (desktops, current),
+            // (the bar keeps what it has)
+            News::Desktops(None) => {}
+            News::Moving(moving) => self.moving = moving,
+            News::Links(net, bt) => (self.net, self.bt) = (net, bt),
+        }
+        Status { moving: before.moving, ..self.clone() } != before
+    }
 }
 
 /// The most desktops the "+" will make.
@@ -104,10 +127,11 @@ fn out(cmd: &str, args: &[&str]) -> String {
 }
 
 /// The desktops the compositor has (the numbered workspaces that hold a window or are shown), in order, and the position of the
-/// one in front.
-pub fn desktops(d: Option<&yggdrasil_wm::Desk>) -> (Vec<Desktop>, usize) {
-    let found = d.map(|d| d.desktops()).unwrap_or_default();
-    (found.ids.iter().map(|id| Desktop { id: id.to_string(), name: format!("Desktop {id}") }).collect(), found.at)
+/// one in front. One is shown at least: with none there was no answer.
+fn desktops(d: &yggdrasil_wm::Desk) -> Option<(Vec<Desktop>, usize)> {
+    let found = d.desktops();
+    let named = found.ids.iter().map(|id| Desktop { id: id.to_string(), name: format!("Desktop {id}") });
+    (!found.ids.is_empty()).then(|| (named.collect(), found.at))
 }
 
 /// `nmcli -t -f TYPE,STATE device` and `nmcli -t -f IN-USE,SIGNAL dev wifi`.
@@ -156,7 +180,7 @@ fn read_net() -> Net {
         std::path::Path::new("/sys"),
         &out("nmcli", &["-t", "-f", "TYPE,STATE", "device"]),
         // the signal of the network in use only: never a scan (`dev wifi` alone rescans when the last scan is 30 s old and
-        // waits for it, 5.4 s on the laptop, and the bar's desktops waited with it: YGG-129)
+        // waits for it, 5.4 s on the laptop: YGG-129)
         &out("nmcli", &["-t", "-f", "IN-USE,SIGNAL", "dev", "wifi", "list", "--rescan", "no"]),
     )
 }
@@ -168,30 +192,19 @@ fn read_bt() -> Bt {
 /// What a change asks to be read again.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Parts {
-    pub desktops: bool,
     pub net: bool,
     pub bt: bool,
     /// The Wi-Fi in use has this signal strength now (from NetworkManager's signal itself: nothing to run).
     pub signal: Option<u8>,
-    /// A window started or stopped being moved (the compositor's "move" and "moved").
-    pub moving: Option<bool>,
 }
 
 impl Parts {
-    const ALL: Parts = Parts { desktops: true, net: true, bt: true, signal: None, moving: None };
+    const ALL: Parts = Parts { net: true, bt: true, signal: None };
     fn add(&mut self, o: Parts) {
-        self.desktops |= o.desktops;
         self.net |= o.net;
         self.bt |= o.bt;
         self.signal = o.signal.or(self.signal);
-        self.moving = o.moving.or(self.moving);
     }
-}
-
-/// Whether two readings look the same in the bar (the Wi-Fi signal shows in four steps).
-fn looks_same(a: &Status, b: &Status) -> bool {
-    let bar = |s: &Status| (s.current, s.bt, s.net.icon(), s.moving, s.changes);
-    a.desktops == b.desktops && bar(a) == bar(b)
 }
 
 /// A burst of signals (NetworkManager says several things as a connection comes up) is read once it has been quiet this long,
@@ -199,58 +212,32 @@ fn looks_same(a: &Status, b: &Status) -> bool {
 const QUIET: Duration = Duration::from_millis(150);
 const LONGEST: Duration = Duration::from_secs(1);
 
-/// Reads the desktops, the network and Bluetooth at the start, and again only when something says they changed; sends each
-/// reading that differs from the one before. A network that wants a sign-in first (a shop's guest Wi-Fi) gets one notification
-/// with a Sign in button, and is preferred until it is online, so the portal's drop after the terms does not end on another
-/// network.
+/// Reads the desktops, the network and Bluetooth at the start, and again only when something says they changed; sends each reading of
+/// the network and Bluetooth that looks different in the bar from the one before (the signal shows in four steps). A network that wants
+/// a sign-in first (a shop's guest Wi-Fi) gets one notification with a Sign in button, and is preferred until it is online, so the
+/// portal's drop after the terms does not end on another network.
 /// `said`: what the compositor tells the panel alone. `asked`: what the panel asks the compositor, and tells it (asks.rs).
-pub fn spawn(tx: calloop::channel::Sender<Status>, asked: Asked, said: impl Fn(yggdrasil_wm::PanelWord) + Send + 'static) {
+pub fn spawn(tx: calloop::channel::Sender<News>, asked: Asked, said: impl Fn(yggdrasil_wm::PanelWord) + Send + 'static) {
     let (wake, woken) = mpsc::channel::<Parts>();
-    {
-        let wake = wake.clone();
-        std::thread::spawn(move || watch_system_bus(wake));
-    }
+    std::thread::spawn(move || watch_system_bus(wake));
+    let desktops_tx = tx.clone();
     std::thread::spawn(move || {
         patience(PATIENCE);
         if let Some(desk) = yggdrasil_wm::Desk::detect() {
-            watch_compositor(desk, &asked, wake, said);
+            watch_compositor(desk, &asked, |news| desktops_tx.send(news).is_ok(), said);
         }
         // (on another compositor there is nothing to hear)
         asked.until(None, None);
     });
     std::thread::spawn(move || {
-        patience(PATIENCE);
-        let desk = yggdrasil_wm::Desk::detect();
-        let mut now = Status::default();
+        let (mut net, mut bt) = Default::default();
         let mut connectivity = String::new();
         let mut signing_in: Option<String> = None;
         let mut parts = Parts::ALL;
-        let mut sent: Option<Status> = None;
-        let mut send = |now: &Status| -> bool {
-            if !sent.as_ref().is_some_and(|s| looks_same(s, now)) {
-                if tx.send(now.clone()).is_err() {
-                    return false;
-                }
-                sent = Some(now.clone());
-            }
-            true
-        };
+        let mut sent = None;
         loop {
-            if parts.desktops {
-                let found = desktops(desk.as_ref());
-                // (one is shown at least: with none there was no answer, and the bar keeps what it has)
-                if !found.0.is_empty() {
-                    (now.desktops, now.current) = found;
-                }
-                now.changes = now.changes.wrapping_add(1);
-                // the desktops go at once: the network and Bluetooth below run programs that can take seconds (bluetoothctl
-                // waits up to 2 s twice), and the bar's desktop buttons do nothing until it knows the desktops (YGG-129)
-                if (parts.net || parts.bt) && !send(&now) {
-                    return;
-                }
-            }
             if parts.net {
-                now.net = read_net();
+                net = read_net();
                 let c = connectivity_now();
                 if portal_appeared(&connectivity, &c) {
                     let active = out("nmcli", &["-t", "-f", "UUID,TYPE", "connection", "show", "--active"]);
@@ -268,16 +255,17 @@ pub fn spawn(tx: calloop::channel::Sender<Status>, asked: Asked, said: impl Fn(y
                 connectivity = c;
             }
             if parts.bt {
-                now.bt = read_bt();
+                bt = read_bt();
             }
-            if let (Some(sig), false, Net::Wifi(_)) = (parts.signal, parts.net, now.net) {
-                now.net = Net::Wifi(sig);
+            if let (Some(sig), false, Net::Wifi(_)) = (parts.signal, parts.net, net) {
+                net = Net::Wifi(sig);
             }
-            if let Some(m) = parts.moving {
-                now.moving = m;
-            }
-            if !send(&now) {
-                return;
+            let looks = Some((net.icon(), bt));
+            if looks != sent {
+                if tx.send(News::Links(net, bt)).is_err() {
+                    return;
+                }
+                sent = looks;
             }
             // wait for the next change, then for its burst to settle
             let Ok(first) = woken.recv() else { return };
@@ -418,19 +406,24 @@ pub fn signal_parts(path: &str, iface: &str, keys: &[&str], strength: Option<u8>
     }
 }
 
-/// The compositor's events (yggdrasil-wm): the desktops are read again when one can have moved them. Blocks on the connection;
-/// if the compositor restarts, it is waited for and listened to again. Between its events it is asked what the panel wants to know.
-fn watch_compositor(desk: yggdrasil_wm::Desk, asked: &Asked, wake: mpsc::Sender<Parts>, said: impl Fn(yggdrasil_wm::PanelWord)) {
+/// The compositor's events (yggdrasil-wm): the desktops are read again when one can have moved them (it says so once at the start).
+/// Blocks on the connection; if the compositor restarts, it is waited for and listened to again. Between its events it is asked what
+/// the panel wants to know. `tell`: false when nobody hears it any more.
+fn watch_compositor(desk: yggdrasil_wm::Desk, asked: &Asked, tell: impl Fn(News) -> bool, said: impl Fn(yggdrasil_wm::PanelWord)) {
     use std::io::BufRead;
     use std::os::fd::AsFd;
     let mut old = false;
     loop {
         if let Some(stream) = if old { desk.events() } else { desk.panel_events() } {
             let mut lines = std::io::BufReader::new(stream);
-            let (mut line, was_old) = (String::new(), old);
+            let (mut line, was_old, mut moved) = (String::new(), old, false);
             loop {
                 line.clear();
                 if lines.buffer().is_empty() {
+                    // (after all that it said at once: one answer is for all of it)
+                    if std::mem::take(&mut moved) && !tell(News::Desktops(desktops(&desk))) {
+                        return;
+                    }
                     asked.until(Some(lines.get_ref().as_fd()), None);
                 }
                 // one event per line; a line past 64 KB is not one (and is not kept growing)
@@ -447,13 +440,9 @@ fn watch_compositor(desk: yggdrasil_wm::Desk, asked: &Asked, wake: mpsc::Sender<
                         if let Some(word) = yggdrasil_wm::panel_word(l) {
                             said(word);
                         }
-                        if yggdrasil_wm::moves_desktops(l) && wake.send(Parts { desktops: true, ..Default::default() }).is_err() {
+                        moved |= yggdrasil_wm::moves_desktops(l);
+                        if yggdrasil_wm::window_move(l).is_some_and(|m| !tell(News::Moving(m))) {
                             return;
-                        }
-                        if let Some(m) = yggdrasil_wm::window_move(l) {
-                            if wake.send(Parts { moving: Some(m), ..Default::default() }).is_err() {
-                                return;
-                            }
                         }
                     }
                 }
@@ -462,14 +451,11 @@ fn watch_compositor(desk: yggdrasil_wm::Desk, asked: &Asked, wake: mpsc::Sender<
                 continue;
             }
         }
-        // the compositor went away (or is restarting): no window is being moved; try again in a while, and read what it has then
-        if wake.send(Parts { moving: Some(false), ..Default::default() }).is_err() {
+        // the compositor went away (or is restarting): no window is being moved; try again in a while
+        if !tell(News::Moving(false)) {
             return;
         }
         asked.until(None, Some(Duration::from_secs(5)));
-        if wake.send(Parts { desktops: true, ..Default::default() }).is_err() {
-            return;
-        }
     }
 }
 
@@ -570,10 +556,12 @@ mod tests {
                 "WAYLAND_DISPLAY" => Some("wayland-7".into()),
                 _ => None,
             });
-            let (wake, woken) = mpsc::channel();
+            let (tell, told) = mpsc::channel();
             let (say, said) = mpsc::channel();
             let (asks, questions) = crate::asks::pair(calloop::channel::channel::<crate::asks::Then<()>>().0);
-            std::thread::spawn(move || watch_compositor(desk.unwrap(), &questions, wake, move |w| say.send(w).unwrap()));
+            std::thread::spawn(move || {
+                watch_compositor(desk.unwrap(), &questions, move |n| tell.send(n).is_ok(), move |w| say.send(w).unwrap())
+            });
             let asked = |answer: &str| {
                 let mut s = listener.accept().unwrap().0;
                 let mut line = String::new();
@@ -582,7 +570,7 @@ mod tests {
                 (line, s)
             };
             let wait = Duration::from_secs(4); // (less than the pause before a compositor that went away is tried again)
-            let _open = if old {
+            let mut open = if old {
                 assert_eq!(asked("error: unknown command\n").0, "watch panel\n");
                 let (line, s) = asked("desktops\n");
                 assert_eq!(line, "watch\n");
@@ -594,7 +582,15 @@ mod tests {
                 assert_eq!([said.recv_timeout(wait).unwrap(), said.recv_timeout(wait).unwrap()], [Start, Locked]);
                 s
             };
-            assert_eq!(woken.recv_timeout(wait), Ok(Parts { desktops: true, ..Default::default() }), "old {old}");
+            // what else it said is heard before the desktops are asked for
+            assert_eq!(asked("1\t0\t-\n2\t1\tshown\nok\n").0, "workspaces\n");
+            let two = Desktop { id: "2".into(), name: "Desktop 2".into() };
+            assert_eq!(told.recv_timeout(wait), Ok(News::Desktops(Some((vec![two], 0)))), "old {old}");
+            // one answer is for all that came at once, and none is told, too: the windows may have changed
+            open.write_all(b"desktops\nmove\ndesktops\n").unwrap();
+            assert_eq!(told.recv_timeout(wait), Ok(News::Moving(true)));
+            assert_eq!(asked("").0, "workspaces\n");
+            assert_eq!(told.recv_timeout(wait), Ok(News::Desktops(None)));
             // while nothing is said it is asked what the panel wants to know
             let (tell, answer) = mpsc::channel();
             asks.tell(move || tell.send("asked").unwrap());
@@ -634,17 +630,16 @@ mod tests {
     }
 
     #[test]
-    fn a_reading_is_sent_when_the_bar_would_change() {
-        let a = Status { net: Net::Wifi(63), ..Default::default() };
-        assert!(looks_same(&a, &Status { net: Net::Wifi(67), ..a.clone() }), "the same step of the signal");
-        assert!(!looks_same(&a, &Status { net: Net::Wifi(80), ..a.clone() }));
-        assert!(!looks_same(&a, &Status { bt: Bt::On, ..a.clone() }));
-        assert!(!looks_same(&a, &Status { current: 1, ..a.clone() }));
-    }
-
-    #[test]
-    fn no_compositor_no_desktops() {
-        assert_eq!(desktops(None), (vec![], 0));
+    fn what_was_read_again_changes_its_part_alone() {
+        let desktops = |n: usize| vec![Desktop::default(); n];
+        let mut s = Status::default();
+        assert!(s.take(News::Links(Net::Wired, Bt::On)));
+        assert!(!s.take(News::Links(Net::Wired, Bt::On)), "the same again");
+        assert!(s.take(News::Desktops(Some((desktops(2), 1)))));
+        assert!(!s.take(News::Desktops(None)), "without an answer the bar keeps what it has");
+        assert!(!s.take(News::Moving(true)), "nothing drawn changes");
+        assert_eq!(s, Status { desktops: desktops(2), current: 1, net: Net::Wired, bt: Bt::On, moving: true });
+        assert!(s.take(News::Desktops(Some((desktops(2), 0)))));
     }
 
     #[test]

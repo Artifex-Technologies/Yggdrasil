@@ -130,9 +130,19 @@ pub fn read_global(path: &std::path::Path) -> Vec<String> {
 }
 
 pub(crate) fn write_atomic(path: &std::path::Path, text: &str) -> std::io::Result<()> {
-    let tmp = path.with_file_name(format!(".{}.{}.tmp", path.file_name().unwrap_or_default().to_string_lossy(), std::process::id()));
+    let tmp = path.with_file_name(format!(".{}{}", path.file_name().unwrap_or_default().to_string_lossy(), draft_end()));
     std::fs::write(&tmp, text)?;
     std::fs::rename(&tmp, path)
+}
+
+/// How the name of a file ends that this process writes and then puts in the place of a list.
+fn draft_end() -> String {
+    format!(".{}.tmp", std::process::id())
+}
+
+/// Whether a file of this name is one of those.
+pub fn is_own_draft(name: &str) -> bool {
+    name.ends_with(&draft_end())
 }
 
 #[cfg(test)]
