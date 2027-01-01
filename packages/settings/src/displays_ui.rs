@@ -9,7 +9,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use eframe::egui::{self, pos2, vec2, CornerRadius, Key, RichText, Sense, Stroke, StrokeKind};
-use yggdrasil_ui::theme::Palette;
+use yggdrasil_ui::{smallwin, theme::Palette};
 
 use crate::displays::{self, Change, Keep, ScreenMode};
 use crate::sys::{Displays, Output};
@@ -450,19 +450,11 @@ pub fn prompt(ctx: &egui::Context, pal: &Palette, st: &mut State) {
     }
     let left = p.keep.left(Instant::now());
     let mut answer = None;
-    ui::dialog("Keep these display settings?").show(ctx, |ui| {
+    let escaped = ui::dialog("Keep these display settings?").show(ctx, |ui| {
         ui.label(format!("The previous display settings come back in {left} s."));
-        ui.add_space(8.0);
-        ui.horizontal(|ui| {
-            if ui::action(ui, pal, "Keep changes").clicked() {
-                answer = Some(KEPT);
-            }
-            if ui::quiet(ui, pal, "Revert").clicked() {
-                answer = Some(PUT_BACK);
-            }
-        });
+        answer = smallwin::answers(ui, pal, [smallwin::quiet("Revert", PUT_BACK), smallwin::main("Keep changes", KEPT)]);
     });
-    if let Some(a) = answer {
+    if let Some(a) = answer.or(escaped.then_some(PUT_BACK)) {
         let _ = p.answer.compare_exchange(WAITING, a, Ordering::AcqRel, Ordering::Acquire);
     }
     ctx.request_repaint_after(std::time::Duration::from_millis(250));
@@ -489,6 +481,22 @@ mod tests {
                 self.acts += 1;
             }
         }
+    }
+
+    #[test]
+    fn escape_puts_the_display_settings_back() {
+        struct Asks(State);
+        impl eframe::App for Asks {
+            fn ui(&mut self, ui: &mut egui::Ui, _: &mut eframe::Frame) {
+                prompt(ui.ctx(), &yggdrasil_ui::theme::palette_with(true, None, false), &mut self.0);
+            }
+        }
+        let asked = Prompt { keep: Keep::start(Instant::now()), answer: Arc::new(AtomicU8::new(WAITING)) };
+        let answer = asked.answer.clone();
+        let mut w = Window::open(Asks(State { prompt: Some(asked), ..Default::default() }), vec2(700.0, 500.0));
+        assert_eq!(answer.load(Ordering::Acquire), WAITING);
+        w.press(egui::Key::Escape);
+        assert_eq!(answer.load(Ordering::Acquire), PUT_BACK);
     }
 
     /// YGG-104

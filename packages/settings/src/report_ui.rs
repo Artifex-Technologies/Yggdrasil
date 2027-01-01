@@ -11,6 +11,7 @@ use std::time::{Duration, SystemTime};
 use eframe::egui::{self, vec2, RichText};
 use yggdrasil_conf::size::human_size;
 use yggdrasil_report::{Made, Mail, Request, Support, AREAS, WHAT_IT_HOLDS};
+use yggdrasil_ui::smallwin;
 
 use crate::theme::Palette;
 use crate::ui;
@@ -52,8 +53,7 @@ impl ReportUi {
             }
         }
         let mut open = true;
-        ui::dialog("Report a problem").open(&mut open).width(460.0).show(ctx, |ui| {
-            ui.set_width(ui.available_width());
+        let escaped = ui::dialog("Report a problem").open(&mut open).width(460.0).show(ctx, |ui| {
             if self.making.is_some() {
                 ui.horizontal(|ui| {
                     ui.spinner();
@@ -65,7 +65,7 @@ impl ReportUi {
                 self.form(ui, pal, ctx);
             }
         });
-        if !open {
+        if !open || escaped {
             self.open = false;
         }
     }
@@ -110,10 +110,11 @@ impl ReportUi {
         }
         ui.add_space(8.0);
         ui.add(egui::Label::new(RichText::new(WHAT_IT_HOLDS).size(12.0).color(pal.dim)).wrap());
-        ui.add_space(10.0);
-        ui::line(ui, |ui| {
-            let ready = self.text.trim().chars().count() >= 3;
-            if ui.add_enabled_ui(ready, |ui| ui::action(ui, pal, "Create report")).inner.clicked() {
+        let ready = self.text.trim().chars().count() >= 3;
+        let said = RichText::new(if ready { "" } else { "Say what happened first" }).size(12.0).color(pal.dim);
+        let line = [smallwin::quiet("Cancel", false), smallwin::main("Create report", true).on(ready)];
+        match smallwin::answers_beside(ui, pal, said, line) {
+            Some(true) => {
                 let req = Request {
                     area: AREAS[self.area].to_string(),
                     text: self.text.clone(),
@@ -128,13 +129,9 @@ impl ReportUi {
                 });
                 self.making = Some(rx);
             }
-            if ui::quiet(ui, pal, "Cancel").clicked() {
-                self.open = false;
-            }
-            if !ready {
-                ui::words(ui, RichText::new("Say what happened first").size(12.0).color(pal.dim));
-            }
-        });
+            Some(false) => self.open = false,
+            None => {}
+        }
     }
 
     fn result(&mut self, ui: &mut egui::Ui, pal: &Palette, made: Result<Made, String>) {
@@ -142,8 +139,7 @@ impl ReportUi {
             Ok(m) => m,
             Err(e) => {
                 ui.colored_label(pal.red, format!("The report could not be made: {e}"));
-                ui.add_space(8.0);
-                if ui::quiet(ui, pal, "Back").clicked() {
+                if smallwin::answers(ui, pal, [smallwin::quiet("Back", ())]).is_some() {
                     self.made = None;
                 }
                 return;
@@ -217,15 +213,11 @@ impl ReportUi {
                 None => {}
             }
         }
-        ui.add_space(10.0);
-        ui.horizontal(|ui| {
-            if ui::quiet(ui, pal, "Show the file").clicked() {
-                yggdrasil_report::show(&path);
-            }
-            if ui::quiet(ui, pal, "Done").clicked() {
-                self.open = false;
-            }
-        });
+        match smallwin::answers(ui, pal, [smallwin::aside("Show the file", true), smallwin::quiet("Done", false)]) {
+            Some(true) => yggdrasil_report::show(&path),
+            Some(false) => self.open = false,
+            None => {}
+        }
     }
 }
 

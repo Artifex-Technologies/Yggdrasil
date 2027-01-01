@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::{channel, Receiver};
 use std::time::{Duration, Instant};
 use yggdrasil_ui::theme::{self, Palette};
-use yggdrasil_ui::{chrome, focus, winsize};
+use yggdrasil_ui::{chrome, focus, smallwin, winsize};
 
 pub const NAME: &str = "Picture Viewer";
 pub const APP_ID: &str = "yggdrasil-pictures";
@@ -834,24 +834,20 @@ impl App {
         }
         if let Some(s) = self.shown.as_ref().filter(|_| self.details) {
             let lines = self.about(s);
-            egui::Window::new("Details")
-                .title_bar(false)
-                .resizable(false)
-                .anchor(Align2::RIGHT_TOP, vec2(-12.0, BAR + 12.0))
-                .default_width(300.0)
-                .frame(egui::Frame::window(&ctx.global_style()).inner_margin(14.0))
-                .show(&ctx, |ui| {
-                    egui::Grid::new("details").num_columns(2).spacing(vec2(14.0, 6.0)).show(ui, |ui| {
-                        for (what, says) in lines {
-                            ui.label(RichText::new(what).color(pal.dim));
-                            ui.scope(|ui| {
-                                ui.set_max_width(260.0);
-                                ui.add(egui::Label::new(RichText::new(says).color(pal.text)).wrap());
-                            });
-                            ui.end_row();
-                        }
-                    });
+            // (Escape is the whole window's: `Do::Leave`)
+            let window = smallwin::window(egui::Id::unique("pictures-details"), "Details").width(340.0);
+            window.at(Align2::RIGHT_TOP, vec2(-12.0, BAR + 12.0)).show(&ctx, |ui| {
+                egui::Grid::new("details").num_columns(2).spacing(vec2(14.0, 6.0)).show(ui, |ui| {
+                    for (what, says) in lines {
+                        ui.label(RichText::new(what).color(pal.dim));
+                        ui.scope(|ui| {
+                            ui.set_max_width(260.0);
+                            ui.add(egui::Label::new(RichText::new(says).color(pal.text)).wrap());
+                        });
+                        ui.end_row();
+                    }
                 });
+            });
         }
     }
 

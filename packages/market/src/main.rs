@@ -29,7 +29,7 @@ use eframe::egui::{
     self, pos2, vec2, Align, Align2, Color32, CornerRadius, FontId, Layout, Margin, Rect, RichText, Sense, Stroke, UiBuilder,
 };
 use theme::Palette;
-use yggdrasil_ui::{chrome, sysicon, theme};
+use yggdrasil_ui::{chrome, smallwin, sysicon, theme};
 
 const TABS: [&str; 4] = ["Create", "Work", "Play", "Develop"];
 
@@ -1100,11 +1100,9 @@ impl App {
         }
         if let Some((title, text)) = self.reading.clone() {
             let mut open = true;
-            egui::Window::new(title).open(&mut open).default_size(vec2(720.0, 420.0)).collapsible(false).show(ui.ctx(), |ui| {
-                yggdrasil_ui::theme::edges(ui);
-                egui::ScrollArea::both().auto_shrink([false, false]).show(ui, |ui| {
-                    ui.add(egui::Label::new(RichText::new(text).monospace().size(12.0)).selectable(true));
-                });
+            let window = smallwin::window(egui::Id::unique("agora-reading"), title).width(720.0).resizable(420.0).open(&mut open);
+            window.show(ui.ctx(), |ui| {
+                ui.add(egui::Label::new(RichText::new(text).monospace().size(12.0)).selectable(true).wrap());
             });
             if !open {
                 self.reading = None;
@@ -2064,35 +2062,31 @@ impl App {
 
     fn confirm_dialog(&mut self, ctx: &egui::Context) {
         let Some(r) = self.pending_add.clone() else { return };
-        egui::Window::new("Add this source?").collapsible(false).resizable(false).anchor(Align2::CENTER_CENTER, vec2(0.0, 0.0)).show(ctx, |ui| {
-            yggdrasil_ui::theme::edges(ui);
-            ui.set_max_width(440.0);
+        let mut answer = None;
+        let shown = smallwin::window(egui::Id::unique("agora-add"), "Add this source?").width(440.0).show(ctx, |ui| {
             ui.label(RichText::new(&r.name).strong());
             ui.label(RichText::new(&r.url).size(12.0).color(self.pal.dim));
             ui.add_space(8.0);
             ui.label(format!("{} has not tested or reviewed anything from this source. Its apps can do anything your account can do, so it is up to you to decide what to trust.", catalog::os_name()));
             ui.add_space(6.0);
             ui.checkbox(&mut self.add_confirm, "I understand, add it");
-            ui.add_space(8.0);
-            ui.horizontal(|ui| {
-                if ui.add_enabled(self.add_confirm, egui::Button::new("Add")).clicked() {
-                    if self.repos.iter().any(|x| x.url == r.url) {
-                        self.status = "That address is already in the list.".into();
-                    } else {
-                        self.repos.push(r.clone());
-                        catalog::save_repos(&self.repos);
-                        self.add_name.clear();
-                        self.add_url.clear();
-                        self.status.clear();
-                        self.rebuild(ctx, false);
-                    }
-                    self.pending_add = None;
-                }
-                if ui.button("Cancel").clicked() {
-                    self.pending_add = None;
-                }
-            });
+            answer = smallwin::answers(ui, &self.pal, [smallwin::quiet("Cancel", false), smallwin::main("Add", true).on(self.add_confirm)]);
         });
+        if answer == Some(true) {
+            if self.repos.iter().any(|x| x.url == r.url) {
+                self.status = "That address is already in the list.".into();
+            } else {
+                self.repos.push(r);
+                catalog::save_repos(&self.repos);
+                self.add_name.clear();
+                self.add_url.clear();
+                self.status.clear();
+                self.rebuild(ctx, false);
+            }
+        }
+        if answer.is_some() || shown.is_some_and(|s| s.escaped) {
+            self.pending_add = None;
+        }
     }
 
     /// The question before an app is removed with its installed add-ons: it names them, and a yes removes them first, then
@@ -2111,25 +2105,18 @@ impl App {
         }
         let name = self.apps[idx].name.clone();
         let theirs: Vec<String> = addons.iter().map(|&i| self.apps[i].name.clone()).collect();
-        egui::Window::new(format!("Remove {name}?"))
-            .collapsible(false)
-            .resizable(false)
-            .anchor(Align2::CENTER_CENTER, vec2(0.0, 0.0))
-            .show(ctx, |ui| {
-                yggdrasil_ui::theme::edges(ui);
-                ui.set_max_width(440.0);
-                ui.label(remove_words(&name, &theirs));
-                ui.add_space(8.0);
-                ui.horizontal(|ui| {
-                    if ui.button(RichText::new("Remove").color(self.pal.red)).clicked() {
-                        self.confirm_remove = None;
-                        self.run_job(ctx, idx, install::Op::Remove);
-                    }
-                    if ui.button("Cancel").clicked() {
-                        self.confirm_remove = None;
-                    }
-                });
-            });
+        let window = smallwin::window(egui::Id::unique("agora-remove"), format!("Remove {name}?")).width(440.0);
+        let mut answer = None;
+        let shown = window.show(ctx, |ui| {
+            ui.label(remove_words(&name, &theirs));
+            answer = smallwin::answers(ui, &self.pal, [smallwin::quiet("Cancel", false), smallwin::dangerous("Remove", true)]);
+        });
+        if answer.is_some() || shown.is_some_and(|s| s.escaped) {
+            self.confirm_remove = None;
+        }
+        if answer == Some(true) {
+            self.run_job(ctx, idx, install::Op::Remove);
+        }
     }
 
     /// The question before an app with a caution is installed. Only a click on Install begins it; several wait their turn.
@@ -2141,26 +2128,19 @@ impl App {
             self.bring_the_rest(ctx);
             return;
         };
-        egui::Window::new(format!("Install {}?", e.name))
-            .collapsible(false)
-            .resizable(false)
-            .anchor(Align2::CENTER_CENTER, vec2(0.0, 0.0))
-            .show(ctx, |ui| {
-                yggdrasil_ui::theme::edges(ui);
-                ui.set_max_width(440.0);
-                ui.label(&e.caution);
-                ui.add_space(8.0);
-                ui.horizontal(|ui| {
-                    if ui.button("Install").clicked() {
-                        self.cautions.remove(0);
-                        self.start_op(ctx, e, install::Op::Install);
-                        self.bring_the_rest(ctx);
-                    } else if ui.button("Cancel").clicked() {
-                        self.cautions.remove(0);
-                        self.bring_the_rest(ctx);
-                    }
-                });
-            });
+        let mut answer = None;
+        let window = smallwin::window(egui::Id::unique("agora-caution"), format!("Install {}?", e.name)).width(440.0);
+        let shown = window.show(ctx, |ui| {
+            ui.label(&e.caution);
+            answer = smallwin::answers(ui, &self.pal, [smallwin::quiet("Cancel", false), smallwin::main("Install", true)]);
+        });
+        if answer.is_some() || shown.is_some_and(|s| s.escaped) {
+            self.cautions.remove(0);
+            if answer == Some(true) {
+                self.start_op(ctx, e, install::Op::Install);
+            }
+            self.bring_the_rest(ctx);
+        }
     }
 }
 

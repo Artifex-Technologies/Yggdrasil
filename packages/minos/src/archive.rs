@@ -1720,11 +1720,36 @@ pub(crate) mod tests {
             assert_eq!((prog.total_bytes.load(Relaxed), prog.total_files.load(Relaxed)), (0, 0), "{name}");
             assert!(seen.iter().all(|s| s.1 == 0), "{name}");
         }
-        // after a look into it they are known
-        let (tgz, prog) = (s.0.join("pack.tar.gz"), Arc::new(Progress::default()));
-        assert_eq!(expected(&tgz, ""), (1_600_000, 8));
-        watched(Some(slow_guard(&s.0)), &tgz, "", &s.0.join("out"), &prog).1.unwrap();
-        assert_eq!((prog.total_bytes.load(Relaxed), prog.total_files.load(Relaxed)), (1_600_000, 8));
+    }
+
+    /// The archive that was looked into last is remembered, and only that one: this runs in a process of its own, for a test beside it
+    /// that lists another archive takes its place (YGG-836).
+    #[test]
+    fn the_total_of_a_compressed_tar_is_known_after_a_look_into_it() {
+        if let Some(d) = std::env::var_os("MINOS_LOOKS_IN") {
+            let d = Path::new(&d);
+            let (tgz, guard) = (d.join("pack.tar.gz"), stand_in(d));
+            let total = || {
+                let prog = Progress::default();
+                extract_job(Some(&guard), &tgz, "", &d.join("out"), &prog, false).unwrap();
+                (prog.total_bytes.load(Relaxed), prog.total_files.load(Relaxed))
+            };
+            assert_eq!(expected(&tgz, ""), (1_600_000, 8));
+            assert_eq!(total(), (1_600_000, 8));
+            assert_eq!(expected(&d.join("pack.zip"), ""), (1_600_000, 8));
+            return assert_eq!(total(), (0, 0), "unknown again, and not the other archive's");
+        }
+        let s = Scratch::new("looked-into");
+        if made_up(&s.0).is_none() {
+            return eprintln!("SKIPPED: 7-Zip not installed");
+        }
+        made_by(&s.0, "tar czf pack.tar.gz -C src pack");
+        let alone = Command::new(std::env::current_exe().unwrap())
+            .args(["archive::tests::the_total_of_a_compressed_tar_is_known_after_a_look_into_it", "--exact"])
+            .env("MINOS_LOOKS_IN", &s.0)
+            .output()
+            .unwrap();
+        assert!(alone.status.success() && String::from_utf8_lossy(&alone.stdout).contains("1 passed"), "{alone:?}");
     }
 
     /// Runs the extraction on a thread and reads what `prog` says every 20 ms until it ends: the readings and the result.

@@ -1,7 +1,8 @@
 //! The pop-up that asks for the password of an encrypted disk (YGG-580).
 
-use eframe::egui::{self, vec2, Align2, Key, RichText};
+use eframe::egui::{self, Key, RichText};
 use minos_core::devices::Device;
+use yggdrasil_ui::{smallwin, theme::Palette};
 use zeroize::Zeroize;
 
 pub struct UnlockAsk {
@@ -43,44 +44,29 @@ impl UnlockAsk {
     }
 
     /// Shows it in the middle of the window. Returns the answer once there is one: whether to open the disk with what was typed.
-    pub fn show(&mut self, ctx: &egui::Context, red: egui::Color32) -> Option<bool> {
-        let mut answer = ctx.input(|i| i.key_pressed(Key::Escape)).then_some(false);
-        let width = (ctx.content_rect().width() - 40.0).min(360.0);
-        egui::Window::new("This disk is encrypted")
-            .id(egui::Id::unique("minos-unlock"))
-            .collapsible(false)
-            .resizable(false)
-            .anchor(Align2::CENTER_CENTER, vec2(0.0, 0.0))
-            .default_width(width)
-            .show(ctx, |ui| {
-                yggdrasil_ui::theme::edges(ui);
-                ui.set_max_width(width);
-                ui.label(RichText::new(&self.name).strong());
-                ui.add_space(6.0);
-                let what = ui.label(if self.windows { "Password or recovery key" } else { "Password" });
-                let field = egui::TextEdit::singleline(&mut self.password).desired_width(f32::INFINITY);
-                let field = yggdrasil_ui::widgets::password(ui, field).labelled_by(what.id);
-                if std::mem::take(&mut self.fresh) {
-                    field.request_focus();
-                }
-                let enter = field.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
-                if self.wrong {
-                    ui.add_space(4.0);
-                    ui.colored_label(red, "That password does not open it.");
-                }
-                ui.add_space(8.0);
-                ui.horizontal(|ui| {
-                    if ui.button("Cancel").clicked() {
-                        answer = Some(false);
-                    }
-                    let some = !self.password.is_empty();
-                    if ui.add_enabled(some, egui::Button::new("Open")).clicked() || (enter && some) {
-                        answer = Some(true);
-                    } else if enter {
-                        field.request_focus();
-                    }
-                });
-            });
-        answer
+    pub fn show(&mut self, ctx: &egui::Context, pal: &Palette) -> Option<bool> {
+        let mut answer = None;
+        let shown = smallwin::window(egui::Id::unique("minos-unlock"), "This disk is encrypted").width(360.0).show(ctx, |ui| {
+            ui.label(RichText::new(&self.name).strong());
+            ui.add_space(6.0);
+            let what = ui.label(if self.windows { "Password or recovery key" } else { "Password" });
+            let field = egui::TextEdit::singleline(&mut self.password).desired_width(f32::INFINITY);
+            let field = yggdrasil_ui::widgets::password(ui, field).labelled_by(what.id);
+            if std::mem::take(&mut self.fresh) {
+                field.request_focus();
+            }
+            let enter = field.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+            if self.wrong {
+                ui.add_space(4.0);
+                ui.colored_label(pal.red, "That password does not open it.");
+            }
+            let some = !self.password.is_empty();
+            if enter && !some {
+                field.request_focus();
+            }
+            let line = [smallwin::quiet("Cancel", false), smallwin::main("Open", true).on(some)];
+            answer = smallwin::answers(ui, pal, line).or((enter && some).then_some(true));
+        });
+        answer.or(shown.is_some_and(|s| s.escaped).then_some(false))
     }
 }

@@ -26,6 +26,7 @@ use minos_core::notes;
 use minos_core::places;
 use minos_core::queue::{Phase, Queue, Slot};
 use minos_core::undo::{Pair, Side, Step};
+use yggdrasil_ui::smallwin;
 use yggdrasil_ui::theme::Palette;
 
 use crate::icons::{self, Icon};
@@ -589,6 +590,11 @@ impl Transfers {
         !self.q.busy()
     }
 
+    /// One of them waits for an answer.
+    pub fn asks(&self) -> bool {
+        self.q.running().any(|s| s.job.ask.is_some())
+    }
+
     /// The title of each that has not ended.
     #[cfg(test)]
     pub fn titles(&self) -> Vec<&str> {
@@ -698,7 +704,6 @@ impl Transfers {
                     }
                 }
                 None => {
-                    ask_dialog(ctx, job);
                     if job.rx.is_some() {
                         job.sample();
                     }
@@ -714,6 +719,16 @@ impl Transfers {
             ctx.request_repaint_after(Duration::from_millis(if moving { 60 } else { 250 }));
         }
         out
+    }
+
+    /// The question of each that waits for an answer.
+    pub fn ask(&mut self, ctx: &egui::Context, pal: &Palette) {
+        let running: Vec<u64> = self.q.running().map(|s| s.id).collect();
+        for id in running {
+            if let Some(slot) = self.q.get_mut(id) {
+                ask_dialog(ctx, pal, &mut slot.job);
+            }
+        }
     }
 
     /// The numbers shown: while one runs, its own (as "Copying 477 of 1515" says); when none runs, all the finished ones
@@ -1274,44 +1289,32 @@ fn small_button(ui: &mut egui::Ui, pal: &Palette, icon: Icon, tip: &str) -> egui
     resp.on_hover_text(tip)
 }
 
-/// The "already exists" question for the file the worker is waiting on (the dialog as it always was).
-fn ask_dialog(ctx: &egui::Context, job: &mut Job) {
+/// The "already exists" question for the file the worker is waiting on. Keeping both loses nothing: it is the main answer.
+fn ask_dialog(ctx: &egui::Context, pal: &Palette, job: &mut Job) {
     let Some(Question { there, details: [coming, already], .. }) = &job.ask else { return };
-    let mut answer: Option<Option<fileops::Decision>> = None;
+    let mut answer = None;
     let info = |said: &OnceLock<String>| said.get().cloned().unwrap_or_default();
     let name = there.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     let folder = there.parent().map(|p| p.display().to_string()).unwrap_or_default();
     let mut all = job.all;
-    egui::Window::new("File already exists").collapsible(false).resizable(false).anchor(Align2::CENTER_CENTER, vec2(0.0, 0.0)).show(
-        ctx,
-        |ui| {
-            yggdrasil_ui::theme::edges(ui);
-            ui.label(RichText::new(&name).strong());
-            ui.label(format!("is already in {folder}"));
-            ui.add_space(6.0);
-            ui.label(format!("Already there:  {}", info(already)));
-            ui.label(format!("Coming in:  {}", info(coming)));
-            ui.add_space(6.0);
-            ui.checkbox(&mut all, "Do this for all remaining files that already exist");
-            ui.add_space(4.0);
-            ui.horizontal(|ui| {
-                if ui.button("Replace").on_hover_text("The one that is there now cannot be brought back").clicked() {
-                    answer = Some(Some(fileops::Decision::Replace));
-                }
-                if ui.button("Skip").clicked() {
-                    answer = Some(Some(fileops::Decision::Skip));
-                }
-                if ui.button("Keep both").clicked() {
-                    answer = Some(Some(fileops::Decision::KeepBoth));
-                }
-                if ui.button("Stop").clicked() {
-                    answer = Some(None);
-                }
-            });
-        },
-    );
+    let shown = smallwin::window(egui::Id::unique("minos-exists"), "File already exists").show(ctx, |ui| {
+        ui.label(RichText::new(&name).strong());
+        ui.label(format!("is already in {folder}"));
+        ui.add_space(6.0);
+        ui.label(format!("Already there:  {}", info(already)));
+        ui.label(format!("Coming in:  {}", info(coming)));
+        ui.add_space(6.0);
+        ui.checkbox(&mut all, "Do this for all remaining files that already exist");
+        let line = [
+            smallwin::quiet("Stop", None),
+            smallwin::quiet("Skip", Some(fileops::Decision::Skip)),
+            smallwin::dangerous("Replace", Some(fileops::Decision::Replace)).hint("The one that is there now cannot be brought back"),
+            smallwin::main("Keep both", Some(fileops::Decision::KeepBoth)),
+        ];
+        answer = smallwin::answers(ui, pal, line);
+    });
     job.all = all;
-    if let Some(ans) = answer {
+    if let Some(ans) = answer.or(shown.is_some_and(|s| s.escaped).then_some(None)) {
         if let Some(q) = job.ask.take() {
             let _ = q.reply.send(ans);
         }
@@ -1545,6 +1548,7 @@ pub(crate) mod tests {
                 assert!(Instant::now() < deadline, "{words:?} does not have {want:?}");
                 let mut out = ctx.run_ui(Default::default(), |ui| {
                     t.poll(ui.ctx());
+                    t.ask(ui.ctx(), &yggdrasil_ui::theme::palette_with(true, None, false));
                 });
                 out.textures_delta.clear();
                 words = out
@@ -1557,6 +1561,43 @@ pub(crate) mod tests {
             run_all(&mut t, &ctx);
         }
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// Replace loses a file: each answer gives the one its words say, and Enter alone gives none.
+    #[test]
+    fn each_answer_of_the_question_is_what_it_says() {
+        use fileops::Decision::*;
+        let pal = yggdrasil_ui::theme::palette_with(true, None, false);
+        let answers = [("Stop", None), ("Skip", Some(Skip)), ("Replace", Some(Replace)), ("Keep both", Some(KeepBoth))];
+        // (in the narrow one they stand below each other)
+        for (size, (words, want)) in [vec2(900.0, 600.0), vec2(320.0, 500.0)].into_iter().flat_map(|s| answers.map(|a| (s, a))) {
+            let ctx = egui::Context::default();
+            let (reply, given) = channel();
+            let mut job = Job::new(vec![], PathBuf::new(), false);
+            job.ask = Some(Question { there: "/nowhere/plan.txt".into(), details: Default::default(), reply });
+            let mut draw = |events| {
+                let screen_rect = Some(Rect::from_min_size(egui::Pos2::ZERO, size));
+                let mut out =
+                    ctx.run_ui(egui::RawInput { screen_rect, events, ..Default::default() }, |ui| ask_dialog(ui.ctx(), &pal, &mut job));
+                out.textures_delta.clear();
+                let text = |s: &egui::epaint::ClippedShape| match &s.shape {
+                    egui::Shape::Text(t) if t.galley.text() == words => Some(t.visual_bounding_rect().center()),
+                    _ => None,
+                };
+                out.shapes.iter().find_map(text)
+            };
+            draw(vec![]);
+            let key = egui::Key::Enter;
+            draw(vec![egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() }]);
+            let pos = draw(vec![]).expect(words);
+            assert!(given.try_recv().is_err(), "Enter answers");
+            let click =
+                |pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+            draw(vec![egui::Event::PointerMoved(pos)]);
+            draw(vec![click(true)]);
+            draw(vec![click(false)]);
+            assert_eq!(given.try_recv(), Ok(want), "{words} {size:?}");
+        }
     }
 
     /// YGG-433: only the note is chosen, and its pictures and its drawing go with it, counted and to be taken back like it.

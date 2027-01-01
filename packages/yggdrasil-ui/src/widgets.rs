@@ -41,7 +41,7 @@ pub fn progress(ui: &mut egui::Ui, bar: egui::ProgressBar) -> egui::Response {
 
 /// A text box for a password: it hides what is typed, and keeps no undo history. egui keeps that history with the box's id, also after
 /// the box is gone, so Ctrl+Z in one that is shown again would bring an earlier password back, also one for something else.
-/// All password boxes are made here (`tests/passwords.rs`).
+/// All password boxes are made here (`tests/one_place.rs`).
 pub fn password(ui: &mut egui::Ui, field: egui::TextEdit<'_>) -> egui::Response {
     let resp = ui.add(field.password(true));
     if let Some(mut state) = egui::TextEdit::load_state(ui.ctx(), resp.id) {

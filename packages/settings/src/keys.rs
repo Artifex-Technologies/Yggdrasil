@@ -124,7 +124,7 @@ mod tests {
     use super::*;
     use eframe::egui::{vec2, Modifiers};
     use yggdrasil_netjoin::join::Request;
-    use yggdrasil_ui::testing::Window;
+    use yggdrasil_ui::{smallwin, testing::Window};
 
     /// A page with rows; one opens a level, which has a question.
     #[derive(Default)]
@@ -166,14 +166,11 @@ mod tests {
             });
             self.last = path;
             if self.asks {
-                crate::ui::dialog("Remove it?").show(&ctx, |ui| {
-                    if ui.button("Remove").clicked() {
-                        (self.removed, self.asks) = (true, false);
-                    }
-                    if ui.button("Cancel").clicked() {
-                        self.asks = false;
-                    }
+                let mut answer = None;
+                let escaped = crate::ui::dialog("Remove it?").show(&ctx, |ui| {
+                    answer = smallwin::answers(ui, &pal, [smallwin::quiet("Cancel", false), smallwin::dangerous("Remove", true)]);
                 });
+                (self.removed, self.asks) = (answer == Some(true), answer.is_none() && !escaped);
             }
             self.levels.drawn(&ctx);
             windows_closed(&ctx);
@@ -194,6 +191,13 @@ mod tests {
         w.press(Key::Enter);
         w.rest();
         assert_eq!((w.app.asks, w.at()), (false, "More for it".into()));
+    }
+
+    #[test]
+    fn escape_answers_a_question_as_cancel_does() {
+        let mut w = Window::open(Pages { level: true, asks: true, ..Default::default() }, vec2(500.0, 400.0));
+        w.press(Key::Escape);
+        assert_eq!((w.app.asks, w.app.removed), (false, false));
     }
 
     fn enter_again(w: &mut Window<Pages>) {
@@ -220,8 +224,7 @@ mod tests {
         enter_again(&mut w);
         assert!(w.app.asks && !w.app.removed, "nor does it answer the question");
         w.press(Key::Tab);
-        assert_eq!(w.at(), "Remove");
-        w.press(Key::Tab);
+        assert_eq!(w.at(), "Cancel", "the answer that changes nothing comes first");
         w.press(Key::Enter);
         assert!(!w.app.asks && !w.app.removed);
         assert_eq!(w.at(), "Remove…", "back where it was before the question");
@@ -277,12 +280,19 @@ mod tests {
         // Enter with nothing typed: the keyboard stays
         w.press(Key::Enter);
         assert_eq!((w.at().as_str(), w.app.2), ("Password", None));
+        // and Connect cannot be pressed yet
+        for _ in 0..6 {
+            w.press(Key::Tab);
+            assert_ne!(w.at(), "Connect");
+        }
+        w.tab_to("Password");
         w.type_text("a password");
-        for name in [REAL, "Connect", "Cancel"] {
+        for name in [REAL, "Cancel", "Connect"] {
             w.press(Key::Tab);
             assert_eq!(w.at(), name);
         }
         // Enter on Cancel is Cancel
+        w.tab_to("Cancel");
         w.press(Key::Enter);
         assert_eq!(w.app.2, Some(false));
 

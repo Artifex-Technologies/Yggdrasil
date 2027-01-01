@@ -24,6 +24,7 @@ use std::sync::Arc;
 use eframe::egui::{self, pos2, vec2, CornerRadius, FontId, Margin, Rect, RichText, Sense, Stroke, StrokeKind};
 use yggdrasil_cleanup::{self as cleanup, system, Computer, Found, Item, Kind, Outcome, Places, Stop, Told};
 use yggdrasil_conf::size::human_size;
+use yggdrasil_ui::smallwin;
 use yggdrasil_ui::theme::Palette;
 
 use crate::cleanup_past::{self, Past};
@@ -684,18 +685,17 @@ impl Panel {
         }
     }
 
-    /// "Clean up?": everything that goes, by name. Cancel has the keyboard; Esc and a click beside it cancel too.
+    /// "Clean up?": everything that goes, by name. Esc and a click beside it cancel, too.
     fn ask_window(&mut self, ctx: &egui::Context, pal: &Palette) {
         let Some(ask) = &mut self.ask else { return };
-        let (mut go, mut cancel) = (false, false);
+        let mut answer = None;
         let screen = ctx.content_rect().size();
         let id = egui::Id::unique("cleanup-question");
-        let frame = egui::Frame::popup(&ctx.global_style()).inner_margin(16);
+        let frame = smallwin::frame(&ctx.global_style()).inner_margin(smallwin::MARGIN);
         let shown = ui::modal(id, "Clean up?", frame).show(ctx, |ui| {
-            yggdrasil_ui::theme::edges(ui);
             ui.set_width(440.0_f32.min(screen.x - 60.0));
-            ui.label(RichText::new("Clean up?").size(18.0).strong());
-            ui.add_space(4.0);
+            ui.label(RichText::new("Clean up?").size(16.0).strong());
+            ui.add_space(6.0);
             ui.add(egui::Label::new(format!("{}. This is what goes:", ask.gain)).wrap());
             ui.add_space(8.0);
             let list = egui::Frame::new().stroke(Stroke::new(1.0, pal.border)).corner_radius(CornerRadius::same(8));
@@ -755,19 +755,14 @@ impl Panel {
             if let Some(l) = &ask.left_out {
                 say(l);
             }
-            ui.add_space(12.0);
-            ui.horizontal(|ui| {
-                cancel = ui::quiet(ui, pal, "Cancel").clicked();
-                let fill = if !for_good.is_empty() { pal.red_fill } else { pal.accent };
-                let button = egui::Button::new(RichText::new("Clean up").color(pal.on(fill))).fill(fill);
-                go = ui.add(button.corner_radius(CornerRadius::same(8)).min_size(vec2(80.0, 28.0))).clicked();
-            });
+            let yes = if for_good.is_empty() { smallwin::main("Clean up", true) } else { smallwin::dangerous("Clean up", true) };
+            answer = smallwin::answers(ui, pal, [smallwin::quiet("Cancel", false), yes]);
         });
-        if go {
+        if answer == Some(true) {
             if let Some(ask) = self.ask.take() {
                 self.start(ctx, ask.chosen);
             }
-        } else if cancel || shown.should_close() {
+        } else if answer.is_some() || shown.should_close() {
             self.ask = None;
         }
     }

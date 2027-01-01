@@ -1,13 +1,14 @@
 //! F2 with several files or folders chosen: one rule for all of their names, with every new name shown before anything is renamed.
 //! How the names are made and what becomes of the files: names.rs.
 
-use eframe::egui::{self, vec2, Align, Align2, Layout, RichText};
+use eframe::egui::{self, vec2, Align, Layout, RichText};
 use minos_core::fileops::items_word;
 use minos_core::names::{self, Fault, Item, Letters, Renamed, Rule, DATE, NAME, NUMBER};
 use minos_core::undo::{self, Deed, Pair, Side, Step, Way};
 use minos_core::{archive, fileops, places};
 use std::collections::HashSet;
 use std::path::PathBuf;
+use yggdrasil_ui::smallwin;
 
 use crate::theme::Palette;
 use crate::App;
@@ -52,47 +53,35 @@ impl Renames {
     }
 
     fn show(&mut self, ctx: &egui::Context, pal: &Palette) -> Option<Answer> {
-        let mut answer = ctx.input(|i| i.key_pressed(egui::Key::Escape)).then_some(Answer::Cancel);
+        let mut answer = None;
         // in a small window the list gives way, and then the rest scrolls
-        let room = ctx.content_rect().size() - vec2(48.0, 96.0);
-        egui::Window::new(format!("Rename {}", items_word(self.items.len())))
-            .id(egui::Id::unique("minos-renames"))
-            .collapsible(false)
-            .resizable(false)
-            .anchor(Align2::CENTER_CENTER, vec2(0.0, 0.0))
+        let high = smallwin::room(ctx).y;
+        let shown = smallwin::window(egui::Id::unique("minos-renames"), format!("Rename {}", items_word(self.items.len())))
+            .width(620.0)
             .show(ctx, |ui| {
-                yggdrasil_ui::theme::edges(ui);
-                ui.set_width(room.x.min(620.0));
-                egui::ScrollArea::vertical().max_height((room.y - 40.0).max(60.0)).show(ui, |ui| {
+                egui::ScrollArea::vertical().max_height((high - smallwin::ANSWERS).max(60.0)).show(ui, |ui| {
                     self.fields(ui);
                     self.make();
                     ui.add_space(6.0);
-                    self.list(ui, pal, (room.y - 290.0).clamp(90.0, 260.0));
+                    self.list(ui, pal, (high - 260.0).clamp(90.0, 260.0));
                 });
                 self.make();
-                ui.add_space(8.0);
                 let (other, bad) = self.counts();
                 let ready = other > 0 && bad == 0 && self.there.is_some();
-                ui.horizontal(|ui| {
-                    if ui.button("Cancel").clicked() {
-                        answer = Some(Answer::Cancel);
-                    }
-                    let enter = ui.input(|i| i.key_pressed(egui::Key::Enter)) && crate::stop::free(ctx);
-                    if ui.add_enabled(ready, egui::Button::new("Rename")).clicked() || (enter && ready) {
-                        answer = Some(Answer::Rename);
-                    }
-                    let said = match (other, bad) {
-                        (_, 1) => "1 name cannot be used".into(),
-                        (_, 2..) => format!("{bad} names cannot be used"),
-                        (0, _) => "All names stay as they are".into(),
-                        _ if self.there.is_none() => "Looking at the folder...".into(),
-                        _ if other < self.items.len() => format!("{} of {} get a new name", other, self.items.len()),
-                        _ => String::new(),
-                    };
-                    ui.label(RichText::new(said).color(if bad > 0 { pal.amber } else { pal.dim }));
-                });
+                let enter = ui.input(|i| i.key_pressed(egui::Key::Enter)) && crate::stop::free(ctx);
+                let said = match (other, bad) {
+                    (_, 1) => "1 name cannot be used".into(),
+                    (_, 2..) => format!("{bad} names cannot be used"),
+                    (0, _) => "All names stay as they are".into(),
+                    _ if self.there.is_none() => "Looking at the folder...".into(),
+                    _ if other < self.items.len() => format!("{} of {} get a new name", other, self.items.len()),
+                    _ => String::new(),
+                };
+                let said = RichText::new(said).color(if bad > 0 { pal.amber } else { pal.dim });
+                let line = [smallwin::quiet("Cancel", Answer::Cancel), smallwin::main("Rename", Answer::Rename).on(ready)];
+                answer = smallwin::answers_beside(ui, pal, said, line).or((enter && ready).then_some(Answer::Rename));
             });
-        answer
+        answer.or(shown.is_some_and(|s| s.escaped).then_some(Answer::Cancel))
     }
 
     /// The rule.
@@ -151,7 +140,7 @@ impl Renames {
     /// Every name, and what it will be.
     fn list(&self, ui: &mut egui::Ui, pal: &Palette, height: f32) {
         let row = ui.text_style_height(&egui::TextStyle::Body).max(18.0);
-        egui::Frame::new().fill(pal.bg).inner_margin(6.0).corner_radius(6.0).show(ui, |ui| {
+        egui::Frame::new().fill(pal.field).stroke(egui::Stroke::new(1.0, pal.border)).inner_margin(6.0).corner_radius(6.0).show(ui, |ui| {
             // its own bar, also when the rest scrolls too
             egui::ScrollArea::vertical().id_salt("minos-renames-list").max_height(height).auto_shrink([false, true]).show_rows(
                 ui,
@@ -273,6 +262,35 @@ impl App {
         let to: std::collections::HashMap<&PathBuf, &PathBuf> = done.iter().map(|w| (&w.from, &w.to)).collect();
         for tab in self.panes.iter_mut().flat_map(|p| &mut p.tabs) {
             tab.selected = tab.selected.iter().map(|p| (*to.get(p).unwrap_or(&p)).clone()).collect();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The names have a ground of their own with a line around it: in light high contrast all grounds are white.
+    #[test]
+    fn the_list_is_told_from_the_dialog() {
+        for (dark, high) in [(true, false), (false, false), (true, true), (false, true)] {
+            let (ctx, pal) = (egui::Context::default(), yggdrasil_ui::theme::palette_with(dark, None, high));
+            ctx.all_styles_mut(|s| s.visuals.panel_fill = pal.bg);
+            let item = |n| Item { path: format!("/nowhere/{n}.txt").into(), is_dir: false, modified: None };
+            let mut dialog = Renames::new((0..3).map(item).collect());
+            let mut grounds = vec![];
+            for n in 0..4 {
+                let screen_rect = Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(1000.0, 700.0)));
+                let input = egui::RawInput { screen_rect, time: Some(f64::from(n)), ..Default::default() };
+                let mut out = ctx.run_ui(input, |ui| _ = dialog.show(ui.ctx(), &pal));
+                out.textures_delta.clear();
+                let filled = |s: egui::epaint::ClippedShape| match s.shape {
+                    egui::Shape::Rect(r) if (616.0..=620.0).contains(&r.rect.width()) && r.fill.a() > 0 => Some((r.fill, r.stroke)),
+                    _ => None,
+                };
+                grounds = out.shapes.into_iter().filter_map(filled).collect();
+            }
+            assert_eq!(grounds, [(pal.field, egui::Stroke::new(1.0, pal.border))], "dark {dark}, high contrast {high}");
         }
     }
 }

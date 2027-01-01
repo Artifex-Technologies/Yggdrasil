@@ -37,11 +37,17 @@ each display says where it stands ("left of Display 1"), and Shift with an arrow
 edges between the columns of Minos's details list have names as well ("Right edge of Size"); only the mouse moves them.
 Proof: the tests in `packages/settings/src/curve.rs`, `displays_ui.rs` and `packages/minos/src/views_tests.rs`.
 
+**Small windows in an app** (YGG-835): Escape closes what Minos, Agora, Settings and Pictures open inside their own window, and
+answers a question with Cancel ("File already exists" with Stop: the rest is not copied). Of two that are open it closes the one in
+front, and a list that is open in it before that. A sign-in to Proton Drive that is under way and a cleaned copy that is being made
+stay, and the key is for the window behind them. Tab goes through the answers as they are seen: first the one that changes nothing
+(Cancel, Close), then the one that does something. Code: `packages/yggdrasil-ui/src/smallwin.rs`.
+
 **Settings with the keyboard alone** (YGG-553): Tab goes through the pages at the side and everything on a page, with the
 installer's ring, and what gets the keyboard is brought into sight, in small windows too; Page Up and Page Down move the page.
 A page, a question or a form that is opened with the keyboard has it at its start, before its first control: Enter held down
 answers no question that has just opened. Closed again, the keyboard is back where it was, after Back on the row that opened the
-page. Alt+Left is Back anywhere but in a text box. In the window for a Wi-Fi password Tab goes on to Connect and Cancel. Two
+page. Alt+Left is Back anywhere but in a text box. In the window for a Wi-Fi password Tab goes on to Cancel and Connect. Two
 pictures are for the mouse alone, as what is on them is reached another way: the storage analyzer's (its list has the same) and
 the fan curve (its points are the stops). Code: `packages/settings/src/keys.rs`; test: `walk` in `src/sizes.rs` goes through
 every page of each made-up system with Tab.

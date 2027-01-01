@@ -211,6 +211,48 @@ fn an_app_with_a_caution_is_installed_after_a_yes() {
     assert!(app.cautions.is_empty());
 }
 
+/// Escape closes each window over the page, one at a time, and nothing is done.
+#[test]
+fn escape_closes_what_asks_or_shows() {
+    let ctx = egui::Context::default();
+    let mut app = agora();
+    app.page = Page::Activity;
+    let escape =
+        || egui::Event::Key { key: egui::Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() };
+    let closes = |app: &mut App, name: &str| {
+        let open = |nodes: &[Node]| nodes.iter().any(|n| n.role() == Role::Window && n.label() == Some(name));
+        assert!(open(&window(&ctx, app, vec![vec![]; 3])), "{name}");
+        assert!(!open(&window(&ctx, app, vec![vec![escape()], vec![], vec![]])), "{name} stays");
+    };
+    app.reading = Some(("Painter: installed".into(), "what it printed".into()));
+    closes(&mut app, "Painter: installed");
+    assert!(app.reading.is_none());
+
+    let repos = app.repos.len();
+    app.pending_add = Some(Repo { name: "Third".into(), url: "https://example.org/3".into(), kind: "catalog".into(), enabled: true });
+    closes(&mut app, "Add this source?");
+    assert_eq!((app.pending_add.is_none(), app.repos.len()), (true, repos));
+
+    let (at, e) = app.apps.iter().enumerate().find(|(i, _)| !catalog::installed_addons(&app.apps, &app.installed, *i).is_empty()).unwrap();
+    let (id, name) = (e.id.clone(), e.name.clone());
+    app.confirm_remove = Some((at, id));
+    closes(&mut app, &format!("Remove {name}?"));
+    assert!(app.confirm_remove.is_none());
+
+    // of two that wait, the second asks then
+    let two: Vec<usize> = (0..app.apps.len()).filter(|i| !app.installed.has_own(&app.apps[*i])).take(2).collect();
+    for i in &two {
+        app.apps[*i].caution = "It tells its makers what you do in it.".into();
+        app.cautions.push(app.apps[*i].id.clone());
+    }
+    let jobs = app.jobs.len();
+    for (n, i) in two.iter().enumerate() {
+        let name = format!("Install {}?", app.apps[*i].name);
+        closes(&mut app, &name);
+        assert_eq!((app.cautions.len(), app.jobs.len()), (1 - n, jobs));
+    }
+}
+
 #[test]
 fn an_earlier_jobs_line_has_one_named_link_at_any_width() {
     let k = install::Kept { path: "/nowhere".into(), at: install::unix_now(), title: "Painter: installed, with its brushes".into() };
