@@ -228,6 +228,13 @@ faster one at its rate, instead of every screen's frames following whichever fli
   pointer's move the screens its picture was and is on (near an edge, both). Keys, buttons and the wheel still wake every
   screen, and so does the commit of an X11 window or menu (Smithay may count it on the wrong screen), of a window sliding or
   fading, and of a panel's menu.
+- **Over a full screen window at a fixed refresh** anything that is not that window's own frame (the pointer, a notification, a
+  panel) waits for its next frame, or is drawn by itself shortly before the vblank it would have been shown at anyway (the time the
+  screen takes to draw and 2 ms more): a flip that is queued cannot be taken back, so one queued early for the pointer kept the
+  game's next frame waiting for a whole refresh. It goes on when the game stops, at every refresh. A frame that was drawn too late
+  for its vblank (a slow GPU) is shown a refresh later, and the next ones are drawn earlier. A frame of the game that comes within
+  those last milliseconds still waits a refresh. Under variable refresh the rule is another one ("Games on the hardware backend" in
+  the compositor's README).
 - **A surface no screen shows** (covered by an opaque window, on a screen switched off or unplugged a moment ago, behind the
   lock, in a window minimized or on another workspace) gets about one callback a second while it asks, from a timer that runs
   only then; once it stops asking nothing runs. A surface with no picture yet gets none until it shows.
@@ -236,7 +243,7 @@ faster one at its rate, instead of every screen's frames following whichever fli
   under a full screen window, on a dark screen or behind the lock, and it learns at once when it is seen again.
 - **Headless**, each output has its own rate (`--output 640x480@1@30`, 60 Hz unless given) and flips on its own simulated vblanks,
   so the tests above run in CI. `tests/pacing.rs` holds them: the rates per screen, a window moved and straddling, a commit
-  drawing only its screen, the first vblank after a key, the empty-commit loop, the covered and dark windows, the waiting wallpaper, the frame-times
+  drawing only its screen, the first vblank after a key, a full screen window's frame after something else changed over it, the empty-commit loop, the covered and dark windows, the waiting wallpaper, the frame-times
   stream and a colour filter's rate.
 - **Measuring**: `yggdrasil-compositor ctl frame-times NAME` prints a line for each page flip of a screen (when, the gap since
   the one before, whether it carried a new frame of the full screen window and how long after that window's commit). The format
@@ -659,9 +666,13 @@ connects (below). `YGGDRASIL_COMPOSITOR_XWAYLAND=0` leaves it out. What is writt
   from its edges (`tests/x11.rs` drags the compositor's grip).
 - Small gaps seen: the dock shows a plain icon for xterm (its desktop entry names an XPM picture the panel does not load). The
   dock's hover preview of an X11 window, once empty, shows it (tests/x11.rs and tests/apps.rs).
-- At 175 % a full-screen window and the wallpaper leave the last column or row of pixels uncovered on a few sizes of screen (the last
-  column at 1280x800): 1280 / 1.75 is 731.4, programs are told whole numbers, and 731 points are 1279 pixels. Wayland programs and X11
-  ones alike; the rounding is Smithay's too.
+- At 175 % a full-screen window and the wallpaper left the last column or row of pixels uncovered on a few sizes of screen (the last
+  column at 1280x800): 1280 / 1.75 is 731.4, programs are told whole numbers, and 731 points are 1279 pixels. Closed 2026-12-31: where
+  the chosen scale leaves pixels out, the screen is drawn at the nearest 1/120 that leaves none (the protocol tells fractional scales in
+  120ths). At 175 % that is 212/120 (1.767) at 1280x720, 211/120 at 1280x800, 208/120 (1.733) at 2256x1504 and 209/120 at 3840x2400;
+  every other size and scale is drawn as chosen. Settings and monitors.lua keep 1.75; programs (wp_fractional_scale, xdg-output,
+  wlr-output-management) and the control socket's `screens` and `outputs` see the scale that is drawn
+  (`covering_scale` in `packages/yggdrasil-conf/src/display.rs`; `tests/outputs.rs`).
 
 X11 programs are told the desktop's pointer theme and size (Xcursor.theme and Xcursor.size in XWayland's X resources, at
 X11's scale, set again when the theme changes; `tests/x11.rs`). X11 programs draw at the screens' resolution (since
@@ -885,7 +896,7 @@ machine, not Steam or a game. It has four workspaces, and up to nine
 when more are used (other programs see, switch and add them through `ext-workspace`; the panel follows them through yggdrasil-wm). On the hardware
 backend, hotplug has not been tried on real hardware; explicit sync for NVIDIA is built and checked nested on an RTX 2080 Ti
 but not on the hardware backend, and a machine with two GPUs picks the one with the screens (not tried on two cards);
-VRR (while a full screen window covers the screen, paced by its frames and not by the pointer or the panels) is built but not seen with a game;
+VRR (while a full screen window covers the screen, paced by its frames and not by the pointer or the panels, and the screen kept above its lowest rate while the game stands still) is built but not seen with a game;
 direct scanout of a full screen
 window (its buffer on the primary plane, offered only while the compositor draws it exactly as the program made it: not while
 it is stretched, faded, rounded or cut) is built and unit-tested, but has not been seen on a real GPU yet

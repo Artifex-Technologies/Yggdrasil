@@ -12,7 +12,9 @@ use std::ffi::OsString;
 use std::time::{Duration, Instant};
 
 use common::*;
+use wayland_client::protocol::wl_surface::WlSurface;
 use wayland_protocols::ext::session_lock::v1::client::ext_session_lock_manager_v1::ExtSessionLockManagerV1;
+use wayland_protocols::wp::viewporter::client::wp_viewporter::WpViewporter;
 use wayland_protocols_wlr::output_management::v1::client::zwlr_output_manager_v1::ZwlrOutputManagerV1;
 use yggdrasil_wm::Desk;
 
@@ -194,6 +196,91 @@ fn settings_monitors_file_sets_modes_scales_places_and_screens_off() {
             "HEADLESS-3 1600x900 scale=1 at=3200,0 logical=1600x900",
         ]
     );
+}
+
+/// A surface drawn as programs do at a fractional scale: a buffer of its size in the screen's pixels, shown at its size in points.
+fn sharp(c: &mut Client, s: &WlSurface, points: (i32, i32), argb: u32) {
+    let px = |v: i32| (f64::from(v) * f64::from(c.state.preferred_scale.unwrap()) / 120.0).round() as i32;
+    let (w, h) = (px(points.0), px(points.1));
+    let viewporter: WpViewporter = c.globals.bind(&c.qh, 1..=1, ()).unwrap();
+    let view = viewporter.get_viewport(s, &c.qh, ());
+    view.set_destination(points.0, points.1);
+    s.attach(Some(&c.buffer(w, h, argb)), 0, 0);
+    s.damage_buffer(0, 0, w, h);
+    s.commit();
+    c.roundtrip();
+}
+
+/// At every scale that Settings offers, a wallpaper and a full screen window cover the screen to its last column and row (the large
+/// sizes at 175 % alone, where they did not; yggdrasil-conf's tests count all the common sizes).
+#[test]
+fn every_offered_scale_covers_the_whole_screen() {
+    let _l = limit(300, "the scales on screens of many sizes");
+    let comp = Compositor::start(&["--size", "1280x720"]);
+    for (w, h) in [(1280, 720), (1280, 800), (1366, 768), (2256, 1504), (3840, 2400)] {
+        comp.must(&format!("resize HEADLESS-1 {w}x{h}"));
+        for scale in ["1", "1.25", "1.5", "1.75", "2"].into_iter().filter(|s| w < 2000 || *s == "1.75") {
+            comp.must(&format!("scale HEADLESS-1 {scale}"));
+            let uncovered = |argb: u32| {
+                let pic = comp.screenshot("HEADLESS-1");
+                let (r, g, b) = ((argb >> 16) as u8, (argb >> 8) as u8, argb as u8);
+                assert_eq!((pic.w as i32, pic.h as i32), (w, h));
+                pic.w * pic.h - pic.count((0, 0, w, h), (r, g, b))
+            };
+            let mut c = comp.connect();
+            let wall = c.layer_with(0, Layer::Background, "test-wallpaper", Anchor::all(), (0, 0), -1, KeyboardInteractivity::None);
+            let (pw, ph) = *c.state.layer_configures[&wall.index].last().unwrap();
+            sharp(&mut c, &wall.surface, (pw as i32, ph as i32), RED);
+            assert_eq!(uncovered(RED), 0, "the wallpaper on {w}x{h} at {scale}");
+            let win = c.window("test.game", "Game");
+            c.draw(&win, (200, 100), BLUE);
+            win.toplevel.set_fullscreen(None);
+            c.until("full screen", |s| s.wins[win.index].size != (200, 100) && s.wins[win.index].size.0 > w / 3);
+            let size = c.state.wins[win.index].size;
+            sharp(&mut c, &win.surface, size, BLUE);
+            comp.wait(5, &format!("the full screen window over all of {w}x{h} at {scale}"), |_| uncovered(BLUE) == 0);
+        }
+    }
+}
+
+/// A scale moved to cover the screen (175 % at 1280x720 is 212/120) is told to programs as it is drawn, and stays the one chosen
+/// through a change of mode, the file read again, and a program that sends the whole state back.
+#[test]
+fn a_scale_moved_to_cover_the_screen_stays_the_one_chosen() {
+    let _l = limit(60, "a moved scale");
+    let file = monitors_lua(&[
+        "hl.monitor({ output = \"HEADLESS-1\", mode = \"1280x720@60.00\", position = \"0x0\", scale = 1.75 })",
+        "hl.monitor({ output = \"HEADLESS-2\", mode = \"1600x900@60.00\", position = \"731x0\", scale = 1 })",
+    ]);
+    let comp = Compositor::start_with(&["--outputs", "2", "--size", "1600x900"], |dir| write_monitors(dir, &file));
+    let first = || comp.must("outputs")[0].clone();
+    let moved = "HEADLESS-1 1280x720 scale=1.7666666666666666 at=0,0 logical=725x408";
+    // (its neighbour, placed against 731 points, stands against the 725)
+    assert_eq!(comp.must("outputs"), [moved, "HEADLESS-2 1600x900 scale=1 at=725,0 logical=1600x900"]);
+    let mut c = comp.connect();
+    assert_eq!(c.state.outputs[0].logical, (725, 408));
+    let _bar = c.layer(0);
+    c.until("the scale in 120ths", |s| s.preferred_scale == Some(212));
+    let all = desk(&comp).screens_all();
+    assert_eq!(yggdrasil_conf::display::chosen_scale(all[0].scale.unwrap(), (1280, 720)), 1.75, "what Settings shows");
+
+    // another mode, asked for with every other value sent back as it was told (wlr-randr does so): still 175 %
+    let mgr: ZwlrOutputManagerV1 = c.globals.bind(&c.qh, 4..=4, ()).expect("wlr-output-management");
+    c.until("the heads", |s| s.mgmt.dones >= 1);
+    for (id, (mw, mh), want) in [(0, (1920, 1080), "HEADLESS-1 1920x1080 scale=1.75 at=0,0 logical=1097x617"), (1, (1280, 720), moved)] {
+        let (h1, told) = (c.state.mgmt.head("HEADLESS-1").head.clone(), c.state.mgmt.head("HEADLESS-1").scale);
+        let h2 = c.state.mgmt.head("HEADLESS-2").head.clone();
+        let cfg = mgr.create_configuration(c.state.mgmt.serial.unwrap(), &c.qh, id);
+        let ch = cfg.enable_head(&h1, &c.qh, ());
+        ch.set_custom_mode(mw, mh, 60_000);
+        ch.set_scale(told);
+        cfg.enable_head(&h2, &c.qh, ());
+        cfg.apply();
+        c.until("the answer", |s| s.mgmt.answers.contains_key(&id));
+        assert_eq!(c.state.mgmt.answers[&id], "succeeded");
+        assert_eq!(first(), want);
+        c.until("the mode told", |s| s.mgmt.current_size("HEADLESS-1") == Some((mw, mh)));
+    }
 }
 
 #[test]

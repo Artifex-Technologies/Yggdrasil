@@ -369,6 +369,9 @@ struct Screen {
     last_flip: Option<Instant>,
     /// after a pass that drew nothing: not drawn again before this vblank, unless the change may go through (`pacing::held`)
     hold: Option<crate::pacing::Hold>,
+    /// under a full screen window: what is not its own frame waits for it until shortly before the vblank, and until when it waits
+    late: crate::pacing::Late,
+    waits: Option<Instant>,
     /// its frame callbacks are owed when the hold ends: the pass drew nothing, so no flip sends them
     callbacks_due: bool,
     /// what its last frame's picture on top asked for tearing (tearing.rs; headless never flips asynchronously: the `frames`
@@ -601,6 +604,8 @@ impl Headless {
                     queued_lock: None,
                     last_flip: None,
                     hold: None,
+                    late: Default::default(),
+                    waits: None,
                     callbacks_due: false,
                     tear_ask: crate::tearing::Ask::NotFull,
                     game_drawn: 0,
@@ -646,6 +651,7 @@ impl Headless {
         for s in &mut self.screens {
             if let Some(vblank) = s.flip_at().filter(|v| *v <= now) {
                 (s.queued_until, s.last_flip, s.callbacks_due) = (None, Some(vblank), false);
+                s.late.flipped(vblank, s.period());
                 s.flips += 1;
                 s.flips_left = s.flips_left.map(|n| n - 1);
                 app.lock_frame_shown(&s.output, s.queued_lock.take());
@@ -708,6 +714,11 @@ impl Headless {
             if !all && !copied && !(s.dirty && s.queued_until.is_none() && held.is_none()) {
                 continue;
             }
+            let full = app.fullscreen_on(&s.output) && app.is_lit(&s.output) && !app.locked && !all && !copied;
+            s.waits = s.late.wait(full, game != s.game_drawn, s.last_flip, s.period(), now);
+            if s.waits.is_some() {
+                continue;
+            }
             let (by_commit, by_game) = (std::mem::take(&mut s.commit_dirty), game != s.game_drawn);
             (s.dirty, s.game_drawn) = (false, game);
             s.passes += 1;
@@ -718,7 +729,9 @@ impl Headless {
             let dark = !app.is_lit(&s.output);
             // lit again, it is drawn whole, as the hardware backend does it
             s.drawn &= dark || !s.off;
+            let began = Instant::now();
             let done = draw_screen(&mut self.renderer, self.gl.as_deref_mut(), s, app);
+            s.late.drew(began.elapsed());
             let refused = s.refuses && if dark { !s.off } else { done == Some(true) };
             let done = done.filter(|_| !refused);
             self.drawn += done.unwrap_or(false) as u64;
@@ -786,12 +799,17 @@ impl Headless {
         let _ = app.display_handle.flush_clients();
     }
 
-    /// When the next pass is due without a wake-up: the earliest queued frame's vblank, or the end of a hold on a screen that
-    /// is to be drawn or owes its callbacks. None while nothing waits.
+    /// When the next pass is due without a wake-up: the earliest queued frame's vblank, the end of a hold on a screen that
+    /// is to be drawn or owes its callbacks, or the late moment one waits for. None while nothing waits.
     fn due(&self) -> Option<Instant> {
         self.screens
             .iter()
-            .flat_map(|s| s.flip_at().into_iter().chain(s.hold.filter(|_| s.dirty || s.callbacks_due).map(|h| h.until)))
+            .flat_map(|s| {
+                s.flip_at()
+                    .into_iter()
+                    .chain(s.hold.filter(|_| s.dirty || s.callbacks_due).map(|h| h.until))
+                    .chain(s.waits.filter(|_| s.dirty))
+            })
             .min()
     }
 
