@@ -1426,8 +1426,7 @@ mod tests {
         r.panel.open = Some(Kind::Builds);
         let t = r.frame(vec![]);
         assert!(
-            has(&t, "Projects/example-app/target")
-                && t.iter().any(|(x, _)| x.starts_with("Cargo rebuilds it. Last changed November 21")),
+            has(&t, "Projects/example-app/target") && t.iter().any(|(x, _)| x.starts_with("Cargo rebuilds it. Last changed November 21")),
             "{t:?}"
         );
         let named = |r: &mut Rig, what: &str| r.tree().into_iter().filter(|n| n.0 == Role::Button && n.1.starts_with(what)).count();
