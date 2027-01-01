@@ -57,6 +57,7 @@ impl World {
         // (nothing while log/silent is there: a logind that hangs)
         w.tool("busctl", &format!("#!/bin/sh\n[ -e {l}/silent ] && exec sleep 60\ncat {l}/holds 2>/dev/null || echo 'a(ssssuu) 0'\n"));
         w.tool("fake-panel", "#!/bin/sh\n");
+        w.tool("pkexec", &note("pkexec"));
         // systemd-cat -t TAG [PROGRAM ARGS...]: noted, then the program runs (its exit status is systemd-cat's)
         w.tool(
             "systemd-cat",
@@ -72,6 +73,7 @@ impl World {
                  while [ $# -gt 0 ] && [ \"$1\" != --run ]; do shift; done\nshift\n\
                  WAYLAND_DISPLAY=wayland-test DISPLAY=:9 \"$@\"\n\
                  [ -f {l}/plan-after ] && cat {l}/plan-after > \"$XDG_RUNTIME_DIR/yggdrasil-after-session\"\n\
+                 [ -f {l}/plan-once ] && : > \"$XDG_RUNTIME_DIR/yggdrasil-start-once\"\n\
                  exit $(cat {l}/plan-code 2>/dev/null || echo 0)\n"
             ),
         );
@@ -109,6 +111,7 @@ impl World {
             .env("YGGDRASIL_COMPOSITOR", b("fake-compositor"))
             .env("YGGDRASIL_SYSTEMCTL", b("fake-power"))
             .env("YGGDRASIL_OWN_PANEL", self.dir.join("no-own-panel"))
+            .env("YGGDRASIL_START_ONCE", "/usr/bin/os-start-once")
             .env("YGGDRASIL_HOLD_PROGRESS", self.dir.join("log/state.json"))
             .env("YGGDRASIL_HOLD_NOTE", self.dir.join("log/note.json"))
             .stdout(std::process::Stdio::piped());
@@ -189,6 +192,41 @@ fn restart_from_the_session_happens_once_it_has_ended_and_an_old_note_is_no_orde
     std::fs::write(w.dir.join("run/yggdrasil-after-session"), "poweroff").unwrap();
     assert_eq!(w.run(&[]), 0);
     assert!(w.log("power").is_empty(), "{:?}", w.log("power"));
+}
+
+/// A restart into a restore point that was chosen for the next start: when it does not come about, the choice is taken back.
+#[test]
+fn a_restart_into_a_restore_point_that_does_not_come_takes_the_choice_back() {
+    const BACK: &str = "--disable-internal-agent /usr/bin/os-start-once cancel";
+    // (the restart comes; a log-out, a shutdown or a compositor that ended came in its place; the restart is refused for good)
+    for (after, refused, taken) in
+        [(Some("reboot\n"), false, false), (None, false, true), (Some("poweroff\n"), false, true), (Some("reboot\n"), true, true)]
+    {
+        let w = World::new(&format!("once-{}-{refused}", after.unwrap_or("none").trim()));
+        w.plan(0, after);
+        std::fs::write(w.dir.join("log/plan-once"), "").unwrap();
+        if refused {
+            w.holds("Minos", 1000);
+        }
+        assert_eq!(w.run(&[("YGGDRASIL_HOLD_PATIENCE", Path::new("1"))]), 0);
+        assert_eq!(w.log("pkexec"), if taken { vec![BACK] } else { vec![] }, "{after:?} {refused}");
+        assert_eq!(w.journal("restore point for the next start was taken back").len(), usize::from(taken));
+        assert!(!w.dir.join("run/yggdrasil-start-once").exists());
+    }
+    // what a session left that was cut short is taken back when the next one begins; any other restart leaves a choice alone. The panel says
+    // in each session that this is an older version
+    let w = World::new("once-stale");
+    w.plan(0, Some("reboot\n"));
+    w.holds("Minos", 1000);
+    for left in ["yggdrasil-start-once", "yggdrasil-older-said"] {
+        std::fs::write(w.dir.join("run").join(left), "").unwrap();
+    }
+    for _ in 0..2 {
+        w.run(&[("YGGDRASIL_HOLD_PATIENCE", Path::new("1"))]);
+        assert_eq!(w.log("pkexec"), [BACK]);
+    }
+    assert_eq!(w.journal("reboot given up").len(), 2, "{:?}", w.log("systemd-cat"));
+    assert!(!w.dir.join("run/yggdrasil-older-said").exists());
 }
 
 /// An update that began after the log-out looked: logind refuses the restart, and the session has ended already. It is waited

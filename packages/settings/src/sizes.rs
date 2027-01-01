@@ -1130,7 +1130,21 @@ fn more() -> Vec<(&'static str, Page, &'static str, &'static str, Setup)> {
             }));
             r.app.weather_answered(Err("The weather did not answer.".into()));
         }),
-        ("system", Page::Restore, "not allowed", "Allow", |r| r.app.data.restore = Some(crate::restore::State::NoPermission)),
+        ("system", Page::Restore, "not allowed", "Allow", |r| {
+            r.app.data.restore.as_mut().expect("it is read").state = crate::restore::State::NoPermission;
+        }),
+        ("system", Page::Restore, "one to be started once", "The start may ask for the disk's password", |r| press(r, &["Start once…"])),
+        ("system", Page::Restore, "one is chosen for the next start", "Take back", |r| {
+            r.app.data.restore.as_mut().expect("it is read").once.chosen = Some(41);
+        }),
+        ("system", Page::Restore, "none can be started now", "None can be started once right now", |r| {
+            let why = "A hibernated system is waiting to come back, and an older version could damage its files.";
+            r.app.data.restore.as_mut().expect("it is read").once.why = Some(why.into());
+        }),
+        ("system", Page::Restore, "in an older version", "You are in an older version", |r| {
+            let older = yggdrasil_conf::older::Older { taken: Some(1_798_484_709), home_stays: false, normal_next: true };
+            r.app.data.restore.as_mut().expect("it is read").older = Some(older);
+        }),
         ("system", Page::Users, "a password that was refused", "the current password is not right", |r| {
             press(r, &["Change…"]);
             (r.app.pw_cur, r.app.pw_new, r.app.pw_confirm) = ("a".into(), "abcdefgh".into(), "abcdefgi".into());

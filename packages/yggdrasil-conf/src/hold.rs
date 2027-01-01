@@ -301,8 +301,11 @@ pub fn power_button() -> Option<(&'static str, Vec<Hold>)> {
 
 /// Takes this process out of the unit it was started in, into one of its own. A restart can wait for an update for a long time, and
 /// what is left in the panel's unit ends when the panel does. It still ends with the session. Where there is no user manager, or it
-/// does not answer, the process stays where it is.
+/// does not answer, the process stays where it is. A terminal that it was started from is one of the windows that it closes: that ends
+/// neither this process nor what it starts.
 pub fn leave_the_unit() {
+    // SAFETY: no handler is set, and nothing else in this process minds the signal
+    unsafe { libc::signal(libc::SIGHUP, libc::SIG_IGN) };
     let me = std::process::id().to_string();
     let manager = ["org.freedesktop.systemd1", "/org/freedesktop/systemd1", "org.freedesktop.systemd1.Manager"];
     let scope = format!("yggdrasil-logout-{me}.scope");

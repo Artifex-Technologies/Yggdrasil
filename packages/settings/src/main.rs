@@ -956,7 +956,7 @@ enum Msg {
     /// After another layout was chosen: whether a program is open that shows it only once it is started again.
     LayoutLater(bool),
     Security(security::Overview),
-    Restore(restore::State),
+    Restore(restore::View),
     Scan(security::ScanReport),
     Logins((Vec<security::LogEntry>, Vec<security::LogEntry>)),
     SudoLog(Vec<security::LogEntry>),
@@ -1010,7 +1010,7 @@ struct Data {
     accounts: Option<Vec<users::Account>>,
     /// The optional groups this system has: (name, what it allows).
     opt_groups: Vec<(String, String)>,
-    restore: Option<restore::State>,
+    restore: Option<restore::View>,
     security: Option<security::Overview>,
     account: Option<(users::Account, String)>,
     about: Option<sys::About>,
@@ -1094,6 +1094,8 @@ struct App {
     wifi_join: Option<yggdrasil_netjoin::join::Request>,
     /// A saved network heard only from routers never joined, whose join is being asked about (its profile's id; YGG-221).
     wifi_confirm: Option<String>,
+    /// Restore points: the one asked to be started once, waiting for its answer.
+    once_ask: Option<u64>,
     /// Wi-Fi & Network: the saved network whose own page is open (its profile's id), what is being changed on it, and
     /// whether "Forget" was asked.
     net_open: Option<String>,
@@ -1353,6 +1355,7 @@ impl App {
             layout_later: false,
             wifi_join: None,
             wifi_confirm: None,
+            once_ask: None,
             net_open: None,
             net_draft: None,
             wifi_trust: None,
@@ -2560,7 +2563,7 @@ fn read_page(page: Page, tx: &Sender<Msg>) -> Vec<Msg> {
             ahead.push(Msg::PrivacyPack(privpack::load()));
             Msg::Security(security::overview())
         }
-        Page::Restore => Msg::Restore(restore::load()),
+        Page::Restore => Msg::Restore(restore::view()),
         Page::DateTime => Msg::Time(sys::time()),
         Page::Storage => Msg::Storage(general::storage()),
         Page::SoftwareUpdate => Msg::SysUpdates(sysupdate::kept(), true),
@@ -5457,7 +5460,10 @@ impl App {
     }
 
     fn page_restore(&mut self, ui: &mut egui::Ui, pal: &Palette, ctx: &egui::Context) {
-        let Some(state) = self.data.restore.clone() else { return loading(ui) };
+        let Some(restore::View { older, state, once, clock_24h }) = self.data.restore.clone() else { return loading(ui) };
+        if let Some(older) = older {
+            return ui::group(ui, pal, None, |ui| ui::row(ui, pal, true, yggdrasil_conf::older::TITLE, Some(&older.says()), |_| {}));
+        }
         match state {
             restore::State::Unavailable(why) => {
                 ui::group(ui, pal, None, |ui| {
@@ -5485,19 +5491,53 @@ impl App {
             restore::State::Ready(list) => {
                 let mut make = false;
                 let mut remove: Option<u64> = None;
+                let (mut start, mut take_back) = (None, false);
+                let chosen = once.chosen.and_then(|n| list.iter().find(|s| s.number == n));
+                if let Some(s) = chosen {
+                    ui::group(ui, pal, Some("The next start"), |ui| {
+                        let sub = format!("{}, at the next start only. The one after it is the normal system again", restore::title(s));
+                        ui::row(ui, pal, true, "An older version is chosen", Some(&sub), |ui| {
+                            take_back = ui::quiet(ui, pal, "Take back").clicked();
+                        });
+                    });
+                }
                 ui::group(ui, pal, Some("Restore points"), |ui| {
                     ui::row(ui, pal, true, "Make one now", Some("A copy of the system as it is: go back to it if an update or a change goes wrong. Your files in the home folder are not part of it"), |ui| {
                         make = ui::quiet(ui, pal, "Make restore point").clicked();
                     });
+                    if let Some(why) = &once.why {
+                        ui::row(ui, pal, false, "None can be started once right now", Some(why), |_| {});
+                    }
                     for s in list.iter().take(40) {
-                        let sub = format!("{}{}", s.date, if s.important { " · kept until you delete it" } else { "" });
+                        let sub =
+                            format!("{}{}", restore::made(s, clock_24h), if s.important { " · kept until you delete it" } else { "" });
                         ui::row(ui, pal, false, &restore::title(s), Some(&sub), |ui| {
                             if s.cleanup.is_empty() && ui.button("Delete").clicked() {
                                 remove = Some(s.number);
                             }
+                            let can = once.points.contains(&s.number) && once.why.is_none() && once.chosen != Some(s.number);
+                            if can && self.once_ask != Some(s.number) && ui.button("Start once…").clicked() {
+                                self.once_ask = Some(s.number);
+                            }
                         });
+                        if self.once_ask == Some(s.number) {
+                            let (title, text) = restore::once_question(s, &once, yggdrasil_conf::older::home_is_apart());
+                            ui::row(ui, pal, false, &title, Some(&text), |ui| {
+                                // (from the right: Restart is the last one)
+                                if ui::quiet(ui, pal, "Restart").clicked() {
+                                    (start, self.once_ask) = (Some(s.number), None);
+                                }
+                                if ui::quiet(ui, pal, "Cancel").clicked() {
+                                    self.once_ask = None;
+                                }
+                            });
+                        }
                     }
                 });
+                if restore::some_cannot(&list, &once) {
+                    let why = restore::no_start(restore::loader(), restore::recovery());
+                    ui.add(egui::Label::new(RichText::new(why).size(12.5).color(pal.dim)).wrap());
+                }
                 ui.add_space(8.0);
                 ui::group(ui, pal, Some("Going back to one"), |ui| {
                     let (title, how) = restore::going_back(restore::loader(), restore::recovery());
@@ -5508,6 +5548,17 @@ impl App {
                 }
                 if let Some(n) = remove {
                     self.change(ctx, move || restore::delete(n));
+                }
+                if let Some(n) = start {
+                    let (tx, page, again) = (self.tx.clone(), self.page, ctx.clone());
+                    let stays = move || {
+                        let _ = tx.send(Msg::Done(page, Ok(())));
+                        again.request_repaint();
+                    };
+                    self.change(ctx, move || restore::start_once(n, stays));
+                }
+                if take_back {
+                    self.change(ctx, restore::take_back);
                 }
             }
         }

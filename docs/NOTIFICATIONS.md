@@ -313,6 +313,20 @@ and Storage itself for another drive; a click on the notification does the same.
   (`a_nearly_full_drive_is_told_once_and_its_button_opens_storage` in `packages/compositor/tests/apps.rs`): the pop-up at
   sign-in, its button, and no pop-up at the next sign-in.
 
+## In an older version
+When the computer was started into a restore point, from the boot menu or with **Start once…** in Settings > Restore points, nothing
+else on the screen says so. So the panel does after the sign-in (`packages/panel/src/older.rs`): "You are in an older version", the
+day it is from, that programs installed and system settings changed there are gone after a restart, and that my own files are
+kept. Where the home folder is part of the layer in memory, it begins with the files saved there being gone too. "The next start is
+the normal system again." is said only where the boot loader makes that certain.
+- It stays on screen until it is answered, and comes once in a session. **Restart** is the start menu's, with its countdown.
+  **Later** closes it. A click on it opens Settings > Restore points, which says the same.
+- The list of notifications is in the home folder, which the normal system has too. A notice left there goes when the panel starts.
+- The day is written as my region writes it. Where the operating system does not say when the restore point was taken
+  ([INTEGRATIONS.md](INTEGRATIONS.md), "recovery"), it says "This is an earlier state of the system."
+
+![The notice in an older version](../assets/screenshots/older-version.png)
+
 ## After an update
 The panel says what an update left for me to do (`packages/panel/src/updated.rs`), as "Software update". Each of the three goes by
 itself once it is over. Agora's Updates page says the same for as long as it is so ([MARKETPLACE.md](MARKETPLACE.md), "What the last

@@ -1,7 +1,7 @@
 //! yggdrasil-logout and a compositor that does not answer, has ended, or answers what cannot be read: a made-up one on a control
 //! socket of the test's own. (With the real compositor: packages/compositor/tests/apps.rs and hold.rs.)
 //!
-//! systemd-cat, notify-send, loginctl, systemctl and busctl are stand-ins, and the only programs on the PATH.
+//! systemd-cat, notify-send, loginctl, systemctl, busctl and pkexec are stand-ins, and the only programs on the PATH.
 
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
@@ -40,7 +40,7 @@ impl World {
         let dir = std::env::temp_dir().join(format!("ygg-logout-{}-{name}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join("bin")).unwrap();
-        for t in ["systemd-cat", "notify-send", "loginctl", "systemctl", "busctl"] {
+        for t in ["systemd-cat", "notify-send", "loginctl", "systemctl", "busctl", "pkexec"] {
             let p = dir.join("bin").join(t);
             // (busctl: logind, with nothing that holds the shutdown)
             let body = match t {
@@ -104,6 +104,7 @@ impl World {
             .env("XDG_RUNTIME_DIR", &self.dir)
             .env("WAYLAND_DISPLAY", "wayland-9")
             .env("YGGDRASIL_HOLD_NOTE", self.dir.join("no-note"))
+            .env("YGGDRASIL_START_ONCE", "/usr/bin/os-start-once")
             .arg(verb)
             .stdin(Stdio::null())
             .spawn()
@@ -307,4 +308,110 @@ fn without_its_desktop_it_ends_nothing() {
         let (code, calls) = w.run("poweroff");
         assert_eq!((code, calls.as_str(), w.after()), (Some(1), "", None));
     }
+}
+
+const TAKEN_BACK: &str = "pkexec [--disable-internal-agent] [/usr/bin/os-start-once] [cancel]";
+
+#[test]
+fn a_restart_into_a_restore_point_is_a_restart_like_any() {
+    let w = World::new("once", |_, _| says(""));
+    let (code, calls) = w.run("reboot-once");
+    assert_eq!((code, w.after().as_deref()), (Some(0), Some("reboot\n")), "{calls}");
+    assert!(!calls.contains("pkexec"), "{calls}");
+    assert!(w.dir.join("yggdrasil-start-once").exists(), "the session's start takes the choice back when the restart is refused");
+}
+
+#[test]
+fn a_restart_into_a_restore_point_that_does_not_come_takes_the_choice_back() {
+    // a window stays open, and the desktop is not there
+    let stays = World::new("once-stays", |c, _| says(if c == "clients" { NOTES } else { "" }));
+    let gone = World::without_control("once-gone");
+    for w in [&stays, &gone] {
+        let (code, calls) = w.run("reboot-once");
+        assert_eq!((code, w.after()), (Some(1), None), "{calls}");
+        assert_eq!(calls.matches(TAKEN_BACK).count(), 1, "{calls}");
+        assert!(calls.contains("[no restart: the restore point for the next start was taken back]"), "{calls}");
+        assert!(!w.dir.join("yggdrasil-start-once").exists());
+    }
+    // a restart that somebody calls off later leaves a choice alone that was made before
+    let (code, calls) = stays.run("reboot");
+    assert_eq!((code, calls.matches(TAKEN_BACK).count()), (Some(1), 1), "{calls}");
+}
+
+/// A second restore point was chosen while this call waited: its choice is the newer call's, whose number is in the mark.
+#[test]
+fn a_newer_restart_into_a_restore_point_keeps_its_choice() {
+    let mark = |name: &str| std::env::temp_dir().join(format!("ygg-logout-{}-{name}/yggdrasil-start-once", std::process::id()));
+    let newer = mark("once-newer");
+    let w = World::new("once-newer", move |c, _| {
+        if c == "clients" {
+            std::fs::write(&newer, "1").unwrap();
+        }
+        says(if c == "clients" { NOTES } else { "" })
+    });
+    let (code, calls) = w.run("reboot-once");
+    assert_eq!((code, calls.matches(TAKEN_BACK).count()), (Some(1), 0), "{calls}");
+    assert_eq!(std::fs::read_to_string(mark("once-newer")).unwrap(), "1");
+}
+
+/// Every process of a restart into a restore point was killed. The restart that somebody chooses later is one into the system itself.
+#[test]
+fn a_later_restart_takes_back_what_a_killed_one_left() {
+    let w = World::new("once-lost", |_, _| says(""));
+    let mark = w.dir.join("yggdrasil-start-once");
+    let mut dead = Command::new("true").spawn().unwrap();
+    dead.wait().unwrap();
+    std::fs::write(&mark, dead.id().to_string()).unwrap();
+    let (code, calls) = w.run("reboot");
+    assert_eq!((code, w.after().as_deref(), calls.matches(TAKEN_BACK).count()), (Some(0), Some("reboot\n"), 1), "{calls}");
+    assert!(!mark.exists());
+}
+
+#[test]
+fn a_restart_into_a_restore_point_that_is_killed_takes_the_choice_back() {
+    let w = World::new("once-killed", |_, _| Does::Nothing);
+    let file = w.dir.join("yggdrasil-logout.pid");
+    let killed = std::thread::spawn(move || {
+        let until = Instant::now() + Duration::from_secs(20);
+        // (the process that restarts writes its number there)
+        let pid = loop {
+            match std::fs::read_to_string(&file).ok().and_then(|t| t.split(' ').next()?.parse::<u32>().ok()) {
+                Some(pid) => break pid,
+                None => assert!(Instant::now() < until, "no restart began"),
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        };
+        assert!(Command::new("kill").args(["-9", &pid.to_string()]).status().unwrap().success());
+    });
+    let (code, calls) = w.run("reboot-once");
+    killed.join().unwrap();
+    assert_eq!((code, calls.matches(TAKEN_BACK).count()), (Some(1), 1), "{calls}");
+}
+
+/// Settings was started from a terminal, and that is one of the windows that close: its hang-up ends none of this.
+#[test]
+fn a_terminal_that_closes_does_not_end_the_restart() {
+    let dir = std::env::temp_dir().join(format!("ygg-logout-{}-once-hangup", std::process::id()));
+    let w = World::new("once-hangup", move |c, n| {
+        if c == "clients" && n == 0 {
+            for file in ["yggdrasil-start-once", "yggdrasil-logout.pid"] {
+                let text = std::fs::read_to_string(dir.join(file)).unwrap();
+                let pid = text.split(' ').next().unwrap().trim();
+                assert!(Command::new("kill").args(["-HUP", pid]).status().unwrap().success());
+            }
+        }
+        says("")
+    });
+    let (code, calls) = w.run("reboot-once");
+    assert_eq!((code, w.after().as_deref(), calls.matches(TAKEN_BACK).count()), (Some(0), Some("reboot\n"), 0), "{calls}");
+}
+
+/// The runtime folder was full: the mark is there, and the number did not go into it.
+#[test]
+fn a_mark_without_a_number_is_no_lost_one() {
+    let w = World::new("once-empty", |_, _| says(""));
+    let mark = w.dir.join("yggdrasil-start-once");
+    std::fs::write(&mark, "").unwrap();
+    let (code, calls) = w.run("reboot");
+    assert_eq!((code, calls.matches(TAKEN_BACK).count(), mark.exists()), (Some(0), 0, true), "{calls}");
 }

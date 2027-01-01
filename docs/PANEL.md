@@ -286,6 +286,12 @@ asks logind whether a program holds the shutdown. Then it closes nothing yet, an
   programs that hold the shutdown, such as a copy. What the system itself is doing goes on without the session, so that is not
   waited for, and at the end the box speaks only of my own programs.
 
+**A restart for a restore point** (Settings > Restore points, **Start once…**) is `yggdrasil-logout reboot-once`. The restore point was
+chosen for the next start before it. When that restart does not come about, because I cancel it or because logind refuses it, the
+choice is taken back, so the older version does not come up at a start days later. That is so in Safe Mode too, and when I log out or
+shut down in place of it. A choice made earlier stays when I cancel an
+ordinary restart, and Settings shows it with **Take back**.
+
 **A panel that is started anew** does not end the wait. `yggdrasil-logout` leaves the panel's unit at its start: it asks my user
 manager for a unit of its own, which ends with the session. The new panel knows nothing of the restart and does nothing for it, so
 it happens once, and one that I cancelled stays cancelled. Where no user manager answers, the wait ends with the panel, as before.

@@ -44,6 +44,7 @@ mod lowspace;
 mod media;
 mod notify;
 mod offered;
+mod older;
 mod osd;
 mod paint;
 mod pills;
@@ -6925,7 +6926,7 @@ impl State {
             Action::ToastOpen(id) => self.open_notification(id),
             // a question beside its buttons: a near miss answers nothing and puts nothing away
             Action::ToastCard(_) => {}
-            Action::ToastButton(id, i) if self.model.notifs.get(id).is_some_and(updated::is_restart) => {
+            Action::ToastButton(id, i) if self.model.notifs.get(id).is_some_and(|n| updated::is_restart(n) || older::is_one(n)) => {
                 if updated::restarts(i) {
                     self.start_confirm(shell::PowerAct::Restart);
                 }
@@ -8875,6 +8876,7 @@ fn main() {
     notify::spawn_security_alerts(note_tx.clone());
     lowspace::spawn(note_tx.clone());
     updated::spawn(note_tx.clone(), state.model.notifs.iter());
+    older::spawn(note_tx.clone(), state.model.notifs.iter());
     devices::spawn(note_tx);
     event_loop
         .handle()

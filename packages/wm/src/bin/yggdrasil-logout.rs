@@ -13,6 +13,9 @@
 //! by itself, and only while something holds the shutdown it refuses without a word: then this is the call for what the button is
 //! set to do, with the same box. With nothing in the way it does nothing.
 //!
+//! yggdrasil-logout reboot-once: a restart into the restore point that was chosen for the next start (yggdrasil_conf::start_once). It is
+//! `reboot`, and when that does not come about, for whatever reason, the choice is taken back: `once`.
+//!
 //! A call may wait for a long time, so it leaves the panel's unit first: a panel that is started anew does not end it.
 //!
 //! A compositor that does not answer (it hangs, or the computer is very busy) says nothing of its windows, so nothing ends then
@@ -25,6 +28,7 @@ use std::sync::mpsc::{channel, Receiver, RecvTimeoutError};
 use std::time::{Duration, Instant};
 
 use yggdrasil_conf::hold::{self, Answer, Hold, Note, What};
+use yggdrasil_conf::start_once;
 use yggdrasil_wm::{Desk, Window};
 
 /// The programs still open, for the notification: the first three titles (else the class), "and others" after that.
@@ -538,10 +542,13 @@ fn allowed(what: &str, turn: &Turn) -> Option<bool> {
     Some(true)
 }
 
+/// What the session's start is to do, in the runtime folder.
+const AFTER: &str = "yggdrasil-after-session";
+
 /// Tells the session's start what to do once the compositor has ended (packages/session): "reboot" or "poweroff" in this file,
 /// nothing for a log-out. Only when nothing is left to ask: in a session that goes on, it would be done whenever that ends.
 fn order(what: &str) -> std::io::Result<()> {
-    let file = runtime_dir().join("yggdrasil-after-session");
+    let file = runtime_dir().join(AFTER);
     match (what, std::fs::remove_file(&file)) {
         ("logout", Err(e)) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
         ("logout", _) => Ok(()),
@@ -628,16 +635,39 @@ fn systemctl(what: &str, past: bool) -> ! {
     std::process::exit(1);
 }
 
+/// The restart into an older version, in a process of its own: one that is called off, refused or killed ends, and this one takes the
+/// choice back. A second restore point that is chosen while this waits has a call of its own, and that one sees to it. Once the order for the session's start is there, that one sees to it (packages/session: its `power` may be refused too).
+fn once() -> ! {
+    hold::leave_the_unit();
+    start_once::begin();
+    let me = std::env::current_exe().unwrap_or_else(|_| "yggdrasil-logout".into());
+    let went = Command::new(me).arg("reboot").stdin(Stdio::null()).status().is_ok_and(|s| s.success());
+    let ordered = || std::fs::read_to_string(runtime_dir().join(AFTER)).is_ok_and(|what| what.trim() == "reboot");
+    if went || ordered() || !start_once::mine_ended() {
+        std::process::exit(i32::from(!went));
+    }
+    let back = start_once::take_back();
+    journal(&format!("no restart: the restore point for the next start {}", if back { "was taken back" } else { "stays chosen" }));
+    std::process::exit(1)
+}
+
 fn main() {
     let mut what = std::env::args().nth(1).unwrap_or_else(|| "logout".into());
-    if !["logout", "reboot", "poweroff", "hibernate", "power-button"].contains(&what.as_str()) {
-        eprintln!("usage: yggdrasil-logout logout|reboot|poweroff|hibernate|power-button");
+    if !["logout", "reboot", "reboot-once", "poweroff", "hibernate", "power-button"].contains(&what.as_str()) {
+        eprintln!("usage: yggdrasil-logout logout|reboot|reboot-once|poweroff|hibernate|power-button");
         std::process::exit(2);
+    }
+    if what == "reboot-once" {
+        once();
     }
     let mut held = vec![];
     if what == "power-button" {
         let Some((set, holds)) = hold::power_button() else { return };
         (what, held) = (set.into(), holds);
+    }
+    // (`once` was killed too, so the older version is not to come up with this restart)
+    if what == "reboot" && start_once::lost() {
+        start_once::take_back();
     }
     let desk = Desk::detect();
     let go = desk.as_ref().map_or(Go::On, |desk| {
