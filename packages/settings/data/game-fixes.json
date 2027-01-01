@@ -1,5 +1,5 @@
 {
- "_comment": "Per-game fixes for Settings > Games (helpers/game-fix). Each: the Steam app id, what it does, and files with the values to set. {width} and {height} are the screen's; paths: {game} {prefix} {userprofile} {localappdata} {documents}. Formats: kv (Key = value) and ini.",
+ "_comment": "Per-game fixes for Settings > Games (helpers/game-fix). Each: the Steam app id, what it does, and files with the values to set. {width} and {height} are the screen's; paths: {game} {prefix} {userprofile} {localappdata} {documents} {config} (~/.config). Formats: kv (Key = value), ini and unity (the prefs file of a Unity game's Linux build; numbers only).",
  "games": [
   {
    "appid": "47780",
@@ -96,6 +96,28 @@
     }
    ],
    "launch": "env DXVK_FRAME_RATE=60 bash -c 'exec \"${@/Fallout4Launcher.exe/Fallout4.exe}\"' -- %command%"
+  },
+  {
+   "appid": "246620",
+   "name": "Plague Inc: Evolved",
+   "title": "Full screen at your screen's size from the first start",
+   "about": "The Linux version starts in a window of 1024x768 the first time. This writes your screen's size and full screen into its settings file. The game writes that file when it ends, so apply this while it is closed.",
+   "files": [
+    {
+     "path": "{config}/unity3d/Ndemic Creations/Plague Inc Evolved/prefs",
+     "format": "unity",
+     "template_lines": [
+      "<unity_prefs version_major=\"1\" version_minor=\"1\">",
+      "</unity_prefs>"
+     ],
+     "set": {
+      "Screenmanager Resolution Width": "{width}",
+      "Screenmanager Resolution Height": "{height}",
+      "Screenmanager Resolution Use Native": "1",
+      "Screenmanager Fullscreen mode": "1"
+     }
+    }
+   ]
   }
  ]
 }
