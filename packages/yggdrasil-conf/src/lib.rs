@@ -8,6 +8,8 @@
 
 #[cfg(unix)]
 pub mod account_number;
+#[cfg(unix)]
+pub mod account_record;
 pub mod appearance;
 pub mod apps;
 pub mod bar_hidden;

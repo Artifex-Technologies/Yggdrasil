@@ -102,6 +102,11 @@ fn access() -> World {
         ("YGGDRASIL_GROUP".into(), p("group")),
         ("YGGDRASIL_PROTECTED_ACCOUNTS".into(), p("protected")),
         ("YGGDRASIL_SUDOERS_D".into(), p("sudoers.d")),
+        ("YGGDRASIL_HOMES".into(), p("homes")),
+        ("YGGDRASIL_SUBUID".into(), p("subuid")),
+        ("YGGDRASIL_SUBGID".into(), p("subgid")),
+        ("YGGDRASIL_VAR".into(), p("var")),
+        ("YGGDRASIL_LOGIN_DEFS".into(), p("login.defs")),
         ("PKEXEC_UID".into(), "1000".into()),
         ("PATH".into(), format!("{}:/usr/bin:/bin", bin.display())),
     ]);
@@ -133,6 +138,10 @@ fn accounts() -> World {
         ("YGGDRASIL_GROUP".into(), p("group")),
         ("YGGDRASIL_ACCOUNT_TEST".into(), "1".into()),
         ("YGGDRASIL_HOMES".into(), p("homes")),
+        ("YGGDRASIL_SUBUID".into(), p("subuid")),
+        ("YGGDRASIL_SUBGID".into(), p("subgid")),
+        ("YGGDRASIL_VAR".into(), p("var")),
+        ("YGGDRASIL_LOGIN_DEFS".into(), p("login.defs")),
         ("PKEXEC_UID".into(), "1000".into()),
         ("YGGDRASIL_PROTECTED_ACCOUNTS".into(), p("protected-accounts")),
     ]);
@@ -218,7 +227,7 @@ fn test_add_standard_user_never_puts_the_password_on_a_command_line() {
     let r = w.run(&["add", "example", "--full-name", "Example: The Great\nroot"], "correct horse 9\n", &[], &[]);
     assert_eq!(r.code, 0, "{}", r.stderr);
     let c = w.calls();
-    assert!(c.contains("useradd -m -u 1003 -s /bin/bash -c Example  The Great root -G users,audio,video,storage,lp example"), "{c}");
+    assert!(c.contains("useradd -m -u 1003 -s /bin/bash -c Example  The Great root -K SUB_UID_MIN=296608 -K SUB_GID_MIN=296608 -G users,audio,video,storage,lp example"), "{c}");
     assert!(!c.split("chpasswd").next().unwrap().contains("wheel"));
     assert!(c.contains("chpasswd example:correct horse 9"));
     assert!(!c.split("chpasswd").next().unwrap().contains("correct horse"));
@@ -290,6 +299,66 @@ fn a_new_account_never_gets_somebody_else_s_folder() {
     let r = w.run(&["add", "kim"], "longenough1\n", &[], &[]);
     assert!(r.code == 1 && r.stderr.contains("homes/lee\" does, which kim would get too"), "{}", r.stderr);
     assert_eq!(w.calls(), calls);
+}
+
+/// The numbers and the containers' ranges of an account that was deleted with its folder are nobody else's, and what it left from before
+/// the record counts too.
+#[test]
+fn a_deleted_account_s_numbers_are_not_given_again() {
+    let w = accounts();
+    fs::create_dir_all(w.d.join("homes")).unwrap();
+    let ranges = "robin:100000:65536\nclaude-agent:165536:65536\nsam:231072:65536\n";
+    w.write("subuid", ranges);
+    w.write("subgid", ranges);
+    assert_eq!(w.run(&["remove", "sam", "--delete-home"], "", &[], &[]).code, 0);
+    let file = w.d.join("homes/.account-numbers");
+    let record = fs::read_to_string(&file).unwrap();
+    assert!(record.contains("\n1002\n1002 subuid 231072 65536\n1002 subgid 231072 65536\n"), "{record}");
+    // (userdel takes these lines out)
+    let without = |name: &str, line: &str| w.write(name, &fs::read_to_string(w.d.join(name)).unwrap().replace(line, ""));
+    without("passwd", "sam:x:1002:1002:Sam Doe:/home/sam:/bin/bash\n");
+    without("subuid", "sam:231072:65536\n");
+    without("subgid", "sam:231072:65536\n");
+    assert_eq!(w.run(&["add", "lee"], "longenough1\n", &[], &[]).code, 0);
+    assert!(
+        w.calls().contains("useradd -m -u 1003 ") && w.calls().contains(" -K SUB_UID_MIN=296608 -K SUB_GID_MIN=296608 "),
+        "{}",
+        w.calls()
+    );
+    // the computer's own settings of useradd hold
+    w.write("login.defs", "SUB_UID_DETERMINISTIC yes\nSUB_GID_MIN 200000\n");
+    fs::create_dir_all(w.d.join("var/log/journal/x")).unwrap();
+    w.write("var/log/journal/x/user-1010.journal", "");
+    assert_eq!(w.run(&["add", "pat"], "longenough1\n", &[], &[]).code, 0);
+    assert!(w.calls().contains("useradd -m -u 1011 -s /bin/bash -c pat -K SUB_GID_MIN=920896 "), "{}", w.calls());
+    assert!(fs::read_to_string(&file).unwrap().contains("\n1010\n"));
+    // what could not be written before the folder went is written after it
+    let mark = w.d.join("homes/.account-numbers.new");
+    fs::create_dir(&mark).unwrap();
+    tool(&w.d, "userdel", &format!("[ ! -d {0} ] || rmdir {0}", mark.display()));
+    w.write("passwd", &format!("{}max:x:1030:1030::/home/max:/bin/bash\n", fs::read_to_string(w.d.join("passwd")).unwrap()));
+    let r = w.run(&["remove", "max", "--delete-home"], "", &[], &[]);
+    assert!(r.code == 0 && r.stderr.is_empty() && fs::read_to_string(&file).unwrap().contains("\n1030\n"), "{}", r.stderr);
+    without("passwd", "max:x:1030:1030::/home/max:/bin/bash\n");
+    // ranges that cannot be read: no account
+    fs::rename(w.d.join("subgid"), w.d.join("subgid.kept")).unwrap();
+    fs::create_dir(w.d.join("subgid")).unwrap();
+    let r = w.run(&["add", "kim"], "longenough1\n", &[], &[]);
+    assert!(
+        r.code == 1 && r.stderr.contains("subgid, which says what numbers containers have") && !w.calls().contains(" kim"),
+        "{}",
+        r.stderr
+    );
+    fs::remove_dir(w.d.join("subgid")).unwrap();
+    fs::rename(w.d.join("subgid.kept"), w.d.join("subgid")).unwrap();
+    // a record that cannot be used: no account, and one can be deleted all the same
+    fs::remove_file(&file).unwrap();
+    fs::create_dir(&file).unwrap();
+    let r = w.run(&["add", "kim"], "longenough1\n", &[], &[]);
+    assert!(r.code == 1 && r.stderr.contains(".account-numbers") && !w.calls().contains(" kim"), "{}", r.stderr);
+    w.write("passwd", &format!("{}sam:x:1002:1002:Sam Doe:/home/sam:/bin/bash\n", fs::read_to_string(w.d.join("passwd")).unwrap()));
+    let r = w.run(&["remove", "sam"], "", &[], &[]);
+    assert!(r.code == 0 && r.stderr.starts_with("The account's number could not be written down as used"), "{}", r.stderr);
 }
 
 /// Without a look at /home no number is certain to be free: no account then.
@@ -391,9 +460,9 @@ fn a_full_name_cannot_add_fields_or_lines_to_the_password_file() {
     assert!(usermod.iter().all(|l| !l.contains(':')));
     // at most 60 characters, the comment of a full name that is only spaces is the login
     assert_eq!(w.run(&["add", "long", "--full-name", &"\u{e9}".repeat(70)], "longenough1\n", &[], &[]).code, 0);
-    assert!(w.calls().contains(&format!("-c {} -G", "\u{e9}".repeat(60))));
+    assert!(w.calls().contains(&format!("-c {} -K", "\u{e9}".repeat(60))));
     assert_eq!(w.run(&["add", "blank", "--full-name", " :,\n "], "longenough1\n", &[], &[]).code, 0);
-    assert!(w.calls().contains("-c blank -G"));
+    assert!(w.calls().contains("-c blank -K"));
 }
 
 #[test]

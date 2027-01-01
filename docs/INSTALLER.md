@@ -1338,6 +1338,11 @@ formatting it (a plan can name `/opt` too). The page then has a field for its pa
 - Without a folder of its own, the new account gets a number that nothing in `/home` belongs to. Otherwise the first account of the new system would own the folder of the first
   account of the earlier one. The install says that such folders are there, and how to give one to the new account when the same person has chosen another name. Settings >
   Users does the same for an account that was deleted without its folder (`yggdrasil_conf::account_number`). When `/home` cannot be read, no account is made.
+- The same goes for a number that an account had before and that nothing in `/home` shows any more: its journal, its crash dumps and its files on other drives would be the new
+  account's. `/home/.account-numbers`, which only root can read, has each number that was ever given, and the two ranges that its containers use (`/etc/subuid`,
+  `/etc/subgid`). The installer and Settings > Users write it, a rollback leaves it as it is, and so does an install that keeps `/home`. Accounts from before the record are known by
+  what they left in `/home`, in the journal and among the crash dumps; which ranges they had nothing says, so the next ones start as many ranges higher. What `/etc/login.defs` says
+  about the ranges holds. An account that is made again beside its old folder gets its number and its ranges back (`yggdrasil_conf::account_record`).
 
 Tests: `packages/install-system/tests/kept_encrypted.rs`, one of them with the real cryptsetup and systemd-cryptenroll on a file (skipped without them);
 `key_slots.rs` for which slots go; `the_password_of_an_encrypted_partition_is_asked_for` for the page.

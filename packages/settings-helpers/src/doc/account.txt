@@ -17,4 +17,5 @@ only accounts from uid 1000 up are touched; never the account that asked (PKEXEC
 for itself (/etc/yggdrasil/protected-accounts: one name per line, `name*` for every name starting so; an OS lists its service or
 assistant accounts there), never an account that is logged in, and the last administrator cannot be demoted or removed. A new account never gets a number that
 something in /home still has; a folder there with the new account's own name becomes its folder again, when nothing else there has its
-number. A password never appears in a command line: it goes to `chpasswd` on standard input.
+number. Nor does it get a number, or a range of numbers for its containers (/etc/subuid, /etc/subgid), that an account before it had: they are
+written down in /home/.account-numbers, which only root can read. A password never appears in a command line: it goes to `chpasswd` on standard input.

@@ -252,7 +252,8 @@ pub fn suggest_login(full: &str) -> String {
 }
 
 /// Runs the account helper (/usr/lib/yggdrasil/account) with the administrator question (pkexec). `stdin` carries a password, never a command line.
-pub fn manage(args: &[&str], stdin: Option<&str>) -> Result<String, String> {
+/// DONE: what is said when it worked, with what the helper adds to that.
+pub fn manage(args: &[&str], stdin: Option<&str>, done: &str) -> Result<String, String> {
     let mut child = Command::new("pkexec")
         .arg("/usr/lib/yggdrasil/account")
         .args(args)
@@ -268,10 +269,13 @@ pub fn manage(args: &[&str], stdin: Option<&str>) -> Result<String, String> {
         }
     }
     let out = child.wait_with_output().map_err(|e| e.to_string())?;
-    let text = String::from_utf8_lossy(&out.stdout).trim().to_string();
-    let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
-    match out.status.code() {
-        Some(0) => Ok(text),
+    answer(out.status.code(), &String::from_utf8_lossy(&out.stderr), done)
+}
+
+fn answer(code: Option<i32>, err: &str, done: &str) -> Result<String, String> {
+    let err = err.trim();
+    match code {
+        Some(0) => Ok(format!("{done} {err}").trim_end().to_string()),
         Some(126) | Some(127) => Err("The administrator question was canceled or refused.".into()),
         _ => {
             let msg: String = err.trim_start_matches("account: ").chars().take(300).collect();
@@ -282,6 +286,16 @@ pub fn manage(args: &[&str], stdin: Option<&str>) -> Result<String, String> {
 
 #[cfg(test)]
 mod tests {
+    /// What could not be done beside the change is said with it.
+    #[test]
+    fn what_the_helper_says_is_shown() {
+        assert_eq!(answer(Some(0), "\n", "sam was removed."), Ok("sam was removed.".into()));
+        assert_eq!(answer(Some(0), "The number is free.\n", "sam was removed."), Ok("sam was removed. The number is free.".into()));
+        assert_eq!(answer(Some(1), "account: no such account\n", "x"), Err("no such account".into()));
+        assert_eq!(answer(Some(1), "", "x"), Err("That did not work.".into()));
+        assert!(answer(Some(126), "", "x").unwrap_err().contains("canceled"));
+    }
+
     #[test]
     fn accounts_come_from_passwd_and_group() {
         let p = "root:x:0:0::/root:/bin/bash\nrobin:x:1000:1000:Robin,,,:/home/robin:/bin/bash\nsam:x:1002:1002:Sam Doe:/home/sam:/bin/bash\nnobody:x:65534:65534::/:/usr/bin/nologin\n";

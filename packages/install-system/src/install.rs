@@ -15,6 +15,7 @@ use crate::secure_boot::{self, Decision};
 use crate::sys::{Job, Output, System};
 use crate::timing::{self, Timing};
 use yggdrasil_conf::account_number::{self, Before};
+use yggdrasil_conf::account_record::Ever;
 use yggdrasil_conf::needs::Need;
 
 /// Steps 1 to 7 need only what the pages up to the Disk page chose, so a two-part plan runs them while the person answers
@@ -1929,19 +1930,29 @@ impl<'a> Ctx<'a> {
         // its number: that of the folder which it has on a /home that was kept, else one that nothing in /home has
         let homes = std::path::PathBuf::from(self.t("/home"));
         let (accounts, all_groups) = (self.plain_text("/etc/passwd")?, self.plain_text("/etc/group")?);
+        // (a /home that was kept says which numbers the accounts of the earlier system had, and a /var what they left)
+        let ranges = [self.plain_text("/etc/subuid")?, self.plain_text("/etc/subgid")?];
+        let mut ever = Ever::read(&homes).map_err(Fail::Stop)?;
+        ever.add_accounts(&accounts, [&ranges[0], &ranges[1]]);
+        ever.add_traces(&homes, std::path::Path::new(&self.t("/var")));
         let before = account_number::before(&homes, &login, &accounts, &all_groups).map_err(Fail::Stop)?;
         let number = match before {
             Some(Before::Own(number)) => number,
-            _ => account_number::next(&homes, &accounts, &all_groups).map_err(Fail::Stop)?,
+            _ => account_number::next(&homes, &accounts, &all_groups, &ever).map_err(Fail::Stop)?,
         };
         let strangers = before.is_none() && account_number::left_behind(&homes, &accounts).map_err(Fail::Stop)?;
         // (useradd cannot make a folder where a link leads to none)
         let make = if before == Some(Before::Link) { "-M" } else { "-m" };
-        self.inside(
-            &strings(&["useradd", make, "-G", &groups.join(","), "-s", "/bin/bash", "-c", &name, "-u", &number.to_string(), &login]),
-            None,
-            true,
-        )?;
+        let mut useradd = strings(&["useradd", make, "-G", &groups.join(","), "-s", "/bin/bash", "-c", &name, "-u", &number.to_string()]);
+        let login_defs = read_plain(std::path::Path::new(&self.t("/etc/login.defs"))).ok().flatten().unwrap_or_default();
+        useradd.extend(ever.options(number, [&ranges[0], &ranges[1]], &String::from_utf8_lossy(&login_defs)));
+        useradd.push(login.clone());
+        self.inside(&useradd, None, true)?;
+        let ranges = [self.plain_text("/etc/subuid")?, self.plain_text("/etc/subgid")?];
+        ever.add_accounts(&self.plain_text("/etc/passwd")?, [&ranges[0], &ranges[1]]);
+        if let Err(e) = ever.write(&homes) {
+            self.say("WARN", &format!("the account numbers that were given could not be written down in /home: {}", why(&e)))?;
+        }
         match before {
             Some(Before::Other(number)) => self.say("WARN", &format!("/home/{login} was there already and belongs to account number {number}, which the new account cannot have. To give it to the new one, as root: chown -R {login}: /home/{login}"))?,
             Some(Before::Link) => self.say("WARN", &format!("/home/{login} was there already and is a link, which stays as it is. The folder that it leads to may be missing, or belong to another account. To give it to the new one, as root: chown -RH {login}: /home/{login}"))?,
