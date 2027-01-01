@@ -3,3 +3,9 @@
 # recipes (packages/pkgbuilds) pass their own --target-dir and are not affected. A program built by hand is in target/release.
 [build]
 target-dir = "target"
+
+# Builds for trying and testing keep the lines of a backtrace, but not every variable for a debugger: test builds of the
+# compositor and Minos took 31 and 23 % less time and half the room (YGG-90). The packages are release builds and stay as they
+# are. For a debugger: CARGO_PROFILE_DEV_DEBUG=full.
+[profile.dev]
+debug = "line-tables-only"
