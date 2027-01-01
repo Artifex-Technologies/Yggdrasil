@@ -182,7 +182,8 @@ impl World {
         let mut bus = Command::new("/usr/bin/dbus-daemon");
         bus.arg(format!("--config-file={}", d.join("bus.conf").display())).arg("--nofork").env_clear().stdout(Stdio::null());
         let mut programs = vec![Running::start(&mut bus)];
-        wait("the bus", 10, || d.join("bus").exists());
+        // (its socket is there a moment before anybody listens on it)
+        wait("the bus", 10, || UnixStream::connect(d.join("bus")).is_ok());
         let (asked, holds) = (Arc::new(AtomicUsize::new(0)), Arc::<Mutex<Vec<UnixStream>>>::default());
         let logind = zbus::blocking::connection::Builder::address(address.as_str())
             .unwrap()
