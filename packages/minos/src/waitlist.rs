@@ -3,7 +3,7 @@
 //! drive's rclone only while it is open.
 
 use crate::theme::Palette;
-use eframe::egui::{self, vec2, Align, Align2, Layout, RichText, Sense};
+use eframe::egui::{self, vec2, Align, Layout, RichText, Sense};
 use minos_core::drives::CloudDrive;
 use minos_core::uploads::{self, At, List, State, Upload};
 use minos_core::{cloud, fmt, held, listing};
@@ -11,12 +11,10 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::{channel, Receiver};
 use std::time::{Duration, Instant};
 use yggdrasil_clouddrives::Drive;
+use yggdrasil_ui::smallwin;
 
 /// So many are shown, the failed ones first.
 const MOST: usize = 200;
-
-/// Around what the window has.
-const MARGIN: i8 = 16;
 
 pub struct WaitList {
     drive: Drive,
@@ -141,80 +139,62 @@ impl WaitList {
     pub fn show(&mut self, ctx: &egui::Context, pal: &Palette) -> Option<Answer> {
         self.poll(ctx);
         let mut answer = None;
-        if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) && self.sure.take().is_none() {
-            answer = Some(Answer::Close);
-        }
         let (label, list) = (self.drive.label().to_string(), self.list.clone());
-        let room = ctx.content_rect().size() - vec2(40.0 + 2.0 * f32::from(MARGIN), 270.0);
-        let width = room.x.min(560.0);
+        let high = (smallwin::room(ctx).y - 130.0 - smallwin::ANSWERS).max(80.0);
         let mut what = None;
-        let window = egui::Window::new(format!("Not in {label} yet"))
-            .id(egui::Id::unique("minos-wait-list"))
-            .collapsible(false)
-            .resizable(false)
-            .anchor(Align2::CENTER_CENTER, vec2(0.0, 0.0))
-            .default_width(width)
-            .frame(egui::Frame::window(&ctx.global_style()).inner_margin(MARGIN))
-            .show(ctx, |ui| {
-                yggdrasil_ui::theme::edges(ui);
-                ui.spacing_mut().button_padding = vec2(10.0, 4.0);
-                ui.set_width(width);
-                let note = |ui: &mut egui::Ui, text: &str| {
-                    ui.add(egui::Label::new(RichText::new(text).color(pal.dim).size(12.0)).wrap());
-                };
-                match &list {
-                    None => {
-                        ui.label("Looking...");
-                    }
-                    Some(l) => {
-                        ui.add(egui::Label::new(summary(l, &label)).wrap());
-                        ui.add_space(8.0);
-                        egui::ScrollArea::vertical().max_height(room.y.max(80.0)).show(ui, |ui| {
-                            for u in l.uploads.iter().take(MOST) {
-                                ui.push_id((&u.name, &u.at), |ui| self.row(ui, pal, u, &label, &mut what, &mut answer));
-                            }
-                            if l.uploads.len() > MOST {
-                                note(ui, &format!("And {} more.", files(l.uploads.len() - MOST)));
-                            }
-                            yggdrasil_ui::focus::follow(ui);
-                        });
-                        if l.uploads.iter().any(|u| matches!((&u.at, &u.state), (At::Queue(_), State::Failed(_)))) {
-                            note(
-                                ui,
-                                &format!(
-                                    "To stop an upload without losing the file, unmount {label} in Settings > Cloud Storage. Then you can \
-                                     stop it here."
-                                ),
-                            );
+        let shown = smallwin::window(egui::Id::unique("minos-wait-list"), format!("Not in {label} yet")).width(560.0).show(ctx, |ui| {
+            let note = |ui: &mut egui::Ui, text: &str| {
+                ui.add(egui::Label::new(RichText::new(text).color(pal.dim).size(12.0)).wrap());
+            };
+            match &list {
+                None => {
+                    ui.label("Looking...");
+                }
+                Some(l) => {
+                    ui.add(egui::Label::new(summary(l, &label)).wrap());
+                    ui.add_space(8.0);
+                    egui::ScrollArea::vertical().max_height(high).show(ui, |ui| {
+                        for u in l.uploads.iter().take(MOST) {
+                            ui.push_id((&u.name, &u.at), |ui| self.row(ui, pal, u, &label, &mut what, &mut answer));
                         }
+                        if l.uploads.len() > MOST {
+                            note(ui, &format!("And {} more.", files(l.uploads.len() - MOST)));
+                        }
+                        yggdrasil_ui::focus::follow(ui);
+                    });
+                    if l.uploads.iter().any(|u| matches!((&u.at, &u.state), (At::Queue(_), State::Failed(_)))) {
+                        note(
+                            ui,
+                            &format!(
+                                "To stop an upload without losing the file, unmount {label} in Settings > Cloud Storage. Then you can \
+                                     stop it here."
+                            ),
+                        );
                     }
                 }
-                match &self.said {
-                    Some(Ok(text)) => _ = ui.add(egui::Label::new(text).wrap()),
-                    Some(Err(e)) => _ = ui.add(egui::Label::new(RichText::new(e).color(pal.red)).wrap()),
-                    None => {}
-                }
-                ui.add_space(8.0);
-                ui.horizontal(|ui| {
-                    let close = crate::stop::button(ui, true, "Close");
-                    if std::mem::take(&mut self.fresh) || crate::stop::free(ctx) {
-                        close.request_focus();
-                    }
-                    if close.clicked() {
-                        answer = Some(Answer::Close);
-                    }
-                    let again: Vec<PathBuf> = list.iter().flat_map(|l| &l.uploads).filter(|u| u.retry).map(|u| u.name.clone()).collect();
-                    if again.len() > 1 && crate::stop::button(ui, self.doing.is_none(), "Retry all").clicked() {
-                        what = Some(Do::Retry(again));
-                    }
-                    if crate::stop::button(ui, true, "Cloud Storage settings").clicked() {
-                        answer = Some(Answer::Manage);
-                    }
-                });
-            });
-        if let Some(w) = window {
+            }
+            match &self.said {
+                Some(Ok(text)) => _ = ui.add(egui::Label::new(text).wrap()),
+                Some(Err(e)) => _ = ui.add(egui::Label::new(RichText::new(e).color(pal.red)).wrap()),
+                None => {}
+            }
+            let again: Vec<PathBuf> = list.iter().flat_map(|l| &l.uploads).filter(|u| u.retry).map(|u| u.name.clone()).collect();
+            let settings = smallwin::aside("Cloud Storage settings", Some(Answer::Manage));
+            let close = smallwin::quiet("Close", Some(Answer::Close)).focus(std::mem::take(&mut self.fresh) || crate::stop::free(ctx));
+            let all = (again.len() > 1).then(|| smallwin::main("Retry all", None).on(self.doing.is_none()));
+            match smallwin::answers(ui, pal, [settings, close].into_iter().chain(all)) {
+                Some(None) => what = Some(Do::Retry(again)),
+                Some(given) => answer = given,
+                None => {}
+            }
+        });
+        if let Some(s) = shown {
+            // (it is the way back from the question first)
+            if s.escaped && self.sure.take().is_none() {
+                answer = Some(Answer::Close);
+            }
             // nothing behind it can be clicked, and Tab stays in it
-            ctx.memory_mut(|m| m.set_modal_layer(w.response.layer_id));
+            ctx.memory_mut(|m| m.set_modal_layer(s.response.layer_id));
         }
         if let Some(what) = what {
             self.act(ctx, what);
@@ -272,20 +252,14 @@ impl WaitList {
             );
             ui.add_space(4.0);
             ui.add(egui::Label::new(text).wrap());
-            ui.add_space(4.0);
             // in a line of its own: a double click on the button above hits neither
-            ui.horizontal(|ui| {
-                let cancel = button(ui, "Cancel", "Go on uploading");
-                if std::mem::take(&mut self.asked) {
-                    cancel.request_focus();
-                }
-                if cancel.clicked() {
-                    *what = Some(Do::Cancel);
-                }
-                if button(ui, "Move it and stop", "Move to this computer and stop uploading").clicked() {
-                    *what = Some(Do::Keep(Box::new(u.clone())));
-                }
-            });
+            let named = |a: smallwin::Answer<Do>, does: &str| a.on(free).named(format!("{does} {name}"));
+            let cancel = smallwin::quiet("Cancel", Do::Cancel).focus(std::mem::take(&mut self.asked));
+            let stop = smallwin::main("Move it and stop", Do::Keep(Box::new(u.clone())));
+            let line = [named(cancel, "Go on uploading"), named(stop, "Move to this computer and stop uploading")];
+            if let Some(pressed) = smallwin::answers(ui, pal, line) {
+                *what = Some(pressed);
+            }
         }
         ui.add_space(12.0);
     }

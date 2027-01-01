@@ -1889,13 +1889,13 @@ fn what_cannot_be_seen_or_pressed_is_found() {
         ("a page cut under a question", "is cut off at the side", |ui| {
             let r = Rect::from_min_size(ui.max_rect().right_top() + vec2(20.0, 40.0), vec2(60.0, 20.0));
             at(ui, r.min, r.size(), "planted");
-            crate::ui::dialog("Question").show(ui.ctx(), |ui| drop(ui.label("words")));
+            let _ = crate::ui::dialog("Question").show(ui.ctx(), |ui| drop(ui.label("words")));
         }),
         ("a question too wide under another", "is cut off at the side", |ui| {
-            crate::ui::dialog("Planted").show(ui.ctx(), |ui| {
+            let _ = crate::ui::dialog("Planted").show(ui.ctx(), |ui| {
                 ui.horizontal(|ui| (0..12).for_each(|n| drop(ui.button(format!("planted {n}")))));
             });
-            crate::ui::dialog("Question").show(ui.ctx(), |ui| drop(ui.label("words")));
+            let _ = crate::ui::dialog("Question").show(ui.ctx(), |ui| drop(ui.label("words")));
         }),
     ];
     let mut missed = vec![];
@@ -1993,6 +1993,15 @@ fn list_child() {
         assert_eq!(r.focused(), search, "{size}");
         assert!(of(&mut r, zone).is_some(), "{size}: the list lost its place");
     }
+    // Escape is the answer that changes nothing
+    let mut r = Rig::new(&ctx, Page::About, Some(|r| r.app.dev_prompt = true));
+    assert!(shows(&mut r, "Not now"));
+    r.key(egui::Key::Escape);
+    assert!(!r.app.dev_prompt);
+    let mut r = Rig::new(&ctx, Page::Users, Some(|r| r.app.acct_remove = Some(("someone".into(), true))));
+    assert!(shows(&mut r, "Remove and delete files"));
+    r.key(egui::Key::Escape);
+    assert!(r.app.acct_remove.is_none() && !r.app.acct_busy);
     println!("DONE");
 }
 

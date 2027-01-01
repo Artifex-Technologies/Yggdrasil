@@ -1256,8 +1256,8 @@ fn a_key_is_changed_in_settings() {
     click(377, 460);
     comp.must("key Escape");
     std::thread::sleep(Duration::from_millis(1000));
-    // "Change it"
-    click(330, 460);
+    // "Change it", at the right end of the answers
+    click(700, 463);
     let conf = comp.dir.join("home/.config/yggdrasil/input.conf");
     let kept = || std::fs::read_to_string(&conf).unwrap_or_default();
     wait_for(&comp, &mut s, 10, "the key in input.conf", |_| kept().contains("key.58 = 1\n"));

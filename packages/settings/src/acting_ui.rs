@@ -5,6 +5,7 @@
 use std::collections::BTreeMap;
 
 use eframe::egui::{self, RichText};
+use yggdrasil_ui::smallwin;
 use yggdrasil_wm::acting::{named, NAMED, NOTHING};
 use yggdrasil_wm::nextkeys::{Heard, NextKeys};
 
@@ -38,6 +39,13 @@ struct Ask {
     listens: Option<Which>,
     heard: Option<NextKeys>,
     failed: bool,
+}
+
+/// What was pressed in it.
+enum Press {
+    Other,
+    Cancel,
+    Change,
 }
 
 impl Ask {
@@ -138,7 +146,7 @@ impl State {
             ask.take(h);
         }
         let (mut close, mut new) = (false, None);
-        ui::dialog("Change a key").width(420.0).show(ctx, |ui| {
+        let escaped = ui::dialog("Change a key").width(420.0).show(ctx, |ui| {
             let listens = ask.listens;
             let shown = |which: Which, key: Option<u32>, none: &str| match key {
                 _ if listens == Some(which) => "Press the key".to_string(),
@@ -173,19 +181,17 @@ impl State {
                 _ => "In every program, on the lock screen and in shortcuts. The sign-in screen has the keys as they are",
             };
             ui.add(egui::Label::new(RichText::new(words).color(pal.dim)).wrap());
-            ui.add_space(6.0);
-            ui::line(ui, |ui| {
-                if let Some((key, other)) = ask.done() {
-                    if ui::action(ui, pal, "Change it").clicked() {
-                        new = Some(with(now, key, other));
-                    }
-                }
-                if listens != Some(Which::Other) && ask.key.is_some() && ui::quiet(ui, pal, "Press the other key").clicked() {
-                    ask.listen(ctx, Which::Other);
-                }
-                close = ui::quiet(ui, pal, "Cancel").clicked();
-            });
+            let other = (listens != Some(Which::Other) && ask.key.is_some()).then(|| smallwin::aside("Press the other key", Press::Other));
+            let change = smallwin::main("Change it", Press::Change).on(ask.done().is_some());
+            match smallwin::answers(ui, pal, other.into_iter().chain([smallwin::quiet("Cancel", Press::Cancel), change])) {
+                Some(Press::Other) => ask.listen(ctx, Which::Other),
+                Some(Press::Change) => new = ask.done().map(|(key, other)| with(now, key, other)),
+                Some(Press::Cancel) => close = true,
+                None => {}
+            }
         });
+        // (while it listens Escape is a key as any other)
+        close |= escaped && ask.listens.is_none();
         if !close && new.is_none() {
             self.ask = Some(ask);
         }

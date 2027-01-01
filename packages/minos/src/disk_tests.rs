@@ -432,6 +432,14 @@ fn a_click_on_a_drive_that_was_not_opened_by_itself_asks() {
         w.click("PHOTOS", 1);
         w.until("that window asks too", |w| w.buttons() == ["[Cancel]", "Open anyway"]);
         w.press(egui::Key::Escape);
+        // so it is for what else asks there (it ends the program when it is for the window)
+        let spec = archive::ExtractSpec::all(d.join("big.zip"), archive::Put::Here);
+        let refusal =
+            archive::Refusal { kind: "scan".into(), limit: None, value: 0, max: 0, allowable: false, why: "x".into(), listed: None };
+        w.app.refusals.push(spec, refusal);
+        w.until("it asks", |w| w.says("Not unpacked: big.zip"));
+        w.press(egui::Key::Escape);
+        assert!(w.app.refusals.current().is_none());
         // and with the drive's own menu
         w.click_with(egui::PointerButton::Secondary, "PHOTOS", 1);
         w.click("Open", 1);
@@ -592,6 +600,31 @@ fn the_question_takes_the_keyboard() {
         assert_eq!(w.buttons(), [""; 0]);
         assert!(w.app.dev_busy.is_none(), "something was started");
         assert_eq!(w.calls(), [asked(d, "sdc1")]);
+    });
+}
+
+/// What is deleted for good is so only by its own button: Enter is for Cancel.
+#[test]
+fn enter_deletes_nothing_for_good() {
+    apart("enter_deletes_nothing_for_good", |d| {
+        let file = d.join("home/Documents/letter.txt");
+        let mut w = Desk::new(d);
+        let has = |w: &Desk, name: &str| {
+            let on = w.tree.nodes.iter().find(|(id, _)| *id == w.tree.focus);
+            on.is_some_and(|(_, n)| n.label() == Some(name))
+        };
+        let ask = |w: &mut Desk| {
+            w.app.trash_ask = Some(TrashAsk::NoTrash("No trash takes it.".into(), vec![Asked::about(file.clone())], None));
+            w.until("Cancel has the keyboard", |w| has(w, "Cancel"));
+        };
+        ask(&mut w);
+        w.press(egui::Key::Enter);
+        assert!(w.app.trash_ask.is_none() && w.app.dev_busy.is_none() && file.exists());
+        ask(&mut w);
+        w.press(egui::Key::Tab);
+        assert!(has(&w, "Delete for good") && file.exists());
+        w.press(egui::Key::Enter);
+        w.until("it is gone", |_| !file.exists());
     });
 }
 
@@ -850,6 +883,49 @@ fn a_drive_in_use_says_by_whom() {
         w.click("Eject again", 1);
         w.until("it can be taken out", |w| w.says("can be removed safely"));
         assert!(!w.says("Still in use"));
+    });
+}
+
+/// Each window over the files is closed by Escape, and nothing is done.
+#[test]
+fn escape_closes_what_opens_over_the_files() {
+    apart("escape_closes_what_opens_over_the_files", |d| {
+        plug(d, "sdb", &["DATA"]);
+        let mut w = Desk::new(d);
+        w.until("the drive is there", |w| w.says("DATA"));
+        let form = || crate::FormatForm { disk: "sdb".into(), fs: 0, label: String::new(), sure: true };
+        type Opens<'a> = (&'a str, &'a dyn Fn(&mut Desk));
+        let opens: [Opens; 5] = [
+            ("Minos settings", &|w| w.app.apply(&w.ctx, vec![Action::OpenSettings])),
+            ("Recent changes", &|w| w.app.apply(&w.ctx, vec![Action::RecentChanges])),
+            ("Properties: ", &|w| w.app.apply(&w.ctx, vec![Action::Properties(0)])),
+            ("Format ", &|w| w.app.format_form = Some(form())),
+            ("Connect Proton Drive", &|w| w.app.proton_form = Some(Default::default())),
+        ];
+        let named = |w: &Desk, title: &str| w.words.iter().any(|(t, ..)| t.starts_with(title));
+        for (title, open) in opens {
+            open(&mut w);
+            w.until(title, |w| named(w, title));
+            w.press(egui::Key::Escape);
+            w.draw(vec![]);
+            assert!(!named(&w, title), "{title} stays");
+        }
+        // a job that came up over one of them and still runs stays, and does not keep the key from it
+        opens[2].1(&mut w);
+        w.until("the first", |w| named(w, "Properties: "));
+        let (tx, rx) = std::sync::mpsc::channel();
+        let (frac, name) = (Default::default(), "memo.wav".into());
+        w.app.scrubs.push(crate::ScrubJob { id: 1, name, frac, pid: 0, rx, result: None, stopped: false });
+        w.until("the job", |w| named(w, "Scrub location sounds"));
+        w.press(egui::Key::Escape);
+        w.draw(vec![]);
+        assert!(!named(&w, "Properties: ") && named(&w, "Scrub location sounds"));
+        tx.send(Err("made up".into())).unwrap();
+        w.until("it ended", |w| w.app.scrubs[0].result.is_some());
+        w.press(egui::Key::Escape);
+        assert!(w.app.scrubs.is_empty());
+        // (the drive is asked about by itself as it comes)
+        assert!(w.calls().iter().all(|c| *c == asked(d, "sdb1")), "{:?}", w.calls());
     });
 }
 

@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 use eframe::egui::{self, RichText};
 use yggdrasil_conf::shortcuts::{self, Line, Origin, Shortcut};
-use yggdrasil_ui::theme::Palette;
+use yggdrasil_ui::{smallwin, theme::Palette};
 use yggdrasil_wm::nextkeys::{Heard, NextKeys};
 
 use crate::{sys, ui};
@@ -395,7 +395,7 @@ impl State {
             What::Change(_) => "Change a shortcut",
             What::New { .. } => "Add a shortcut",
         };
-        ui::dialog(title).width(420.0).show(ctx, |ui| {
+        let escaped = ui::dialog(title).width(420.0).show(ctx, |ui| {
             if let Some(l) = ask.old().first() {
                 ui.add(egui::Label::new(name(l)).wrap());
                 ui.add_space(4.0);
@@ -440,31 +440,19 @@ impl State {
                 _ => "They work everywhere, whatever program is in front".into(),
             };
             ui.add(egui::Label::new(RichText::new(words).color(pal.dim)).wrap());
-            ui.add_space(6.0);
-            ui::line(ui, |ui| {
-                if let Some((k, _)) = &ask.got {
-                    if ui::action(ui, pal, "Use them").clicked() {
-                        done = Some(action.as_deref().map(|a| moved(lines, ask.old(), a, k)));
-                    }
-                }
-                let old = ask.old();
-                if let Some(b) = old.first().and_then(|l| before(lines, l)) {
-                    if ui::quiet(ui, pal, &format!("Back to {}", shown(&b.keys))).clicked() {
-                        done = Some(Some(as_built_in(lines, old)));
-                    }
-                }
-                if old.first().is_some_and(Line::works) {
-                    let mine = matches!(old[0].from, Origin::Own(_)) && before(lines, &old[0]).is_none();
-                    if ui::quiet(ui, pal, if mine { "Remove" } else { "Turn off" }).clicked() {
-                        done = Some(Some(off(old)));
-                    }
-                }
-                if ui::quiet(ui, pal, "Cancel").clicked() {
-                    done = Some(None);
-                }
-            });
+            let old = ask.old();
+            let built_in = old.first().and_then(|l| before(lines, l));
+            let mine = old.first().is_some_and(|l| matches!(l.from, Origin::Own(_))) && built_in.is_none();
+            let back = built_in.map(|b| smallwin::aside(format!("Back to {}", shown(&b.keys)), Some(as_built_in(lines, old))));
+            let works = old.first().is_some_and(Line::works);
+            let none = works.then(|| smallwin::aside(if mine { "Remove" } else { "Turn off" }, Some(off(old))));
+            let new = ask.got.as_ref().and_then(|(k, _)| Some(moved(lines, old, action.as_deref()?, k)));
+            let ready = new.is_some();
+            let line = [smallwin::quiet("Cancel", None), smallwin::main("Use them", new).on(ready)];
+            done = smallwin::answers(ui, pal, back.into_iter().chain(none).chain(line)).or(done.take());
         });
-        if let Some(change) = done {
+        // (while it listens Escape is a key it hears, which leaves it as it is)
+        if let Some(change) = done.or((escaped && !ask.listens).then_some(None)) {
             self.ask = None;
             if let Some(c) = change {
                 self.save(c);
@@ -478,19 +466,11 @@ impl State {
             return;
         }
         let mut sure = None;
-        ui::dialog("Back to the built-in shortcuts?").width(400.0).show(ctx, |ui| {
+        let escaped = ui::dialog("Back to the built-in shortcuts?").width(400.0).show(ctx, |ui| {
             ui.add(egui::Label::new("The keys you changed are as they were, and the shortcuts you added go.").wrap());
-            ui.add_space(6.0);
-            ui::line(ui, |ui| {
-                if ui::action(ui, pal, "Change them back").clicked() {
-                    sure = Some(true);
-                }
-                if ui::quiet(ui, pal, "Cancel").clicked() {
-                    sure = Some(false);
-                }
-            });
+            sure = smallwin::answers(ui, pal, [smallwin::quiet("Cancel", false), smallwin::dangerous("Change them back", true)]);
         });
-        if let Some(sure) = sure {
+        if let Some(sure) = sure.or(escaped.then_some(false)) {
             self.all = false;
             if sure {
                 let gone = lines.iter().filter_map(|l| match &l.from {

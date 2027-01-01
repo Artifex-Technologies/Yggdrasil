@@ -16,7 +16,7 @@ use std::time::{Duration, Instant};
 
 use eframe::egui::{self, RichText};
 use yggdrasil_conf::size::human_size;
-use yggdrasil_ui::theme::Palette;
+use yggdrasil_ui::{smallwin, theme::Palette};
 
 use crate::icons::Icon;
 use crate::ui;
@@ -948,38 +948,28 @@ impl Panel {
         });
         ui.label(RichText::new("Held guests and quarantined files are on Heimdall's page (Settings > Security). Changes that need it ask for your password.").size(11.5).color(pal.dim));
         if let Some(name) = self.free_confirm.clone() {
-            let mut close = false;
-            ui::dialog(format!("Free the space of {name}?")).show(ctx, |ui| {
+            let mut answer = None;
+            let escaped = ui::dialog(format!("Free the space of {name}?")).show(ctx, |ui| {
                 ui.label("Everything changed inside this guest since it was made is deleted: it starts again as new.");
-                ui.horizontal(|ui| {
-                    if ui.button("Free space").clicked() {
-                        job = Some((vec!["instance".into(), "free-space".into(), name.clone(), "--yes".into()], false, None));
-                        close = true;
-                    }
-                    if ui.button("Cancel").clicked() {
-                        close = true;
-                    }
-                });
+                answer = smallwin::answers(ui, pal, [smallwin::quiet("Cancel", false), smallwin::dangerous("Free space", true)]);
             });
-            if close {
+            if answer == Some(true) {
+                job = Some((vec!["instance".into(), "free-space".into(), name, "--yes".into()], false, None));
+            }
+            if answer.is_some() || escaped {
                 self.free_confirm = None;
             }
         }
         if let Some((id, name)) = self.lic_confirm.clone() {
-            let mut close = false;
-            ui::dialog(format!("Remove {name}?")).show(ctx, |ui| {
+            let mut answer = None;
+            let escaped = ui::dialog(format!("Remove {name}?")).show(ctx, |ui| {
                 ui.label("Limbo forgets this key. A Windows that is installed already keeps it. This asks for your password.");
-                ui.horizontal(|ui| {
-                    if ui.button("Remove").clicked() {
-                        job = Some((vec!["license".into(), "remove".into(), id], true, None));
-                        close = true;
-                    }
-                    if ui.button("Cancel").clicked() {
-                        close = true;
-                    }
-                });
+                answer = smallwin::answers(ui, pal, [smallwin::quiet("Cancel", false), smallwin::dangerous("Remove", true)]);
             });
-            if close {
+            if answer == Some(true) {
+                job = Some((vec!["license".into(), "remove".into(), id], true, None));
+            }
+            if answer.is_some() || escaped {
                 self.lic_confirm = None;
             }
         }
@@ -1004,9 +994,10 @@ impl Panel {
         let s = |x: &[&str]| x.iter().map(|a| a.to_string()).collect::<Vec<String>>();
         let mut run = None;
         let mut close = false;
-        ui::dialog(format!("Snapshots of {name}")).show(ctx, |ui| {
+        let escaped = ui::dialog(format!("Snapshots of {name}")).width(420.0).show(ctx, |ui| {
             ui.label("A snapshot keeps this guest's disk as it is now. Going back to one deletes what changed since.");
             ui.add_space(6.0);
+            let (mut ready, mut full) = (false, false);
             match &list {
                 None => {
                     ui.label("Reading…");
@@ -1049,50 +1040,38 @@ impl Panel {
                             });
                         }
                     }
-                    ui.add_space(6.0);
-                    let full = own.len() >= MAX_SNAPSHOTS;
-                    ui::line(ui, |ui| {
-                        let take = ui.add_enabled(!self.busy && !full, egui::Button::new("Take a snapshot now"));
-                        let take = if full { take.on_disabled_hover_text("It keeps 8 at most: forget one first") } else { take };
-                        if take.clicked() {
-                            run = Some(s(&["instance", "snapshot", &name]));
-                        }
-                        if ui.button("Close").clicked() {
-                            close = true;
-                        }
-                    });
+                    (ready, full) = (!self.busy, own.len() >= MAX_SNAPSHOTS);
                 }
             }
-            if list.as_ref().is_none_or(|l| l.is_err()) && ui.button("Close").clicked() {
-                close = true;
+            let hint = if full { "It keeps 8 at most: forget one first" } else { "" };
+            let take = smallwin::main("Take a snapshot now", true).on(ready && !full).hint(hint);
+            match smallwin::answers(ui, pal, [smallwin::quiet("Close", false), take]) {
+                Some(true) => run = Some(s(&["instance", "snapshot", &name])),
+                Some(false) => close = true,
+                None => {}
             }
         });
         if let Some((guest, id, back)) = self.snap_confirm.clone() {
-            let mut done = false;
+            let mut answer = None;
             let title = if back { format!("Go back to the snapshot of {guest}?") } else { "Forget this snapshot?".to_string() };
-            ui::dialog(title).lower(40.0).show(ctx, |ui| {
+            let escaped = ui::dialog(title).lower(ctx, 40.0).show(ctx, |ui| {
                 ui.label(if back {
                     "Everything the guest changed since this snapshot is deleted. The snapshot stays."
                 } else {
                     "The guest stays as it is now; this point can no longer be gone back to."
                 });
-                ui.horizontal(|ui| {
-                    let label = if back { "Go back" } else { "Forget" };
-                    if ui.button(label).clicked() {
-                        let verb = if back { "restore" } else { "forget-snapshot" };
-                        run = Some(s(&["instance", verb, &guest, &id, "--yes"]));
-                        done = true;
-                    }
-                    if ui.button("Cancel").clicked() {
-                        done = true;
-                    }
-                });
+                let yes = smallwin::dangerous(if back { "Go back" } else { "Forget" }, true);
+                answer = smallwin::answers(ui, pal, [smallwin::quiet("Cancel", false), yes]);
             });
-            if done {
+            if answer == Some(true) {
+                let verb = if back { "restore" } else { "forget-snapshot" };
+                run = Some(s(&["instance", verb, &guest, &id, "--yes"]));
+            }
+            if answer.is_some() || escaped {
                 self.snap_confirm = None;
             }
         }
-        if close {
+        if close || escaped {
             self.snaps = None;
             self.snap_confirm = None;
         }
@@ -1394,6 +1373,23 @@ mod tests {
         fn seen(&self) -> String {
             std::fs::read_to_string(self.dir.join("seen")).unwrap_or_default()
         }
+    }
+
+    /// Escape is for the question over the list first, then for the list.
+    #[test]
+    fn escape_closes_one_window_after_the_other() {
+        let mut r = Rig::new("escape", YES);
+        let p = r.panel.as_mut().unwrap();
+        p.snaps = Some(("lab".into(), Some(Ok(Snaps { list: vec![], before_start: None }))));
+        p.snap_confirm = Some(("lab".into(), "limbo-20261201T120000Z".into(), true));
+        assert!(r.has("No snapshots yet.") && r.has("Go back to the snapshot of lab?"));
+        let escape =
+            egui::Event::Key { key: egui::Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() };
+        r.frame(vec![escape.clone()]);
+        assert!(!r.has("Go back to the snapshot of lab?") && r.has("No snapshots yet."));
+        r.frame(vec![escape]);
+        assert!(!r.has("No snapshots yet."));
+        assert!(!r.dir.join("seen").exists(), "nothing is asked of Limbo");
     }
 
     impl Drop for Rig {

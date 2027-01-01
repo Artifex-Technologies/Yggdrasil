@@ -2,6 +2,7 @@
 //! an optional subtitle and a control on the right, a toggle switch, and a segmented choice.
 
 use eframe::egui::{self, vec2, AtomExt, Color32, CornerRadius, Margin, RichText, Sense, Stroke};
+use yggdrasil_ui::smallwin;
 use yggdrasil_ui::theme::Palette;
 
 /// A titled group of rows on a raised, rounded card.
@@ -485,67 +486,47 @@ fn over_page<T>(ui: &mut egui::Ui, edges: f32, add: impl FnOnce(&mut egui::Ui) -
     .inner
 }
 
-/// A window of Settings' own over the page (a question, a form): in the middle, as big as what is in it, and never larger than
-/// Settings' window (`over_page`).
+/// A window of Settings' own over the page (a question, a form), as every small window of our apps is (yggdrasil-ui's `smallwin`):
+/// in the middle, and never larger than Settings' window.
 #[cfg_attr(test, track_caller)]
 pub fn dialog<'a>(title: impl Into<String>) -> Dialog<'a> {
     #[cfg(test)]
     headless::shown_window(std::panic::Location::caller());
     let title = title.into();
     let id = egui::Id::unique(("dialog", &title));
-    let window = egui::Window::new(&title).id(id).collapsible(false).resizable(false);
-    Dialog { window, id, title, closes: false, width: 326.0, lower: 0.0 }
+    Dialog { window: smallwin::window(id, title).width(326.0), id }
 }
 
 pub struct Dialog<'a> {
-    window: egui::Window<'a>,
+    window: smallwin::Small<'a>,
     id: egui::Id,
-    title: String,
-    closes: bool,
-    width: f32,
-    lower: f32,
 }
 
 impl<'a> Dialog<'a> {
     /// With a close button.
     pub fn open(self, open: &'a mut bool) -> Self {
-        Dialog { window: self.window.open(open), closes: true, ..self }
+        Dialog { window: self.window.open(open), ..self }
     }
 
     /// Lower than the middle, where there is room for that: over another one, which stays in sight.
-    pub fn lower(self, by: f32) -> Self {
-        Dialog { lower: by, ..self }
-    }
-
-    /// At most this wide inside, for more than a question.
-    pub fn width(self, width: f32) -> Self {
-        Dialog { width, ..self }
-    }
-
-    pub fn show(self, ctx: &egui::Context, add: impl FnOnce(&mut egui::Ui)) {
-        let room = ctx.content_rect().width() - 40.0;
-        // a title as wide as the window is no title bar (that has one line, cut off where what is under it ends): it is the first
-        // words inside
-        let font = egui::TextStyle::Heading.resolve(&ctx.global_style());
-        let title = ctx.fonts_mut(|f| f.layout_no_wrap(self.title.clone(), font, Color32::WHITE)).size();
-        let spacing = ctx.global_style().spacing.item_spacing.x;
-        let bar_width = title.x.ceil() + 2.0 * spacing + if self.closes { title.y + spacing } else { 0.0 };
-        let bar = bar_width < room;
+    pub fn lower(self, ctx: &egui::Context, by: f32) -> Self {
         let below = ctx.memory(|m| m.area_rect(self.id)).map_or(0.0, |r| (ctx.content_rect().height() - r.height()) / 2.0);
-        let window = self.window.anchor(egui::Align2::CENTER_CENTER, vec2(0.0, self.lower.min(below).max(0.0)));
-        window.title_bar(bar).show(ctx, |ui| {
-            yggdrasil_ui::theme::edges(ui);
-            // its title and its edges
-            over_page(ui, 80.0, |ui| {
-                ui.set_max_width(self.width.min(room));
-                if bar {
-                    ui.set_min_width(bar_width);
-                } else {
-                    ui.heading(self.title);
-                }
-                add(ui);
-            });
+        Dialog { window: self.window.at(egui::Align2::CENTER_CENTER, vec2(0.0, by.min(below).max(0.0))), ..self }
+    }
+
+    /// This wide inside, for more than a question.
+    pub fn width(self, width: f32) -> Self {
+        Dialog { window: self.window.width(width), ..self }
+    }
+
+    /// True when Escape was pressed: the answer that changes nothing.
+    #[must_use = "Escape closes it"]
+    pub fn show(self, ctx: &egui::Context, add: impl FnOnce(&mut egui::Ui)) -> bool {
+        let shown = self.window.show(ctx, |ui| {
+            crate::keys::window(ui, ui.scope_id().with("start"));
+            add(ui);
         });
+        shown.is_some_and(|s| s.escaped)
     }
 }
 
