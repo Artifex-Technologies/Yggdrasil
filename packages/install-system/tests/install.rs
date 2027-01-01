@@ -3945,6 +3945,17 @@ fn an_earlier_install_s_start_up_files_go_from_a_kept_efi_partition() {
             "loader/entries/snapshot-7-otheros.conf",
             "title another system's snapshot\nsort-key otheros-snapshot-7\nuki /snapshots/7/otheros.efi\n",
         ),
+        // out of the menu: both were hibernated last
+        (
+            "loader/entries/snapshot-4-linux.conf.hibernated",
+            "title an earlier snapshot\nsort-key example-snapshot-older\nversion 4\nuki /snapshots/4-linux.efi\n",
+        ),
+        (
+            "loader/entries/snapshot-8-linux.conf.hibernated",
+            "title another system's snapshot\nsort-key otheros-snapshot-older\nversion 8\nuki /snapshots/8-linux.efi\n",
+        ),
+        ("snapshots/4-linux.efi", "MZ an earlier snapshot"),
+        ("snapshots/8-linux.efi", "MZ another system's snapshot"),
         ("loader/entries/arch.conf", "title another system\n"),
         ("snapshots/3/linux.efi", "MZ an earlier snapshot"),
         ("snapshots/7/otheros.efi", "MZ another system's snapshot"),
@@ -3965,17 +3976,28 @@ fn an_earlier_install_s_start_up_files_go_from_a_kept_efi_partition() {
     assert!(f.seen.iter().all(|(_, s)| s.is_some()), "nothing there changed before step 9: {:?}", f.seen);
     assert!(f.seen.iter().any(|(_, s)| s.as_deref() == Some("default arch-*.efi\n")));
     let on_esp: Vec<String> = files_under(&live, "efi").into_iter().map(|(p, _)| p).collect();
-    for gone in ["EFI/Linux/example-linux.efi", "EFI/Linux/example-linux-lts.efi", "loader/entries/snapshot-3-linux.conf"] {
+    for gone in [
+        "EFI/Linux/example-linux.efi",
+        "EFI/Linux/example-linux-lts.efi",
+        "loader/entries/snapshot-3-linux.conf",
+        "loader/entries/snapshot-4-linux.conf.hibernated",
+        "snapshots/4-linux.efi",
+    ] {
         assert!(!on_esp.iter().any(|p| p == gone), "{gone}: {on_esp:?}");
     }
     assert!(!std::path::Path::new(&format!("{}/efi/snapshots/3", live.target())).exists(), "its emptied folder too");
-    for stays in
-        ["EFI/Linux/arch-linux.efi", "loader/entries/arch.conf", "loader/entries/snapshot-7-otheros.conf", "snapshots/7/otheros.efi"]
-    {
+    for stays in [
+        "EFI/Linux/arch-linux.efi",
+        "loader/entries/arch.conf",
+        "loader/entries/snapshot-7-otheros.conf",
+        "snapshots/7/otheros.efi",
+        "loader/entries/snapshot-8-linux.conf.hibernated",
+        "snapshots/8-linux.efi",
+    ] {
         assert!(on_esp.iter().any(|p| p == stays), "{stays}: {on_esp:?}");
     }
     assert!(f.out.contains(
-        &"INFO an earlier Example install's start-up files are removed from the EFI partition: EFI/Linux/example-linux-lts.efi, EFI/Linux/example-linux.efi, loader/entries/snapshot-3-linux.conf, snapshots/3/linux.efi".to_string()
+        &"INFO an earlier Example install's start-up files are removed from the EFI partition: EFI/Linux/example-linux-lts.efi, EFI/Linux/example-linux.efi, loader/entries/snapshot-3-linux.conf, loader/entries/snapshot-4-linux.conf.hibernated, snapshots/3/linux.efi, snapshots/4-linux.efi".to_string()
     ), "{:?}", f.out);
     assert_eq!(live.read("efi/loader/loader.conf"), SD_LOADER_CONF);
     assert_eq!(live.read("efi/loader/loader.conf.before-example"), "default arch-*.efi\n");

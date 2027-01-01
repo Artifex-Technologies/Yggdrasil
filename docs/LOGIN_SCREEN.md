@@ -169,7 +169,9 @@ through `busctl`, for what holds the computer on, and then the operating system'
   for an account signed in at this computer, no for anyone else), again whenever one changes while it is on; turning it off removes the copy
   (`--accessibility off`). The latest account to turn it on wins. Without the copy the login screen looks as it always did.
 - **Bigger text:** the account, the greeting, the field, the line under it and the power buttons (at most 1.75 times) grow
-  with it, in every design, as far as the sign-in still fits the screen; the clock is big already.
+  with it, in every design, as far as the sign-in still fits the screen; the clock is big already. No word or button lies on
+  another, not even on a small screen with the on-screen keyboard open: where there is little room the parts move together, and
+  the picture, the greeting and the clock go before the text gets much smaller ([LOCKSCREEN.md](LOCKSCREEN.md#designs), with its test).
 - **High contrast:** black instead of the wallpaper, white text, the field and the buttons black with a white outline, the
   accent moved toward white until it reads at 7:1 on black (and black on it, for the initials and a button's question),
   the error line in a light red (10:1).
@@ -219,8 +221,9 @@ before; with a mouse or the keys nothing else shows. With a finger there was no 
   anywhere else, the box again or Escape closes it without a change. Picking another account takes away what was typed (it
   was typed for the one before), as Down and Up wait until nothing is typed.
 - **Where it never goes:** the boxes and the lists stay in the room above the on-screen keyboard while it shows, never reach
-  the power buttons' row (a list too long for the room goes on in a second column, or starts over the boxes) and never cover
-  the keyboard's button beside the field, in every design (`packages/lock/src/picker.rs`).
+  the power buttons' row (a list too long for the room goes on in a second column, or starts over the boxes). The boxes never
+  cover the keyboard's button beside the field. A list can, on a small screen with large text, as long as it is open: a tap
+  there picks the name (`packages/lock/src/picker.rs`).
 - **Screen readers** get the session and the account as combo boxes ("Session", "Account"; the value is the chosen one's
   name, expanded while its list is open) with the names as options, the chosen one selected. They are in the tree whenever
   there is more than one to choose from, drawn or not; a reader's click on the box opens or closes the list, a click on an

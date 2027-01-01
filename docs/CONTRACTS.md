@@ -142,10 +142,12 @@ What a system installed on systemd-boot looks like, for the programs that keep i
   (`/boot/vmlinuz-<pkgbase>` for a preset that names no such file).
 - Snapshot entries are `/boot/loader/entries/snapshot-*.conf`, each with a `sort-key` that starts with `<id>-snapshot-`
   (`<id>-snapshot-older`; earlier builds of Labyrinth OS wrote `<id>-snapshot-N`) and a `uki` line naming its file
-  under `/boot/snapshots/` (Labyrinth OS's keeper); a rollback of version 1.1.0 or an earlier one kept the files it replaced in
+  under `/boot/snapshots/` (Labyrinth OS's keeper). While the system is hibernated their names end with `.conf.hibernated`,
+  which systemd-boot does not show. A rollback of version 1.1.0 or an earlier one kept the files it replaced in
   `/boot/rollback/<subvolume>/`. On an EFI partition kept as it is, the installer removes, after the Install click, an earlier
   install's `EFI/Linux/<id>-*.efi` and the snapshot entries whose `sort-key` starts with `<id>-snapshot-`, with the files
-  under `snapshots/` their `uki` lines name; another system's snapshot entries and files stay.
+  under `snapshots/` their `uki` lines name, whether the entries are in the menu or out of it. Another system's snapshot
+  entries and files stay, and so does a file that one of the remaining entries also names.
 - `loader/loader.conf` is on the EFI partition, the only place systemd-boot reads it: `/boot/loader/loader.conf`, or
   `/efi/loader/loader.conf` beside a boot partition. The installer writes `timeout 2`, `editor no` and `default <id>-*.efi`;
   the OS's finishing program may narrow `default` to one image and set its own `timeout` (Labyrinth OS: `menu-hidden`, with
@@ -262,10 +264,15 @@ look right needs neither line. Without them both were chosen by hand. The panel 
 `ygg-theme apply --wallpaper`, which changes only what still goes with the wallpaper; `ygg-theme apply` with `--dark`, `--light` or
 `--accent` takes that one's line away, and `--scheme` the accent's.
 
+`drawing = software` (Settings > Displays > Drawing; `automatic` or no line otherwise) has the apps draw their windows on the processor.
+`yggdrasil-ui` reads it when an app opens its window (`drawing::run`, which an app calls in place of `eframe::run_native`; it starts
+the app once more when the driver opens no window, so an app that has read its input by then calls `drawing::run_once`, which does
+not). An app with a repository of its own follows the line once it calls one of them.
+
 These write the file: `ygg-theme` (`apply`, `cursor`, `cursor-size`; Settings and the panel run it), Settings itself (the icon pack,
-the fonts, and the two lines above), and the installer, which makes the first one. Each leaves the lines that it does not know as they are.
-`ygg-theme` and the two lines take turns as described below. An `ygg-theme` of 1.1 or older leaves the two lines out
-when it writes, so what it writes counts as chosen by hand, and Match wallpaper is chosen again after the update.
+the fonts, the two lines above and `drawing`), and the installer, which makes the first one. Each leaves the lines that it does not know as they are.
+`ygg-theme` and the two lines take turns as described below. An `ygg-theme` of 1.1 or older leaves the two lines and
+`drawing` out when it writes, so what it writes counts as chosen by hand, and both are chosen again after the update.
 
 What was found in a picture is kept in `~/.cache/yggdrasil/wallpaper-colors`, a line for each file (its size, its time, `light` or
 `dark`, its accent or `none`, its path). It can be deleted at any time.
@@ -398,8 +405,10 @@ there while it is off goes into the cloud at the next start. How: [keys/minos.md
   rclone (its remote control, without a password, that only this account can open); by it Minos sends what waits.
   `yggdrasil-cloud-NAME.ahead.sock` is that of the rclone that asks the cloud before the mount, and is gone when the
   mount starts. `yggdrasil-cloud-NAME.env` has rclone's flags for the mount as variables, among them the control
-  connection. `yggdrasil-cloud-NAME.why` says in one sentence why the drive stays off when its files are the reason.
-  Proton Drive's are `rclone-proton.sock`, `rclone-proton-ahead.sock` and `proton-drive.env`.
+  connection. `yggdrasil-cloud-NAME.stay` lists the uploads that stay with rclone, for the step after the mount.
+  `yggdrasil-cloud-NAME.why` says in one sentence why the drive stays off when its files are the reason.
+  Proton Drive's are `rclone-proton.sock`, `rclone-proton-ahead.sock`, `proton-drive.env`, `proton-drive.stay` and
+  `proton-drive.why`.
 - **Files wait** in `~/.local/share/minos/cloud-waiting/NAME` and `~/.local/share/minos/proton-waiting` until the cloud
   has them; what comes from another disk waits on that one, in `.waiting for NAME` (`.ProtonDrive waiting`) beside the
   drive's folder or in `~/.cache/rclone/minos-cloud-waiting/NAME` (`~/.cache/minos-proton-waiting`). They may be the

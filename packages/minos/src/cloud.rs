@@ -456,15 +456,17 @@ fn files_under(dir: &Path) -> Option<Vec<(PathBuf, u64)>> {
     Some(out)
 }
 
-/// A file's state from rclone's cache alone (no upload queue).
-fn cached_state(rel: &Path, size: u64) -> Avail {
-    let root = cache_root();
-    let meta = root.as_ref().and_then(|c| std::fs::read_to_string(c.join("vfsMeta").join("proton").join(rel)).ok());
-    let on_disk = root.as_ref().and_then(|c| {
-        use std::os::unix::fs::MetadataExt;
-        std::fs::metadata(c.join("vfs").join("proton").join(rel)).ok().filter(|m| m.is_file()).map(|m| m.blocks() * 512)
-    });
-    avail_from_meta(meta.as_deref(), size, on_disk)
+/// A file's state from rclone's cache alone (no upload queue). `cache` is where that has the drive's files, and where their records.
+pub fn cached_state((data, records): &(PathBuf, PathBuf), rel: &Path, size: u64) -> Avail {
+    use std::os::unix::fs::MetadataExt;
+    let record = std::fs::read_to_string(records.join(rel)).ok();
+    let on_disk = std::fs::metadata(data.join(rel)).ok().filter(|m| m.is_file()).map(|m| m.blocks() * 512);
+    avail_from_meta(record.as_deref(), size, on_disk)
+}
+
+fn proton_state(rel: &Path, size: u64) -> Avail {
+    let cache = |root: PathBuf| (root.join("vfs/proton"), root.join("vfsMeta/proton"));
+    cache_root().map_or(Avail::Cloud, |root| cached_state(&cache(root), rel, size))
 }
 
 /// Folder states worked out in the background: the result and when, or None while it is being worked out.
@@ -669,7 +671,7 @@ pub fn availability(drive_root: &Path, path: &Path, size: u64) -> Option<Avail> 
         }
     }
     // what waits outside rclone's cache (held.rs) is not uploaded either
-    let mut a = if held::waits(&held::waiting_places(drive_root), rel) { Avail::Syncing } else { cached_state(rel, size) };
+    let mut a = if held::waits(&held::waiting_places(drive_root), rel) { Avail::Syncing } else { proton_state(rel, size) };
     if let Some(item) = queue().and_then(|q| q.into_iter().find(|i| Path::new(&i.name) == rel)) {
         a = queue_state_now(&item);
     }
@@ -976,13 +978,64 @@ pub fn ensure_proton_replace_draft() -> Result<bool, String> {
 /// `~/ProtonDrive`, so the Cloud entry in the sidebar fills in. `mailbox` and `twofa` may be empty.
 pub fn connect_proton(user: &str, password: &str, mailbox: &str, twofa: &str) -> Result<(), String> {
     save_proton_signin(user, password, mailbox, twofa)?;
-    let mounted = start_proton_mount().and_then(|_| wait_mounted(20).then_some(()).ok_or_else(String::new));
+    let mounted = bring_up_proton(20);
     forget_twofa();
-    mounted.map_err(|_| {
-        // a refused sign-in must not be retried by the service: repeated failed sign-ins can lock a Proton account for a while
-        stop_proton_mount();
-        "Proton did not accept that sign-in (check the password and the two-factor code, which lasts about 30 seconds)".to_string()
+    mounted.map_err(|why| {
+        why.unwrap_or_else(|| {
+            "Proton did not accept that sign-in (check the password and the two-factor code, which lasts about 30 seconds)".into()
+        })
     })
+}
+
+/// Starts the mount with the sign-in that is saved. The error is why it is not there, with [`SIGN_IN_AGAIN`] in front when that is the
+/// sign-in as far as one can tell.
+pub fn reconnect_proton() -> Result<(), String> {
+    bring_up_proton(15).map_err(|why| {
+        why.unwrap_or_else(|| format!("{SIGN_IN_AGAIN}Proton Drive did not start with the saved sign-in. Please sign in again."))
+    })
+}
+
+/// Starts the mount and waits so many seconds for the folder. The error is what kept the drive off, and None when that is not known to be
+/// something else than the sign-in. The service is stopped then: repeated failed sign-ins can lock a Proton account for a while.
+fn bring_up_proton(seconds: u64) -> Result<(), Option<String>> {
+    let since = crate::fmt::seconds(std::time::SystemTime::now());
+    let said = match start_proton_mount() {
+        Ok(()) if wait_mounted(seconds) => return Ok(()),
+        Ok(()) => String::new(),
+        Err(NotStarted::Here(why)) => {
+            stop_proton_mount();
+            return Err(Some(why));
+        }
+        Err(NotStarted::Failed(said)) => said,
+    };
+    let since = format!("--since=@{since}");
+    let log = Command::new("journalctl").args(["--user", "-u", "proton-drive", "-o", "cat", "-q", "--no-pager", &since]).output();
+    let log = log.map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_default();
+    stop_proton_mount();
+    let paths = yggdrasil_clouddrives::Paths::user();
+    let why = yggdrasil_clouddrives::why(&paths, &yggdrasil_clouddrives::proton_drive(&paths.home));
+    Err(why.or_else(|| {
+        (no_connection(&said) || no_connection(&log))
+            .then(|| "Proton Drive did not start: Proton could not be reached. Try again once this computer is online.".into())
+    }))
+}
+
+/// Whether a program says that it got no answer from the other side, in the words of Go's network code, of systemd and of held.rs.
+fn no_connection(said: &str) -> bool {
+    const WORDS: [&str; 11] = [
+        "no such host",
+        "server misbehaving",
+        "network is unreachable",
+        "no route to host",
+        "connection refused",
+        "connection reset",
+        "i/o timeout",
+        "TLS handshake timeout",
+        "context deadline exceeded",
+        "the cloud does not answer",
+        "a timeout was exceeded",
+    ];
+    WORDS.iter().any(|w| said.contains(w))
 }
 
 /// rclone's saved Proton session (made at the first sign-in, renewed by itself).
@@ -995,7 +1048,7 @@ pub fn forget_twofa() {
 }
 
 /// Stops the mount and its retries (after a sign-in Proton refused).
-pub fn stop_proton_mount() {
+fn stop_proton_mount() {
     let _ = Command::new("systemctl").args(["--user", "stop", "proton-drive"]).status();
     let _ = Command::new("systemctl").args(["--user", "reset-failed", "proton-drive"]).status();
 }
@@ -1019,7 +1072,7 @@ pub fn proton_username() -> String {
 }
 
 /// Waits for the Proton Drive folder to be a mount (the service can start and then fail at its login): whether it became one.
-pub fn wait_mounted(seconds: u64) -> bool {
+fn wait_mounted(seconds: u64) -> bool {
     let Some(home) = dirs::home_dir() else { return false };
     let dir = home.join("ProtonDrive");
     for _ in 0..seconds * 2 {
@@ -1031,20 +1084,30 @@ pub fn wait_mounted(seconds: u64) -> bool {
     false
 }
 
+/// Why the mount service did not start: it cannot, on this computer, or it did and failed (what systemd says of that).
+enum NotStarted {
+    Here(String),
+    Failed(String),
+}
+
 /// Start the mount service (Minos's package ships it as a user unit; a copy in ~/.config/systemd/user wins, as systemd does it).
-pub fn start_proton_mount() -> Result<(), String> {
-    let home = dirs::home_dir().ok_or("no home folder")?;
+fn start_proton_mount() -> Result<(), NotStarted> {
+    let here = |why: &str| NotStarted::Here(why.into());
+    let home = dirs::home_dir().ok_or_else(|| here("no home folder"))?;
     let own = home.join(".config/systemd/user/proton-drive.service");
     if !own.is_file() && !std::path::Path::new("/usr/lib/systemd/user/proton-drive.service").is_file() {
-        return Err("the Proton Drive mount service is not installed (it comes with Minos)".into());
+        return Err(here("The Proton Drive mount service is not installed (it comes with Minos)"));
     }
     // a mount that kept failing (a lapsed sign-in) may have hit its retry limit: clear that, so this start is a fresh one
     let _ = Command::new("systemctl").args(["--user", "reset-failed", "proton-drive"]).status();
-    let st = Command::new("systemctl").args(["--user", "enable", "--now", "proton-drive"]).output().map_err(|e| e.to_string())?;
-    if !st.status.success() {
-        return Err(format!("could not start the mount: {}", String::from_utf8_lossy(&st.stderr).trim()));
+    let st = Command::new("systemctl").args(["--user", "enable", "--now", "proton-drive"]).output();
+    let st = st.map_err(|e| here(&format!("could not start the mount: {e}")))?;
+    if st.status.success() {
+        return Ok(());
     }
-    Ok(())
+    let said = String::from_utf8_lossy(&st.stderr).trim().to_string();
+    // "Job for proton-drive.service failed because ...": else it was not even tried
+    Err(if said.contains("Job for") { NotStarted::Failed(said) } else { here(&format!("could not start the mount: {said}")) })
 }
 
 #[cfg(test)]

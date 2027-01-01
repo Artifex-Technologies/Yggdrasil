@@ -111,6 +111,8 @@ fn the_transfers_are_open_or_folded_as_they_were_left() {
         // one start of Minos: what is there of the panel, and after a click on the bottom bar's line
         let start = || {
             let mut w = Window::new(d);
+            // the window saves by itself a second after the last time, and a busy computer takes that long to draw it
+            w.app.last_saved += std::time::Duration::from_secs(3600);
             let open = w.app.transfers.expanded;
             w.app.transfers.demo("failed");
             w.app.transfers.expanded = open;

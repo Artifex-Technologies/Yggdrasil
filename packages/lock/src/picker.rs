@@ -122,9 +122,10 @@ pub fn layout(fonts: &Fonts, w: f32, h: f32, pickers: &[Picker], open: Option<Pi
     hits
 }
 
-/// How far down the closed boxes reach, 0 without any.
-pub fn reach(fonts: &Fonts, w: f32, pickers: &[Picker], k: f32) -> f32 {
-    layout(fonts, w, 0.0, pickers, None, k).boxes.iter().map(|(_, r)| r.1 + r.3).fold(0.0, f32::max)
+/// How far to the right and down the closed boxes reach, 0 without any.
+pub fn reach(fonts: &Fonts, w: f32, pickers: &[Picker], k: f32) -> (f32, f32) {
+    let boxes = layout(fonts, w, 0.0, pickers, None, k).boxes;
+    boxes.iter().fold((0.0, 0.0), |far, (_, r)| (far.0.max(r.0 + r.2), far.1.max(r.1 + r.3)))
 }
 
 /// A dark ground of their own for the drop-downs, in the look of their lists, in the designs that have characters or the bare
@@ -236,7 +237,7 @@ mod tests {
             initials: Some("E"),
             accent: (40, 160, 120, 255),
             power,
-            drops: 0.0,
+            drops: (0.0, 0.0),
             field_focus: true,
             look,
             characters: None,
@@ -295,9 +296,9 @@ mod tests {
                 clocks += u32::from(with != drawn("", "", "example").0);
                 let boxes = layout(&fonts, w as f32, hits.design_h, &pickers, None, power_scale(&look)).boxes;
                 in_two += u32::from(boxes[0].1 .1 != boxes[1].1 .1);
-                assert!(boxes.iter().all(|(_, b)| b.1 + b.3 <= drops), "{what}: {boxes:?} and {drops}");
-                let clear = (0..(drops as u32).min(h) * w).all(|i| with.pixels()[i as usize] == without.pixels()[i as usize]);
-                assert!(clear, "{what}: something is written above {drops}");
+                assert!(boxes.iter().all(|(_, b)| b.1 + b.3 <= drops.1), "{what}: {boxes:?} and {drops:?}");
+                let clear = (0..(drops.1 as u32).min(h) * w).all(|i| with.pixels()[i as usize] == without.pixels()[i as usize]);
+                assert!(clear, "{what}: something is written above {drops:?}");
                 assert!(boxes.iter().all(|(_, b)| !overlap(*b, hits.osk_button)), "{what}: {boxes:?} and {:?}", hits.osk_button);
             }
         }
@@ -357,9 +358,10 @@ mod tests {
                 for (w, h) in [(1280u32, 720u32), (1920, 1080), (800, 1280), (1024, 600)] {
                     for kb in [osk::Keyboard::default(), osk::Keyboard { shown: true, ..Default::default() }] {
                         let mut pix = Pixmap::new(w, h).unwrap();
-                        let s = scene(&fonts, &power, look);
-                        let drawn = paint_all(d, &mut pix, &s, &kb);
                         let k = power_scale(&look);
+                        // (the designs keep out of the boxes' corner, as in the greeter)
+                        let s = Scene { drops: reach(&fonts, w as f32, &pickers, k), ..scene(&fonts, &power, look) };
+                        let drawn = paint_all(d, &mut pix, &s, &kb);
                         let buttons = power_layout(&fonts, w as f32, drawn.design_h, &labels, k);
                         for open in [None, Some(Pick::Session), Some(Pick::Account)] {
                             let hits = layout(&fonts, w as f32, drawn.design_h, &pickers, open, k);

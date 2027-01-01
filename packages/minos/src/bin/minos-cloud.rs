@@ -33,7 +33,7 @@ use std::time::{Duration, Instant};
 use minos_core::cloud::{self, Link, Problem};
 use minos_core::drives::CloudDrive;
 use minos_core::fileops;
-use minos_core::held::{self, Drive, Traits};
+use minos_core::held::{self, Drive, Stay, Traits};
 use yggdrasil_clouddrives::{self as cd, Kind};
 
 /// A drive as its unit mounts it.
@@ -165,10 +165,12 @@ fn park(drive: &CloudDrive) -> Result<(), String> {
     }
     // rclone begins with the uploads it kept while it still looks up the others: they wait until it is mounted and `resume-uploads` has
     // seen to them
-    drive.set_env(&match stay {
-        0 => String::new(),
-        n => format!("RCLONE_VFS_WRITE_BACK={}s\n{STAY}{n}\n", 5 + took.as_secs()),
-    });
+    drive.set_env(&if stay.is_empty() { String::new() } else { format!("RCLONE_VFS_WRITE_BACK={}s\n", 5 + took.as_secs()) });
+    let _ = fs::remove_file(stay_file(drive));
+    if !stay.is_empty() {
+        let noted = serde_json::to_vec(&stay).map_err(Into::into).and_then(|text| fs::write(stay_file(drive), text));
+        let _ = noted.inspect_err(|e| eprintln!("the uploads that stay with rclone: cannot be noted, so nobody looks after them: {e}"));
+    }
     if drive.drive.is_proton() {
         let old = cloud::cache_root().map(|c| c.with_file_name("minos-parked-uploads")).unwrap_or_default();
         match held::move_old(&old, &drive.places) {
@@ -185,17 +187,19 @@ fn park(drive: &CloudDrive) -> Result<(), String> {
     Ok(())
 }
 
-const STAY: &str = "MINOS_UPLOADS_STAY=";
+/// Which uploads stay with the mount's rclone, for the step after it.
+fn stay_file(drive: &CloudDrive) -> PathBuf {
+    drive.env_file().with_extension("stay")
+}
 
-fn stay(drive: &CloudDrive) -> u64 {
-    let text = fs::read_to_string(drive.env_file()).unwrap_or_default();
-    text.lines().find_map(|l| l.strip_prefix(STAY)?.parse().ok()).unwrap_or(0)
+fn stay(drive: &CloudDrive) -> Vec<Stay> {
+    fs::read(stay_file(drive)).ok().and_then(|text| serde_json::from_slice(&text).ok()).unwrap_or_default()
 }
 
 /// Once it is mounted. The unit's ExecStartPost must return at once, so the slow part runs as its own process.
 fn resume(drive: &CloudDrive, unit: &[&str]) -> Result<(), String> {
     drive.note_cache();
-    if !drive.places.iter().any(|p| p.is_dir()) && stay(drive) == 0 {
+    if !drive.places.iter().any(|p| p.is_dir()) && stay(drive).is_empty() {
         return Ok(());
     }
     let run = std::env::current_exe().and_then(|exe| Command::new(exe).arg(RUN).args(unit).stdin(Stdio::null()).spawn());
@@ -232,6 +236,7 @@ fn unit_command(args: &[&str]) -> Option<Result<(), String>> {
     };
     Some(match *step {
         "park-uploads" if drive.left_alone() => {
+            let _ = fs::remove_file(stay_file(&drive));
             if !drive.drive.is_proton() {
                 drive.set_env("");
             }
@@ -240,7 +245,7 @@ fn unit_command(args: &[&str]) -> Option<Result<(), String>> {
         "park-uploads" => park(&drive),
         "resume-uploads" => resume(&drive, unit),
         RUN => {
-            held::bring_in(&drive.places, stay(&drive), &Mounted { drive: &drive, start: Instant::now() });
+            held::bring_in(&drive.places, &stay(&drive), &Mounted { drive: &drive, start: Instant::now() });
             Ok(())
         }
         _ => {

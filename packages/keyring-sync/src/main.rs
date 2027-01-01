@@ -73,7 +73,7 @@ fn main() -> eframe::Result {
             .with_app_id("yggdrasil-keyring-sync"),
         ..Default::default()
     };
-    eframe::run_native(
+    yggdrasil_ui::drawing::run(
         "Keyring",
         options,
         Box::new(|cc| {

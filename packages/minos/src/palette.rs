@@ -320,7 +320,7 @@ impl App {
         };
         let chosen = |at: &Option<PathBuf>| t.shown().iter().find(|e| Some(&e.path) == at.as_ref() && t.selected.contains(&e.path));
         if let Some(e) = chosen(&t.cursor).or_else(|| t.shown().iter().find(|e| t.selected.contains(&e.path))) {
-            let cx = Ctx { st, links: &self.links, reports: &self.reports, clip_has, pi: f };
+            let cx = Ctx { st, links: &self.links, reports: &self.reports, drives: &self.cloud_drives, clip_has, pi: f };
             let mut of_files = vec![];
             file_entries(m, e, &t.selected.iter().cloned().collect::<Vec<_>>(), t.shown(), &t.selected, &cx, &mut of_files);
             // (one's own action may be called as one of those below)

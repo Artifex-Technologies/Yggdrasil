@@ -3302,7 +3302,7 @@ fn main() -> eframe::Result {
         viewport: SIZES.open(egui::ViewportBuilder::default().with_title("Task Manager").with_app_id(APP_ID).with_decorations(false)),
         ..Default::default()
     };
-    let r = eframe::run_native(
+    let r = yggdrasil_ui::drawing::run(
         "Task Manager",
         options,
         Box::new(move |cc| {

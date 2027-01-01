@@ -569,7 +569,8 @@ settings (where it opens, hidden items, the see-through window) are in Minos its
   - **Adding and removing fonts**, like Windows 11's Fonts page (`src/fontlib.rs`): at the top a drop area ("Drag and
     drop to install": .ttf, .otf, .ttc, .woff2, or a .zip of them) and "Browse and install fonts" (the desktop's file
     chooser, the FileChooser portal); below the system font the installed fonts as cards, each with a sample line drawn in it (on a thread of its
-    own, only for the cards on screen), its name and how many styles it has, a search box above them, and on each card "···"
+    own, only for the cards on screen; how high the cards are is worked out once for a text size, a width and a list), its
+    name and how many styles it has, a search box above them, and on each card "···"
     with Remove for a font you added (the system's are removed with their package, not here). Your fonts go to
     `~/.local/share/fonts` (no password), then `fc-cache` for that folder. Dropping works on Wayland through yggdrasil-ui's
     `dnd.rs` (Minos's drag and drop, shared: winit has none there).
@@ -646,7 +647,8 @@ settings (where it opens, hidden items, the see-through window) are in Minos its
   service without quotas shows only what is used, and no bar. **Add a cloud drive**: "What to add" is a drop-down of
   Proton Drive, Google Drive, OneDrive, Dropbox, Box, WebDAV / Nextcloud, S3, an existing rclone remote, or a folder a sync app
   keeps. The sign-in is the provider's own through rclone: the browser for Google Drive, OneDrive, Dropbox and Box (what rclone
-  prints is shown on the page), rclone's own questions in a terminal for the others. Without rclone the page says so and shows
+  prints is shown on the page), rclone's own questions in a terminal for the others. The folder for a new drive is looked at on a
+  thread, so one on a network share that does not answer holds up nothing. Without rclone the page says so and shows
   the install command (an offer); the providers, rclone's remotes and Mounting are not there, so the drop-down has a sync
   app's folder alone. The drives appear in Minos under Cloud Storage. Code: `src/clouddrives_ui.rs` and packages/clouddrives
   ([README](../packages/clouddrives/README.md)).
@@ -752,7 +754,11 @@ settings (where it opens, hidden items, the see-through window) are in Minos its
   without Disconnect. While a display is scaled above 100 %, **Older programs (X11)** has a switch for how those are drawn: sharply, at
   the display's own resolution (as it comes), or enlarged with the desktop, all in their usual size but soft (`stretch = true` in
   xwayland.conf, [COMPOSITOR.md](COMPOSITOR.md)); it holds at once, though a program that is open may have to be
-  opened again to get its right size. On a 2-in-1, Lock rotation and the on-screen keyboard's switch ([LAPTOP.md](LAPTOP.md)). HDR is not
+  opened again to get its right size. **Drawing** has a switch for Yggdrasil's own apps: drawn by the processor instead of the graphics
+  card (`drawing = software` in appearance.conf), for a driver whose windows stay empty or flicker. It counts for apps opened from then
+  on. Where no window opens at all, an app starts itself once more that way without being asked (`yggdrasil-ui`'s `drawing.rs`; the
+  box of a waiting restart does not, as it has read its question by then), and a computer without a graphics card needs no switch:
+  Mesa draws on the processor there. On a 2-in-1, Lock rotation and the on-screen keyboard's switch ([LAPTOP.md](LAPTOP.md)). HDR is not
   offered. Dragging is unit-tested (`displays.rs`: the snapping, the joining up, the main display at 0,0).
 - **Games** (`yggdrasil-settings games`): the graphics cards a game can draw on, fixes for particular games, and frame generation.
   "Win key opens the start menu" (panel.conf's `start_over_fullscreen`, on at first): off, the key on its own does nothing while a

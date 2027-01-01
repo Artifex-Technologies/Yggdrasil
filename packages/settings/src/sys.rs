@@ -779,6 +779,8 @@ pub struct Displays {
     /// Older (X11) programs are enlarged to the desktop's scale, not drawn at the screen's own resolution (xwayland.conf). None
     /// without Yggdrasil's compositor.
     pub stretch: Option<bool>,
+    /// The apps draw their windows on the processor (appearance.conf).
+    pub software: bool,
 }
 
 /// What the compositor can do beyond modes, scales, places and switching a screen off.
@@ -806,7 +808,8 @@ fn caps_for(compositor: bool) -> Caps {
 pub fn displays() -> Displays {
     let tiling = yggdrasil_conf::tiling::outputs().join(",");
     let stretch = session().then(yggdrasil_conf::x11::stretch);
-    Displays { outputs: current_outputs().unwrap_or_default(), tiling, caps: caps(), stretch }
+    let software = crate::fixture::get().is_none() && yggdrasil_conf::appearance::software_drawing();
+    Displays { outputs: current_outputs().unwrap_or_default(), tiling, caps: caps(), stretch, software }
 }
 
 /// The screens now, with the main display marked and what monitors.lua adds (variable refresh rate).
@@ -1030,6 +1033,14 @@ pub fn set_stretch(on: bool) -> Result<(), String> {
     }
     yggdrasil_conf::x11::set_stretch(on).map_err(|e| e.to_string())?;
     reload()
+}
+
+/// Whether the apps draw their windows on the processor (Displays > Drawing).
+pub fn set_software_drawing(on: bool) -> Result<(), String> {
+    if crate::fixture::get().is_some() {
+        return Err("A made-up system (a fixture): nothing is changed.".into());
+    }
+    yggdrasil_conf::appearance::set_software_drawing(on).map_err(|e| e.to_string())
 }
 
 // ---------------------------------------------------------------- Appearance

@@ -22,6 +22,8 @@ pub enum Act {
     Tiling(String, bool),
     /// Older programs enlarged to the desktop's scale, or not.
     Stretch(bool),
+    /// The apps drawn on the processor, or not.
+    Software(bool),
     Identify(Vec<(String, u32)>),
 }
 
@@ -109,7 +111,21 @@ pub fn page(ui: &mut egui::Ui, pal: &Palette, d: &Displays, st: &mut State) -> O
             act = Some(a);
         }
     });
-    older(ui, pal, d).map(Act::Stretch).or(act)
+    let older = older(ui, pal, d).map(Act::Stretch);
+    drawing(ui, pal, d).map(Act::Software).or(older).or(act)
+}
+
+/// What the apps' windows are drawn with (yggdrasil-ui's `drawing`).
+fn drawing(ui: &mut egui::Ui, pal: &Palette, d: &Displays) -> Option<bool> {
+    let mut on = d.software;
+    let sub =
+        "For when the windows of Yggdrasil's apps stay empty or flicker. Counts for apps opened from now on; games and other programs \
+               are not changed";
+    let mut changed = false;
+    ui::group(ui, pal, Some("Drawing"), |ui| {
+        ui::row(ui, pal, true, "Draw without the graphics card", Some(sub), |ui| changed = ui::switch(ui, pal, &mut on).changed());
+    });
+    changed.then_some(on)
 }
 
 /// How older (X11) programs are drawn, for all displays: only where one is scaled, elsewhere it is the same either way.
@@ -506,6 +522,26 @@ mod tests {
         for on in [true, false] {
             w.press(Key::Space);
             assert_eq!((w.app.0.stretch, w.app.2.take()), (Some(on), Some(on)));
+        }
+    }
+
+    #[test]
+    fn the_apps_can_be_drawn_without_the_graphics_card() {
+        struct Page(Displays, State, Option<bool>);
+        impl eframe::App for Page {
+            fn ui(&mut self, ui: &mut egui::Ui, _: &mut eframe::Frame) {
+                let pal = yggdrasil_ui::theme::palette_with(true, None, false);
+                if let Some(Act::Software(on)) = page(ui, &pal, &self.0, &mut self.1) {
+                    (self.0.software, self.2) = (on, Some(on));
+                }
+            }
+        }
+        let d = Displays { outputs: vec![screen("DP-1", (1920, 1080), (0, 0))], ..Default::default() };
+        let mut w = Window::open(Page(d, State::default(), None), vec2(700.0, 900.0));
+        w.tab_to("Draw without the graphics card");
+        for on in [true, false] {
+            w.press(Key::Space);
+            assert_eq!((w.app.0.software, w.app.2.take()), (on, Some(on)));
         }
     }
 

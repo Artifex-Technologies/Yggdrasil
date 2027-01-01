@@ -146,6 +146,25 @@ pub fn icon_pack() -> Option<String> {
     parse_icons(&crate::conffile::text(&path()))
 }
 
+/// Whether the apps draw their windows on the processor and not on the graphics card (Settings > Displays; `drawing = software`).
+pub fn software_drawing() -> bool {
+    software_in(&crate::conffile::text(&path()))
+}
+
+fn software_in(text: &str) -> bool {
+    let mut lines = text.lines().rev().filter_map(|l| l.split('#').next()?.split_once('='));
+    lines.find(|(k, _)| k.trim() == "drawing").is_some_and(|(_, v)| v.trim() == "software")
+}
+
+/// The switch for it. The apps that are open keep what they have.
+pub fn set_software_drawing(on: bool) -> std::io::Result<()> {
+    crate::conffile::change(&path(), |old| drawing_in(old, on))
+}
+
+fn drawing_in(old: &[u8], on: bool) -> Vec<u8> {
+    crate::conffile::set(old, HEAD, &[("drawing", if on { "software" } else { "automatic" }.into())], |k| k)
+}
+
 /// Notes the fonts chosen in Settings > Appearance > Fonts (ids from fonts::SANS and fonts::MONO only), so the panel takes
 /// them up at once.
 pub fn note_fonts(sans: &str, mono: &str) -> std::io::Result<()> {
@@ -285,6 +304,20 @@ mod tests {
         for text in [icons_in(both.as_bytes(), "Liki"), fonts_in(both.as_bytes(), "lexend", "noto-sans-mono")] {
             assert!(text.starts_with(both.as_bytes()), "{text:?}");
         }
+    }
+
+    #[test]
+    fn the_apps_draw_on_the_processor_only_when_the_line_says_so() {
+        for text in ["", "drawing = automatic\n", "# drawing = software\n", "drawing = software\ndrawing = automatic\n", "drawing = soft\n"]
+        {
+            assert!(!software_in(text), "{text:?}");
+        }
+        assert!(software_in("style = light\ndrawing = software # the card flickers\n"));
+        let on = drawing_in(b"style = light\nicons = Liki\n", true);
+        assert_eq!(on, b"style = light\nicons = Liki\ndrawing = software\n");
+        assert_eq!(drawing_in(&on, false), b"style = light\nicons = Liki\ndrawing = automatic\n");
+        // whoever writes the other lines leaves it
+        assert!(software_in(&render(&Appearance::default(), std::str::from_utf8(&on).unwrap())));
     }
 
     #[test]

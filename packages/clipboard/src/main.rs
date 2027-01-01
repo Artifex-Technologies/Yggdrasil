@@ -566,7 +566,7 @@ fn main() -> std::process::ExitCode {
             .with_decorations(false),
         ..Default::default()
     };
-    match eframe::run_native(
+    match yggdrasil_ui::drawing::run(
         "Clipboard",
         options,
         Box::new(|cc| {

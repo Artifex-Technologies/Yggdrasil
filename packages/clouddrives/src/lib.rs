@@ -576,6 +576,37 @@ pub fn mount_points(mountinfo: &str) -> Vec<PathBuf> {
     mountinfo.lines().filter_map(|l| l.split(' ').nth(4)).map(|p| PathBuf::from(unescape_mount(p))).collect()
 }
 
+/// The folders of those of the drives that are mounted, as the drives name them. A folder may be reached by a link, and the mount table
+/// has only where that leads.
+pub fn mounted<'a>(mountinfo: &str, drives: impl IntoIterator<Item = &'a Drive>) -> Vec<PathBuf> {
+    let points = mount_points(mountinfo);
+    let on = |p: &Path| points.iter().any(|m| m == p);
+    drives.into_iter().map(Drive::path).filter(|p| on(p) || on(&leads_to(&points, p))).map(Path::to_path_buf).collect()
+}
+
+/// Where a path leads. What is mounted somewhere else than above it is not asked for links: it may not answer.
+fn leads_to(points: &[PathBuf], p: &Path) -> PathBuf {
+    let parts = |p: &Path| p.components().map(|c| c.as_os_str().to_os_string()).collect::<Vec<_>>();
+    let (mut at, mut links, mut left) = (PathBuf::new(), 0, parts(p));
+    left.reverse();
+    while let Some(part) = left.pop() {
+        if part == ".." {
+            at.pop();
+            continue;
+        }
+        let next = at.join(part);
+        let away = points.iter().any(|m| next.starts_with(m) && !p.starts_with(m));
+        match if away || links == 40 { None } else { std::fs::read_link(&next).ok() } {
+            Some(to) => {
+                links += 1;
+                left.extend(parts(&to).into_iter().rev());
+            }
+            None => at = next,
+        }
+    }
+    at
+}
+
 /// A unit as systemd reports it.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct UnitInfo {
@@ -606,7 +637,7 @@ pub fn parse_unit_show(text: &str) -> BTreeMap<String, UnitInfo> {
     out
 }
 
-/// A drive's state from the mount points, its unit (when known) and, for a remote, whether rclone has its token.
+/// A drive's state from the folders that are [`mounted`], its unit (when known) and, for a remote, whether rclone has its token.
 pub fn state_of(
     d: &Drive,
     mounts: &[PathBuf],
@@ -789,7 +820,7 @@ pub fn remove(sys: &dyn Sys, paths: &Paths, d: &Drive) -> Result<Option<Left>, S
     if let Kind::Remote { mount, .. } = &d.kind {
         let unit = d.unit().unwrap_or_default();
         let _ = stop(sys, &unit);
-        if mount_points(&sys.mountinfo()).iter().any(|m| m == mount) {
+        if !mounted(&sys.mountinfo(), [d]).is_empty() {
             return Err(format!("{} is still mounted (a program may have a file open in it); close it and try again", d.label()));
         }
         left = not_in(sys, d);
@@ -1230,6 +1261,32 @@ mod tests {
         assert_eq!(state_of(&f, &[], None, None, &|_| true), State::Ready);
         assert_eq!(state_of(&f, &[], None, None, &no), State::Missing);
         assert!(State::Mounted.usable() && State::Ready.usable() && !State::NotMounted.usable());
+    }
+
+    /// The mount table has the folder behind the link.
+    #[test]
+    fn a_drive_whose_folder_is_reached_by_a_link_is_mounted_too() {
+        let paths = temp_paths("link");
+        let disk = paths.home.join("disk");
+        std::fs::create_dir_all(disk.join("clouds")).unwrap();
+        std::os::unix::fs::symlink("disk/clouds", paths.home.join("Cloud")).unwrap();
+        let other = Drive { name: "work".into(), kind: Kind::Remote { provider: "drive".into(), mount: paths.home.join("work") } };
+        std::os::unix::fs::symlink(disk.join("clouds/../GoogleDrive"), other.path()).unwrap();
+        let drives = [gdrive(&paths.home), other];
+        let line = |p: &Path| format!("60 29 0:55 / {} rw - fuse.rclone x: rw\n", p.display());
+        assert_eq!(mounted(&line(&disk.join("clouds")), &drives), Vec::<PathBuf>::new(), "another drive is above it");
+        assert_eq!(mounted(&line(&disk.join("clouds/GoogleDrive")), &drives), [drives[0].path()]);
+        assert_eq!(mounted(&(line(&disk) + &line(&disk.join("GoogleDrive"))), &drives), [drives[1].path()]);
+        // a link in a circle leads nowhere
+        std::os::unix::fs::symlink("round", paths.home.join("round")).unwrap();
+        let round = Drive { name: "r".into(), kind: Kind::Folder { path: paths.home.join("round") } };
+        assert!(mounted(&line(&disk), [&round]).is_empty());
+
+        // one that is still mounted keeps its remote and its unit
+        let f = Fake { mountinfo: line(&disk.join("clouds/GoogleDrive")), ..Default::default() };
+        assert!(remove(&f, &paths, &drives[0]).unwrap_err().contains("still mounted"));
+        assert!(f.log.borrow().iter().all(|l| !l.starts_with("rclone")), "{:?}", f.log);
+        let _ = std::fs::remove_dir_all(paths.home.parent().unwrap());
     }
 
     #[test]

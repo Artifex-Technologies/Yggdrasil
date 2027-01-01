@@ -196,7 +196,7 @@ const PAGES: [(Page, &str, Icon, &str, &str); 29] = [
     (Page::Network, "Wi-Fi & Network", Icon::Wifi, "Connections", "internet ethernet proxy"),
     (Page::Bluetooth, "Bluetooth", Icon::Bluetooth, "Connections", "headphones controller pair"),
     (Page::Vpn, "VPN", Icon::Key, "Connections", "vpn wireguard openvpn ikev2 tailscale tunnel"),
-    (Page::Displays, "Displays", Icon::Display, "Devices", "monitor screen resolution refresh night light scale x11 blurry small older programs"),
+    (Page::Displays, "Displays", Icon::Display, "Devices", "monitor screen resolution refresh night light scale x11 blurry small older programs software drawing graphics card driver flicker empty"),
     (Page::Sound, "Sound", Icon::Sound, "Devices", "audio volume speaker microphone output input"),
     (
         Page::Peripherals,
@@ -3392,6 +3392,7 @@ impl App {
             Some(displays_ui::Act::MakeMain(o)) => self.change(ctx, move || sys::set_main_display(&o)),
             Some(displays_ui::Act::Tiling(name, on)) => self.change(ctx, move || sys::set_tiling(&name, on)),
             Some(displays_ui::Act::Stretch(on)) => self.change(ctx, move || sys::set_stretch(on)),
+            Some(displays_ui::Act::Software(on)) => self.change(ctx, move || sys::set_software_drawing(on)),
             Some(displays_ui::Act::Identify(list)) => self.change(ctx, move || sys::identify(&list)),
             None => {}
         }
@@ -6593,7 +6594,7 @@ fn main() -> eframe::Result {
             .with_decorations(false),
         ..Default::default()
     };
-    eframe::run_native(
+    yggdrasil_ui::drawing::run(
         "Settings",
         options,
         Box::new(|cc| {

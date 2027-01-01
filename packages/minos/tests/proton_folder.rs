@@ -768,6 +768,23 @@ fn a_folder_that_is_a_link_is_known_by_what_it_leads_to() {
     w.told(1);
 }
 
+/// The disk went along when the folder was set aside, and all that is on it into the cloud.
+#[test]
+fn a_disk_in_the_folder_of_proton_drive_stays_where_it_is() {
+    let w = World::new("protondisk");
+    w.save("usb/photo.jpg", "on a stick");
+    w.save("mine.txt", "mine");
+    fs::write(w.dir.join("mountinfo"), format!("41 22 8:17 / {} rw shared:21 - ext4 /dev/sdb1 rw\n", w.folder().join("usb").display()))
+        .unwrap();
+    assert!(!w.start() && !w.start());
+    assert_eq!(tree(&w.folder()), ["mine.txt", "usb/photo.jpg"]);
+    let why = "The drive's folder has another disk in it, mounted at ~/ProtonDrive/usb.";
+    assert!(w.told(1)[0].contains(why) && cd::why(&w.paths(), &w.drive).is_some_and(|w| w.starts_with(why)));
+    fs::write(w.dir.join("mountinfo"), "").unwrap();
+    assert!(w.start() && cd::why(&w.paths(), &w.drive).is_none());
+    w.told(2);
+}
+
 #[test]
 fn a_folder_with_another_disk_in_it_is_left_alone() {
     let w = World::other("disk", STANDARD, |_| {});
@@ -942,7 +959,21 @@ fn the_uploads_of_another_drive_are_asked_about_first() {
     assert!(w.has("beside.txt", "the text of another computer"));
     // (the locks of the disks are for all of Minos)
     let left: Vec<String> = tree(&w.dir.join("run")).into_iter().filter(|f| !f.starts_with("minos-drives/")).collect();
-    assert_eq!(left, ["yggdrasil-cloud-a_b-c.env", "yggdrasil-cloud-a_b-c.sock"], "nothing is left of the one that asked");
+    let ours = ["yggdrasil-cloud-a_b-c.env", "yggdrasil-cloud-a_b-c.sock", "yggdrasil-cloud-a_b-c.stay"];
+    assert_eq!(left, ours, "nothing is left of the one that asked");
+}
+
+/// rclone's folder shows two names where the cloud has one file, so Minos has to know it.
+#[test]
+fn it_is_known_of_a_drive_that_capitals_do_not_count_there() {
+    for fold in [false, true] {
+        let w = World::other(&format!("fold{fold}"), STANDARD, if fold { |r| r.fold = true } else { |_| {} });
+        assert!(w.start());
+        let (state, mounts) = (w.home().join(".local/state/yggdrasil"), fs::read_to_string(w.dir.join("mountinfo")).unwrap());
+        let known = |dir: &Path| minos_core::drives::fold(&state, &mounts, dir);
+        assert_eq!((known(&w.folder()), known(&w.folder().join("Docs")), known(&w.home())), (fold, fold, false));
+        w.stop();
+    }
 }
 
 /// An alias stands for a folder of another remote, and rclone's cache has its files under that one's name.
@@ -1139,6 +1170,64 @@ fn a_drive_that_is_mounted_elsewhere_is_not_removed_while_something_waits() {
     let args = ["move-out", "a_b-c", "drive", w.drive.path().to_str().unwrap()];
     assert_eq!(cd::Sys::act(&w, "minos-cloud", &args), Err("it is still mounted".into()));
     assert_eq!(tree(&w.home()), before);
+}
+
+/// They stayed in rclone's cache for good: nobody mounts that name again.
+#[test]
+fn the_copies_of_what_the_cloud_has_go_with_the_drive() {
+    let seen = |w: &World, file: &str, dirty: &str| {
+        for (part, text) in [("vfs", "a film"), ("vfsMeta", &*format!(r#"{{"Size":6,"Rs":[{{"Pos":0,"Size":6}}]{dirty}}}"#))] {
+            let file = w.home().join(CACHE).join(part).join(file);
+            fs::create_dir_all(file.parent().unwrap()).unwrap();
+            fs::write(file, text).unwrap();
+        }
+    };
+    let left = |w: &World| w.cached().into_iter().filter(|f| f.starts_with("vfs/")).collect::<Vec<_>>();
+    let w = World::other("copies", STANDARD, |_| {});
+    seen(&w, "a_b-c/Films/seen.mkv", r#","Dirty":false"#);
+    seen(&w, "a_b-c/nobody knows.mkv", "");
+    seen(&w, "another/seen.mkv", r#","Dirty":false"#);
+    w.unsent("edit.txt", "old", "my edit");
+    let to = cd::remove(&w, &w.paths(), &w.drive).unwrap().unwrap().to;
+    assert_eq!(moved_out(&to[0]), ["uploads/edit.txt"]);
+    assert_eq!(left(&w), ["vfs/a_b-c/nobody knows.mkv", "vfs/another/seen.mkv"]);
+
+    // a program has one open
+    let w = World::other("copyopen", STANDARD, |_| {});
+    seen(&w, "a_b-c/seen.mkv", r#","Dirty":false"#);
+    let film = fs::File::open(w.home().join(CACHE).join("vfs/a_b-c/seen.mkv")).unwrap();
+    let mut plays = Command::new("sleep").arg("100").stdin(film).spawn().unwrap();
+    assert_eq!(cd::remove(&w, &w.paths(), &w.drive), Ok(None));
+    let _ = (plays.kill(), plays.wait());
+    assert_eq!(left(&w), ["vfs/a_b-c/seen.mkv"]);
+}
+
+/// Their rclones keep the files in the same place.
+#[test]
+fn of_a_drive_that_is_an_alias_into_another_one_nothing_of_that_one_goes() {
+    let w = World::other("aliasout", STANDARD, |r| r.alias = Some(("big", "/Team/Shared")));
+    let big = Drive { name: "big".into(), kind: Kind::Remote { provider: "drive".into(), mount: w.home().join("Cloud/big") } };
+    cd::save(&w.paths(), &[w.drive.clone(), big]).unwrap();
+    assert!(w.start());
+    w.stop();
+    w.unsent("edit.txt", "old", "my edit");
+    for part in ["vfs", "vfsMeta"] {
+        let cache = w.home().join(CACHE).join(part);
+        fs::create_dir_all(cache.join("big/Team")).unwrap();
+        fs::rename(cache.join("a_b-c"), cache.join("big/Team/Shared")).unwrap();
+    }
+    fs::write(w.home().join(CACHE).join("vfs/big/Team/Shared/seen.mkv"), "a film").unwrap();
+    fs::write(w.home().join(CACHE).join("vfsMeta/big/Team/Shared/seen.mkv"), r#"{"Size":6,"Dirty":false}"#).unwrap();
+    let before = w.cached();
+    let big_on = format!("40 22 0:98 / {} rw shared:20 - fuse.rclone big: rw\n", w.home().join("Cloud/big").display());
+    fs::write(w.dir.join("mountinfo"), big_on).unwrap();
+    let args = ["move-out", "a_b-c", "drive", w.drive.path().to_str().unwrap()];
+    assert!(cd::Sys::act(&w, "minos-cloud", &args).unwrap_err().contains("big has its files in the same cloud folder"));
+    assert_eq!(w.cached(), before);
+    fs::write(w.dir.join("mountinfo"), "").unwrap();
+    let to = cd::remove(&w, &w.paths(), &w.drive).unwrap().unwrap().to;
+    assert_eq!(moved_out(&to[0]), ["uploads/edit.txt"]);
+    assert!(w.cached().contains(&"vfs/big/Team/Shared/seen.mkv".to_string()));
 }
 
 /// The table of mounts has those of every account of this computer.
