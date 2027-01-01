@@ -7419,9 +7419,12 @@ fn the_smallest_screen_has_room_for_a_notification() {
         std::thread::sleep(Duration::from_millis(300));
         t.shot(&format!("smallest-{}", l.what.replace("the ", "")));
         if l.what == PANE.what {
-            // (the first day of each week stands where the list has nothing but its purple icons, whatever the font)
-            let month = |t: &Asked| lines(t, (w - z(352), z(28 + 82), z(20), z(150))) >= 2;
-            assert!(!month(&t), "the month made way");
+            // (the ground of the first one's card, left of its picture, and that of the pane over it: no letter is at either, whatever
+            // the fonts and the icons)
+            let ground = |t: &Asked, y: i32| t.eye.look((w - z(375), z(y), 1, 1)).at(0, 0);
+            let card = |t: &Asked| ground(t, 107) != ground(t, 83);
+            let month = |t: &Asked| !card(t) && lines(t, (w - z(352), z(28 + 82), z(20), z(150))) >= 2;
+            assert!(card(&t), "the month made way");
             t.click((w - z(300), z(28 + 30)));
             t.wait(5, "the month, once the date is clicked", month);
             t.shot("smallest-pane-month");
