@@ -29,6 +29,7 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use eframe::egui::{self, accesskit, vec2, Event, Rect, Vec2};
+use yggdrasil_ui::testing::{broken_words, overlap, paints, texts, wheel, Faults, SLACK};
 
 use crate::{App, Page, PAGES};
 
@@ -76,9 +77,6 @@ const CHILD: &str = "YGG_SETTINGS_SIZES_CHILD";
 /// The window itself, among the parts of a page that scroll.
 const WINDOW: egui::Id = egui::Id::NULL;
 
-/// Pixels are rounded: what is missing of a thing by less than this is not missing.
-const SLACK: f32 = 2.0;
-
 /// A part of a page that scrolls by itself, or the window.
 #[derive(Clone, Copy, Debug)]
 struct Part {
@@ -113,9 +111,6 @@ struct Thing {
 }
 
 type Things = Vec<(egui::Id, Thing)>;
-
-/// What is wrong: the words or the name of a thing, and what is wrong with it.
-type Faults = BTreeSet<(String, String)>;
 
 /// One frame's outcome.
 #[derive(Default)]
@@ -716,16 +711,9 @@ impl Rig {
         use egui::TouchPhase::{End, Move, Start};
         // (the window's own edge resizes it)
         let there = Event::PointerMoved(egui::pos2(part.shown.left().max(12.0) + 3.0, part.shown.center().y));
-        self.frame(vec![there, wheel(Start, 0.0), wheel(Move, by)]).drop_without_applying_deltas();
-        self.look_after(vec![wheel(End, 0.0), Event::PointerMoved(egui::pos2(-9.0, -9.0))])
+        self.frame(vec![there, wheel(Start, Vec2::ZERO), wheel(Move, vec2(0.0, by))]).drop_without_applying_deltas();
+        self.look_after(vec![wheel(End, Vec2::ZERO), Event::PointerMoved(egui::pos2(-9.0, -9.0))])
     }
-}
-
-/// The wheel turned down by that many points. (Between the start and the end of a touch the page goes exactly as far as it is told,
-/// at once.)
-fn wheel(phase: egui::TouchPhase, by: f32) -> Event {
-    let (unit, source) = (egui::MouseWheelUnit::Point, egui::MouseWheelSource::Wheel);
-    Event::MouseWheel { unit, delta: vec2(0.0, -by), phase, source, modifiers: egui::Modifiers::NONE }
 }
 
 impl Thing {
@@ -870,73 +858,6 @@ fn inside(all: &egui::WidgetRects, id: egui::Id, window: Part, known: &mut HashM
     }
     known.insert(id, parts.clone());
     parts
-}
-
-/// Whether the two have more in common than an edge.
-fn overlap(a: Rect, b: Rect) -> bool {
-    let both = a.intersect(b);
-    both.width() > SLACK && both.height() > SLACK
-}
-
-/// Something painted.
-struct Paint {
-    words: Option<String>,
-    /// the words end in dots before they are all said
-    cut_short: bool,
-    /// nothing can be seen through it
-    solid: bool,
-    rect: Rect,
-    clip: Rect,
-}
-
-/// What `shapes` are, in the order they are painted.
-fn paints(shapes: &[egui::epaint::ClippedShape]) -> Vec<Paint> {
-    fn walk(s: &egui::Shape, clip: Rect, out: &mut Vec<Paint>) {
-        let (mut words, mut cut_short, mut solid) = (None, false, false);
-        let rect = match s {
-            egui::Shape::Vec(v) => return v.iter().for_each(|s| walk(s, clip, out)),
-            egui::Shape::Noop => return,
-            // a window's shadow
-            egui::Shape::Rect(r) if r.blur_width > 0.0 => return,
-            egui::Shape::Text(t) => {
-                (words, cut_short) = (Some(t.galley.text().to_string()), t.galley.elided);
-                // the letters themselves, without the room above and below them
-                t.galley.mesh_bounds.translate(t.pos.to_vec2())
-            }
-            egui::Shape::Rect(r) => {
-                solid = r.fill.is_opaque() && r.brush.is_none();
-                r.rect
-            }
-            s => s.visual_bounding_rect(),
-        };
-        out.push(Paint { words, cut_short, solid, rect, clip });
-    }
-    let mut out = vec![];
-    shapes.iter().for_each(|s| walk(&s.shape, s.clip_rect, &mut out));
-    out
-}
-
-/// The texts among `shapes`: what they say, where, and where they are drawn at most.
-fn texts(shapes: &[egui::epaint::ClippedShape]) -> Vec<(String, Rect, Rect)> {
-    paints(shapes).into_iter().filter_map(|p| p.words.map(|w| (w, p.rect, p.clip))).collect()
-}
-
-/// Words in a column so narrow that one is broken in two cannot be read (a path or an address may be: it has no better place).
-fn broken_words(s: &egui::Shape, faults: &mut Faults) {
-    match s {
-        egui::Shape::Text(t) => {
-            for pair in t.galley.rows.windows(2) {
-                let (a, b) = (pair[0].text(), pair[1].text());
-                let end = a.rsplit(' ').next().unwrap_or_default();
-                let start = b.split(' ').next().unwrap_or_default();
-                if !pair[0].ends_with_newline && !end.is_empty() && end.chars().chain(start.chars()).all(char::is_alphabetic) {
-                    faults.insert((t.galley.text().to_string(), format!("has a word broken in two: \"{end}\" \"{start}\"")));
-                }
-            }
-        }
-        egui::Shape::Vec(v) => v.iter().for_each(|s| broken_words(s, faults)),
-        _ => {}
-    }
 }
 
 type Setup = fn(&mut Rig);
@@ -1130,7 +1051,22 @@ fn more() -> Vec<(&'static str, Page, &'static str, &'static str, Setup)> {
             }));
             r.app.weather_answered(Err("The weather did not answer.".into()));
         }),
-        ("system", Page::Restore, "not allowed", "Allow", |r| r.app.data.restore = Some(crate::restore::State::NoPermission)),
+        ("system", Page::Restore, "not allowed", "Allow", |r| {
+            let view = r.app.data.restore.as_mut().expect("it is read");
+            (view.state, view.once.chosen) = (crate::restore::State::NoPermission, Some(41));
+        }),
+        ("system", Page::Restore, "one to be started once", "The start may ask for the disk's password", |r| press(r, &["Start once…"])),
+        ("system", Page::Restore, "one is chosen for the next start", "Take back", |r| {
+            r.app.data.restore.as_mut().expect("it is read").once.chosen = Some(41);
+        }),
+        ("system", Page::Restore, "none can be started now", "None can be started once right now", |r| {
+            let why = "A hibernated system is waiting to come back, and an older version could damage its files.";
+            r.app.data.restore.as_mut().expect("it is read").once.why = Some(why.into());
+        }),
+        ("system", Page::Restore, "in an older version", "You are in an older version", |r| {
+            let older = yggdrasil_conf::older::Older { taken: Some(1_798_484_709), home_stays: false, normal_next: true };
+            r.app.data.restore.as_mut().expect("it is read").older = Some(older);
+        }),
         ("system", Page::Users, "a password that was refused", "the current password is not right", |r| {
             press(r, &["Change…"]);
             (r.app.pw_cur, r.app.pw_new, r.app.pw_confirm) = ("a".into(), "abcdefgh".into(), "abcdefgi".into());
@@ -1773,9 +1709,13 @@ fn what_cannot_be_seen_or_pressed_is_found() {
     );
     rig.size = size;
     rig.frames(3);
-    rig.frame(vec![Event::PointerMoved(egui::pos2(15.0, 200.0)), wheel(egui::TouchPhase::Start, 0.0), wheel(egui::TouchPhase::Move, 1e6)])
-        .drop_without_applying_deltas();
-    rig.frame(vec![wheel(egui::TouchPhase::End, 0.0)]).drop_without_applying_deltas();
+    rig.frame(vec![
+        Event::PointerMoved(egui::pos2(15.0, 200.0)),
+        wheel(egui::TouchPhase::Start, Vec2::ZERO),
+        wheel(egui::TouchPhase::Move, vec2(0.0, 1e6)),
+    ])
+    .drop_without_applying_deltas();
+    rig.frame(vec![wheel(egui::TouchPhase::End, Vec2::ZERO)]).drop_without_applying_deltas();
     assert_eq!(rig.reach(None).0, Faults::new(), "a page that stands at its end");
     let plants: &[(&str, &str, Plant)] = &[
         ("a slider without a name", "has no name", |ui| drop(ui.add(Slider::new(&mut 1.0, 0.0..=5.0)))),
@@ -1989,6 +1929,94 @@ fn list_child() {
     r.key(egui::Key::Escape);
     assert!(r.app.acct_remove.is_none() && !r.app.acct_busy);
     println!("DONE");
+}
+
+/// Run in a process of its own by the test below.
+#[test]
+fn once_child() {
+    if std::env::var_os(CHILD).is_none() {
+        return;
+    }
+    const BUTTON: &str = "Start once\u{2026}";
+    const CHOSEN: &str = "An older version is chosen";
+    let ctx = context();
+    let shows = |r: &mut Rig, name: &str| r.look().things.iter().any(|(_, t)| t.name == name);
+    let line = |r: &mut Rig| r.look().things.iter().any(|(_, t)| t.name.contains("cannot be started with a desktop"));
+    let mut r = Rig::new(&ctx, Page::Restore, None);
+    r.size = SIZES[0];
+    r.frames(3);
+    // with the keyboard alone: Tab comes to the answer that changes nothing first, and that one and Escape give the keyboard back
+    let button = r.look().things.into_iter().find(|(_, t)| t.name == BUTTON).unwrap().0;
+    for leaves in [egui::Key::Escape, egui::Key::Enter] {
+        r.ctx.memory_mut(|m| m.request_focus(button));
+        r.key(egui::Key::Enter);
+        assert_eq!(r.app.once_ask, Some(41));
+        // (of the page behind the question only the words can be had)
+        assert!(texts(&r.drawn[0].1).iter().any(|t| t.0 == BUTTON), "the button stays in its row, so the line under the list is true");
+        r.key(egui::Key::Tab);
+        assert_eq!(r.focused(), "Cancel");
+        if leaves == egui::Key::Escape {
+            r.key(egui::Key::Tab);
+            assert_eq!(r.focused(), "Restart");
+        }
+        r.key(leaves);
+        assert_eq!((r.app.once_ask, r.focused().as_str()), (None, BUTTON));
+    }
+    assert!(line(&mut r));
+    // the page is left, or opened afresh, or the restore point cannot be started any more
+    r.app.once_ask = Some(41);
+    r.app.page = Page::About;
+    r.frames(1);
+    assert_eq!(r.app.once_ask, None);
+    r.app.page = Page::Restore;
+    r.app.once_ask = Some(41);
+    r.app.rewind(Page::Restore);
+    assert_eq!(r.app.once_ask, None);
+    r.app.once_ask = Some(41);
+    r.app.data.restore.as_mut().unwrap().once.why = Some("An update waits for its restart.".into());
+    r.frames(3);
+    assert!(r.app.once_ask.is_none() && !shows(&mut r, "Restart"));
+    // one is chosen: the line under the list would be untrue
+    let mut r = Rig::new(&ctx, Page::Restore, None);
+    r.size = SIZES[0];
+    r.app.data.restore.as_mut().unwrap().once.chosen = Some(41);
+    r.frames(3);
+    assert!(shows(&mut r, CHOSEN) && shows(&mut r, "Take back") && !line(&mut r));
+    println!("DONE");
+}
+
+/// Run in a process of its own by the test below.
+#[test]
+fn not_allowed_child() {
+    if std::env::var_os(CHILD).is_none() {
+        return;
+    }
+    let mut r = Rig::new(&context(), Page::Restore, None);
+    let there: Vec<String> = r.look().things.into_iter().map(|(_, t)| t.name).collect();
+    for name in ["Allow me\u{2026}", "An older version is chosen", "Take back"] {
+        assert!(there.iter().any(|t| t == name), "no {name}: {there:?}");
+    }
+    assert!(there.iter().any(|t| t.starts_with("Restore point 41. At the next start only")), "{there:?}");
+    println!("DONE");
+}
+
+/// "Start once..." asks in a small window, and what is chosen is shown to somebody who may not see the restore points, too.
+#[test]
+fn a_restore_point_is_started_once_only_after_a_question() {
+    let work = work("once");
+    let system = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/system.json");
+    run(&work, &system, "sizes::once_child");
+    let snapper = work.join("bin/snapper");
+    std::fs::remove_file(&snapper).unwrap();
+    // (written by `install`: this process never holds it open for writing, which a parallel test's start would inherit)
+    let text = work.join("text");
+    std::fs::write(&text, "#!/bin/sh\necho 'No permissions.' >&2\nexit 1\n").unwrap();
+    assert!(Command::new("install").args(["-m", "755"]).args([&text, &snapper]).status().unwrap().success());
+    let chosen = work.join("chosen.json");
+    let of = std::fs::read_to_string(system).unwrap();
+    std::fs::write(&chosen, of.replace(r#"\"chosen\":null"#, r#"\"chosen\":41"#)).unwrap();
+    run(&work, &chosen, "sizes::not_allowed_child");
+    let _ = std::fs::remove_dir_all(&work);
 }
 
 /// Under `NARROW` a button at the top left opens the list of pages over the page.

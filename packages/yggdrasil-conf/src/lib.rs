@@ -44,6 +44,8 @@ pub mod needs;
 pub mod nightlight;
 #[cfg(unix)]
 pub mod notifyrules;
+#[cfg(target_os = "linux")]
+pub mod older;
 pub mod osk;
 pub mod pale;
 pub mod password_icon;
@@ -58,6 +60,8 @@ pub mod secure_boot;
 pub mod shortcuts;
 pub mod signs;
 pub mod size;
+#[cfg(unix)]
+pub mod start_once;
 pub mod start_picture;
 pub mod tiling;
 pub mod timezone;

@@ -13,6 +13,10 @@
 //! by itself, and only while something holds the shutdown it refuses without a word: then this is the call for what the button is
 //! set to do, with the same box. With nothing in the way it does nothing.
 //!
+//! yggdrasil-logout reboot-once: a restart into the restore point that was chosen for the next start (yggdrasil_conf::start_once). It is
+//! `reboot`, and when that does not come about, for whatever reason, the choice is taken back: `once`. Any other restart or shutdown that is
+//! chosen meanwhile is one of the system itself, and takes the choice back too.
+//!
 //! A call may wait for a long time, so it leaves the panel's unit first: a panel that is started anew does not end it.
 //!
 //! A compositor that does not answer (it hangs, or the computer is very busy) says nothing of its windows, so nothing ends then
@@ -25,6 +29,7 @@ use std::sync::mpsc::{channel, Receiver, RecvTimeoutError};
 use std::time::{Duration, Instant};
 
 use yggdrasil_conf::hold::{self, Answer, Hold, Note, What};
+use yggdrasil_conf::start_once;
 use yggdrasil_wm::{Desk, Window};
 
 /// The programs still open, for the notification: the first three titles (else the class), "and others" after that.
@@ -538,10 +543,13 @@ fn allowed(what: &str, turn: &Turn) -> Option<bool> {
     Some(true)
 }
 
+/// What the session's start is to do, in the runtime folder.
+const AFTER: &str = "yggdrasil-after-session";
+
 /// Tells the session's start what to do once the compositor has ended (packages/session): "reboot" or "poweroff" in this file,
 /// nothing for a log-out. Only when nothing is left to ask: in a session that goes on, it would be done whenever that ends.
 fn order(what: &str) -> std::io::Result<()> {
-    let file = runtime_dir().join("yggdrasil-after-session");
+    let file = runtime_dir().join(AFTER);
     match (what, std::fs::remove_file(&file)) {
         ("logout", Err(e)) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
         ("logout", _) => Ok(()),
@@ -628,16 +636,62 @@ fn systemctl(what: &str, past: bool) -> ! {
     std::process::exit(1);
 }
 
+/// Set for the `reboot` that `once` starts: the choice is for this one.
+const ONCE: &str = "YGGDRASIL_REBOOT_ONCE";
+
+/// The restart into an older version, in a process of its own: one that is called off, refused or killed ends, and this one takes the
+/// choice back. A second restore point that is chosen while this waits has a call of its own, and that one sees to it. Once the order for
+/// the session's start is there, that one sees to it (packages/session: its `power` may be refused too).
+fn once() -> ! {
+    hold::leave_the_unit();
+    start_once::begin();
+    let me = std::env::current_exe().unwrap_or_else(|_| "yggdrasil-logout".into());
+    let went = Command::new(me).arg("reboot").env(ONCE, "1").stdin(Stdio::null()).status().is_ok_and(|s| s.success());
+    let ordered = || std::fs::read_to_string(runtime_dir().join(AFTER)).is_ok_and(|what| what.trim() == "reboot");
+    if went || ordered() {
+        std::process::exit(i32::from(!went));
+    }
+    if let Some(done) = start_once::called_off(true) {
+        journal(&format!("no restart: {done}"));
+    }
+    std::process::exit(1)
+}
+
+/// The restore point that this restart is for has left the boot menu, as the older of the two in it does when programs are changed: the
+/// restart would come up with the system itself, so it is not done. (One whose mark is gone was taken back by hand or by a newer restart, also
+/// while the question was asked: this one goes on, or ends because of the newer one.)
+fn needless() -> bool {
+    if !start_once::left_the_menu() || !start_once::on_its_way() {
+        return false;
+    }
+    journal("reboot stopped: the restore point for it has left the boot menu");
+    let text = "The restore point you chose has left the boot menu, because programs were changed. Settings > Restore points shows which \
+                ones can be started now.";
+    run("notify-send", &["-a", "Desktop", "-u", "critical", "-i", "dialog-warning", "The computer was not restarted", text]);
+    true
+}
+
 fn main() {
     let mut what = std::env::args().nth(1).unwrap_or_else(|| "logout".into());
-    if !["logout", "reboot", "poweroff", "hibernate", "power-button"].contains(&what.as_str()) {
-        eprintln!("usage: yggdrasil-logout logout|reboot|poweroff|hibernate|power-button");
+    if !["logout", "reboot", "reboot-once", "poweroff", "hibernate", "power-button"].contains(&what.as_str()) {
+        eprintln!("usage: yggdrasil-logout logout|reboot|reboot-once|poweroff|hibernate|power-button");
         std::process::exit(2);
     }
+    if what == "reboot-once" {
+        once();
+    }
+    let for_once = what == "reboot" && std::env::var_os(ONCE).is_some();
     let mut held = vec![];
     if what == "power-button" {
         let Some((set, holds)) = hold::power_button() else { return };
         (what, held) = (set.into(), holds);
+    }
+    // in place of a restart into a restore point, which may wait still or was killed: the next start is the system's own. (A log-out leaves
+    // that to the session's start. These two can end the computer without it.)
+    if !for_once && ["reboot", "poweroff"].contains(&what.as_str()) {
+        if let Some(done) = start_once::called_off(false) {
+            journal(&format!("{what}: {done}"));
+        }
     }
     let desk = Desk::detect();
     let go = desk.as_ref().map_or(Go::On, |desk| {
@@ -645,6 +699,9 @@ fn main() {
         let mut call = Call::new(&what, held);
         loop {
             let Some(go) = call.wait() else { std::process::exit(1) };
+            if for_once && needless() {
+                std::process::exit(1);
+            }
             if what != "hibernate" {
                 close_windows(desk, &what, &call.turn);
             }

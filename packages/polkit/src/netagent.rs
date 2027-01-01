@@ -4,14 +4,15 @@
 //! to keep. Only NetworkManager itself may ask: a call from any other program is refused, so nothing can show a fake Wi-Fi box.
 
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use zbus::blocking::Connection;
 use zbus::zvariant::{OwnedValue, Value};
 
 use crate::agent::Bridge;
+use crate::service::{Question, Service};
 
-pub const OBJECT_PATH: &str = "/org/freedesktop/NetworkManager/SecretAgent";
+const OBJECT_PATH: &str = "/org/freedesktop/NetworkManager/SecretAgent";
 const NM: &str = "org.freedesktop.NetworkManager";
 /// NetworkManager may show a prompt for this request.
 const ALLOW_INTERACTION: u32 = 0x1;
@@ -137,10 +138,7 @@ pub fn reply(setting: &str, ask: &Ask, answers: &[String]) -> Settings {
     HashMap::from([(setting.to_string(), inner)])
 }
 
-pub struct NetAgent {
-    /// The box of the question being answered (its pid), so NetworkManager's cancel can close it.
-    child: Arc<Mutex<Option<u32>>>,
-}
+struct NetAgent(Arc<Service>);
 
 #[zbus::interface(name = "org.freedesktop.NetworkManager.SecretAgent")]
 impl NetAgent {
@@ -154,20 +152,18 @@ impl NetAgent {
         hints: Vec<String>,
         flags: u32,
         #[zbus(header)] hdr: zbus::message::Header<'_>,
-        #[zbus(connection)] conn: &zbus::Connection,
     ) -> Result<Settings, AgentError> {
-        if !from_network_manager(conn, &hdr).await {
+        let Some(question) = self.0.question(&hdr) else {
             return Err(AgentError::PermissionDenied("only NetworkManager may ask".into()));
-        }
+        };
         if flags & ALLOW_INTERACTION == 0 {
             return Err(AgentError::NoSecrets("this agent keeps no passwords; it only asks".into()));
         }
         let Some(ask) = plan(&connection, &setting_name, &hints, flags) else {
             return Err(AgentError::NoSecrets(format!("nothing to ask for {setting_name}")));
         };
-        let slot = self.child.clone();
         let answers = blocking::unblock(move || {
-            let r = ask_in_box(&ask, &slot);
+            let r = ask_in_box(&ask, &question);
             (ask, r)
         })
         .await;
@@ -178,9 +174,7 @@ impl NetAgent {
     }
 
     fn cancel_get_secrets(&self, _connection_path: zbus::zvariant::OwnedObjectPath, _setting_name: String) {
-        if let Some(pid) = self.child.lock().unwrap().take() {
-            unsafe { libc::kill(pid as i32, 15) };
-        }
+        self.0.cancel();
     }
 
     // NetworkManager keeps the secrets of its own connections; this agent stores nothing
@@ -189,17 +183,9 @@ impl NetAgent {
     fn delete_secrets(&self, _connection: Settings, _connection_path: zbus::zvariant::OwnedObjectPath) {}
 }
 
-/// The caller is the program that owns NetworkManager's name on the system bus.
-async fn from_network_manager(conn: &zbus::Connection, hdr: &zbus::message::Header<'_>) -> bool {
-    let Some(sender) = hdr.sender() else { return false };
-    let Ok(dbus) = zbus::fdo::DBusProxy::new(conn).await else { return false };
-    let Ok(name) = zbus::names::BusName::try_from(NM) else { return false };
-    dbus.get_name_owner(name).await.map(|o| o.as_str() == sender.as_str()).unwrap_or(false)
-}
-
 /// Opens the box in its network form and collects one answer per field; None when cancelled.
-fn ask_in_box(ask: &Ask, slot: &Arc<Mutex<Option<u32>>>) -> Option<Vec<String>> {
-    let mut bridge = Bridge::open(slot).ok()?;
+fn ask_in_box(ask: &Ask, question: &Question) -> Option<Vec<String>> {
+    let mut bridge = Bridge::open(question).ok()?;
     bridge.send(
         serde_json::json!({"t": "begin", "kind": "network", "title": ask.title, "message": ask.summary, "action_id": "", "user": ""}),
     );
@@ -208,28 +194,24 @@ fn ask_in_box(ask: &Ask, slot: &Arc<Mutex<Option<u32>>>) -> Option<Vec<String>> 
         match crate::helper::Ui::prompt(&mut bridge, label, *echo) {
             Some(a) => out.push(a),
             None => {
-                bridge.close(slot);
+                bridge.close();
                 return None;
             }
         }
     }
-    bridge.close(slot);
+    bridge.close();
     Some(out)
 }
 
-/// Exports the agent on the system bus and registers it with NetworkManager. Keeps the connection alive for the caller.
-pub fn register() -> Result<Connection, String> {
-    let conn = Connection::system().map_err(|e| e.to_string())?;
-    conn.object_server().at(OBJECT_PATH, NetAgent { child: Arc::new(Mutex::new(None)) }).map_err(|e| e.to_string())?;
-    let p = zbus::blocking::Proxy::new(
-        &conn,
-        NM,
-        "/org/freedesktop/NetworkManager/AgentManager",
-        "org.freedesktop.NetworkManager.AgentManager",
-    )
-    .map_err(|e| e.to_string())?;
-    p.call::<_, _, ()>("Register", &("org.yggdrasil.agent",)).map_err(|e| e.to_string())?;
-    Ok(conn)
+/// Exports the agent on the system bus, for NetworkManager to ask.
+pub fn service(conn: &Connection) -> zbus::Result<Arc<Service>> {
+    let sign_up = |conn: &Connection, nm: &str| {
+        let (path, manager) = ("/org/freedesktop/NetworkManager/AgentManager", "org.freedesktop.NetworkManager.AgentManager");
+        conn.call_method(Some(nm), path, Some(manager), "Register", &"org.yggdrasil.agent").map(|_| true)
+    };
+    let nm = Service::new(NM, "Wi-Fi and VPN password agent", Box::new(sign_up));
+    conn.object_server().at(OBJECT_PATH, NetAgent(nm.clone()))?;
+    Ok(nm)
 }
 
 #[cfg(test)]

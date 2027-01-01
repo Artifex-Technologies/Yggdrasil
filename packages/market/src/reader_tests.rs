@@ -8,7 +8,7 @@ use crate::carry::tests::own;
 const SCREEN: egui::Vec2 = vec2(1100.0, 900.0);
 
 /// An Agora with a small catalog, some of it installed, and things that happened.
-fn agora() -> App {
+pub fn agora() -> App {
     let mut app = App::bare(theme::palette_with(true, None, false));
     let (mut apps, tabs) = (own(), ["Create", "Play", "Work"]);
     for (i, e) in apps.iter_mut().enumerate() {

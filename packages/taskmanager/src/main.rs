@@ -34,7 +34,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use yggdrasil_conf::size::human_size;
 use yggdrasil_ui::theme::{self, Palette};
-use yggdrasil_ui::{chrome, focus, sysicon, table, widgets, winsize};
+use yggdrasil_ui::{chrome, focus, sideways, sysicon, table, widgets, winsize};
 
 const APP_ID: &str = "yggdrasil-taskmanager";
 /// How often the disks are asked how they are (udisks itself looks every ten minutes).
@@ -847,8 +847,6 @@ struct App {
     pane_open: bool,
     /// When it came there, in the window's own time.
     pane_at: f64,
-    /// The tab that was last moved into sight, and the room there was.
-    tab_seen: Option<(Tab, i32)>,
     /// A tile was opened with the keyboard: the entry of the page's list has it next.
     to_entry: bool,
     foot_high: f32,
@@ -914,7 +912,6 @@ impl App {
             sel_shown: false,
             pane_open: false,
             pane_at: 0.0,
-            tab_seen: None,
             to_entry: false,
             foot_high: 36.0,
             sel_service: None,
@@ -973,28 +970,6 @@ impl App {
             Tab::Users => self.users(ui, pal, data),
             Tab::Details => self.details(ui, pal, data, acts),
             Tab::Services => self.services(ui, pal, data, acts),
-        }
-    }
-
-    /// The tabs; with the `room` they have where they do not all fit and go sideways.
-    fn tabs(&mut self, ui: &mut egui::Ui, pal: &Palette, room: Option<i32>) {
-        for (t, name) in TABS {
-            let sel = self.tab == t;
-            let words = tab_words(ui, name, if sel { pal.text } else { pal.dim });
-            let (rect, resp) = ui.allocate_exact_size(vec2(words.size().x + 18.0, 28.0), Sense::click());
-            if sel || resp.hovered() {
-                ui.painter().rect_filled(rect, CornerRadius::same(8), if sel { pal.select } else { pal.hover });
-            }
-            ui.painter().galley(rect.center() - words.size() / 2.0, words, pal.text);
-            table::one_of(&resp, egui::Role::Tab, sel, name);
-            // (opened from elsewhere, by a tile say, it may be out of sight)
-            if sel && room.is_some() && self.tab_seen != room.map(|r| (t, r)) {
-                ui.scroll_to_rect(rect.expand2(vec2(front::FADE, 0.0)), None);
-                self.tab_seen = room.map(|r| (t, r));
-            }
-            if resp.clicked() {
-                self.open(t);
-            }
         }
     }
 
@@ -1297,15 +1272,6 @@ const TABLE_LEAST: f32 = 736.0;
 /// The same of a column that takes what is left.
 const FLEX_LEAST: f32 = 120.0;
 
-fn tab_words(ui: &egui::Ui, name: &str, color: Color32) -> Arc<egui::Galley> {
-    ui.painter().layout_no_wrap(name.into(), FontId::proportional(13.5), color)
-}
-
-/// How wide all the tabs are, side by side.
-fn tabs_width(ui: &egui::Ui) -> f32 {
-    TABS.iter().map(|(_, name)| tab_words(ui, name, Color32::WHITE).size().x + 18.0 + 4.0).sum()
-}
-
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         self.shared.drawn_ms.store(self.shared.ms(), Ordering::Relaxed);
@@ -1344,20 +1310,11 @@ impl eframe::App for App {
             ui.horizontal(|ui| {
                 ui.set_min_height(30.0);
                 chrome::strip_start(ui, &pal);
-                ui.spacing_mut().item_spacing.x = 4.0;
-                // (the 40 points: some of the strip stays free, to move the window by)
-                let (wide, room) = (tabs_width(ui), ui.available_width() - chrome::end_width(ui) - 40.0);
-                let fit = wide <= room;
-                if fit {
-                    self.tabs(ui, &pal, None);
-                } else {
-                    // (level with the window buttons: a tab is 28 points high)
-                    let (row, _) = ui.allocate_exact_size(vec2(room.max(60.0), 28.0), Sense::hover());
-                    ui.scope_builder(egui::UiBuilder::new().max_rect(row).layout(egui::Layout::top_down(egui::Align::Min)), |ui| {
-                        front::sideways(ui, "tabs", pal.strip, wide, |ui| {
-                            ui.horizontal(|ui| self.tabs(ui, &pal, Some(room as i32)));
-                        });
-                    });
+                let all = TABS.map(|(_, name)| sideways::Tab { name, number: None });
+                let chosen = TABS.iter().position(|(t, _)| *t == self.tab);
+                let (clicked, fit) = sideways::tabs(ui, &pal, &all, chosen);
+                if let Some(i) = clicked {
+                    self.open(TABS[i].0);
                 }
                 let room = ui.available_width() - chrome::end_width(ui) - 8.0;
                 if self.tab != Tab::Performance {

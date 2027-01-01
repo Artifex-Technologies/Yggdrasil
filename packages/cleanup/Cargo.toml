@@ -22,3 +22,5 @@ serde_json = "1"
 yggdrasil-trash = { path = "../trash" }
 # whether a game runs: counting waits for its end
 yggdrasil-gametime = { path = "../gametime" }
+# which restore point the computer runs from
+yggdrasil-conf = { path = "../yggdrasil-conf" }

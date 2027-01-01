@@ -90,10 +90,12 @@ before the new packages. The word is snap-pac's; `labyrinth-snapshot`, which tak
 has, and so has each install of an app from the AUR, which comes last. Used by: Labyrinth OS's `labyrinth-rollback last-update`
 (Safe Mode's **Undo the last update**).
 
-The recovery integration may say `rollback`, a program that takes `list`, a restore point's number and `undo`, and `boot_menu`,
-in words, which restore points the boot menu of a system that starts through systemd-boot offers as older versions; Settings >
-Restore points then says how to use them ([INTEGRATIONS.md](INTEGRATIONS.md), "recovery"). An older Yggdrasil ignores both.
-Used by: Labyrinth OS's recovery file (labyrinth-recovery.conf, both keys).
+The recovery integration may say `rollback`, a program that takes `list`, a restore point's number and `undo`, and in words which
+restore points the boot menu offers as older versions: `boot_menu` for a system that starts through systemd-boot, `boot_menu_grub`
+for one on GRUB. Settings > Restore points then says how to use them. It may also name `start_once`, a program that starts a restore
+point at the next start and only then (`list`, `set` with a number, `cancel`; the form of its answer is in
+[INTEGRATIONS.md](INTEGRATIONS.md), "recovery"), and `taken`, the word on an older version's kernel line that says when it was
+taken. An older Yggdrasil ignores all of these. Used by: Labyrinth OS's recovery file (labyrinth-recovery.conf).
 
 ### systemd-boot installs
 
@@ -445,7 +447,7 @@ Used by: Minos, Saga (Notes; its own repository, by git URL pinned to a commit).
 
 ### The `yggdrasil-ui` crate (a git dependency)
 
-The egui apps' shared look: palette and accent, widgets, small windows (`smallwin`), the system font, accessibility (`theme::apply_accessibility`),
+The egui apps' shared look: palette and accent, widgets, small windows (`smallwin`), tabs and rows that go sideways (`sideways`), the system font, accessibility (`theme::apply_accessibility`),
 drop-downs (`packages/yggdrasil-ui`). Programs outside this repository depend on it by git URL pinned to a commit, so a change
 to its public functions reaches them only when they move their pin. Its functions take eframe's and egui's types, those of
 eframe/egui 0.38, so a program moving its pin to a commit with 0.38 moves to eframe 0.38 with it
