@@ -137,7 +137,7 @@ fn heic_and_avif_are_read_locked_in() {
         for cut in [20, whole.len() / 3, whole.len() / 2, whole.len() - 9] {
             std::fs::write(d.join(name), &whole[..cut]).unwrap();
             if let Err(why) = read(&d.join(name)) {
-                assert!(why.starts_with("it "), "{name} at {cut}: {why}");
+                assert!(why.starts_with("it"), "{name} at {cut}: {why}");
             }
         }
         for i in (12..whole.len()).step_by(whole.len() / 40 + 1) {
@@ -145,7 +145,7 @@ fn heic_and_avif_are_read_locked_in() {
             wrong[i] ^= 0xff;
             std::fs::write(d.join(name), &wrong).unwrap();
             if let Err(why) = read(&d.join(name)) {
-                assert!(why.starts_with("it "), "{name} with a wrong byte at {i}: {why}");
+                assert!(why.starts_with("it"), "{name} with a wrong byte at {i}: {why}");
             }
         }
     }

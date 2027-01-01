@@ -137,7 +137,7 @@ fn an_app_is_read_out_as_its_row_shows_it() {
     ] {
         assert!(is(role, name).is_some(), "no {name:?} in {names:?}");
     }
-    assert!(is(Role::Button, "Notes: at work").is_some_and(|n| n.is_disabled()), "{names:?}");
+    assert!(is(Role::Button, "Notes: in progress").is_some_and(|n| n.is_disabled()), "{names:?}");
     assert!(is(Role::Button, "Chat: Waiting").is_some_and(|n| n.is_disabled()), "{names:?}");
 
     app.page = Page::History;

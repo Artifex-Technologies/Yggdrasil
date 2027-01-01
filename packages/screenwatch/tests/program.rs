@@ -26,9 +26,9 @@ impl World {
              *PreparingForSleep) echo 'b false';;\n*) echo \"busctl $*\" >> '{}';;\nesac\n",
             calls.display()
         );
-        // the notice's first button, at once
+        // the notice's first button, at once. (It can be taken back from the moment that its call is written down)
         let notify = format!(
-            "echo \"notify-send $*\" >> '{0}/calls'\ncase \"$*\" in *-A*) if [ -e '{0}/waits' ]; then trap 'echo taken back >> {0}/calls; exit 1' INT; \
+            "trap 'echo taken back >> {0}/calls; exit 1' INT\necho \"notify-send $*\" >> '{0}/calls'\ncase \"$*\" in *-A*) if [ -e '{0}/waits' ]; then \
              while :; do /usr/bin/sleep 0.05; done; else echo restart; fi;; esac\n",
             dir.display()
         );

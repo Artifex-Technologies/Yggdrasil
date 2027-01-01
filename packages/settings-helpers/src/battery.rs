@@ -585,7 +585,7 @@ mod tests {
         bat(&root.join("BAT0"), &[("status", "Charging"), ("charge_control_end_threshold", "80")]);
         let b = find(&root).unwrap();
         // to 80 % of 49.29 Wh from 36.7 Wh at 20.17 W
-        assert_eq!(b.note(), "Charging: 80 % in 8 min");
+        assert_eq!(b.note(), "Charging, 80 % in 8 min");
         assert_eq!(b.icon(), "battery-level-90-charging-symbolic");
         std::fs::remove_dir_all(&root).unwrap();
     }

@@ -563,7 +563,7 @@ mod tests {
         pc.left(note("Some start-up files.", true));
         let (came, went) = look(&mut w, &pc);
         assert_eq!((came.len(), went), (2, vec![alone.id]));
-        assert!(is_restart(&came[1]) && came[1].body.contains("do that first"), "{}", came[1].body);
+        assert!(is_restart(&came[1]) && came[1].body.contains("Do that first"), "{}", came[1].body);
         assert_eq!(look(&mut dir.watch(&[&came[0], &came[1]]), &pc), (vec![], vec![]), "nor again at the next sign-in");
         pc.left(None);
         let (again, went) = look(&mut w, &pc);
@@ -626,7 +626,7 @@ mod tests {
         assert_eq!((n.summary.as_str(), n.urgency, labels(n)), ("Some start-up files are not finished", 1, vec!["Show in Agora"]));
         assert!(n.body.starts_with("You can still restart. To fix this"), "{}", n.body);
         assert!(n.asks.is_none() && !is_restart(n), "it goes by itself");
-        assert!(is_restart(question) && question.body.ends_with("do that first, then restart."), "{}", question.body);
+        assert!(is_restart(question) && question.body.ends_with("Do that first, then restart."), "{}", question.body);
         let mut w = dir.watch(&[n, question]);
         assert_eq!(look(&mut w, &pc), (vec![], vec![]), "not again at the next sign-in");
         // the same update turns out worse: critical now

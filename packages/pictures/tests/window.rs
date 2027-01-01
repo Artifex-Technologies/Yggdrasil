@@ -565,7 +565,7 @@ fn enter_on_the_picture_keeps_what_is_chosen() {
     w.tap(Key::T);
     w.until(|w| w.says("Text found: 4 words"));
     w.press(Key::ArrowRight, Modifiers::SHIFT);
-    assert!(w.says("Lake, 1 of 4 words chosen"), "what a screen reader says: {:?}", w.words());
+    assert!(w.says("Lake, 1 of 4 words selected"), "what a screen reader says: {:?}", w.words());
     w.tap(Key::Tab);
     w.tap(Key::Enter);
     assert!(w.said("1 of 4 words: Lake"), "{:?}", w.words());

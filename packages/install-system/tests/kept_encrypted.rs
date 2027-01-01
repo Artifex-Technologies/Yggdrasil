@@ -441,7 +441,7 @@ fn a_home_that_cannot_be_looked_at_stops_the_install() {
         _ = std::fs::write(format!("{target}/home"), "");
     }));
     assert_eq!(live.run(&mut f, &[], &plan("/home", "", false)), 1, "{:?}", f.out);
-    assert!(f.out.iter().any(|l| l.starts_with("ERROR ") && l.contains("Couldn't read")), "{:?}", f.out);
+    assert!(f.out.iter().any(|l| l.starts_with("ERROR ") && l.contains("couldn't be read")), "{:?}", f.out);
     assert!(f.program_calls("useradd").is_empty());
 }
 

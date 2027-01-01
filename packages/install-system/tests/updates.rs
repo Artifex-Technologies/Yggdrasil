@@ -253,7 +253,7 @@ fn an_unattended_install_waits_for_the_updates_but_not_forever() {
         let what = format!("{after} {ready}");
         assert_eq!(live.run(&mut f, &[], &plan_with(&[])), 0, "{what}: {:?}", f.out);
         assert_eq!(f.slept_ms, slept, "{what}");
-        assert_eq!(said(&f, "INFO waiting for the updates").len(), usize::from(slept > 0), "{what}");
+        assert_eq!(said(&f, "INFO waiting for updates").len(), usize::from(slept > 0), "{what}");
         assert_eq!(f.out.contains(&"UPDATES INSTALLED".to_string()), installed, "{what}: {:?}", f.out);
         assert_eq!(f.out.contains(&late.to_string()), after == HOUR, "{what}");
         assert_eq!(live.read("var/log/yggdrasil-install-timing.json").contains("waiting for the updates"), slept > 0, "{what}");

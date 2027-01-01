@@ -302,7 +302,7 @@ mod tests {
         let huge = "#!/bin/sh\n[ \"$1\" = extract ] || exit 9\nfor last; do :; done\nmkdir \"$last\" && truncate -s 300M \"$last/a\"\necho \"{\\\"files\\\":[{\\\"path\\\":\\\"$last/a\\\"}],\\\"refused\\\":null}\"\n";
         let (guard, a) = (script(&s.0, "huge", huge), zip(&s.0, "a.zip", "a", "a"));
         let e = open(&s.0, Some(&guard), &a, "a").unwrap_err();
-        assert!(e.starts_with("it unpacks to 300 MB, too large"), "{e}");
+        assert!(e.starts_with("it's 300 MB when extracted, too large"), "{e}");
         let mine = s.0.join("open").join(std::process::id().to_string());
         assert_eq!(names(&mine), [""; 0]);
         let x = ExtractSpec { allow_large: true, ..spec(&a, &["a"], Put::Open, &s.0.join("open")) };

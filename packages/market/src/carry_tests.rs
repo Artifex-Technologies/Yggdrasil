@@ -86,7 +86,7 @@ fn a_list_reads_as_it_was_written() {
         others: vec![Item { name: "driver-dkms".into(), source: aur(&["driver-dkms"]) }],
     };
     let text = write(&l);
-    assert!(text.contains("no settings and no files"), "the file says what it is: {text}");
+    assert!(text.contains("not their settings or files"), "the file says what it is: {text}");
     let back = read(&text).unwrap();
     assert_eq!((back.saved.as_str(), sources(&back.apps), sources(&back.others)), ("2026-12-30", sources(&l.apps), sources(&l.others)));
     assert!(back.apps.iter().all(|i| i.name.is_empty()), "the names in the file are not believed");

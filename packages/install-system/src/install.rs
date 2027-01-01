@@ -3850,7 +3850,7 @@ mod tests {
             )
         );
         // its free space unknown: a small one is not used blind, one of the old minimum's size is
-        assert!(manual_fits(&kept, &[beside_windows(100, None)], Loader::Grub).unwrap().unwrap().contains("could not be read"));
+        assert!(manual_fits(&kept, &[beside_windows(100, None)], Loader::Grub).unwrap().unwrap().starts_with("couldn't read the free space"));
         assert_eq!(manual_fits(&beside_windows_plan(300, "null"), &[beside_windows(300, None)], Loader::Grub).unwrap(), None);
         // formatted for the install, its size counts, not what was on it
         let formatted = beside_windows_plan(100, r#""vfat""#);

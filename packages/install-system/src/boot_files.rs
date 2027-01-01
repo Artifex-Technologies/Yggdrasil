@@ -166,7 +166,7 @@ fn same_size(len: u64, e: &Entry) -> Result<(), String> {
 pub fn check(path: &str, e: &Entry, fat: bool) -> Result<(), String> {
     let m = std::fs::symlink_metadata(path).map_err(|err| why(&err))?;
     if !m.is_file() {
-        return Err("it is not a plain file".into());
+        return Err("it isn't a regular file".into());
     }
     same_size(m.len(), e)?;
     let mut sum = Sha256::new();
@@ -455,7 +455,7 @@ mod tests {
         assert_eq!(differs(|x| x.mode = 0o755), "its mode is 644, the record's 755");
         assert!(differs(|x| x.uid += 1).starts_with("its owner is "));
         assert_eq!(differs(|x| x.time = 1001), "its time is not the record's");
-        assert_eq!(check(d.path().to_str().unwrap(), &e, false).unwrap_err(), "it is not a plain file");
+        assert_eq!(check(d.path().to_str().unwrap(), &e, false).unwrap_err(), "it isn't a regular file");
         assert_eq!(check(&format!("{p}.none"), &e, false).unwrap_err(), "No such file or directory");
     }
 

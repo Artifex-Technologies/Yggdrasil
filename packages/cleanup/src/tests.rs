@@ -1044,7 +1044,7 @@ fn a_full_drive_can_be_cleaned() {
         let (downloads, others): (Vec<_>, Vec<_>) = shown.clone().into_iter().partition(|s| s.0 == Kind::Downloads);
         let done = clean(&at, pc, &downloads, &Stop::default());
         assert_eq!(done[0].failed.len(), 1, "{done:?}");
-        assert!(done[0].failed[0].starts_with("old: the drive is full, and the trash needs a little room"), "{done:?}");
+        assert!(done[0].failed[0].starts_with("old: the drive is full, and the trash needs a little space"), "{done:?}");
         assert_eq!(m.all(), before, "no empty record stays");
         let done = clean(&at, pc, &others, &Stop::default());
         assert!(done.len() == 3 && done.iter().all(|o| o.failed_count == 0 && o.freed >= 9000), "{done:?}");
@@ -1603,7 +1603,7 @@ fn big_old_files_and_what_belongs_to_a_program_is_none() {
     symlink(m.0.join("home/Machines/windows.qcow2"), pid.join("3")).unwrap();
     let o = m.cleaned(Kind::Big, items, after(OLD_DAYS));
     assert_eq!((o.moved, o.failed_count, o.freed), (2, 2, 0), "{o:?}");
-    assert!(o.failed.iter().any(|f| f.starts_with("Machines/windows.qcow2: a program that runs now")), "{o:?}");
+    assert!(o.failed.iter().any(|f| f.starts_with("Machines/windows.qcow2: a running app has it open")), "{o:?}");
     assert!(m.there("Videos/film.mkv") && m.there("Machines/windows.qcow2") && !m.there("Code/os/out/os.iso"));
     let record = fs::read_to_string(m.0.join("home/.local/share/Trash/info/os.iso.trashinfo")).unwrap();
     assert!(record.contains(&format!("Path={}\n", m.0.join("home/Code/os/out/os.iso").display())), "{record}");

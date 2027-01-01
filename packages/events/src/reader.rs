@@ -656,7 +656,7 @@ mod tests {
         assert!(problems_from(&program, &packages, NOW, &TimeZone::UTC, &AtomicBool::new(true)).unwrap().is_none());
         let broken = stand_in(&dir, "broken", "echo 'Failed to open the journal' >&2; exit 1");
         assert_eq!(problems_from(&broken, &packages, NOW, &TimeZone::UTC, &go).unwrap_err(), "journalctl: Failed to open the journal");
-        assert!(problems_from("/no/such/journalctl", &packages, NOW, &TimeZone::UTC, &go).unwrap_err().contains("could not be started"));
+        assert!(problems_from("/no/such/journalctl", &packages, NOW, &TimeZone::UTC, &go).unwrap_err().starts_with("Couldn't start"));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

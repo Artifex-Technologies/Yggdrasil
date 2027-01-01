@@ -248,7 +248,7 @@ mod tests {
         let a = plan(&c, "802-11-wireless-security", &[], ALLOW_INTERACTION).unwrap();
         assert_eq!(a.fields, vec![("psk".to_string(), "Password".to_string(), false)]);
         assert!(a.summary.contains("“Cafe”"), "{}", a.summary);
-        assert!(plan(&c, "802-11-wireless-security", &[], ALLOW_INTERACTION | REQUEST_NEW).unwrap().summary.contains("not accepted"));
+        assert!(plan(&c, "802-11-wireless-security", &[], ALLOW_INTERACTION | REQUEST_NEW).unwrap().summary.contains("wasn't accepted"));
         let r = reply("802-11-wireless-security", &a, &["hunter22".into()]);
         assert_eq!(<&str>::try_from(&r["802-11-wireless-security"]["psk"]).unwrap(), "hunter22");
     }

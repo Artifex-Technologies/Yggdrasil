@@ -94,7 +94,7 @@ mod tests {
         // a computer that runs in UTC
         std::fs::remove_file(&link).unwrap();
         std::os::unix::fs::symlink("../usr/share/zoneinfo/UTC", &link).unwrap();
-        assert_eq!(city(None), Err("UTC has no place in the time zone table".into()));
+        assert_eq!(city(None), Err("UTC has no location in the time zone table".into()));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -460,7 +460,7 @@ mod tests {
             assert!(!text.to_lowercase().contains("timeout") && text.ends_with('.'), "{text}");
         }
         let of_draft = |keeps| Cause::Draft.text("Proton Drive", keeps);
-        assert!(of_draft(false).contains("half upload") && of_draft(false).contains("mount it again"), "{}", of_draft(false));
+        assert!(of_draft(false).contains("incomplete upload") && of_draft(false).contains("mount it again"), "{}", of_draft(false));
         assert!(of_draft(true).contains("set to leave it there") && !of_draft(true).contains("mount it again"), "{}", of_draft(true));
     }
 

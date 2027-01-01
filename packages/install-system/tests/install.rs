@@ -3463,7 +3463,7 @@ fn a_failing_dry_run_or_shrink_leaves_the_partition_table_untouched() {
         let (p, _, _) = shrink_plan(100, &[]);
         assert_eq!(live.run(&mut f, &[], &p), 1, "{:?}", f.out);
         let error = f.out.iter().find(|l| l.starts_with("ERROR")).unwrap();
-        assert!(error.starts_with("ERROR Windows' partition /dev/vdz3 ") && error.ends_with(said), "{error}");
+        assert!(error.contains(" shrink Windows' partition /dev/vdz3. ") && error.ends_with(said), "{error}");
         assert!(f.calls.iter().all(|(a, _)| a[0] != "sfdisk" || a[1] == "-J"), "{:?}", f.calls);
         // (the clean-up after a failure closes what might be open: cryptsetup close changes no disk)
         let made = |a: &[String]| a[0] == "wipefs" || a[0].starts_with("mkfs") || (a[0] == "cryptsetup" && a[1] != "close");

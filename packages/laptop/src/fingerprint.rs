@@ -304,7 +304,7 @@ mod tests {
             assert!(!t.why_not().contains("Secure Boot"), "switched on, the unsigned boot loader would not start: {}", t.why_not());
             let t = Trust { secure_boot: false, keys_enrolled: None, encrypted };
             assert!(!t.ok() && t.why_not().starts_with("The reader can't be used on this system yet"), "{}", t.why_not());
-            assert!(t.why_not().contains("not known") && !t.why_not().contains("until"), "{}", t.why_not());
+            assert!(t.why_not().contains("isn't known") && !t.why_not().contains("until"), "{}", t.why_not());
         }
         assert_eq!(
             Trust { secure_boot: false, keys_enrolled: Some(true), encrypted: true }.why_not(),
@@ -365,7 +365,7 @@ mod tests {
     fn steps_are_said_in_words() {
         assert_eq!(words("enroll-completed"), "Fingerprint added");
         assert!(words("enroll-retry-scan").starts_with("Not quite"));
-        assert!(words("something new").contains("could not"));
+        assert!(words("something new").starts_with("Couldn't read"));
         let s = Status {
             installed: true,
             reader: Some("Synaptics Sensors".into()),

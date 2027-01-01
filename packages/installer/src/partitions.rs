@@ -760,8 +760,8 @@ fn shrink(disk_size: u64, parts: &[Part], largest: u64, needs: u64, wanted: Opti
 }
 
 /// What shrinking Windows to install beside it does, in the words the Disk page, the question before the disk work and the
-/// Summary use ("Windows' C: shrinks from 925 GB to 600 GB, Labyrinth OS goes into the 325 GB made; Windows checks its disk at
-/// its next start").
+/// Summary use ("Windows' C: drive shrinks from 925 GB to 600 GB, Labyrinth OS uses the 325 GB this frees up, and Windows checks
+/// its disk the next time it starts").
 pub fn shrink_line(os: &str, from: u64, to: u64, size: u64) -> String {
     format!("{}, {os} uses the {} this frees up, and {CHECKS_ITS_DISK}", shrinks(from, to), human_size(size))
 }
@@ -2018,7 +2018,7 @@ mod tests {
         let mut esp = manual.clone();
         esp.set_use("new:1", None);
         esp.set_use(&parts[0].path, Some(Use { mount: "/boot/efi".into(), format: Some("vfat".into()) }));
-        assert_eq!(problem(&esp, size, &parts, "gpt").as_deref(), Some("An EFI partition that also holds /boot needs at least 1 GB"));
+        assert_eq!(problem(&esp, size, &parts, "gpt").as_deref(), Some("An EFI partition that also contains /boot needs at least 1 GB"));
         // with GRUB none of it
         let mut grub = esp.clone();
         grub.loader = Loader::Grub;

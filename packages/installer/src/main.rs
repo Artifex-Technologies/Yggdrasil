@@ -5925,7 +5925,7 @@ mod tests {
         assert_eq!(bullets.first().map(|b| b.as_str()), Some(format!("•  {line}").as_str()), "{said:?}");
         // the Done page
         app.page = Page::Done;
-        assert!(window_says(&mut app).iter().any(|t| t.starts_with("Windows checks its disk the next time it starts")));
+        assert!(window_says(&mut app).iter().any(|t| t.starts_with("Windows will check its disk the next time it starts")));
         // a smaller room chosen: Windows keeps more
         app.shrink_to = Some(100 * GIB);
         assert!(app.disk_changes()[0].1[0].starts_with("Windows' C: drive shrinks from 925 GB to 825 GB"), "{:?}", app.disk_changes());
@@ -6009,7 +6009,7 @@ mod tests {
         let says = |app: &mut App, words: &str| page_says(app, App::disk_page).iter().any(|(_, t)| t.contains(words));
         let mut app = App::new();
         app.demo("disk-manual-shrink");
-        let line = "Windows' C: drive shrinks from 925 GB to 600 GB; Windows checks its disk the next time it starts";
+        let line = "Windows' C: drive shrinks from 925 GB to 600 GB, and Windows checks its disk the next time it starts";
         assert!(says(&mut app, line));
         let d = app.chosen_disk().unwrap().clone();
         let c = d.parts[2].clone();
