@@ -412,7 +412,7 @@ mod tests {
                 title: "This computer may not start again ".repeat(2).trim().into(),
                 text: text.trim().into(),
                 command: command.trim().into(),
-                warning: "If you shut down now, your computer might not start again. This needs an administrator.".into(),
+                warning: "If you shut down now, your computer might not start again. Only an administrator can shut down now.".into(),
                 button: "Shut down anyway".into(),
                 part: None,
             };

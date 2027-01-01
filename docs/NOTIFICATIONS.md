@@ -318,7 +318,7 @@ When the computer was started into a restore point, from the boot menu or with *
 else on the screen says so. So the panel does after the sign-in (`packages/panel/src/older.rs`): "You're using a restore point", the
 day it is from, that apps installed and system settings changed there will be lost at the restart, and that my personal files are
 kept. Where the home folder is part of the layer in memory, it begins with the files saved there being lost too. "The next restart
-takes you back to your current system." is said only where the boot loader makes that certain.
+takes you back to your normal system." is said only where the boot loader makes that certain.
 - It stays on screen until it is answered, and comes once in a session. **Restart** is the start menu's, with its countdown.
   **Later** closes it. A click beside the buttons does nothing. Settings > Restore points says the same as the notice.
 - The notice comes from the panel of the older version. A restore point from before this version of Yggdrasil has none that knows of

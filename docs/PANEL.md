@@ -284,7 +284,7 @@ asks logind whether a program holds the shutdown. Then it closes nothing yet, an
 - **Logging out** waits for an update too, whoever runs it: one started from the desktop ends with the session, and while the
   graphics libraries are half replaced the login screen cannot start, so the screen would stay black. It also waits for my own
   programs that hold the shutdown, such as a copy. What the system itself is doing goes on without the session, so that is not
-  waited for, and at the end the box speaks only of my own programs.
+  waited for, and at the end the box only says "Ready to log out".
 
 **A restart for a restore point** (Settings > Restore points, **Start once…**) is `yggdrasil-logout reboot-once`. The restore point
 was chosen for the next start before it. When that restart does not come about, because I cancel it or because logind refuses it,
@@ -342,8 +342,8 @@ What goes to sleep by itself has nobody to ask and only suspends then: the idle 
 that would come later. A battery that is almost empty (5 %) is the exception: there both hibernate all the same, since an empty
 battery ends the session for certain. The battery watch only ever suspends, so the note changes nothing for it.
 
-On a system that leaves no such note, nothing here ever asks about an update; the box says that it has ended, not that it went
-well.
+On a system that leaves no such note, nothing here ever asks about an update; "Ready to restart" means that nothing holds any more, not
+that the update went well.
 
 Tests: `packages/compositor/tests/hold.rs`, `packages/session/tests/own_session.rs`, `packages/yggdrasil-conf/tests/hold.rs`, all
 with a made-up logind and a made-up note.

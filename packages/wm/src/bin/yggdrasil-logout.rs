@@ -32,11 +32,11 @@ use yggdrasil_conf::hold::{self, Answer, Hold, Note, What};
 use yggdrasil_conf::start_once;
 use yggdrasil_wm::{Desk, Window};
 
-/// The programs still open, for the notification: the first three titles (else the class), "and others" after that.
+/// The apps still open, for the notification: the first three titles (else the class), "and others" after that.
 fn names(windows: &[Window]) -> String {
     let mut seen: Vec<String> = vec![];
     for w in windows {
-        let n = [w.title.as_str(), w.class.as_str()].into_iter().find(|s| !s.is_empty()).unwrap_or("a program").to_string();
+        let n = [w.title.as_str(), w.class.as_str()].into_iter().find(|s| !s.is_empty()).unwrap_or("an app").to_string();
         if !seen.contains(&n) {
             seen.push(n);
         }
@@ -46,7 +46,7 @@ fn names(windows: &[Window]) -> String {
     }
     let mut s = seen.iter().take(3).cloned().collect::<Vec<_>>().join(", ");
     if seen.len() > 3 {
-        s.push_str(" and others");
+        s.push_str(", and others");
     }
     s
 }
@@ -148,9 +148,21 @@ fn shown(what: &str, now: &InTheWay) -> Shown {
         }
         _ if now.note.is_some() || now.update() => format!("If you {name} now, your computer might not start again."),
         (_, 0) => String::new(),
-        _ => format!("If you {name} now, unfinished work could be lost."),
+        (_, n) => {
+            let it = if n == 1 { "it" } else { "they" };
+            // (the memory is kept: what goes on there is only cut off)
+            let lost = if what == "hibernate" { "" } else { " and you could lose work" };
+            format!("If you {name} now, {it} might not finish{lost}.")
+        }
     };
-    let last_said = if holds.is_empty() { String::new() } else { format!("Last status: {holds}") };
+    let last_said = match now.held.first() {
+        None => String::new(),
+        Some(h) if h.update => format!("Last status: {holds}"),
+        Some(_) => {
+            let (title, text) = hold::titled(&now.held);
+            line(&[&hold::ended(&format!("Last status: {title}")), &text])
+        }
+    };
     let (title, text) = match (&now.note, now.held.first(), now.silent) {
         (Some(note), _, false) => (note.title.clone(), line(&[&note.text, &holds])),
         (Some(note), _, true) => (note.title.clone(), line(&[&note.text, hold::NOT_RESPONDING, &last_said])),
@@ -207,7 +219,7 @@ fn tell(s: &Shown) {
         words.extend([hold::TO_FIX, &s.command]);
     }
     let (title, text) = (s.title.clone(), words.join(" "));
-    std::thread::spawn(move || run("notify-send", &["-a", "Desktop", "-u", "critical", "-i", "dialog-warning", &title, &text]));
+    std::thread::spawn(move || run("notify-send", &["-a", "Desktop", "-u", "critical", "-i", "dialog-warning", "--", &title, &text]));
 }
 
 /// The box on the screen: `yggdrasil-polkit --wait` (its src/wait.rs), which is there without the panel too, in Safe Mode.
@@ -232,10 +244,11 @@ impl WaitBox {
         Some(WaitBox { child, answers, shows: String::new() })
     }
 
-    fn show(&mut self, s: &Shown, refused: bool) {
+    /// `refused`: what was pressed and then not allowed ("restart").
+    fn show(&mut self, s: &Shown, refused: Option<&str>) {
         let part = s.part.map(|p| p.to_string()).unwrap_or_default();
-        let more = if refused { "This needs an administrator." } else { "" };
-        let warning = [s.warning.as_str(), more].join(" ");
+        let more = refused.map(|name| format!("Only an administrator can {name} now.")).unwrap_or_default();
+        let warning = [s.warning.as_str(), &more].join(" ");
         let line = format!("{}\t{}\t{}\t{}\t{}\t{part}\n", s.title, s.text, s.command, warning.trim(), s.button);
         if line == self.shows {
             return;
@@ -324,7 +337,7 @@ struct Call {
     last: Option<InTheWay>,
     /// When logind last answered.
     heard: Instant,
-    /// The notices so far, by their title: each comes once.
+    /// What the notices so far were about (`about`): each comes once.
     told: Vec<String>,
 }
 
@@ -398,11 +411,29 @@ impl Call {
         None
     }
 
-    /// The notice of what the box says, once. None while it only waits to hear that nothing is in the way: that is no news.
+    /// What a notice is about, whatever names and numbers stand in it: that a copy has ended is another one than that an update has.
+    fn about(&self) -> String {
+        let named = &self.named;
+        match (&named.note, named.held.len(), named.silent) {
+            (Some(note), ..) => format!("note: {}", note.title),
+            (_, 0, true) => "asks".into(),
+            (_, 0, _) => match &self.last {
+                Some(last) if last.note.is_some() => "ready after a note".into(),
+                Some(last) if last.update() => "ready after an update".into(),
+                _ => "ready after an app".into(),
+            },
+            (_, _, true) => "silent".into(),
+            _ if named.update() => "an update".into(),
+            (_, 1, _) => "an app".into(),
+            _ => "apps".into(),
+        }
+    }
+
+    /// The notice of what the box says, once.
     fn tell_once(&mut self, s: &Shown) {
-        let only_asks = self.named.silent && !self.named.is();
-        if !only_asks && !self.told.contains(&s.title) {
-            self.told.push(s.title.clone());
+        let about = self.about();
+        if !self.told.contains(&about) {
+            self.told.push(about);
             tell(s);
         }
     }
@@ -425,7 +456,7 @@ impl Call {
         let mut refused = false;
         loop {
             if let Some(b) = &mut the_box {
-                b.show(&shows, refused);
+                b.show(&shows, refused.then(|| words(&self.what)[0]));
             }
             let answer = match &the_box {
                 Some(b) => b.answers.recv_timeout(LOOK),
@@ -485,7 +516,8 @@ impl Call {
             self.named = InTheWay { silent: self.now.silent && !short, ..self.now.clone() };
             let before = std::mem::replace(&mut shows, shown(&self.what, &self.named));
             refused &= press(&self.what, &self.named, &self.named) == Some(Go::Past);
-            if shows.title != before.title && (self.named.note.is_some() || !self.named.is()) {
+            // (that the system is only asked once more is no news while a box says it)
+            if shows.title != before.title && (self.named.note.is_some() || !self.named.is() && !self.named.silent) {
                 self.tell_once(&shows);
             }
             if self.now.is() || self.now.silent {
@@ -603,8 +635,8 @@ fn close_windows(desk: &Desk, what: &str, turn: &Turn) {
     let (why, text) = match left {
         Some(left) => {
             let left = names(&left);
-            let text = "didn't close. Check for unsaved work, close it, and try again. Your screen was locked in the meantime.";
-            (format!("still open: {left}"), format!("{left} {text}"))
+            let text = "Check for unsaved work, close any open windows, and try again. Your screen was locked in the meantime.";
+            (format!("still open: {left}"), format!("{} {text}", hold::ended(&format!("Still open: {left}"))))
         }
         None => {
             let (command, does) = match what {
@@ -612,14 +644,14 @@ fn close_windows(desk: &Desk, what: &str, turn: &Turn) {
                 _ => ("systemctl reboot", "restart"),
             };
             let text = format!(
-                "The desktop isn't responding, so your apps couldn't be checked for unsaved work. Nothing was closed, and your screen \
-                 was locked. Try again in a moment. If that doesn't work, run {command} in a terminal to {does} without saving."
+                "The desktop isn't responding, so your apps couldn't be checked for unsaved work. You're still signed in, and your \
+                 screen was locked. Try again in a moment. If that doesn't work, run {command} in a terminal to {does} without saving."
             );
             ("the compositor does not answer".into(), text)
         }
     };
     journal(&format!("{what} stopped: {why}"));
-    run("notify-send", &["-a", "Desktop", "-u", "critical", "-i", "dialog-warning", &format!("Couldn't {}", words(what)[0]), &text]);
+    run("notify-send", &["-a", "Desktop", "-u", "critical", "-i", "dialog-warning", "--", &format!("Couldn't {}", words(what)[0]), &text]);
     run("loginctl", &["lock-session"]);
     std::process::exit(1);
 }
@@ -665,7 +697,7 @@ fn needless() -> bool {
     journal("reboot stopped: the restore point for it has left the boot menu");
     let text = "The restore point you chose is no longer in the boot menu because software was installed, updated, or removed. To choose \
                 another one, go to Settings > Restore points.";
-    run("notify-send", &["-a", "Desktop", "-u", "critical", "-i", "dialog-warning", "Your computer wasn't restarted", text]);
+    run("notify-send", &["-a", "Desktop", "-u", "critical", "-i", "dialog-warning", "--", "Your computer wasn't restarted", text]);
     true
 }
 
@@ -717,7 +749,7 @@ fn main() {
     }
     if what == "hibernate" {
         if let Err(why) = hold::sleep(&what) {
-            run("notify-send", &["-a", "Desktop", "-i", "dialog-information", "Couldn't hibernate", &why]);
+            run("notify-send", &["-a", "Desktop", "-i", "dialog-information", "--", "Couldn't hibernate", &why]);
             std::process::exit(1);
         }
         return;
@@ -747,11 +779,8 @@ mod tests {
             yggdrasil_wm::own::parse_client(&format!("1\t{class}\t{title}\t0,0\t100x100\t1\t-\tDP-1\t0")).unwrap()
         };
         assert_eq!(names(&[]), "");
-        assert_eq!(
-            names(&[w("notes.txt", "editor"), w("", "player"), w("", ""), w("notes.txt", "editor")]),
-            "notes.txt, player, a program"
-        );
-        assert_eq!(names(&[w("a", ""), w("b", ""), w("c", ""), w("d", "")]), "a, b, c and others");
+        assert_eq!(names(&[w("notes.txt", "editor"), w("", "player"), w("", ""), w("notes.txt", "editor")]), "notes.txt, player, an app");
+        assert_eq!(names(&[w("a", ""), w("b", ""), w("c", ""), w("d", "")]), "a, b, c, and others");
     }
 
     #[test]
@@ -806,13 +835,14 @@ mod tests {
         assert_eq!(
             all("poweroff", &way(&[&program("Minos")])),
             "Waiting for Minos|Copying 3 files. Your computer will shut down when it's finished.||\
-             If you shut down now, unfinished work could be lost."
+             If you shut down now, it might not finish and you could lose work."
         );
+        assert_eq!(all("hibernate", &way(&[&program("Minos")])).split('|').nth(3), Some("If you hibernate now, it might not finish."));
         let two = way(&[&program("Minos"), &program("Backup")]);
         assert_eq!(
             all("poweroff", &two),
             "Waiting for 2 apps|Minos: Copying 3 files. Backup: Copying 3 files. Your computer will shut down when they're \
-             finished.||If you shut down now, unfinished work could be lost."
+             finished.||If you shut down now, they might not finish and you could lose work."
         );
         // what an update left: the operating system's words and its command, and what holds besides
         assert_eq!(
@@ -833,7 +863,7 @@ mod tests {
         );
         assert_eq!(
             all("reboot", &silent(both.clone())),
-            "May not start|Repair it first. The system isn't responding. Last status: Minos: Copying 3 files.\
+            "May not start|Repair it first. The system isn't responding. Last status: Waiting for Minos. Copying 3 files.\
              |run0 repair|If you restart now, your computer might not start again."
         );
         // nothing any more

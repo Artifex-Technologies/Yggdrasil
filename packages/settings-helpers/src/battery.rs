@@ -392,7 +392,7 @@ fn watch() -> i32 {
                             notify(
                                 "critical",
                                 "Plug in your computer now",
-                                &format!("The battery is almost empty, and your computer couldn't hibernate. {why}"),
+                                &format!("The battery is almost empty, and your computer couldn't go to sleep. {why}"),
                             );
                         }
                     }
