@@ -437,6 +437,9 @@ kind = recovery
 undo_update = /usr/bin/labyrinth-rollback last-update     # puts the system back to right before its last update
 rollback = /usr/bin/labyrinth-rollback     # optional: takes list, a restore point's number, undo
 boot_menu = the two newest restore points from before an update (the fresh install until there are two)   # optional
+boot_menu_grub = every restore point (those from before the update that added this come up read-only and without a desktop)   # optional
+start_once = /usr/bin/labyrinth-start-once     # optional: takes list, set with a restore point's number, cancel
+taken = labyrinth.taken     # optional: the word on an older version's kernel line that says when it was taken
 ```
 
 Safe Mode's menu ([SAFE_MODE.md](SAFE_MODE.md)) offers **Undo the last update** when a file of this kind names `undo_update`: the
@@ -448,7 +451,7 @@ update has no snapshots of its own ([CONTRACTS.md](CONTRACTS.md)): it goes with 
 in the menu.
 
 Settings > Restore points uses the same file to say how to go back to a restore point, and names only what the file says the
-system has; it runs none of these commands:
+system has; it runs none of these:
 
 - With `undo_update`: Safe Mode's entry, by what it does (puts the system back to before the last update), never its program.
 - With `rollback`: how to use that program in a terminal, as root through `run0`. The program (an absolute path, and its own
@@ -457,11 +460,44 @@ system has; it runs none of these commands:
   names it by its file name when it is in /usr/bin, else by its whole path (`run0` looks a bare name up on the caller's PATH).
 - With `boot_menu`, on a system that starts through systemd-boot (`/etc/kernel/cmdline` exists): to hold the space bar while
   the computer starts to try an older version from the boot menu, which offers what the key says (its words follow
-  "which offers"). On GRUB the key is not used.
+  "which offers").
+- With `boot_menu_grub`, on a system that starts through GRUB: to choose the older version in the boot menu, which offers what
+  this key says. GRUB's menu has every snapshot (grub-btrfs), but one comes up with a desktop only where the operating system
+  sees to it, so the words say which do not.
 
 Without `rollback` the page says where Snapper keeps the restore points' files, to copy back by hand (with `undo_update`, for
 any but the one from before the last update); with neither key, or without the file, it says it knows no way on this system
 to put a whole restore point back.
+
+**Start once** (`start_once`) starts a restore point at the next start and only then, to look at it. It is a program (an absolute
+path, with its own arguments if it needs any) that Settings runs with `pkexec`, and it takes these words. Give each word a polkit action
+of its own (`org.freedesktop.policykit.exec.argv1`): `pkexec` takes the first action that fits the program, in no order, so one without
+a word can ask for a password where `list` should not.
+
+- `list` prints one line of JSON and never asks for a password, since Settings asks each time the page opens:
+  `{"points":[41,38],"why":null,"chosen":null,"password":false}`. `points` are Snapper's numbers of the restore points that can be
+  started so; the others have no button, and where there are both, a line under the list says so, with what the boot menu has (`boot_menu`, `boot_menu_grub`). `why` is a
+  sentence when none can be right now, such as while the system is hibernated or when the boot menu's file is not one that the
+  program may change; the page shows it in place of the buttons.
+  `chosen` is the one the next start will start, if this program was told so. `password` is true when the older version may ask for
+  the disk's password or its recovery key where the system itself does not; the question before the restart says it then.
+- `set` and a restore point's number make it the one that the next start starts. This asks for an administrator. The start after that one
+  has to be the normal system again, also when the older version was switched off hard.
+- `cancel` takes that choice back, without a question also in a session that is not in front, and leaves one alone that another program made.
+
+It ends with 0, or with another number and a sentence on standard error. Settings restarts the computer after the choice. When
+that restart does not come about, also because I log out or shut down instead, the choice is taken back ([PANEL.md](PANEL.md), "A
+restart while programs are updated"). A choice made without that restart stays for the next start, also after a shutdown, and the page
+shows it with **Take back**, also to somebody who may not see the restore points.
+
+Right before that restart `list` is asked once more, without waiting long for it. When `chosen` is null by then, because packages were
+changed and the restore point has left the boot menu, the computer is not restarted and a notification says why.
+
+**In an older version** the panel says so after the sign-in, and Settings > Restore points says it in place of the list. Both are the
+older version's own programs, so a restore point from before this version of Yggdrasil says nothing. An older version is a system whose
+kernel line has `rootflags=` with a path that contains `/.snapshots/NUMBER/`, and whose `/` is an overlay (`systemd.volatile=overlay`
+makes it one). `taken` names the word on that line that says when it was taken, as `WORD=2026-12-28T19:05:09Z` (UTC); without it, or
+with anything else in it, the notice has no date.
 
 ### `settings-page` (an OS page in Settings)
 

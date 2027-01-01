@@ -48,6 +48,7 @@ SIZE=1920x1080
 #                                    tests/screenshots/agora (`app agora` shows the catalog of the system the script runs on)
 #   panel desktop|plain|start|calendar|fylgja N   the panel alone (with or without made-up notifications), its start menu,
 #                                    calendar, or Fylgja on section N
+#   panel older                      its notice in an older version (tests/screenshots/older)
 #   panel taskbar EDGE [start|quick|centre-dnd|centre-focus]   the Windows-style layout: the taskbar on EDGE (unlocked), with its
 #                                    start menu, quick settings (its Wi-Fi, sound and the rest: tests/screenshots/panel-fixture.json)
 #                                    or the notification centre open (made-up notifications; Do not disturb on, or a Focus of 25
@@ -77,6 +78,7 @@ declare -A ACTIONS=(
     [settings-storage-cleanup-big]="tap 1412 666; wait 1"
     [settings-storage-cleanup-system]="pointer 1100 600; wheel 30; wait 2"
     [settings-lock-screen-designs]="wait 30"
+    [settings-restore-once]="tap 1402 543; wait 2"
     [lock-screen]="key Left; wait 3"
     [lock-screen-mist]="key Left; wait 3"
     [settings-wallpaper]="wait 30"
@@ -126,6 +128,7 @@ shots() {
     shot calendar                       desktop panel calendar
     shot fylgja-stats                   desktop panel fylgja 2
     shot fylgja-notifications           desktop panel fylgja 3
+    shot older-version                  desktop panel older
     shot taskbar-menu                   desktop panel taskbar bottom
     shot taskbar-left-start             desktop panel taskbar left start
     shot quick-settings                 desktop panel taskbar bottom quick
@@ -198,6 +201,7 @@ shots() {
     shot settings-firewall              desktop settings firewall system
     shot settings-users                 desktop settings users system
     shot settings-restore               desktop settings restore system
+    shot settings-restore-once          desktop settings restore system
     shot settings-date-time             desktop settings datetime system
     shot settings-date-time-light       desktop settings datetime system
     shot settings-about                 desktop settings about system
@@ -485,11 +489,21 @@ EOF
 
     # an empty folder in place of /dev/input (YGGDRASIL_PANEL_INPUT): the panel never reads the computer's mice
     # made-up readings for quick settings (a debug build reads them: what plays, Wi-Fi networks, Bluetooth devices, sound)
-    YGGDRASIL_PANEL_INPUT=$work/input YGGDRASIL_PANEL_FIXTURE=$data/panel-fixture.json "$target/debug/yggdrasil-panel" > "$work/panel.log" 2>&1 &
-    pids+=($!)
-    for i in $(seq 300); do ctl layers | grep -q yggdrasil-dock && break; pause 0.1; done
-    ctl layers | grep -q yggdrasil-dock || { echo "the panel did not start:"; tail -20 "$work/panel.log"; exit 1; }
-    pause 2
+    # (start_panel [COMMAND ARGS...]: what it is started through)
+    start_panel() {
+        YGGDRASIL_PANEL_INPUT=$work/input YGGDRASIL_PANEL_FIXTURE=$data/panel-fixture.json "$@" "$target/debug/yggdrasil-panel" > "$work/panel.log" 2>&1 &
+        panel=$!
+        pids+=("$panel")
+        for i in $(seq 300); do ctl layers | grep -q yggdrasil-dock && break; pause 0.1; done
+        ctl layers | grep -q yggdrasil-dock || { echo "the panel did not start:"; tail -20 "$work/panel.log"; exit 1; }
+        pause 2
+    }
+    stop_panel() {
+        kill "$panel" 2>/dev/null; wait "$panel" 2>/dev/null || true
+        for i in $(seq 100); do ctl layers | grep -q yggdrasil-dock || break; pause 0.1; done
+    }
+    local panel
+    start_panel env
 
     shot() {
         local name=$1 m=$2 kind=$3
@@ -536,6 +550,12 @@ EOF
             plain) ;;
             start) panel_call ToggleStart ;;
             calendar) panel_call ToggleCalendar ;;
+            older)
+                # the panel looks once, when it starts; only this one has the files of an older version, and an operating system that
+                # says when it was taken
+                stop_panel
+                start_panel bwrap --dev-bind / / --ro-bind "$data/older/integrations" /usr/share/yggdrasil/integrations \
+                    --setenv YGGDRASIL_OLDER_ROOT "$data/older" --die-with-parent ;;
             fylgja)
                 # the Notifications section lists the desktop picture's notifications (sent here when that picture was not made)
                 if [ "$2" = 3 ] && [ "$notified" = 0 ]; then notifications; pause 10; fi
@@ -711,6 +731,10 @@ EOF
             case "$what" in
             start) panel_call ToggleStart ;;
             calendar) panel_call ToggleCalendar ;;
+            older)
+                stop_panel
+                rm -f "$work/run/yggdrasil-older-said"
+                start_panel env ;;
             fylgja) ctl key escape > /dev/null ;;
             # back to the macOS-style layout (its menu and start menu go with the taskbar)
             taskbar)

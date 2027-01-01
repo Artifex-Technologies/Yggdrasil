@@ -34,6 +34,7 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 use yggdrasil_conf::hold::{self, Answer, Hold, What};
+use yggdrasil_conf::start_once;
 
 const ME: &str = "yggdrasil-compositor-session";
 const NVIDIA: &str = "/proc/driver/nvidia/version";
@@ -123,13 +124,13 @@ pub fn autostart_steps(nvidia: bool, own_panel: Option<&Path>, game_stats: bool)
 
 /// What comes after the compositor ended: a restart or shut-down asked for from the session, or nothing.
 #[derive(Debug, PartialEq)]
-pub enum After {
+enum After {
     Systemctl(&'static str),
     Nothing,
 }
 
 /// `asked`: the after-session note (yggdrasil-logout writes "reboot" or "poweroff"); anything else is no order.
-pub fn after(asked: Option<&[u8]>) -> After {
+fn after(asked: Option<&[u8]>) -> After {
     let asked: Option<Vec<u8>> = asked.map(|a| a.iter().copied().filter(|&b| b != 0 && b != b'\n').collect());
     match asked.as_deref() {
         Some(b"reboot") => After::Systemctl("reboot"),
@@ -213,6 +214,48 @@ fn say(msg: &str) {
     }
 }
 
+/// A session begins, this one's or Safe Mode's: what is left in the runtime folder from one before it goes, which systemd keeps for some
+/// seconds after the last session. Where yggdrasil-logout leaves its order for this one.
+pub fn begins() -> PathBuf {
+    let after_file = runtime().join("yggdrasil-after-session");
+    let _ = std::fs::remove_file(&after_file);
+    // (the panel's notice of an older version, which comes once in a session)
+    let _ = std::fs::remove_file(runtime().join("yggdrasil-older-said"));
+    // (a session that was cut short before its restart into a restore point)
+    start_once::called_off(false);
+    after_file
+}
+
+/// The session has ended: what the order in AFTER_FILE says is done.
+pub fn ended(after_file: &Path, say: fn(&str)) {
+    let asked = std::fs::read(after_file).ok();
+    let then = after(asked.as_deref());
+    // the restart into a restore point goes on here. (Before the order goes: a yggdrasil-logout that is killed now looks for that first, and
+    // then whether the restart is its own still)
+    if then == After::Systemctl("reboot") && start_once::on_its_way() {
+        start_once::begin();
+    }
+    if asked.is_some() {
+        let _ = std::fs::remove_file(after_file);
+    }
+    // one that was on its way and does not come after all: the next start is the system's own
+    let called_off = || {
+        if let Some(done) = start_once::called_off(false) {
+            say(&format!("no restart: {done}"));
+        }
+    };
+    if then != After::Systemctl("reboot") {
+        called_off();
+    }
+    if let After::Systemctl(what) = then {
+        if !power(what, say) {
+            called_off();
+            // the login screen takes the console next: time to read why
+            std::thread::sleep(patience().min(Duration::from_secs(20)));
+        }
+    }
+}
+
 /// The runtime folder (where the session's after-session note is left).
 fn runtime() -> PathBuf {
     var("XDG_RUNTIME_DIR").map(PathBuf::from).unwrap_or_else(|| {
@@ -267,6 +310,11 @@ pub fn check_text(nvidia: bool, own_panel: Option<&Path>, compositor: &str) -> S
 /// How often the end of a hold is looked for.
 const LOOK: Duration = Duration::from_secs(2);
 
+/// How long the end of a hold, or logind's answer, is waited for.
+fn patience() -> Duration {
+    Duration::from_secs(var("YGGDRASIL_HOLD_PATIENCE").and_then(|s| s.to_str()?.parse().ok()).unwrap_or(600))
+}
+
 /// The one way on that needs nothing of a system that has stopped answering. (Whether another console can be signed in to then, or
 /// Ctrl+Alt+Del does anything, depends on what broke.)
 const NO_ANSWER: &str = "The system has stopped answering: if it stays so and the update is surely over by now, \
@@ -281,10 +329,12 @@ const NO_ANSWER: &str = "The system has stopped answering: if it stays so and th
 ///
 /// An update that left something to repair ends it: the computer stays on, and the console says why and how to repair it. Nobody
 /// may be there to answer a question. (A note that is there from the start is none of that: yggdrasil-logout has asked about it.)
-pub fn power(what: &str, say: fn(&str)) {
+///
+/// Whether the computer goes.
+fn power(what: &str, say: fn(&str)) -> bool {
     say(&format!("{what}, now that the session has ended"));
     let systemctl = var("YGGDRASIL_SYSTEMCTL").unwrap_or_else(|| "systemctl".into());
-    let patience = Duration::from_secs(var("YGGDRASIL_HOLD_PATIENCE").and_then(|s| s.to_str()?.parse().ok()).unwrap_or(600));
+    let patience = patience();
     // one line on the console, written over the last when it says something new
     let mut last = String::new();
     let mut show = |line: String| {
@@ -315,7 +365,7 @@ pub fn power(what: &str, say: fn(&str)) {
     let mut refused = 0;
     let end = 'refused: loop {
         if Command::new(&systemctl).arg(what).status().is_ok_and(|s| s.success()) {
-            return;
+            return true;
         }
         let mut held = match (look(), before.take()) {
             // (refused after an update, and no word why: the next transaction may have begun)
@@ -378,8 +428,7 @@ pub fn power(what: &str, say: fn(&str)) {
         end => format!("{} ", end.why()),
     };
     show(format!("{why}The computer stays on.\n"));
-    // the login screen takes the console next: time to read it
-    std::thread::sleep(patience.min(Duration::from_secs(20)));
+    false
 }
 
 /// The session: the compositor with its autostart, then what comes after it.
@@ -420,8 +469,7 @@ pub fn main() -> ! {
     // Restart and Shut down: yggdrasil-logout closes every window, writes "reboot" or "poweroff" here and ends the
     // compositor; this does it once the compositor has let go of the screen. A note
     // left from before (a session that never read it) is no order for this one.
-    let after_file = runtime().join("yggdrasil-after-session");
-    let _ = std::fs::remove_file(&after_file);
+    let after_file = begins();
     let me = std::env::current_exe().unwrap_or_else(|_| PathBuf::from(ME));
     if crate::safe::network_back() {
         say("networking is switched back on: a Safe Mode session without network ended before it could");
@@ -459,13 +507,7 @@ pub fn main() -> ! {
             Command::new("systemctl").args(["--user", "unset-environment", "WAYLAND_DISPLAY", "DISPLAY"]).stderr(Stdio::null()).status();
     }
 
-    let asked = std::fs::read(&after_file).ok();
-    if asked.is_some() {
-        let _ = std::fs::remove_file(&after_file);
-    }
-    if let After::Systemctl(what) = after(asked.as_deref()) {
-        power(what, say);
-    }
+    ended(&after_file, say);
     std::process::exit(0)
 }
 

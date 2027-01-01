@@ -35,7 +35,7 @@ use std::time::Instant;
 use yggdrasil_conf::hold::{self, Answer, What};
 
 use crate::known_good::{self, How};
-use crate::own_session::{self, After};
+use crate::own_session;
 use crate::run;
 
 const ME: &str = "yggdrasil-safe";
@@ -303,8 +303,7 @@ fn session(network: bool) -> i32 {
     if !network {
         network_off();
     }
-    let after_file = runtime.join("yggdrasil-after-session");
-    let _ = std::fs::remove_file(&after_file);
+    let after_file = own_session::begins();
     say(&match &kept {
         Some(k) => format!("Safe Mode with the copy kept {} ({} programs)", when(k.when), k.programs.len()),
         None => "Safe Mode with the installed programs: no copy has been kept yet".into(),
@@ -328,13 +327,7 @@ fn session(network: bool) -> i32 {
     }
     let _ = std::fs::remove_dir_all(&mine);
 
-    let asked = std::fs::read(&after_file).ok();
-    if asked.is_some() {
-        let _ = std::fs::remove_file(&after_file);
-    }
-    if let After::Systemctl(what) = own_session::after(asked.as_deref()) {
-        own_session::power(what, say);
-    }
+    own_session::ended(&after_file, say);
     0
 }
 

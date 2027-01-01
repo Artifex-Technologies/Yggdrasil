@@ -75,7 +75,7 @@ impl Machine<'_> {
     fn points(&self) -> Result<Vec<u64>, String> {
         let list = (self.run)("snapper", &["--jsonout", "-c", "root", "list"])?;
         let read = |p: &Path| std::fs::read_to_string(p).unwrap_or_default();
-        let running = running_point(&read(&self.mounts), &read(&self.started));
+        let running = yggdrasil_conf::older::running_point(&read(&self.mounts), &read(&self.started));
         old_points(&list, running).ok_or_else(|| "snapper's list is not understood".into())
     }
 }
@@ -97,15 +97,6 @@ fn run(program: &str, args: &[&str]) -> Result<String, String> {
 fn room(path: &Path) -> u64 {
     use std::os::unix::fs::MetadataExt;
     std::fs::symlink_metadata(path).map_or(0, |m| m.blocks() * 512)
-}
-
-/// The number of the restore point the computer was started from, when `/` is one. For an older version from the boot menu `/` is
-/// put together from it and from memory, so there the kernel's words tell (`rootflags=subvol=@/.snapshots/12/snapshot`).
-fn running_point(mounts: &str, started: &str) -> Option<u64> {
-    let number = |path: &str| path.split_once("/.snapshots/")?.1.split('/').next()?.parse().ok();
-    let root = mounts.lines().map(|l| l.split(' ').collect::<Vec<_>>()).rfind(|f| f.get(4) == Some(&"/"));
-    let mounted = root.and_then(|f| number(f.get(3)?));
-    mounted.or_else(|| started.split_whitespace().filter_map(|w| w.strip_prefix("rootflags=")).find_map(number))
 }
 
 /// Whether a restore point's description, pacman's command line, is an update of the whole system: -S with -u, in one word or
@@ -587,20 +578,6 @@ mod tests {
         ] {
             assert_eq!(updates_all(line), is, "{line}");
         }
-    }
-
-    #[test]
-    fn the_restore_point_that_runs_is_known_from_its_mount() {
-        let line = |root: &str| {
-            format!("22 1 0:20 / /proc rw - proc proc rw\n30 1 0:25 {root} / ro,relatime shared:1 - btrfs /dev/sda2 rw\n31 30 0:25 /@home /home rw - btrfs /dev/sda2 rw\n")
-        };
-        assert_eq!(running_point(&line("/@/.snapshots/123/snapshot"), ""), Some(123));
-        assert_eq!(running_point(&line("/@"), "quiet rootflags=subvol=/@ rw"), None);
-        assert_eq!(running_point("", ""), None);
-        // an older version from the boot menu
-        let overlay = "30 1 0:40 / / rw,relatime - overlay overlay rw,lowerdir=/sysroot\n";
-        let started = "root=UUID=1 rootflags=rw,subvol=@/.snapshots/12/snapshot systemd.volatile=overlay";
-        assert_eq!(running_point(overlay, started), Some(12));
     }
 
     #[test]

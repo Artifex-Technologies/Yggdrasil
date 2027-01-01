@@ -1,0 +1,2 @@
+52 1 0:44 / / rw,relatime shared:1 - overlay overlay rw,lowerdir=/sysroot
+37 52 0:38 /@home /home rw,noatime shared:66 - btrfs /dev/vda2 rw,subvol=/@home

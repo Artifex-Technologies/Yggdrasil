@@ -1,11 +1,14 @@
 //! Restore points: Snapper's snapshots of the system (btrfs). Read, create and delete them without the command line.
-//! Going back to one is not done from here (it changes what the computer boots into): the page says how (`going_back`), from
-//! what the operating system's `recovery` integration says it has (Safe Mode's Undo the last update, a program that puts a
-//! restore point back, the boot menu's older versions) and the boot loader (the boot menu's are named only on systemd-boot).
+//! One can be started once, to look at it, where the operating system has a program for that (`Once`). Going back to one for good
+//! is not done from here: the page says how (`going_back`), from what the operating system's `recovery` integration says it has
+//! (Safe Mode's Undo the last update, a program that puts a restore point back, the older versions in the boot menu of each loader).
+//! In a restore point that was started, the page says that and nothing else (`View`).
 
 use serde_json::Value;
 use std::path::Path;
 use std::sync::OnceLock;
+
+use yggdrasil_conf::older::Older;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Snap {
@@ -68,9 +71,9 @@ pub fn parse_list(json: &str) -> Vec<Snap> {
 }
 
 /// What to call a snapshot in the list. A pair snap-pac (snapper's pacman hook) took around a pacman command reads in plain
-/// words ("Before an update", "After installing foo"); any other description stays as it is.
+/// words ("Before an update", "After installing foo"); any other description is another program's words, on one line and not too long.
 pub fn title(s: &Snap) -> String {
-    match (s.description.as_str(), s.kind.as_str()) {
+    let title = match (s.description.as_str(), s.kind.as_str()) {
         ("timeline", _) => "Automatic (hourly)".to_string(),
         ("", "pre") => "Before a change".to_string(),
         ("", "post") => "After a change".to_string(),
@@ -78,6 +81,18 @@ pub fn title(s: &Snap) -> String {
         (d, "pre") => pacman_change(d).map_or_else(|| d.to_string(), |c| format!("Before {c}")),
         (d, "post") => pacman_change(&s.pre_description).map_or_else(|| d.to_string(), |c| format!("After {c}")),
         (d, _) => d.to_string(),
+    };
+    Some(yggdrasil_conf::hold::plain(&title, 100)).filter(|t| !t.is_empty()).unwrap_or_else(|| format!("Restore point {}", s.number))
+}
+
+/// When it was made: the day as this person's language and region write it, and the time as the desktop's clock does. What is no such
+/// time stays as Snapper wrote it.
+pub fn made(s: &Snap, clock_24h: bool) -> String {
+    let day = yggdrasil_conf::older::date_of_local(&s.date);
+    let time = s.date.split_once(' ').and_then(|(_, t)| t.parse::<jiff::civil::Time>().ok());
+    match (day, time) {
+        (Some(day), Some(time)) => format!("{day}, {}", time.strftime(if clock_24h { "%H:%M" } else { "%-I:%M %p" })),
+        _ => s.date.clone(),
     }
 }
 
@@ -241,7 +256,7 @@ pub fn loader() -> Loader {
 }
 
 /// What the operating system's `recovery` integration says it has for going back (docs/INTEGRATIONS.md, `recovery`). Each part
-/// is named on the page only when the file says it; Settings runs none of them.
+/// is named on the page only when the file says it; Settings runs none of these.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Recovery {
     /// Safe Mode's menu has Undo the last update (`undo_update`).
@@ -249,8 +264,10 @@ pub struct Recovery {
     /// The command of `rollback` as a terminal command names it (`shown`): a program that takes `list`, a restore point's
     /// number and `undo`.
     pub rollback: Option<String>,
-    /// Which restore points the boot menu offers as older versions, in the OS's words (`boot_menu`).
+    /// Which restore points systemd-boot's menu offers as older versions, in the OS's words (`boot_menu`).
     pub boot_menu: Option<String>,
+    /// The same of GRUB's menu, and which of them come up without a desktop (`boot_menu_grub`).
+    pub boot_menu_grub: Option<String>,
 }
 
 /// A command as a person types it after run0: the program by its file name when it is in /usr/bin, on every user's PATH (run0
@@ -269,6 +286,7 @@ fn recovery_of(i: Option<&yggdrasil_conf::integrations::Integration>) -> Recover
         undo_update: i.command("undo_update").is_some(),
         rollback: i.command("rollback").as_deref().and_then(shown),
         boot_menu: i.get("boot_menu").map(str::to_string),
+        boot_menu_grub: i.get("boot_menu_grub").map(str::to_string),
     }
 }
 
@@ -283,15 +301,18 @@ const SNAPPER_FILES: &str = "Snapper keeps its files in /.snapshots/NUMBER/snaps
                              what you need";
 
 /// How to go back to a restore point, as the page says it: the row's title and its text, naming only what the system has
-/// (`Recovery`). The boot menu's older versions are named only on systemd-boot: on GRUB a snapshot started from its snapshot
-/// entries (grub-btrfs) does not reach a working desktop. Without a program that puts a whole restore point back the page says
-/// where Snapper keeps the files. The program runs as root through run0 (systemd 256 and later; a system may have no sudo).
+/// (`Recovery`). Each boot loader has its own words for the boot menu's older versions: systemd-boot hides its menu and has a few
+/// of them, GRUB shows its own and has all of them (grub-btrfs), of which not every one comes up with a desktop. Without a program
+/// that puts a whole restore point back the page says where Snapper keeps the files. The program runs as root through run0 (systemd 256 and later; a system may have no sudo).
 pub fn going_back(loader: Loader, r: &Recovery) -> (&'static str, String) {
-    let menu = r.boot_menu.as_deref().filter(|_| loader == Loader::SystemdBoot);
-    let mut said = Vec::new();
-    if let Some(m) = menu {
-        said.push(format!("Hold the space bar while the computer starts to try an older version from the boot menu, which offers {m}"));
-    }
+    let menu = match loader {
+        Loader::SystemdBoot => r
+            .boot_menu
+            .as_ref()
+            .map(|m| format!("Hold the space bar while the computer starts to try an older version from the boot menu, which offers {m}")),
+        Loader::Grub => r.boot_menu_grub.as_ref().map(|m| format!("To try an older version, choose it in the boot menu, which offers {m}")),
+    };
+    let mut said: Vec<String> = menu.iter().cloned().collect();
     if r.undo_update {
         said.push("Undo the last update in Safe Mode puts the system back to before the last update".to_string());
     }
@@ -313,8 +334,156 @@ pub fn going_back(loader: Loader, r: &Recovery) -> (&'static str, String) {
     (title, said.join(". "))
 }
 
+/// What the operating system's program says of starting a restore point once (the `recovery` integration's `start_once`,
+/// docs/INTEGRATIONS.md). Without such a program there is nothing of it on the page.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Once {
+    /// The restore points that can be started once.
+    pub points: Vec<u64>,
+    /// Why none can now, in a sentence.
+    pub why: Option<String>,
+    /// The one that is chosen for the next start.
+    pub chosen: Option<u64>,
+    /// The older version may ask for the disk's password where the system itself does not.
+    pub password: bool,
+}
+
+impl Once {
+    /// Whether restore point N can be started once now.
+    pub fn can(&self, n: u64) -> bool {
+        self.points.contains(&n) && self.why.is_none() && self.chosen != Some(n)
+    }
+}
+
+/// The program's answer. What it does not say, or says in another way than agreed, offers nothing; only the disk's password is told of
+/// then.
+fn once_of(answer: &str) -> Once {
+    let v: Value = serde_json::from_str(answer).unwrap_or(Value::Null);
+    let points: Vec<u64> = v["points"].as_array().into_iter().flatten().filter_map(Value::as_u64).collect();
+    let why = v["why"].as_str().map(|w| yggdrasil_conf::hold::plain(w, 300)).filter(|w| !w.is_empty());
+    Once { why: why.filter(|_| !points.is_empty()), points, chosen: v["chosen"].as_u64(), password: v["password"] != false }
+}
+
+fn once() -> Once {
+    let words = yggdrasil_conf::start_once::command(&["list"]).filter(|_| crate::fixture::get().is_none());
+    // (a made-up system has its answer in the fixture, under the name of the program)
+    let words = words.or_else(|| crate::fixture::get().map(|_| vec!["start-once".into(), "list".into()]));
+    let Some(words) = words else { return Once::default() };
+    let args: Vec<&str> = words[1..].iter().map(String::as_str).collect();
+    let mut once = once_of(&crate::sys::run(&words[0], &args).unwrap_or_default());
+    // (the operating system knows of a new kernel; the graphics driver is looked up here)
+    if !once.points.is_empty() && once.why.is_none() && crate::fixture::get().is_none() && yggdrasil_conf::restart::wanted().is_some() {
+        once.why = Some("An update waits for its restart. Restart the computer first.".into());
+    }
+    once
+}
+
+/// The line under the list when some of it can be started once and some cannot. What the menu has is the operating system's to say.
+pub fn no_start(loader: Loader, r: &Recovery) -> String {
+    let menu = match loader {
+        Loader::SystemdBoot => &r.boot_menu,
+        Loader::Grub => &r.boot_menu_grub,
+    };
+    let has = menu.as_ref().map(|m| format!(": the menu has {m}")).unwrap_or_default();
+    format!("A restore point without \u{201c}Start once\u{2026}\u{201d} cannot be started with a desktop from the boot menu{has}.")
+}
+
+/// (Without a button beside it is also the one that is chosen, and that one can be.)
+pub fn some_cannot(list: &[Snap], once: &Once) -> bool {
+    let can = |s: &Snap| once.can(s.number);
+    once.chosen.is_none() && list.iter().any(can) && !list.iter().all(can)
+}
+
+/// Which one is chosen for the next start, and what that means. `list`: the restore points, as far as this person may see them.
+pub fn chosen_says(n: u64, list: &[Snap], clock_24h: bool) -> String {
+    let which = list
+        .iter()
+        .find(|s| s.number == n)
+        .map_or_else(|| format!("Restore point {n}"), |s| format!("{}, {}", title(s), made(s, clock_24h)));
+    format!("{which}. At the next start only; the one after it is the normal system again")
+}
+
+/// What the question before it says, in short paragraphs. `s`: the restore point; `home`: the home folder is no part of it.
+pub fn once_question(s: &Snap, once: &Once, clock_24h: bool, home: bool) -> Vec<String> {
+    let was = match yggdrasil_conf::older::date_of_local(&s.date) {
+        Some(_) => format!("the system as it was on {}", made(s, clock_24h)),
+        None => "an earlier state of the system".into(),
+    };
+    let own = if home { "Your own files are kept." } else { "Files you save there are gone too: the home folder is part of it." };
+    let mut text = vec![
+        format!("This computer restarts, and comes up with {was}. That is for the next start only; the one after it is the normal system again."),
+        format!("Programs you install and system settings you change in the older version are gone then. {own}"),
+    ];
+    if once.password {
+        text.push("The start may ask for the disk's password or its recovery key.".into());
+    }
+    text
+}
+
+/// The restore point is what the next start starts (one administrator question), and the computer restarts, as from the start menu. `stays`
+/// is called when that restart does not come: the choice was taken back then, so the page is to be read again.
+pub fn start_once(number: u64, stays: impl FnOnce() + Send + 'static) -> Result<(), String> {
+    ask_once(&["set", &number.to_string()])?;
+    if crate::fixture::get().is_none() {
+        let restart = std::process::Command::new("yggdrasil-logout").arg("reboot-once").spawn();
+        let mut restart = restart.map_err(|e| format!("yggdrasil-logout: {e}"))?;
+        std::thread::spawn(move || {
+            let _ = restart.wait();
+            stays();
+        });
+    }
+    Ok(())
+}
+
+/// The choice taken back. A restart that still waits for its turn is one into the system itself then.
+pub fn take_back() -> Result<(), String> {
+    ask_once(&["cancel"])?;
+    yggdrasil_conf::start_once::forget();
+    Ok(())
+}
+
+fn ask_once(words: &[&str]) -> Result<(), String> {
+    let words = yggdrasil_conf::start_once::command(words).ok_or("The program for it is not installed any more.")?;
+    let done = crate::sys::act(&words[0], &words[1..].iter().map(String::as_str).collect::<Vec<_>>());
+    done.map_err(|e| match e {
+        e if e.contains("Request dismissed") || e.contains("Not authorized") => {
+            "Nothing was changed: an administrator has to allow this.".into()
+        }
+        e => e,
+    })
+}
+
+/// All that the page shows.
+#[derive(Clone, Debug, PartialEq)]
+pub struct View {
+    /// The running system is an older version: the page says that and nothing else, as it has no restore points to show.
+    pub older: Option<Older>,
+    pub state: State,
+    pub once: Once,
+    /// The desktop's clock has 24 hours.
+    pub clock_24h: bool,
+}
+
+pub fn view() -> View {
+    let older = match crate::fixture::get() {
+        Some(f) => {
+            let word = yggdrasil_conf::integrations::first("recovery").and_then(|i| i.get("taken").map(str::to_string));
+            Older::read(&|path| f.file(path).map(String::into_bytes), Path::new("/home/ada"), word.as_deref())
+        }
+        None => Older::running(),
+    };
+    let clock_24h = yggdrasil_conf::PanelConf::load().clock_24h;
+    if older.is_some() {
+        return View { older, state: State::Ready(vec![]), once: Once::default(), clock_24h };
+    }
+    let state = load();
+    // (also for somebody who may not see them: what the next start starts is everybody's)
+    let once = if matches!(state, State::Unavailable(_)) { Once::default() } else { once() };
+    View { older, state, once, clock_24h }
+}
+
 /// Reads the state of the restore points.
-pub fn load() -> State {
+fn load() -> State {
     let out = std::process::Command::new("snapper").args(["--jsonout", "-c", "root", "list"]).output();
     match out {
         Err(e) => State::Unavailable(format!("Snapper did not start: {e}")),
@@ -418,6 +587,119 @@ mod tests {
         assert_eq!(by_number(30).cleanup, "number");
     }
 
+    #[test]
+    fn the_answer_of_start_once_is_read_as_agreed() {
+        let once = once_of(r#"{"points":[41,38],"why":null,"chosen":38,"password":false}"#);
+        assert_eq!(once, Once { points: vec![41, 38], why: None, chosen: Some(38), password: false });
+        let why = once_of(r#"{"points":[41],"why":"A hibernated system waits.","chosen":null,"password":true}"#);
+        assert_eq!((why.why.as_deref(), why.password), (Some("A hibernated system waits."), true));
+        // no restore point that can be started has no reason either, and what is odd offers nothing
+        assert_eq!(once_of(r#"{"points":[],"why":"Later.","chosen":null,"password":false}"#), Once::default());
+        for odd in ["", "no", "[]", r#"{"points":"41"}"#, r#"{"points":[-1,"2",1.5]}"#] {
+            assert!(once_of(odd).points.is_empty() && once_of(odd).chosen.is_none(), "{odd}");
+        }
+        // (the disk's password is told of unless the program says that it is not asked for)
+        assert!(once_of(r#"{"points":[41]}"#).password);
+    }
+
+    #[test]
+    fn the_question_says_what_is_lost_and_what_may_be_asked() {
+        let s = Snap { date: "2026-12-28 19:05:09".into(), ..pre("pacman -Syu") };
+        let text = once_question(&s, &Once::default(), true, true);
+        assert_eq!(text.len(), 2, "{text:?}");
+        assert!(text[0].contains(&format!("the system as it was on {}. That is for the next start only", made(&s, true))), "{text:?}");
+        assert!(text[1].ends_with("are gone then. Your own files are kept."), "{text:?}");
+        let text = once_question(&Snap { date: "?".into(), ..s }, &Once { password: true, ..Once::default() }, true, false);
+        assert!(text[0].contains("an earlier state of the system") && text[1].contains("Files you save there are gone too"), "{text:?}");
+        assert_eq!(text[2..], ["The start may ask for the disk's password or its recovery key."]);
+    }
+
+    /// The mark of a restart that waits goes with the choice, or that restart would not be done and say that programs were changed.
+    #[test]
+    fn a_choice_taken_back_by_hand_has_no_mark_any_more() {
+        const DONE: &str = "TAKE_BACK_TEST";
+        if let Some(done) = std::env::var_os(DONE) {
+            // (in a process of its own, with an environment of its own)
+            return assert_eq!(take_back().is_ok(), done == "0");
+        }
+        let dir = std::env::temp_dir().join(format!("yggdrasil-settings-take-back-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mark = dir.join("yggdrasil-start-once");
+        std::fs::write(&mark, "1").unwrap();
+        // (`true` and `false` in place of pkexec)
+        for (ends, with) in [("1", "false"), ("0", "true")] {
+            let pkexec = dir.join("pkexec");
+            let _ = std::fs::remove_file(&pkexec);
+            std::os::unix::fs::symlink(format!("/usr/bin/{with}"), &pkexec).unwrap();
+            let run = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "restore::tests::a_choice_taken_back_by_hand_has_no_mark_any_more"])
+                .env_clear()
+                .envs([("PATH", &dir), ("XDG_RUNTIME_DIR", &dir)])
+                .envs([(DONE, ends), ("YGGDRASIL_START_ONCE", "/usr/bin/os-start-once")])
+                .output()
+                .unwrap();
+            assert!(run.status.success(), "{}", String::from_utf8_lossy(&run.stdout));
+            assert_eq!(mark.exists(), ends == "1", "it stays when the choice does");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Two restore points have the same name more often than not.
+    #[test]
+    fn the_chosen_one_is_named_with_its_day_and_time() {
+        let s = Snap { date: "2026-12-28 19:05:09".into(), ..pre("pacman -Syu") };
+        let (is, at) = (s.number, made(&s, false));
+        let list = [s];
+        let means = "At the next start only; the one after it is the normal system again";
+        assert_eq!(chosen_says(is, &list, false), format!("Before an update, {at}. {means}"));
+        assert_eq!(chosen_says(7, &list, false), format!("Restore point 7. {means}"), "one that this person may not see");
+    }
+
+    /// A description is any program's that may make restore points.
+    #[test]
+    fn a_description_is_one_line_of_plain_words() {
+        let odd = format!("A copy\u{201d} once?\n\nIt is safe:\u{202e} nothing\tis lost.{}{}", "\n".repeat(60), "x".repeat(200));
+        for kind in ["pre", "post", "single"] {
+            let title = title(&Snap { kind: kind.into(), ..pre(&odd) });
+            assert!(title.starts_with("A copy\u{201d} once? It is safe: nothing is lost. xxx"), "{title}");
+            assert_eq!(title.chars().count(), 100);
+        }
+        assert_eq!(title(&pre("\n\u{202e}")), "Restore point 40");
+        // (the list keeps what Snapper has: where snap-pac has cut a command off is seen by its length)
+        let json = serde_json::json!({"root": [{"number": 41, "type": "single", "description": odd}]}).to_string();
+        assert_eq!(parse_list(&json)[0].description, odd);
+    }
+
+    #[test]
+    fn the_list_has_the_day_as_the_question_and_the_time_as_the_clock() {
+        let s = Snap { date: "2026-12-28 19:05:09".into(), ..pre("pacman -Syu") };
+        let day = yggdrasil_conf::older::date_of_local(&s.date).unwrap();
+        assert_eq!((made(&s, true), made(&s, false)), (format!("{day}, 19:05"), format!("{day}, 7:05 PM")));
+        for odd in ["", "?", "2026-12-28", "2026-12-28 late"] {
+            assert_eq!(made(&Snap { date: odd.into(), ..s.clone() }, true), odd);
+        }
+    }
+
+    #[test]
+    fn the_line_about_the_others_has_the_menu_s_words() {
+        let r = Recovery { boot_menu: Some("the two newest".into()), boot_menu_grub: Some("every one".into()), ..Recovery::default() };
+        assert!(no_start(Loader::SystemdBoot, &r).ends_with("from the boot menu: the menu has the two newest."));
+        assert!(no_start(Loader::Grub, &r).ends_with("from the boot menu: the menu has every one."));
+        assert!(no_start(Loader::Grub, &Recovery::default()).ends_with("cannot be started with a desktop from the boot menu."));
+    }
+
+    #[test]
+    fn the_line_about_the_others_is_there_when_there_are_both() {
+        let list = [Snap { number: 41, ..pre("") }, Snap { number: 38, ..pre("") }];
+        let once = |points: &[u64], why: Option<&str>| Once { points: points.into(), why: why.map(Into::into), ..Once::default() };
+        assert!(some_cannot(&list, &once(&[41], None)) && some_cannot(&list, &once(&[38, 7], None)));
+        for none in [once(&[], None), once(&[7], None), once(&[38, 41], None), once(&[41], Some("Later."))] {
+            assert!(!some_cannot(&list, &none), "{none:?}");
+        }
+        // (the one that is chosen has no button either)
+        assert!(!some_cannot(&list, &Once { chosen: Some(38), ..once(&[41, 38], None) }));
+    }
+
     fn pre(description: &str) -> Snap {
         Snap {
             number: 40,
@@ -498,10 +780,16 @@ mod tests {
     const UNDO_ONLY: &str = "kind = recovery\nundo_update = /usr/bin/labyrinth-rollback last-update     # before the last update\n";
 
     /// What the boot menu offers, in an OS's words (`boot_menu`).
+    const GRUB_MENU: &str = "every restore point (those from before the update that added this come up read-only and without a desktop)";
     const MENU: &str = "the two newest restore points from before an update (the fresh install until there are two)";
 
     fn full() -> Recovery {
-        Recovery { undo_update: true, rollback: Some("labyrinth-rollback".into()), boot_menu: Some(MENU.into()) }
+        Recovery {
+            undo_update: true,
+            rollback: Some("labyrinth-rollback".into()),
+            boot_menu: Some(MENU.into()),
+            boot_menu_grub: Some(GRUB_MENU.into()),
+        }
     }
 
     /// Each part comes from its own key of the operating system's `recovery` integration: `undo_update` gives Safe Mode's entry
@@ -510,7 +798,7 @@ mod tests {
     #[test]
     fn the_recovery_integration_says_what_the_system_has() {
         let of = |text: &str| recovery_of(integration(text).as_ref());
-        assert_eq!(of(UNDO_ONLY), Recovery { undo_update: true, rollback: None, boot_menu: None });
+        assert_eq!(of(UNDO_ONLY), Recovery { undo_update: true, ..Recovery::default() });
         assert_eq!(of("kind = recovery\nrollback = /usr/bin/labyrinth-rollback\n").rollback.as_deref(), Some("labyrinth-rollback"));
         // run0 looks a bare name up on the PATH of whoever runs it, which has /usr/bin and not an OS's own folder
         assert_eq!(of("kind = recovery\nrollback = /opt/os/bin/os-restore\n").rollback.as_deref(), Some("/opt/os/bin/os-restore"));
@@ -550,18 +838,18 @@ mod tests {
         );
     }
 
-    /// The boot menu has older versions only where the OS says so (`boot_menu`), and only on systemd-boot: /etc/kernel/cmdline
-    /// alone (any systemd-boot install with unified kernel images) says nothing about its entries, and GRUB's snapshot entries
-    /// (grub-btrfs) do not reach a working desktop.
+    /// The boot menu has older versions only where the OS says so, for each boot loader by itself: /etc/kernel/cmdline alone (any
+    /// systemd-boot install with unified kernel images) says nothing about its entries, and GRUB's snapshot entries (grub-btrfs) do
+    /// not reach a desktop by themselves.
     #[test]
     fn the_boot_menu_is_named_only_when_the_os_says_it_has_older_versions() {
-        let no_menu = Recovery { boot_menu: None, ..full() };
+        let no_menu = Recovery { boot_menu: None, boot_menu_grub: None, ..full() };
         let (title, how) = going_back(Loader::SystemdBoot, &no_menu);
         assert_eq!((title, how.clone()), going_back(Loader::Grub, &no_menu));
         assert_eq!(title, "From Safe Mode or a terminal");
         let (title, how_without) = going_back(Loader::SystemdBoot, &Recovery::default());
         assert_eq!(title, "Copying files back");
-        let (_, on_grub) = going_back(Loader::Grub, &full());
+        let (_, on_grub) = going_back(Loader::Grub, &Recovery { boot_menu_grub: None, ..full() });
         for text in [how, how_without, on_grub] {
             for gone in ["boot menu", "space bar", "older version"] {
                 assert!(!text.contains(gone), "{gone}: {text}");
@@ -569,12 +857,22 @@ mod tests {
         }
     }
 
-    /// GRUB installs: grub-btrfs' menu is not offered, nor Snapper's own rollback (it does not fit Labyrinth OS's layout);
+    /// GRUB: its menu in the OS's own words, which say what comes up without a desktop, and not systemd-boot's hidden one.
+    #[test]
+    fn grub_names_its_menu_and_what_comes_up_without_a_desktop() {
+        let (title, how) = going_back(Loader::Grub, &full());
+        assert_eq!(title, "From the boot menu");
+        let menu =
+            format!("To try an older version, choose it in the boot menu, which offers {GRUB_MENU}. Undo the last update in Safe Mode");
+        assert!(how.starts_with(&menu) && !how.contains("space bar") && !how.contains(MENU), "{how}");
+    }
+
+    /// GRUB installs of an OS that says nothing of their menu: it is not offered, nor Snapper's own rollback (it does not fit Labyrinth OS's layout);
     /// Safe Mode and the recovery program, going back from the next restart on, and the way to undo that, are. The program runs
     /// through run0, never sudo: Labyrinth OS 1.1 installs have no sudo.
     #[test]
     fn grub_names_what_goes_back_from_the_running_system() {
-        let (title, how) = going_back(Loader::Grub, &full());
+        let (title, how) = going_back(Loader::Grub, &Recovery { boot_menu_grub: None, ..full() });
         assert_eq!(title, "From Safe Mode or a terminal");
         for gone in ["Arch Linux snapshots", "snapper rollback", "boot menu", "sudo"] {
             assert!(!how.contains(gone), "{gone}: {how}");

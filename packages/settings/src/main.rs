@@ -956,7 +956,7 @@ enum Msg {
     /// After another layout was chosen: whether a program is open that shows it only once it is started again.
     LayoutLater(bool),
     Security(security::Overview),
-    Restore(restore::State),
+    Restore(restore::View),
     Scan(security::ScanReport),
     Logins((Vec<security::LogEntry>, Vec<security::LogEntry>)),
     SudoLog(Vec<security::LogEntry>),
@@ -1010,7 +1010,7 @@ struct Data {
     accounts: Option<Vec<users::Account>>,
     /// The optional groups this system has: (name, what it allows).
     opt_groups: Vec<(String, String)>,
-    restore: Option<restore::State>,
+    restore: Option<restore::View>,
     security: Option<security::Overview>,
     account: Option<(users::Account, String)>,
     about: Option<sys::About>,
@@ -1094,6 +1094,8 @@ struct App {
     wifi_join: Option<yggdrasil_netjoin::join::Request>,
     /// A saved network heard only from routers never joined, whose join is being asked about (its profile's id; YGG-221).
     wifi_confirm: Option<String>,
+    /// Restore points: the one asked to be started once, waiting for its answer.
+    once_ask: Option<u64>,
     /// Wi-Fi & Network: the saved network whose own page is open (its profile's id), what is being changed on it, and
     /// whether "Forget" was asked.
     net_open: Option<String>,
@@ -1353,6 +1355,7 @@ impl App {
             layout_later: false,
             wifi_join: None,
             wifi_confirm: None,
+            once_ask: None,
             net_open: None,
             net_draft: None,
             wifi_trust: None,
@@ -2346,6 +2349,9 @@ impl App {
                     if !self.status.is_empty() {
                         ui.colored_label(pal.red, &self.status);
                     }
+                    if self.page != Page::Restore {
+                        self.once_ask = None; // (a question is not there any more when its page is opened again)
+                    }
                     match self.page {
                         Page::General => self.page_general(ui, &pal),
                         Page::Storage => match self.cleanup.as_mut().filter(|_| self.free_up) {
@@ -2560,7 +2566,7 @@ fn read_page(page: Page, tx: &Sender<Msg>) -> Vec<Msg> {
             ahead.push(Msg::PrivacyPack(privpack::load()));
             Msg::Security(security::overview())
         }
-        Page::Restore => Msg::Restore(restore::load()),
+        Page::Restore => Msg::Restore(restore::view()),
         Page::DateTime => Msg::Time(sys::time()),
         Page::Storage => Msg::Storage(general::storage()),
         Page::SoftwareUpdate => Msg::SysUpdates(sysupdate::kept(), true),
@@ -5448,7 +5454,23 @@ impl App {
     }
 
     fn page_restore(&mut self, ui: &mut egui::Ui, pal: &Palette, ctx: &egui::Context) {
-        let Some(state) = self.data.restore.clone() else { return loading(ui) };
+        let Some(restore::View { older, state, once, clock_24h }) = self.data.restore.clone() else { return loading(ui) };
+        if let Some(older) = older {
+            return ui::group(ui, pal, None, |ui| ui::row(ui, pal, true, yggdrasil_conf::older::TITLE, Some(&older.says()), |_| {}));
+        }
+        if let Some(n) = once.chosen {
+            let list: &[restore::Snap] = if let restore::State::Ready(list) = &state { list } else { &[] };
+            let sub = restore::chosen_says(n, list, clock_24h);
+            let mut take_back = false;
+            ui::group(ui, pal, Some("The next start"), |ui| {
+                ui::row(ui, pal, true, "An older version is chosen", Some(&sub), |ui| {
+                    take_back = ui::quiet(ui, pal, "Take back").clicked();
+                });
+            });
+            if take_back {
+                self.change(ctx, restore::take_back);
+            }
+        }
         match state {
             restore::State::Unavailable(why) => {
                 ui::group(ui, pal, None, |ui| {
@@ -5480,15 +5502,26 @@ impl App {
                     ui::row(ui, pal, true, "Make one now", Some("A copy of the system as it is: go back to it if an update or a change goes wrong. Your files in the home folder are not part of it"), |ui| {
                         make = ui::quiet(ui, pal, "Make restore point").clicked();
                     });
+                    if let Some(why) = &once.why {
+                        ui::row(ui, pal, false, "None can be started once right now", Some(why), |_| {});
+                    }
                     for s in list.iter().take(40) {
-                        let sub = format!("{}{}", s.date, if s.important { " · kept until you delete it" } else { "" });
+                        let sub =
+                            format!("{}{}", restore::made(s, clock_24h), if s.important { " · kept until you delete it" } else { "" });
                         ui::row(ui, pal, false, &restore::title(s), Some(&sub), |ui| {
                             if s.cleanup.is_empty() && ui.button("Delete").clicked() {
                                 remove = Some(s.number);
                             }
+                            if once.can(s.number) && ui.button("Start once…").clicked() {
+                                self.once_ask = Some(s.number);
+                            }
                         });
                     }
                 });
+                if restore::some_cannot(&list, &once) {
+                    let why = restore::no_start(restore::loader(), restore::recovery());
+                    ui.add(egui::Label::new(RichText::new(why).size(12.5).color(pal.dim)).wrap());
+                }
                 ui.add_space(8.0);
                 ui::group(ui, pal, Some("Going back to one"), |ui| {
                     let (title, how) = restore::going_back(restore::loader(), restore::recovery());
@@ -5499,6 +5532,35 @@ impl App {
                 }
                 if let Some(n) = remove {
                     self.change(ctx, move || restore::delete(n));
+                }
+                // (the page is read again while it is open, and then the restore point may be one that cannot be started any more)
+                let asked = self.once_ask.and_then(|n| list.iter().find(|s| s.number == n && once.can(n)));
+                let Some(s) = asked else {
+                    self.once_ask = None;
+                    return;
+                };
+                let mut answer = None;
+                let escaped = ui::dialog(format!("Start \u{201c}{}\u{201d} once?", restore::title(s))).width(420.0).show(ctx, |ui| {
+                    for (i, text) in restore::once_question(s, &once, clock_24h, yggdrasil_conf::older::home_is_apart()).iter().enumerate()
+                    {
+                        if i > 0 {
+                            ui.add_space(6.0);
+                        }
+                        ui.add(egui::Label::new(text).wrap());
+                    }
+                    answer = smallwin::answers(ui, pal, [smallwin::quiet("Cancel", false), smallwin::main("Restart", true)]);
+                });
+                if answer.is_some() || escaped {
+                    self.once_ask = None;
+                }
+                if answer == Some(true) {
+                    let (tx, page, again) = (self.tx.clone(), self.page, ctx.clone());
+                    let stays = move || {
+                        let _ = tx.send(Msg::Done(page, Ok(())));
+                        again.request_repaint();
+                    };
+                    let n = s.number;
+                    self.change(ctx, move || restore::start_once(n, stays));
                 }
             }
         }

@@ -1,0 +1,1 @@
+quiet root=UUID=1 rootflags=subvol=@/.snapshots/41/snapshot ro systemd.volatile=overlay noresume os.taken=2026-12-28T19:05:09Z

@@ -1130,7 +1130,22 @@ fn more() -> Vec<(&'static str, Page, &'static str, &'static str, Setup)> {
             }));
             r.app.weather_answered(Err("The weather did not answer.".into()));
         }),
-        ("system", Page::Restore, "not allowed", "Allow", |r| r.app.data.restore = Some(crate::restore::State::NoPermission)),
+        ("system", Page::Restore, "not allowed", "Allow", |r| {
+            let view = r.app.data.restore.as_mut().expect("it is read");
+            (view.state, view.once.chosen) = (crate::restore::State::NoPermission, Some(41));
+        }),
+        ("system", Page::Restore, "one to be started once", "The start may ask for the disk's password", |r| press(r, &["Start once…"])),
+        ("system", Page::Restore, "one is chosen for the next start", "Take back", |r| {
+            r.app.data.restore.as_mut().expect("it is read").once.chosen = Some(41);
+        }),
+        ("system", Page::Restore, "none can be started now", "None can be started once right now", |r| {
+            let why = "A hibernated system is waiting to come back, and an older version could damage its files.";
+            r.app.data.restore.as_mut().expect("it is read").once.why = Some(why.into());
+        }),
+        ("system", Page::Restore, "in an older version", "You are in an older version", |r| {
+            let older = yggdrasil_conf::older::Older { taken: Some(1_798_484_709), home_stays: false, normal_next: true };
+            r.app.data.restore.as_mut().expect("it is read").older = Some(older);
+        }),
         ("system", Page::Users, "a password that was refused", "the current password is not right", |r| {
             press(r, &["Change…"]);
             (r.app.pw_cur, r.app.pw_new, r.app.pw_confirm) = ("a".into(), "abcdefgh".into(), "abcdefgi".into());
@@ -1989,6 +2004,94 @@ fn list_child() {
     r.key(egui::Key::Escape);
     assert!(r.app.acct_remove.is_none() && !r.app.acct_busy);
     println!("DONE");
+}
+
+/// Run in a process of its own by the test below.
+#[test]
+fn once_child() {
+    if std::env::var_os(CHILD).is_none() {
+        return;
+    }
+    const BUTTON: &str = "Start once\u{2026}";
+    const CHOSEN: &str = "An older version is chosen";
+    let ctx = context();
+    let shows = |r: &mut Rig, name: &str| r.look().things.iter().any(|(_, t)| t.name == name);
+    let line = |r: &mut Rig| r.look().things.iter().any(|(_, t)| t.name.contains("cannot be started with a desktop"));
+    let mut r = Rig::new(&ctx, Page::Restore, None);
+    r.size = SIZES[0];
+    r.frames(3);
+    // with the keyboard alone: Tab comes to the answer that changes nothing first, and that one and Escape give the keyboard back
+    let button = r.look().things.into_iter().find(|(_, t)| t.name == BUTTON).unwrap().0;
+    for leaves in [egui::Key::Escape, egui::Key::Enter] {
+        r.ctx.memory_mut(|m| m.request_focus(button));
+        r.key(egui::Key::Enter);
+        assert_eq!(r.app.once_ask, Some(41));
+        // (of the page behind the question only the words can be had)
+        assert!(texts(&r.drawn[0].1).iter().any(|t| t.0 == BUTTON), "the button stays in its row, so the line under the list is true");
+        r.key(egui::Key::Tab);
+        assert_eq!(r.focused(), "Cancel");
+        if leaves == egui::Key::Escape {
+            r.key(egui::Key::Tab);
+            assert_eq!(r.focused(), "Restart");
+        }
+        r.key(leaves);
+        assert_eq!((r.app.once_ask, r.focused().as_str()), (None, BUTTON));
+    }
+    assert!(line(&mut r));
+    // the page is left, or opened afresh, or the restore point cannot be started any more
+    r.app.once_ask = Some(41);
+    r.app.page = Page::About;
+    r.frames(1);
+    assert_eq!(r.app.once_ask, None);
+    r.app.page = Page::Restore;
+    r.app.once_ask = Some(41);
+    r.app.rewind(Page::Restore);
+    assert_eq!(r.app.once_ask, None);
+    r.app.once_ask = Some(41);
+    r.app.data.restore.as_mut().unwrap().once.why = Some("An update waits for its restart.".into());
+    r.frames(3);
+    assert!(r.app.once_ask.is_none() && !shows(&mut r, "Restart"));
+    // one is chosen: the line under the list would be untrue
+    let mut r = Rig::new(&ctx, Page::Restore, None);
+    r.size = SIZES[0];
+    r.app.data.restore.as_mut().unwrap().once.chosen = Some(41);
+    r.frames(3);
+    assert!(shows(&mut r, CHOSEN) && shows(&mut r, "Take back") && !line(&mut r));
+    println!("DONE");
+}
+
+/// Run in a process of its own by the test below.
+#[test]
+fn not_allowed_child() {
+    if std::env::var_os(CHILD).is_none() {
+        return;
+    }
+    let mut r = Rig::new(&context(), Page::Restore, None);
+    let there: Vec<String> = r.look().things.into_iter().map(|(_, t)| t.name).collect();
+    for name in ["Allow me\u{2026}", "An older version is chosen", "Take back"] {
+        assert!(there.iter().any(|t| t == name), "no {name}: {there:?}");
+    }
+    assert!(there.iter().any(|t| t.starts_with("Restore point 41. At the next start only")), "{there:?}");
+    println!("DONE");
+}
+
+/// "Start once..." asks in a small window, and what is chosen is shown to somebody who may not see the restore points, too.
+#[test]
+fn a_restore_point_is_started_once_only_after_a_question() {
+    let work = work("once");
+    let system = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/system.json");
+    run(&work, &system, "sizes::once_child");
+    let snapper = work.join("bin/snapper");
+    std::fs::remove_file(&snapper).unwrap();
+    // (written by `install`: this process never holds it open for writing, which a parallel test's start would inherit)
+    let text = work.join("text");
+    std::fs::write(&text, "#!/bin/sh\necho 'No permissions.' >&2\nexit 1\n").unwrap();
+    assert!(Command::new("install").args(["-m", "755"]).args([&text, &snapper]).status().unwrap().success());
+    let chosen = work.join("chosen.json");
+    let of = std::fs::read_to_string(system).unwrap();
+    std::fs::write(&chosen, of.replace(r#"\"chosen\":null"#, r#"\"chosen\":41"#)).unwrap();
+    run(&work, &chosen, "sizes::not_allowed_child");
+    let _ = std::fs::remove_dir_all(&work);
 }
 
 /// Under `NARROW` a button at the top left opens the list of pages over the page.
