@@ -102,9 +102,9 @@ pub fn arrow(rows: &[Row], m: &Model, open: bool) -> crate::a11y::Arrow {
     crate::a11y::Arrow { items: rows.len(), alerts, open }
 }
 
-/// Whether one of these rows shows a countdown.
+/// Whether one of these rows shows a countdown that still runs.
 pub fn counting(rows: &[Row], m: &Model) -> bool {
-    let counts = |id: &str| pills::addon(m, id).is_some_and(|(_, a)| a.counts().is_some());
+    let counts = |id: &str| pills::addon(m, id).is_some_and(|(_, a)| a.counts().is_some_and(|until| m.now_secs < until));
     rows.iter().any(|r| matches!(&r.which, Which::Addon(id) if counts(id)))
 }
 
@@ -168,10 +168,7 @@ pub fn paint(
                 addon = Some(a);
                 let col = a.level.colour(text, m.dark);
                 if !pills::draw_icon(pix, s, icons, a, (((x + ICON_X) * s) as i32, mid * s), ICON, col) {
-                    if let Some(p) = a.ring {
-                        paint::stroke_arc(pix, centre.0 * s, centre.1 * s, 6.5 * s, 2.4 * s, 1.0, (text.0, text.1, text.2, 60));
-                        paint::stroke_arc(pix, centre.0 * s, centre.1 * s, 6.5 * s, 2.4 * s, p / 100.0, col);
-                    }
+                    pills::draw_ring(pix, s, a, (centre.0 * s, centre.1 * s), 6.5, text, col);
                 }
                 a.name.as_str()
             }
@@ -319,6 +316,8 @@ mod tests {
         let ids: std::collections::HashSet<i32> = behind(&m).iter().map(|e| e.id).collect();
         assert_eq!(ids.len(), want.len(), "each its own");
         assert!(counting(&rows(folded.iter(), &m), &m), "the timer's");
+        m.now_secs = m.addons.iter().find_map(|a| a.counts()).unwrap();
+        assert!(!counting(&rows(folded.iter(), &m), &m), "its time is over");
         m.tray.clear();
         m.addons.retain(|a| a.id != "timer");
         assert_eq!(labels(&m), ["Health, Break", "Bluetooth", "Network", "Battery, 72 %"]);

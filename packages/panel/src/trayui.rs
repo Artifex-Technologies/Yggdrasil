@@ -33,14 +33,9 @@ impl TrayMode {
         }
     }
 
-    /// Whether the keys go along its rows while it has the keyboard: what the bar's own buttons open. The menus of a right click and the
-    /// dock's pictures have none.
+    /// Whether it has the keyboard while it is open: every list and menu, but not the dock's pictures, which a pointer at rest opens.
     pub fn has_keys(&self) -> bool {
-        match self {
-            TrayMode::Folded(_) => true,
-            TrayMode::Menu { key, .. } => key != crate::taskbar::MENU && !key.starts_with("dock:") && !key.starts_with("ws:"),
-            TrayMode::Windows { .. } => false,
-        }
+        !matches!(self, TrayMode::Windows { .. })
     }
 }
 

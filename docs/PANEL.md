@@ -41,13 +41,22 @@ click on it lists them all, with **New desktop** at the end, and a right click o
 **The arrow** is there only while something is behind it, and wide enough for a finger. It has a red dot while an add-on
 behind it asks for attention, and an amber one while one warns. A click opens the list: each row has the icon, the name and, for
 an add-on, its text, and a click on it does what a click on the bar does. An add-on's card and an app's menu then open at the
-arrow. A second click on the arrow, Escape or a click elsewhere closes the list. The open list has the keyboard: Up, Down and Tab
-go from row to row, Home and End to the first and the last, Enter or Space presses the row that is lit. An app's menu that opens
-from there goes on the same way. When there is room for everything again, the list closes and the arrow goes.
+arrow. A second click on the arrow, Escape or a click elsewhere closes the list. When there is room for everything again, the list
+closes and the arrow goes.
+
+**Lists, menus and cards have the keyboard** from the moment a press or a key opens them, a right click's menu too: Up, Down and Tab go
+from row to row or from button to button, Home and End to the first and the last, Enter or Space presses what is lit or ringed, and
+Escape closes. On an add-on's card what is typed goes to its text field. Only what a pointer at rest opens (the notch's small card, a
+dock app's windows) and the calendar without the notifications under it leave the keyboard to the window in front. When another
+window comes forward (Alt + Tab, a program that opens one), the open list closes and that window gets the keys. A click on another
+button of the bar opens that one's list or card in the place of the open one. Tests (`packages/compositor/tests/apps.rs`):
+`a_menu_and_a_card_take_the_keyboard_and_another_press_opens_the_other`,
+`a_window_that_comes_forward_gets_the_keys_from_an_open_list`.
 
 **Nothing jumps.** A countdown has the room of the widest digits until it is over, so its neighbours stand still while it runs.
 What went comes back only when there are 12 units to spare. And the room ends at the closed notch, also while Fylgja is open.
-A countdown behind the arrow, or shown as its icon alone, wakes nothing: the clock goes by seconds only for one that is to be seen.
+A countdown behind the arrow, or shown as its icon alone, wakes nothing: the clock goes by seconds only for one that is to be seen,
+and no longer than until it is over.
 
 **A tiling screen's bar** has the app's name and the clock, no add-ons, no tray and no arrow. The signs are at its right end.
 

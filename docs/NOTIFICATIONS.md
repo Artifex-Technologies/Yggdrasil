@@ -6,7 +6,11 @@ Yggdrasil's own notification service lives in the panel (`packages/panel/src/not
 - Serves `org.freedesktop.Notifications` (Notify, CloseNotification, GetCapabilities, GetServerInformation, and the
   NotificationClosed / ActionInvoked / NotificationReplied signals). Any app that uses `notify-send` or libnotify just works.
 - Keeps up to 200 notifications in `~/.local/state/yggdrasil/notifications.json` until you open or clear them (they survive a
-  panel restart or a reboot). When it is full the oldest goes for a new one, but never a question that waits.
+  panel restart or a reboot). When it is full the oldest goes for a new one, but never a question that waits. Changes that come close
+  together are written once: the list waits up to a second for more, and is written at once when I sign out or the panel ends, so
+  only a crash or a power cut can lose that last second. Nothing is timed while nothing changed. A reminder and the note of a
+  critical alert are written down as told only once the list is in its file. Code: `saver.rs` (`Later`). Tests:
+  `changes_close_together_are_one_write`, `many_changes_are_one_write_and_none_is_lost_at_the_end`.
 - Shows them **grouped by app, the groups ordered by their newest notification**. A group with more than one has a count badge;
   clicking it opens it out to list them all (newest first); clicking again folds it. Clicking one notification (or a group of one)
   **goes to the app**: it sends the app its `default` action (apps like chat and mail clients use that to open the right
@@ -69,9 +73,9 @@ to cut it to one line, and nobody could read it to the end.
   there is more. Its title takes a second line when it does not fit in one. The card is as high as its words need, with its buttons
   and its reply field along the foot. While it is up it gets no lower, so a text that changes its length again and again does not make
   the pop-ups above it jump.
-- **Where three such cards do not fit** (a small screen, large text) all of them show two lines of their text, or one. A title, a
-  button and a reply field are always whole. When that is not enough a second question makes way for what is no question, and then
-  there are fewer pop-ups.
+- **Where three such cards do not fit** (a small screen, large text) all of them show two lines of their text, or one. The buttons and
+  a reply field are always whole. When that is not enough a second question makes way for what is no question, and then there are
+  fewer pop-ups. Where not even one fits with a line of its text, it has its title alone, in one line. The rest is in the list.
 - **In the lists** (Fylgja's Notifications section, the right-hand pane, the Windows-style layout's notification centre) a row has
   one line of its text. One whose title or text does not fit has a small caret at its right, and it is always there: a finger has
   no pointer that could bring it out. A press on it opens the row in its place, to the whole title and the whole text, and another
@@ -107,6 +111,8 @@ to cut it to one line, and nobody could read it to the end.
     `pop_ups_are_whole_on_a_small_screen_with_large_text` (three with buttons and a reply field, 1366x768 with text at 250 %).
   - `a_question_makes_way_where_there_is_no_room_for_it` (1024x600 with text at 250 %; back on a larger screen, and on another main
     display).
+  - `the_smallest_screen_has_room_for_a_notification` (1024x600 with text at 250 %: a whole notification in each list, the month by a
+    click on the date, and a pop-up with buttons and a reply field on a screen scaled to 150 %).
   - `a_long_text_opens_out_in_every_list` (the mouse, a finger, a double click, the list closed and opened again),
     `a_finger_that_scrolls_a_list_presses_nothing` and `a_row_higher_than_its_list_is_read_to_its_end` (1366x768: the keys with text at
     150 %, the wheel and a finger at 250 %; at the end a question is answered).
@@ -157,8 +163,10 @@ it for as long as it is asked:
   centre, also when its app's group is folded. A button there does what it does on the pop-up.
 - **There is always room for it in the list**, which opens at a question that waits and goes to a new one; once I turn the wheel or
   drag it, it stays where I put it. On a small screen or with large text the month makes way while a question waits, in the
-  notification centre the whole calendar card if need be. On a screen too low even for that, as much of the question shows as fits,
-  and a button that is cut off takes no press.
+  notification centre the whole calendar card if need be. For a notification that asks nothing the month makes way too, where not one
+  would fit whole; then the date has a caret, and a click on it brings the month back over the list, and another
+  folds it away again. On a screen too low even for that, as much of the question shows as fits, and a button that is cut off takes no
+  press.
 - **With the keyboard**: Super+N opens the list (the pane opens with the calendar). From Fylgja's section title Down goes to the
   first button, in the pane and the notification centre Down or Tab does. Left and Right move along a question's buttons and the
   caret of its row, Up and Down go to the next question or caret (above), Tab goes through all of them; the button has a ring in
@@ -212,8 +220,9 @@ it for as long as it is asked:
   - `a_click_beside_a_questions_buttons_does_nothing` and `a_question_stays_in_the_list_without_its_pop_up` (its app muted, pop-ups
     off, a list full of questions, which refuses one more).
 
-  A debug build of the panel reads the 7 seconds and the half second from `YGGDRASIL_PANEL_TOAST_MS` and `YGGDRASIL_PANEL_SEEN_MS`,
-  so that these tests need not wait them out; a release build never looks.
+  A debug build of the panel reads the 7 seconds, the half second and the second that the list's file waits from
+  `YGGDRASIL_PANEL_TOAST_MS`, `YGGDRASIL_PANEL_SEEN_MS` and `YGGDRASIL_PANEL_SAVE_MS`, so that these tests need not wait them out; a
+  release build never looks.
 
 ## Full screen, and what always shows
 While a full-screen window (a game, a video) has the focus, a new notification goes to the list without a pop-up and without its

@@ -585,9 +585,9 @@ mod tests {
         )
         .unwrap();
         assert_eq!(i.kind, "bar-item");
-        // bar_file() with the state folder at its usual place (%h/.local/state/yggdrasil)
-        assert_eq!(i.get("file"), Some("%h/.local/state/yggdrasil/screen-sharing.json"));
-        assert_eq!(bar_file().file_name().and_then(|n| n.to_str()), Some("screen-sharing.json"));
+        // wherever the state folder is (XDG_STATE_HOME)
+        assert_eq!(i.get("file"), Some("%S/yggdrasil/screen-sharing.json"));
+        assert_eq!(i.path("file"), Some(bar_file()));
         // Stop sharing: the panel runs act with the button's id
         assert_eq!(i.command("act"), Some(vec!["/usr/bin/yggdrasil-portal".to_string(), "--stop-sharing".to_string()]));
     }

@@ -47,6 +47,8 @@ const DOT: f32 = 12.0;
 const CAL_HEAD: f32 = 50.0;
 const MONTH_ROW: f32 = 40.0;
 const FOCUS_H: f32 = 58.0;
+/// How much lower than it should be the calendar card can be, for the list's sake.
+const CAL_GIVES: f32 = 16.0;
 
 /// Focus's lengths in minutes, as minus and plus step through them.
 pub const FOCUS_STEPS: [u32; 12] = [5, 10, 15, 20, 25, 30, 45, 60, 90, 120, 180, 240];
@@ -59,6 +61,8 @@ pub struct CState {
     pub rules: NotifyRules,
     /// Which of its own buttons the keyboard is on. None: on none of them (it can be in the list, `Store::focus`).
     pub on: Option<CAct>,
+    /// The caret was pressed for the month: it stays, also where that leaves a notification no room.
+    pub month: bool,
 }
 
 impl CState {
@@ -294,7 +298,7 @@ pub fn cal_h(month: bool) -> f32 {
 pub struct Layout {
     /// Both cards together (what the pointer may click without closing it).
     pub card: Rect,
-    /// The notifications card, and the calendar card under it (None: it made way for a question).
+    /// The notifications card, and the calendar card under it (None: it made way for a notification).
     pub top: Rect,
     pub cal: Option<Rect>,
     /// Whether the calendar card shows the month, and its caret (left out while there is no room to show the month).
@@ -314,8 +318,9 @@ pub struct Layout {
 
 /// The flyout on a pop-up surface of `area` size, beside the taskbar (`m.hang`): the calendar card at its full height, the
 /// notifications card as tall as its rows need and the room left allows (the rest scroll). The list starts where what it keeps in
-/// view is (`Store::place`), and while a question waits the calendar card leaves it room.
-pub fn layout(m: &mut Model, groups: &[Group], note: Option<Note>, area: (f32, f32)) -> Layout {
+/// view is (`Store::place`), and the calendar card leaves one notification room: the month goes first (unless `asked` for, where no
+/// question waits), then the whole card.
+pub fn layout(m: &mut Model, groups: &[Group], note: Option<Note>, area: (f32, f32), asked: bool) -> Layout {
     // an auto-hidden bottom or top taskbar: the surface reaches under it, and the cards keep clear of it
     let inset = m.hang.map(|h| if h.edge.vertical() { 0.0 } else { h.inset }).unwrap_or(0.0);
     let note_h = if note.is_some() { NOTE_H } else { 0.0 };
@@ -323,12 +328,18 @@ pub fn layout(m: &mut Model, groups: &[Group], note: Option<Note>, area: (f32, f
     let rows = rows(groups, &m.notifs);
     let lines = lines(&rows, groups, &m.notifs);
     let heights: Vec<f32> = lines.iter().map(|l| l.height).collect();
-    // the calendar card with the gap over it: with the month (true) or without, or none
-    let cal_room = |cal: Option<bool>| cal.map_or(0.0, |month| GAP + cal_h(month));
     let waits = m.notifs.waits();
-    let fits = |cal: &Option<bool>| !waits || room - cal_room(*cal) >= GROUP_H + ITEM_H + notify::BUTTONS_H;
-    let cal = [Some(m.conf.centre_month), Some(false)].into_iter().find(fits).flatten();
-    let list_room = (room - cal_room(cal)).max(0.0);
+    let one = match rows.is_empty() {
+        true => 0.0,
+        false => GROUP_H + ITEM_H + if waits { notify::BUTTONS_H } else { 0.0 },
+    };
+    // how high the calendar card is, with the month or without, where this much is left for the list; None: it has no room
+    let card = |month: bool, list: f32| Some((room - GAP - list).min(cal_h(month))).filter(|h| *h >= cal_h(month) - CAL_GIVES);
+    let over = || card(true, 0.0).filter(|_| !waits);
+    let with = card(true, one).or_else(|| over().filter(|_| asked)).filter(|_| m.conf.centre_month);
+    let cal = with.or_else(|| card(false, one));
+    let cal_room = cal.map_or(0.0, |h| GAP + h);
+    let list_room = (room - cal_room).max(0.0);
     m.notifs.quiet().place(lines, list_room, true);
     let start = m.notifs.scroll;
     let whole = |r: &Row| matches!(r, Row::Item(g, i) if m.notifs.is_whole(groups[*g].items[*i].id) == Some(true));
@@ -349,7 +360,7 @@ pub fn layout(m: &mut Model, groups: &[Group], note: Option<Note>, area: (f32, f
         list_h = EMPTY_H.min(list_room);
     }
     let top_h = HEAD_H + note_h + list_h + LIST_FOOT;
-    let size = (W, top_h + cal_room(cal));
+    let size = (W, top_h + cal_room);
     let (x, y) = match &m.hang {
         Some(h) => h.place(area, size),
         None => (area.0 - W - 8.0, 8.0),
@@ -357,9 +368,9 @@ pub fn layout(m: &mut Model, groups: &[Group], note: Option<Note>, area: (f32, f
     Layout {
         card: (x, y, size.0, size.1),
         top: (x, y, W, top_h),
-        cal: cal.map(|month| (x, y + top_h + GAP, W, cal_h(month))),
-        month: cal == Some(true),
-        caret: fits(&Some(true)),
+        cal: cal.map(|h| (x, y + top_h + GAP, W, h)),
+        month: with.is_some(),
+        caret: card(true, one).or_else(over).is_some(),
         note,
         rows,
         heights,
@@ -508,7 +519,7 @@ pub fn paint(
     }
     let now = at.secs;
     let note = note(m, &st.rules, now, at.minute);
-    let l = layout(m, &groups, note, area);
+    let l = layout(m, &groups, note, area, st.month);
     let p = quick::pal(m.dark);
     let mut hits: Vec<CHit> = vec![];
     for r in [Some(l.top), l.cal].into_iter().flatten() {
@@ -761,19 +772,22 @@ fn calendar(
 ) {
     use crate::calendar as cal;
     let (ty, tm, td) = m.today;
-    paint::draw_text(pix, &fonts.bold, 13.5 * s, (x + PAD) * s, (y + CAL_HEAD / 2.0) * s, p.text, &cal::day_title(ty, tm, td));
-    hits.push(CHit { rect: (x, y, w - 52.0, CAL_HEAD), act: CAct::Today });
+    // (on a small screen both ends of the card are a little lower)
+    let less = (cal_h(month) - h) / 2.0;
+    let head = CAL_HEAD - less;
+    paint::draw_text(pix, &fonts.bold, 13.5 * s, (x + PAD) * s, (y + head / 2.0) * s, p.text, &cal::day_title(ty, tm, td));
+    hits.push(CHit { rect: (x, y, w - 52.0, head), act: CAct::Today });
     if has_caret {
-        let b = (x + w - PAD - 30.0, y + CAL_HEAD / 2.0 - 15.0, 30.0, 30.0);
+        let b = (x + w - PAD - 30.0, y + head / 2.0 - 15.0, 30.0, 30.0);
         ground(pix, s, b, over(pointer, b), p);
         // shown: the caret points down (it folds the month away); folded, up
         caret(pix, s, (b.0 + 15.0, b.1 + 15.0), !month, p.text);
         hits.push(CHit { rect: b, act: CAct::Calendar });
     }
     if month {
-        paint::fill_rounded(pix, (x + 1.0) * s, (y + CAL_HEAD - 1.0) * s, (w - 2.0) * s, s, 0.0, p.border);
+        paint::fill_rounded(pix, (x + 1.0) * s, (y + head - 1.0) * s, (w - 2.0) * s, s, 0.0, p.border);
         let (yy, mo) = cal::shift_month(ty, tm, st.offset);
-        let my = y + CAL_HEAD + MONTH_ROW / 2.0;
+        let my = y + head + MONTH_ROW / 2.0;
         let label = format!("{} {}", cal::MONTHS[(mo - 1) as usize], yy);
         paint::draw_text(pix, &fonts.bold, 12.5 * s, (x + PAD) * s, my * s, p.text, &label);
         for (i, by) in [(0.0, -1), (1.0, 1)] {
@@ -783,10 +797,11 @@ fn calendar(
             hits.push(CHit { rect: b, act: CAct::Month(by) });
         }
         let faint = if paint::high_contrast() { paint::HC_DIM } else { tones::of(m.dark).faint };
-        let grid = (x + PAD, y + CAL_HEAD + MONTH_ROW + 8.0, w - 2.0 * PAD);
+        let grid = (x + PAD, y + head + MONTH_ROW + 8.0, w - 2.0 * PAD);
         crate::shell::paint_month(pix, s, fonts, grid, (yy, mo), m.today, (p.text, faint), m.dark);
     }
-    focus(pix, s, m, (x, y + h - FOCUS_H, w, FOCUS_H), pointer, now, fonts, p, hits);
+    let foot = FOCUS_H - less;
+    focus(pix, s, m, (x, y + h - foot, w, foot), pointer, now, fonts, p, hits);
 }
 
 /// Focus, at the calendar card's foot: minus, the minutes, plus and the Focus button; while one runs, the minutes left and End
@@ -1105,7 +1120,7 @@ mod tests {
         let row = m.notifs.row().unwrap();
         [1, 2, 3].iter().for_each(|id| _ = m.notifs.remove(*id));
         assert!(!m.notifs.fall(row) && m.notifs.focus.is_none(), "nothing left");
-        [n(1, "Mail", 10), n(2, "Mail", 20), n(3, "Chat", 5)].into_iter().for_each(|n| _ = m.notifs.add(n));
+        [n(1, "Mail", 10), n(2, "Mail", 20), n(3, "Chat", 5)].into_iter().for_each(|n| m.notifs.add(n));
         // the centre's own buttons, each with a ring of its own
         m.notifs.leave();
         let (out, plain) = draw(&mut m, &CState::default(), "again");
@@ -1122,16 +1137,18 @@ mod tests {
         let Some(fonts) = Fonts::load() else { return };
         let mut icons = Icons::new();
         // a screen, the text's size, whether Do not disturb is on (its note takes room too), and what of the calendar card is left:
-        // with its month, without, or none
+        // with its month, without, or none; and once nobody waits for the question, when an ordinary notification needs less room
         let on = [
-            ((1920.0, 1080.0), 1.0, false, Some(true)),
-            ((1366.0, 768.0), 1.25, false, Some(false)),
-            ((1366.0, 768.0), 1.5, false, Some(false)),
-            ((1600.0, 900.0), 1.5, false, Some(false)),
-            ((1920.0, 1080.0), 1.75, true, Some(false)),
-            ((1366.0, 768.0), 1.75, true, None),
+            ((1920.0, 1080.0), 1.0, false, Some(true), true),
+            ((1366.0, 768.0), 1.0, false, Some(true), true),
+            ((1366.0, 768.0), 1.25, false, Some(false), true),
+            ((1366.0, 768.0), 1.5, false, Some(false), false),
+            ((1600.0, 900.0), 1.25, false, Some(true), true),
+            ((1920.0, 1080.0), 1.75, true, Some(false), false),
+            ((1366.0, 768.0), 1.75, true, None, false),
+            ((1024.0, 600.0), 1.75, false, None, false),
         ];
-        for ((w, h), zoom, dnd, left) in on {
+        for ((w, h), zoom, dnd, left, month) in on {
             let thick = crate::taskbar::thick_of(TaskbarEdge::Bottom);
             let (w, h): (f32, f32) = (w / zoom, h / zoom - thick);
             let mut m = model_with(&[]);
@@ -1157,7 +1174,38 @@ mod tests {
             assert_eq!(calendar(&out), left, "{w}x{h}");
             assert_eq!(out.hits.iter().any(|h| h.act == CAct::Calendar), left == Some(true), "{w}x{h}: its caret only where there is room");
             m.notifs.sender_gone(":1.5");
-            assert_eq!(calendar(&draw(&mut m)), Some(true));
+            assert_eq!(calendar(&draw(&mut m)), Some(month), "{w}x{h}");
+        }
+    }
+
+    /// On the smallest screen with the largest text the list shows an ordinary notification whole, and the calendar card keeps its date
+    /// and Focus; with a little more room the caret brings the month all the same.
+    #[test]
+    fn an_ordinary_notification_has_room_on_every_screen() {
+        let Some(fonts) = Fonts::load() else { return };
+        let mut icons = Icons::new();
+        for ((w, h), zoom, caret) in [((1024.0, 600.0), 1.75, false), ((1366.0, 768.0), 1.3, true)] {
+            let (w, h): (f32, f32) = (w / zoom, h / zoom - crate::taskbar::thick_of(TaskbarEdge::Bottom));
+            let mut m = model_with(&[(1, "Mail", 1), (2, "Chat", 2), (3, "Files", 3)]);
+            m.hang = Some(crate::taskbar::Hang { edge: TaskbarEdge::Bottom, along: w - 40.0, inset: 0.0 });
+            let mut draw = |st: &CState| {
+                let mut pix = Pixmap::new((w * 2.0) as u32, (h * 2.0) as u32).unwrap();
+                let out = paint(&mut pix, 2.0, &mut m, st, (0.0, 0.0), &Moment { secs: 100, ..Moment::now() }, &fonts, &mut icons);
+                if let Some(dir) = std::env::var_os("NOTIFY_PNG_DIR") {
+                    pix.save_png(std::path::Path::new(&dir).join(format!("centre-small-{zoom}-{}.png", st.month))).unwrap();
+                }
+                out
+            };
+            let out = draw(&CState::default());
+            let of = |a: CAct| out.hits.iter().find(|h| h.act == a).map(|h| h.rect);
+            let row = of(CAct::N(NAct::Open(3))).expect("the newest");
+            assert!(row.3 == ITEM_H - 6.0 && row.1 + row.3 <= out.list.1 + out.list.3 + 0.5, "{w}x{h}: {row:?} in {:?}", out.list);
+            assert!(out.card.1 >= 0.0 && out.card.1 + out.card.3 <= h, "{w}x{h}: {:?} on the screen", out.card);
+            assert!(out.month.is_none() && of(CAct::Today).is_some() && of(CAct::Focus(30)).is_some(), "{w}x{h}: {:?}", out.hits);
+            assert_eq!(of(CAct::Calendar).is_some(), caret, "{w}x{h}");
+            let asked = draw(&CState { month: true, ..CState::default() });
+            assert_eq!(asked.month.is_some(), caret, "{w}x{h}: asked for");
+            assert!(asked.card.1 >= 0.0 && asked.card.1 + asked.card.3 <= h, "{w}x{h}: {:?} on the screen", asked.card);
         }
     }
 
@@ -1364,7 +1412,7 @@ mod tests {
                 let along = if edge.vertical() { 860.0 } else { 1560.0 };
                 m.hang = Some(crate::taskbar::Hang { edge, along, inset });
                 let groups = m.notifs.groups();
-                let l = layout(&mut m, &groups, None, area);
+                let l = layout(&mut m, &groups, None, area, false);
                 let (x, y, w, h) = l.card;
                 assert!(
                     x >= MARGIN - 0.01 && y >= MARGIN - 0.01 && x + w <= area.0 - MARGIN + 0.01 && y + h <= area.1 - MARGIN + 0.01,
@@ -1386,7 +1434,7 @@ mod tests {
                 assert_eq!(l.cal.map(|c| c.1), Some(l.top.1 + l.top.3 + GAP), "the calendar under the notifications");
                 assert!(l.shown < l.rows.len() && l.start == Scroll::default(), "{edge:?}: more rows than room: they scroll");
                 m.notifs.wheel(999);
-                let scrolled = layout(&mut m, &groups, None, area);
+                let scrolled = layout(&mut m, &groups, None, area, false);
                 assert_eq!(scrolled.start.row + scrolled.shown, scrolled.rows.len(), "the last row shown at the foot");
                 assert!(scrolled.shown > 1 && scrolled.start.row > 0, "and no further");
             }
@@ -1402,11 +1450,11 @@ mod tests {
         let mut m = model_with(&[(1, "Mail", 10)]);
         m.hang = Some(crate::taskbar::Hang { edge: TaskbarEdge::Bottom, along: 1500.0, inset: 0.0 });
         let groups = m.notifs.groups();
-        let l = layout(&mut m, &groups, Some(Note::Dnd), (1600.0, 852.0));
+        let l = layout(&mut m, &groups, Some(Note::Dnd), (1600.0, 852.0), false);
         assert_eq!(l.top.3, HEAD_H + NOTE_H + GROUP_H + ITEM_H + LIST_FOOT, "one notification and the note");
         assert_eq!((l.start, l.shown), (Scroll::default(), 2));
         let mut empty = model_with(&[]);
-        let l = layout(&mut empty, &[], None, (1600.0, 852.0));
+        let l = layout(&mut empty, &[], None, (1600.0, 852.0), false);
         assert_eq!(l.top.3, HEAD_H + EMPTY_H + LIST_FOOT);
     }
 

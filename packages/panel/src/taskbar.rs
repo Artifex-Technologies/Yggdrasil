@@ -209,12 +209,15 @@ fn far_end(m: &Model, s: f32, edge: TaskbarEdge, fonts: &Fonts, icons: &mut Icon
             // its icon alone, if it has one: no countdown is to be seen then
             return Item { counts: a.counts().filter(|_| !icon), ..pills::addon_item(a, TRAY, None) };
         }
-        let before = if a.icon.is_empty() { 0.0 } else { 20.0 };
+        let before = if a.icon.is_empty() { 0.0 } else { 20.0 } + if a.ring.is_some() { RING_SLOT } else { 0.0 };
         let full = wide(12.0, &pills::measured(a, m.now_secs, &fonts.regular)) + 20.0 + before;
         pills::addon_item(a, full, icon.then_some(TRAY))
     }));
     v
 }
+
+/// The room for an add-on's ring before its text.
+const RING_SLOT: f32 = 20.0;
 
 /// The room for the bell in the date and time button, and its size.
 const BELL_SLOT: f32 = 24.0;
@@ -387,7 +390,11 @@ pub fn paint(
                 let drawn =
                     !a.icon.is_empty() && pills::draw_icon(pix, s, icons, a, ((icon_x * s).round() as i32, cy * s), STATUS_ICON, col);
                 if !only_icon {
-                    let tx = if drawn { r.0 + 30.0 } else { r.0 + 10.0 };
+                    let mut tx = if drawn { r.0 + 30.0 } else { r.0 + 10.0 };
+                    if a.ring.is_some() {
+                        pills::draw_ring(pix, s, a, ((tx + 7.0) * s, cy * s), 5.5, lk.text, col);
+                        tx += RING_SLOT;
+                    }
                     paint::draw_text(pix, &fonts.regular, 12.0 * s, tx * s, cy * s, col, &text);
                 } else if !drawn {
                     // no icon to show on a side taskbar: as much of its text as fits across it
@@ -881,10 +888,33 @@ mod tests {
             let size = if taskbar_edge.vertical() { (64, 1200) } else { (1600, 48) };
             let (mut pix, mut end) = (Pixmap::new(size.0, size.1).unwrap(), Plan::default());
             paint(&mut pix, 1.0, &m, taskbar_edge, &fonts, &mut icons, None, &mut end);
-            end.counting()
+            end.counting(0)
         };
         assert_eq!([TaskbarEdge::Bottom, TaskbarEdge::Left].map(|e| counts(e, "timer")), [true, false]);
         assert_eq!([TaskbarEdge::Bottom, TaskbarEdge::Left].map(|e| counts(e, "")), [true, true]);
+    }
+
+    /// The ring of an add-on (how far a limit is used) is before its text, filled as far as it says, and has room of its own.
+    #[test]
+    fn an_add_ons_ring_is_before_its_text() {
+        let Some(fonts) = Fonts::load() else { return };
+        let mut icons = Icons::new();
+        let mut drawn = |ring: &str| {
+            let agents = pills::tests::addon("agents", "Agents", &format!(r#"{{"text":"78%"{ring}}}"#), "");
+            let m = pills::tests::model(PanelConf::default(), vec![agents], 0);
+            let (mut pix, mut end) = (Pixmap::new(1600, 48).unwrap(), Plan::default());
+            let hits = paint(&mut pix, 1.0, &m, TaskbarEdge::Bottom, &fonts, &mut icons, None, &mut end);
+            let r = hits.iter().find(|h| h.action == Action::Addon(0)).expect("its button").rect;
+            // where the ring's upper right and lower left quarters are, and how wide the button is
+            let (x, y) = (r.0 as u32 + 17, r.1 as u32 + r.3 as u32 / 2);
+            let ink = |x: u32, y: u32| pix.pixel(x, y).map_or(0, |p| p.red() as u32);
+            (ink(x + 4, y - 4), ink(x - 4, y + 4), r.2)
+        };
+        let (bare, full) = (drawn(""), drawn(r#","ring":100"#));
+        let part = drawn(r#","ring":30"#);
+        assert_eq!(full.2, bare.2 + RING_SLOT, "room for it");
+        assert_eq!(part.0, full.0, "filled in the first quarter");
+        assert!(part.1 + 60 < full.1, "and faint in the third: {} and {}", part.1, full.1);
     }
 
     /// The arrow points away from the screen's edge, to where its list opens: there is ink at its tip and none across from it.

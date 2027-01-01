@@ -18,7 +18,7 @@
 //!
 //! Other ways to feed the pill, instead of `command`:
 //!
-//!   file = %h/.local/state/yggdrasil/timer/bar.json   # the same JSON in a file, read again as soon as it changes
+//!   file = %S/yggdrasil/timer/bar.json   # the same JSON in a file, read again as soon as it changes
 //!   text = 2FA                                        # a fixed label (leave it out for an icon alone)
 //!
 //! and, for any of them:
@@ -302,8 +302,7 @@ impl View {
 }
 
 fn expand(p: &str) -> std::path::PathBuf {
-    let home = std::env::var("HOME").unwrap_or_default();
-    std::path::PathBuf::from(p.replace("%h", &home))
+    yggdrasil_conf::integrations::expand(p).into()
 }
 
 /// The folders the integration files (the add-ons' and the ones `integration` finds) are read from: the system's, or only the one
