@@ -712,6 +712,19 @@ fn run_lines(cmd: &str, args: &[&str]) -> Vec<String> {
         .unwrap_or_default()
 }
 
+/// What the disk's password is for: the whole disk, or what is encrypted with it, as OWN are kept with a password of their own.
+fn password_note(whole_disk: bool, own: &[String]) -> String {
+    let (part, but) = match own {
+        _ if whole_disk => ("the disk", String::new()),
+        [] => ("what is encrypted", String::new()),
+        [one] => ("what is encrypted with it", format!(" {one} keeps its own password, and whoever knows that one can read it.")),
+        some => {
+            ("what is encrypted with it", format!(" {} keep their own passwords, and whoever knows those can read them.", listed(some)))
+        }
+    };
+    format!("Without this password nobody can read {part}, even with the computer in hand. It is asked each time the computer starts. If you forget it, the data cannot be recovered.{but}")
+}
+
 /// What an encrypted install says of the mount points OPEN, whose partitions it keeps.
 fn kept_open(open: &[String]) -> String {
     match open {
@@ -2322,7 +2335,7 @@ impl App {
                     Some((_, why)) => Some(format!("Windows' C: could not be checked, so it cannot be shrunk ({why})")),
                     None => self.probing(shown).then(|| "Checking whether Windows' C: can be shrunk…".into()),
                 };
-                partitions::ui(ui, pal, &mut self.manual, &self.disks, unread.as_deref(), &self.on_root);
+                partitions::ui(ui, pal, &mut self.manual, &self.disks, unread.as_deref(), &self.on_root, self.encrypt);
                 if let Some((needs_all, unplugged)) = self.needs_all_disks() {
                     ui.add_space(6.0);
                     ui.add(egui::Label::new(RichText::new(needs_all).color(if unplugged { pal.amber } else { pal.dim })).wrap());
@@ -2332,8 +2345,8 @@ impl App {
         ui.add_space(16.0);
         let what = if self.way == Way::Erase { "Encrypt the disk (recommended)" } else { "Encrypt the system's partitions (recommended)" };
         steady(ui, "encrypt", |ui| ui.checkbox(&mut self.encrypt, what));
-        let part = if self.way == Way::Erase { "the disk" } else { "what is encrypted" };
-        ui.label(RichText::new(format!("Without this password nobody can read {part}, even with the computer in hand. It is asked each time the computer starts. If you forget it, the data cannot be recovered.")).color(pal.dim));
+        let own = self.layout().map(|l| l.with_own_password(&self.disks)).unwrap_or_default();
+        ui.label(RichText::new(password_note(self.way == Way::Erase, &own)).color(pal.dim));
         let open = self.left_open();
         if !open.is_empty() {
             // (without the advice to format it, which would erase the files it is kept for)
@@ -2881,7 +2894,8 @@ impl App {
 
     /// Keeps the passwords typed now for `start_saving`: another can be typed after a failure and Back, and the log goes on.
     fn remember_passwords(&mut self) {
-        for typed in [&self.pw, &self.pw2, &self.crypt_pw, &self.crypt_pw2] {
+        let fields = [&self.pw, &self.pw2, &self.crypt_pw, &self.crypt_pw2];
+        for typed in fields.into_iter().chain(self.manual.passwords()) {
             if !typed.is_empty() && !self.passwords.contains(typed) {
                 self.passwords.push(typed.clone());
             }
@@ -7748,6 +7762,19 @@ mod tests {
         let said = window_says(&mut app);
         assert!(said.contains(&format!("{note}: anyone who has the disk can read it.")));
         assert!(said.iter().any(|t| t.starts_with("Without this password nobody can read what is encrypted, ")), "{said:?}");
+        // (one that is encrypted keeps its own password, which opens it)
+        app.disks[0].parts[1].fstype = "crypto_LUKS".into();
+        let said = window_says(&mut app);
+        let note_on_it = "Without this password nobody can read what is encrypted with it, ";
+        assert!(
+            said.iter()
+                .any(|t| t.starts_with(note_on_it) && t.ends_with("/home keeps its own password, and whoever knows that one can read it.")),
+            "{said:?}"
+        );
+        assert!(!said.iter().any(|t| t.contains("not encrypted")), "{said:?}");
+        app.disks[0].parts[1].fstype = "ext4".into();
+        assert!(password_note(false, &["/home".into(), "/srv".into()])
+            .ends_with("/home and /srv keep their own passwords, and whoever knows those can read them."));
         keep(&mut app, &[(1, "/home"), (2, "swap")]);
         let both = "/home and swap are kept as they are and not encrypted: anyone who has the disk can read them.";
         assert!(window_says(&mut app).contains(&both.to_string()));
