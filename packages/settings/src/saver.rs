@@ -47,7 +47,7 @@ pub fn group(ui: &mut egui::Ui, pal: &Palette, now: Option<Kind>, on: bool) -> O
         });
         if !on {
             ui.add_space(6.0);
-            let words = "The screensaver is off. To turn it on, choose a time for Screensaver after.";
+            let words = "The screensaver is off. To turn it on, choose a time for “Screensaver after”.";
             ui.add(egui::Label::new(egui::RichText::new(words).size(12.5).color(pal.dim)).wrap());
         }
         ui.add_space(4.0);

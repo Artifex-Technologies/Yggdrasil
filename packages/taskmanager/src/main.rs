@@ -730,9 +730,9 @@ impl Act {
     }
 }
 
-/// "Ended Steam" for "End Steam" (`Act::Signal`), once it is done.
+/// "Ending Steam" for "End Steam" (`Act::Signal`), once the signal is sent.
 fn did(what: &str) -> String {
-    for (verb, done) in [("End ", "Ended "), ("Suspend ", "Suspended "), ("Resume ", "Resumed ")] {
+    for (verb, done) in [("End ", "Ending "), ("Suspend ", "Suspended "), ("Resume ", "Resumed ")] {
         if let Some(rest) = what.strip_prefix(verb) {
             return format!("{done}{rest}");
         }

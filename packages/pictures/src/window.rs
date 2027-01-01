@@ -495,7 +495,7 @@ impl App {
         let gone = minos_core::trash::to_trash(std::slice::from_ref(&at), &home);
         let Some(there) = gone.items.into_iter().next() else {
             let why = gone.failed.first().cloned().unwrap_or_else(|| "its drive has no trash".into());
-            self.say(format!("Couldn't move to the trash: {why}"));
+            self.say(format!("Couldn't move it to the trash: {why}"));
             return;
         };
         self.trashed.push(there);
@@ -543,7 +543,7 @@ impl App {
     fn wallpaper(&mut self) {
         let Some(at) = self.shown.as_ref().map(|s| s.path.clone()) else { return };
         let set = at.to_str().ok_or("its name has characters that can't be used".to_string()).and_then(yggdrasil_conf::set_wallpaper);
-        self.say(set.map_or_else(|why| format!("Couldn't set as the wallpaper: {why}"), |()| "Set as the wallpaper".into()));
+        self.say(set.map_or_else(|why| format!("Couldn't set it as the wallpaper: {why}"), |()| "Set as the wallpaper".into()));
     }
 
     /// The pointer and the fingers on the picture.

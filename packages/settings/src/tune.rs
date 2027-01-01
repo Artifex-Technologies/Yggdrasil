@@ -154,7 +154,7 @@ pub fn guard_rows(ui: &mut egui::Ui, pal: &Palette, off: Option<&str>, trying: b
             "Trying for this session",
             Some(
                 "If your computer stays stable in a game or a stress test, choose Keep to apply these values at every start. If your \
-                 computer freezes, the next start uses your previous values.",
+                 computer freezes, the next start uses the defaults.",
             ),
             |ui| {
                 if ui.add_enabled(!busy, egui::Button::new("Undo")).clicked() {

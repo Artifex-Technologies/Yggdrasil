@@ -860,11 +860,11 @@ fn told(all: &[Outcome]) -> (String, Vec<String>, Vec<String>) {
     };
     lines.extend(gone_line.map(|g| g + "."));
     if gone.is_some() {
-        lines.push("Their space will be freed gradually over the next few minutes.".into());
+        lines.push("The space will be freed gradually over the next few minutes.".into());
     }
     // none for a second name of a file whose first one stays where it is
     if trashed > 0 {
-        lines.push(format!("Empty the trash to free {} more.", human_size(trashed)));
+        lines.push(format!("Empty the trash to free {}.", human_size(trashed)));
     }
     let open: Vec<String> = all.iter().flat_map(|o| o.left_out.clone()).collect();
     if !open.is_empty() {
@@ -962,7 +962,7 @@ fn about(kind: Kind, items: &[Item]) -> String {
         Kind::CurrentPackages => "Clears every downloaded package. Your apps stay, but you'll need the internet to reinstall one".into(),
         Kind::RestorePoints => {
             let count = items.first().map(Item::name).unwrap_or_default();
-            format!("{count} that were created automatically. The newest, the ones from before the last updates, and your own are kept")
+            format!("{count} created automatically. The newest, the ones from before the last updates, and your own are kept")
         }
     }
 }
@@ -1258,7 +1258,7 @@ mod tests {
             "Crash reports",
             "Current packages",
             "Old restore points",
-            "29 that were created automatically. The newest, the ones from before the last updates, and your own are kept",
+            "29 created automatically. The newest, the ones from before the last updates, and your own are kept",
             "Unknown size",
             "You'll free about 14.8 GB",
             "5 categories selected. You'll see the full list before anything is deleted.",
@@ -1439,7 +1439,7 @@ mod tests {
         r.click(at(&t, "Virtual machines/windows-11.qcow2"));
         r.panel.open = Some(Kind::Duplicates);
         let t = r.frame(vec![]);
-        assert!(has(&t, "The same as Pictures/2026/coast.jpg, which stays"), "{t:?}");
+        assert!(has(&t, "Same as Pictures/2026/coast.jpg, which is kept"), "{t:?}");
         r.panel.open = None;
         assert_eq!([Kind::Builds, Kind::Big, Kind::Duplicates].map(|k| r.panel.tick(k)), [Tick::Some, Tick::Some, Tick::Off]);
         let t = r.frame(vec![]);
@@ -1891,7 +1891,10 @@ mod tests {
         let t = r.until(|p| p.count.is_none());
         r.click(at(&t, "Clean up"));
         let t = confirmed(&mut r);
-        assert!(has(&t, "The system files weren't cleaned up because no password was entered.") && has(&t, "Old packages"), "{t:?}");
+        assert!(
+            has(&t, "The system files weren't cleaned up because administrator permission wasn't given.") && has(&t, "Old packages"),
+            "{t:?}"
+        );
         assert!(!home.has(".cache/thumbnails/large"), "the person's own went");
         assert_eq!(cleanup_past::load(&home.its().past)[0].kinds, [Kind::Previews]);
 
@@ -1902,7 +1905,10 @@ mod tests {
         let t = r.frame(vec![]);
         r.click(confirm(&t));
         let t = r.until(|p| p.clean.is_none() && p.count.is_none());
-        assert!(r.panel.result.is_none() && has(&t, "The system files weren't cleaned up because no password was entered."), "{t:?}");
+        assert!(
+            r.panel.result.is_none() && has(&t, "The system files weren't cleaned up because administrator permission wasn't given."),
+            "{t:?}"
+        );
 
         let mut r = Rig::new(here(clean));
         r.until(|p| p.count.is_none());
@@ -1911,7 +1917,7 @@ mod tests {
         r.click(at(&t, "Clean up"));
         let t = confirmed(&mut r);
         assert!(has(&t, "11.4 MB freed"), "{t:?}");
-        assert!(t.iter().any(|(x, _)| x.starts_with("2 restore points deleted. Their space will be freed")), "{t:?}");
+        assert!(t.iter().any(|(x, _)| x.starts_with("2 restore points deleted. The space will be freed")), "{t:?}");
         assert!(has(&t, "Past cleanups") && has(&t, "Old packages, Old logs, Old restore points"), "{t:?}");
         let ticks = [Kind::OldPackages, Kind::Logs, Kind::RestorePoints].map(|k| r.panel.tick(k));
         assert_eq!(ticks, [Tick::On, Tick::On, Tick::Off], "what cannot be undone is ticked anew each time");
@@ -1925,13 +1931,13 @@ mod tests {
         assert_eq!(head, "1.9 GB freed");
         assert_eq!(
             lines,
-            ["3 items moved to the trash.", "Empty the trash to free 1.1 GB more.", "The caches of open apps were skipped: Vivaldi."]
+            ["3 items moved to the trash.", "Empty the trash to free 1.1 GB.", "The caches of open apps were skipped: Vivaldi."]
         );
         assert!(failed.is_empty());
         // there may be more in the trash: this is the room of what was moved
         for (moved, head, line) in [
-            (3, "3 items moved to the trash", "Empty the trash to free 1.1 GB more."),
-            (1, "1 item moved to the trash", "Empty the trash to free 1.1 GB more."),
+            (3, "3 items moved to the trash", "Empty the trash to free 1.1 GB."),
+            (1, "1 item moved to the trash", "Empty the trash to free 1.1 GB."),
         ] {
             assert_eq!(told(&[Outcome { moved, ..downloads.clone() }]), (head.into(), vec![line.into()], vec![]));
         }

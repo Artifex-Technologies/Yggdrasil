@@ -334,7 +334,7 @@ impl App {
                 let status = match t.state.as_str() {
                     "Running" if t.tailnet.is_empty() => "Connected".to_string(),
                     "Running" => format!("Connected to {}", t.tailnet),
-                    "NeedsLogin" => "Signed out. Sign in with `tailscale login` first".into(),
+                    "NeedsLogin" => "Not signed in. Run `tailscale login` first".into(),
                     "Starting" => "Connecting…".into(),
                     "" => "The Tailscale service isn't running".into(),
                     _ => "Not connected".into(),

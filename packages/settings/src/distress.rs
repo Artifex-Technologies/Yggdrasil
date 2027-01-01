@@ -462,6 +462,8 @@ impl State {
             let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0);
             let cur = if self.saved.expires == 0 {
                 "Currently: forever".to_string()
+            } else if self.saved.expires > now && self.saved.expires - now < 60 {
+                "Currently: less than a minute left".to_string()
             } else if self.saved.expires > now {
                 format!("Currently: {} left", crate::security::ago(now - (self.saved.expires - now), now).replace(" ago", ""))
             } else {

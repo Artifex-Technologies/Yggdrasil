@@ -460,7 +460,7 @@ pub fn prompt(ctx: &egui::Context, pal: &Palette, st: &mut State) {
     let left = p.keep.left(Instant::now());
     let mut answer = None;
     let escaped = ui::dialog("Keep these display settings?").show(ctx, |ui| {
-        ui.label(format!("Your previous display settings will return in {left} seconds."));
+        ui.label(format!("Your previous display settings will return in {left} second{}.", if left == 1 { "" } else { "s" }));
         answer = smallwin::answers(ui, pal, [smallwin::quiet("Revert", PUT_BACK), smallwin::main("Keep changes", KEPT)]);
     });
     if let Some(a) = answer.or(escaped.then_some(PUT_BACK)) {

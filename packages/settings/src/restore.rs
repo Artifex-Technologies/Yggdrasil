@@ -500,7 +500,7 @@ fn load() -> State {
             } else if err.contains("config") || err.contains("Unknown config") {
                 State::Unavailable("Restore points aren't set up on this system (they need a btrfs system disk)".into())
             } else {
-                State::Unavailable(err.lines().next().unwrap_or("Snapper isn't responding").to_string())
+                State::Unavailable(err.lines().next().unwrap_or("Snapper stopped with an error").to_string())
             }
         }
     }

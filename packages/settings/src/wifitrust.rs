@@ -37,7 +37,7 @@ const STATE: &str = "/run/heimdall-wifi-guard/state.json";
 const UNIT_DIRS: [&str; 2] = ["/usr/lib/systemd/system", "/etc/systemd/system"];
 
 pub const DISC_TITLE: &str = "Let others on this network find your computer";
-pub const DISC_ABOUT: &str = "Others on this network can find it for casting, printers, KDE Connect, and Syncthing. All other protections \
+pub const DISC_ABOUT: &str = "For casting, printers, KDE Connect, and Syncthing. All other protections \
                               stay on";
 
 /// A network's trust level in Heimdall.
@@ -312,7 +312,7 @@ pub struct Wired {
 pub const WIRED_HOME_TITLE: &str = "This is my home network";
 pub const WIRED_HOME_ABOUT: &str = "The device list can scan this network. Heimdall recognizes the router by its hardware address. If you \
                                     plug in elsewhere, the network is untrusted again";
-pub const WIRED_UNTRUSTED_ABOUT: &str = "Untrusted: it gets a separate hardware address, and your computer's name isn't sent";
+pub const WIRED_UNTRUSTED_ABOUT: &str = "Untrusted: your computer uses a separate hardware address here and doesn't send its name";
 pub const WIRED_REAL_TITLE: &str = "Keep my real hardware address";
 pub const WIRED_REAL_ABOUT: &str = "Use this if the router reserves an address for your computer";
 pub const WIRED_NEEDS_LINK: &str = "Connect to it first. Heimdall can only make the current network your home network.";

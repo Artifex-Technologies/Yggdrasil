@@ -164,7 +164,7 @@ fn every_reason_not_to_set_it_up_says_so_once_and_changes_nothing() {
     let cases: Vec<(&str, &str, Change)> = vec![
         ("on", "the firmware isn't in setup mode (secure boot is on)", Box::new(|l, _| firmware(l, Some(1), Some(0)))),
         ("off", "the firmware isn't in setup mode (secure boot is off)", Box::new(|l, _| firmware(l, Some(0), Some(0)))),
-        ("absent", "your computer's firmware doesn't have Secure Boot", Box::new(|l, _| firmware(l, None, None))),
+        ("absent", "your computer doesn't support it", Box::new(|l, _| firmware(l, None, None))),
         ("unreadable", "couldn't read the state of Secure Boot", Box::new(|l, _| firmware(l, Some(2), Some(0)))),
         (
             "no tpm",

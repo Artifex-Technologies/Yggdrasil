@@ -1974,7 +1974,7 @@ impl App {
                         let unread = |p: &partitions::Part| p.efi && p.windows_boot.is_none();
                         let c_unread = partitions::windows_ntfs(&d.parts).is_some_and(|c| c.ntfs.is_none());
                         if c_unread || d.parts.iter().any(unread) || d.extended_unread() {
-                            self.probe_failed = Some((disk, "it couldn't be found with administrator permission".into()));
+                            self.probe_failed = Some((disk, "it wasn't found when the disk was read".into()));
                         }
                     }
                     self.probe = None;
@@ -2610,7 +2610,7 @@ impl App {
         };
         // Windows shrunk by hand (YGG-314)
         let shrink = if self.manual.shrinks(&self.disks) {
-            "Windows' partition is checked again and shrunk first. If ntfsresize finds a problem, nothing on its disk changes. "
+            "Windows' partition is checked again and shrunk first. If ntfsresize finds a problem, installation stops and nothing on its disk changes. "
         } else {
             ""
         };
@@ -2619,9 +2619,10 @@ impl App {
             (Way::Beside, Some(partitions::Beside::Shrink { from, to, size, .. })) => (
                 format!("Shrink Windows and install alongside it on {disk}?"),
                 format!(
-                    "{}. Windows' partition is checked again and shrunk now. If ntfsresize finds a problem, nothing on the disk \
-                         changes. Then {made}, and {} is copied to {onto} while you answer the remaining questions. {loader_goes}. If \
-                         you close the installer after this, Windows stays shrunk and {unfinished} won't be finished.",
+                    "{}. Windows' partition is checked again and shrunk now. If ntfsresize finds a problem, installation stops and \
+                         nothing on the disk changes. Otherwise, {made}, and {} is copied to {onto} while you answer the \
+                         remaining questions. {loader_goes}. If you close the installer after this, Windows stays shrunk and \
+                         {unfinished} won't be finished.",
                     partitions::shrink_line(&self.os, from, to, size),
                     self.os
                 ),
@@ -8355,7 +8356,7 @@ mod tests {
         merge_probe(&mut app.disks[at], &read);
         assert_eq!((app.disks[at].parts[0].extended_end, app.probe_wanted()), (Some(50 * GIB), None));
         app.disks[at].parts[0].extended_end = None;
-        app.probe_failed = Some(("/dev/sda".into(), "it couldn't be found with administrator permission".into()));
+        app.probe_failed = Some(("/dev/sda".into(), "it wasn't found when the disk was read".into()));
         assert_eq!(app.probe_wanted(), None);
     }
 

@@ -347,7 +347,7 @@ impl App {
             });
             ui.add_space(8.0);
         }
-        ui.label(RichText::new("Each language is a signed package from the system's repositories. You'll be asked for your password when you download or remove one. To turn on a downloaded language, go to Spelling and languages.").color(pal.dim));
+        ui.label(RichText::new("Each language is a signed package from the system's repositories. You'll be asked for your password when you download or remove one. New languages are turned on automatically.").color(pal.dim));
         if let Some((pkg, install)) = job {
             self.spell.busy = Some(pkg.to_string());
             self.spell.note.clear();

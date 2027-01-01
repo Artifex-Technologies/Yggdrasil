@@ -406,7 +406,7 @@ fn build_archive(arc: &Path, title: &str, stop: &Progress) -> PreviewData {
     let mut details = common_details(arc, meta.as_ref(), &label);
     let subtitle = meta.as_ref().map(|m| format!("{label} \u{2022} {}", listing::human_size(m.len()))).unwrap_or_else(|| label.clone());
     if archive::long_to_list(arc) {
-        let body = Body::Message("Open it to see what's inside. This type has to be extracted first".into());
+        let body = Body::Message("This archive is too large to preview. Open it to see what's inside".into());
         return PreviewData { title: title.to_string(), subtitle, details, body };
     }
     let body = match archive::list_until(arc, stop) {
@@ -463,10 +463,7 @@ pub fn summarize(paths: &[PathBuf]) -> PreviewData {
     PreviewData {
         title: format!("{} items selected", paths.len()),
         subtitle: format!("{dirs} folders, {files} files"),
-        details: vec![
-            ("Total size".into(), listing::human_size(bytes)),
-            ("Folders not counted".into(), "folder sizes aren't included".into()),
-        ],
+        details: vec![("Total size".into(), listing::human_size(bytes)), ("Folders".into(), "Not included in the total size".into())],
         body: Body::None,
     }
 }

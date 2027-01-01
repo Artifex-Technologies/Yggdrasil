@@ -1933,8 +1933,11 @@ fn tiling_card(ui: &mut egui::Ui, pal: &Palette, c: &mut workspaces::Conf) -> bo
                 ui.set_width(ui.available_width().min(170.0));
                 ui.set_min_height(120.0);
                 ui.label(RichText::new("Tiling").size(14.0).color(pal.text));
-                let what =
-                    if ask { "Workspaces is set to Ask each time" } else { "New windows tile on every workspace instead of floating" };
+                let what = if ask {
+                    "Currently set to Ask each time in Workspaces"
+                } else {
+                    "New windows tile on every workspace instead of floating"
+                };
                 ui.label(RichText::new(what).size(12.0).color(pal.dim));
                 ui.add_space(8.0);
                 let sw = ui::switch(ui, pal, &mut on);
@@ -4464,7 +4467,7 @@ impl App {
             });
             if p.limits.is_some() {
                 ui.label(
-                    RichText::new("These settings only lower limits and never overclock. You'll need your password to change one.")
+                    RichText::new("These settings only set limits and never overclock. You'll need your password to change one.")
                         .size(11.5)
                         .color(pal.dim),
                 );
@@ -4750,7 +4753,7 @@ impl App {
             });
             ui.label(
                 RichText::new(
-                    "Releasing it first restores the approved versions of its files, then lets it start again. You'll be asked for your \
+                    "Releasing it restores the approved versions of its files and then lets it start again. You'll be asked for your \
                      password.",
                 )
                 .size(11.5)
@@ -4766,7 +4769,7 @@ impl App {
             ui::group(ui, pal, Some(&format!("Held by {}", o.name)), |ui| {
                 for h in &o.held {
                     let name = h.original.rsplit('/').next().unwrap_or(&h.original).to_string();
-                    let before = if h.seen_before { "already on your computer before" } else { "not seen on your computer before" };
+                    let before = if h.seen_before { "seen on your computer before" } else { "not seen on your computer before" };
                     ui::row(
                         ui,
                         pal,

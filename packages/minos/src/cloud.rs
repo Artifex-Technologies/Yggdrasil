@@ -63,7 +63,7 @@ impl Report {
     pub fn summary(&self) -> String {
         if self.problems.is_empty() {
             if self.size_only == 0 && self.files_compared > 0 {
-                format!("Verified: the contents of {} files match", self.files_compared)
+                format!("Verified: the contents of {} file{} match", self.files_compared, if self.files_compared == 1 { "" } else { "s" })
             } else if self.files_compared == 0 {
                 "Nothing to compare".into()
             } else {
@@ -74,7 +74,12 @@ impl Report {
             }
         } else {
             let n = self.problems.len();
-            format!("{n} problem{} in {} files", if n == 1 { "" } else { "s" }, self.files_compared)
+            format!(
+                "{n} problem{} in {} file{}",
+                if n == 1 { "" } else { "s" },
+                self.files_compared,
+                if self.files_compared == 1 { "" } else { "s" }
+            )
         }
     }
 }
@@ -883,7 +888,7 @@ pub fn write_private(path: &Path, text: &str) -> std::io::Result<()> {
 pub fn save_proton_signin(user: &str, password: &str, mailbox: &str, twofa: &str) -> Result<(), String> {
     let (user, twofa) = (user.trim(), twofa.trim());
     if !conf_value_ok(user) {
-        return Err("That username has characters that rclone's config can't store. Use only letters, digits, and @ . _ + -".into());
+        return Err("That user name has characters that rclone's config can't store. Use only letters, digits, and @ . _ + -".into());
     }
     if !twofa.chars().all(|c| c.is_ascii_alphanumeric()) {
         return Err("The two-factor code is the number in your authenticator app".into());

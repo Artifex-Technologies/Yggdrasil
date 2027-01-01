@@ -329,7 +329,7 @@ fn blocks(folder: &Thing, unseen: u64, deep: bool) -> Vec<Block> {
         })
         .collect();
     let small = folder.bytes - out.iter().map(|b| b.bytes).sum::<u64>();
-    for (name, bytes) in [("Couldn't be opened", unseen), ("Smaller items", small)] {
+    for (name, bytes) in [("Not counted", unseen), ("Smaller items", small)] {
         if bytes > 0 && (seen(bytes) || out.is_empty()) {
             out.push(Block { name: name.into(), bytes, what: What::Rest, within: vec![] });
         }
@@ -525,13 +525,13 @@ mod tests {
         let texts = r.frame(vec![]);
         assert!(has(&texts, "100 GB used") && has(&texts, "70.0 GB · 70 %"));
         // what is used and was not found has its block, on the first level only
-        assert!(has(&texts, "Couldn't be opened") && has(&texts, "2.0 GB · 2 %"));
+        assert!(has(&texts, "Not counted") && has(&texts, "2.0 GB · 2 %"));
         assert!(has(&texts, "MKV files") && has(&texts, "60.0 GB"));
         // the first "home" is in the picture, the second in the list
         let block = ui::headless::at(&texts, "home");
         let texts = r.click(block + vec2(30.0, 40.0));
         assert_eq!(r.panel.levels(), ["home"]);
-        assert!(has(&texts, "Pictures") && !has(&texts, "usr") && !has(&texts, "Couldn't be opened") && !has(&texts, "MKV files"));
+        assert!(has(&texts, "Pictures") && !has(&texts, "usr") && !has(&texts, "Not counted") && !has(&texts, "MKV files"));
         // the row in the list does the same
         let row = texts.iter().rfind(|(t, _)| t == "Videos").unwrap().1.center();
         let texts = r.click(row);
@@ -552,7 +552,7 @@ mod tests {
         assert_eq!((b[3].name.as_str(), b[3].bytes), ("Smaller items", 197 * (GB / 10)));
         assert!(blocks(&Thing::default(), 0, true).is_empty());
         // of a drive nothing could be read from, only that is said
-        assert_eq!(blocks(&Thing::default(), GB, true)[0].name, "Couldn't be opened");
+        assert_eq!(blocks(&Thing::default(), GB, true)[0].name, "Not counted");
     }
 
     /// The names on the blocks can be read in every scheme's light and dark, on the strongest and the faintest block.

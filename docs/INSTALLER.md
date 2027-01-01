@@ -1387,7 +1387,7 @@ them.
 **Secure Boot.** An OS that says `secure_boot = yes` has it set up by the install, on the computers that allow it, on GRUB and
 on systemd-boot; for any other OS nothing here runs and the log says nothing of it. The decision is made once, at the start of
 step 7, before the boot loader is installed (GRUB's options depend on it, and on systemd-boot an `EFI/systemd` found then is
-another system's), and said in one line: `INFO Secure Boot will be set up: ...`, or `INFO Secure Boot isn't set up: REASON`. It is
+another system's), and said in one line: `INFO Secure Boot will be set up with ...`, or `INFO Secure Boot isn't set up: REASON`. It is
 set up only when all of this holds:
 
 - the firmware is in setup mode (no platform key enrolled: a firmware's "clear the Secure Boot keys" or "reset to setup mode"). The install

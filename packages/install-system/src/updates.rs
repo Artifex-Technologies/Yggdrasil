@@ -678,7 +678,12 @@ impl Ctx<'_> {
                     self.forget_used_prefetched();
                     self.keep_for_later(p)?;
                     if packages > 0 || !already {
-                        self.say("INFO", &format!("updates installed ({packages} packages)"))?;
+                        let text = if packages == 1 {
+                            "updates installed (1 package)".to_string()
+                        } else {
+                            format!("updates installed ({packages} packages)")
+                        };
+                        self.say("INFO", &text)?;
                     }
                     if !already {
                         self.say("UPDATES", "INSTALLED")?;

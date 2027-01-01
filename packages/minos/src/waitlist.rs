@@ -323,7 +323,7 @@ fn summary(l: &List, label: &str) -> String {
     if l.silent {
         out += &format!(" {label} isn't reporting what it still has to upload.");
     } else if !l.on {
-        out += &format!(" {label} is off. They'll be uploaded when it's on.");
+        out += &format!(" {label} is off. {} be uploaded when it's on.", if n == 1 { "It'll" } else { "They'll" });
     }
     out.trim_start().into()
 }
@@ -493,6 +493,7 @@ mod tests {
             (true, false, 0, "Nothing is waiting for Work."),
             (true, true, 0, "Work isn't reporting what it still has to upload."),
             (true, false, 1, "1 file is only on your computer so far."),
+            (false, false, 1, "1 file is only on your computer so far. Work is off. It'll be uploaded when it's on."),
             (false, false, 2, "2 files are only on your computer so far. Work is off. They'll be uploaded when it's on."),
         ] {
             assert_eq!(summary(&List { on, silent, uploads: waits(n) }, "Work"), want);

@@ -179,7 +179,7 @@ pub(crate) fn address_choice(ui: &mut egui::Ui, pal: &Palette, r: &mut Request, 
             Some(m) if many => format!("{label}: address (MAC) {m}"),
             Some(m) => format!("Your computer's Wi-Fi address (MAC): {m}"),
             None if many => format!("{label}: a private address just for this network"),
-            None => "A private address just for this network (created when it joins)".to_string(),
+            None => "A private address just for this network (created when you join)".to_string(),
         };
         ui::line(ui, |ui| {
             ui::words(ui, RichText::new(what).color(pal.dim));
@@ -440,8 +440,8 @@ impl App {
             let mut changed = false;
             ui::group(ui, pal, None, |ui| {
                 let sub =
-                    "Saved networks connect when your computer starts. When off, there's no network until someone signs in, or after the \
-                     last person signs out. Changing this needs an administrator's password";
+                    "Saved networks connect when your computer starts. When off, there's no network before someone signs in or after the \
+                     last person logs out. Changing this needs an administrator's password";
                 ui::row(ui, pal, true, "Connect before sign-in", Some(sub), |ui| {
                     changed = ui::switch(ui, pal, &mut before).changed();
                 });
@@ -881,9 +881,9 @@ impl App {
             });
             ui.label(
                 RichText::new(if live.is_some() {
-                    "Changes take effect the next time it connects. To use them now, choose Save and reconnect."
+                    "Saved changes take effect the next time it connects. To use them now, choose Save and reconnect."
                 } else {
-                    "Changes take effect the next time it connects."
+                    "Saved changes take effect the next time it connects."
                 })
                 .color(pal.dim),
             );
@@ -1060,7 +1060,7 @@ impl App {
                     if busy {
                         ui.label(RichText::new("Waiting…").color(pal.dim));
                     } else if ui::quiet(ui, pal, "Forget")
-                        .on_hover_text("Make it untrusted again: it gets its own address, and no name is sent")
+                        .on_hover_text("Make it untrusted again. Your computer will use a separate address and won't send its name")
                         .clicked()
                     {
                         want = Some((false, false));
@@ -1068,7 +1068,7 @@ impl App {
                 });
                 if let Some(own) = st.own_address {
                     let (t, sub) = if own {
-                        ("Separate address", "Starts with the next connection if you chose the real one")
+                        ("Separate address", "If you chose your real address, it's used from the next connection")
                     } else {
                         ("Real address", "The router sees your computer's real address")
                     };

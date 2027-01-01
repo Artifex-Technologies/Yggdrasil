@@ -73,7 +73,7 @@ pub fn kept_problem(part: &str, size: i128, free: Option<i128>, loader: Loader) 
 
 /// What stops a partition from being formatted (or made) as the EFI partition, or None.
 pub fn formatted_problem(size: i128) -> Option<String> {
-    (size < FORMATTED_MIN).then(|| format!("an EFI partition that's formatted needs at least {} MB", FORMATTED_MIN / MIB))
+    (size < FORMATTED_MIN).then(|| format!("a new or newly formatted EFI partition needs at least {} MB", FORMATTED_MIN / MIB))
 }
 
 /// What stops a partition from holding /boot with systemd-boot (`esp`: the EFI partition formatted for the install, else the
@@ -577,7 +577,7 @@ pub(crate) mod tests {
             )
         );
         assert_eq!(formatted_problem(260 * MIB), None);
-        assert_eq!(formatted_problem(100 * MIB).as_deref(), Some("an EFI partition that's formatted needs at least 260 MB"));
+        assert_eq!(formatted_problem(100 * MIB).as_deref(), Some("a new or newly formatted EFI partition needs at least 260 MB"));
     }
 
     #[test]

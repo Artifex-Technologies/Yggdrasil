@@ -764,7 +764,7 @@ fn ready((prog, args): Step, cancel_file: &Path, own: bool) -> Step {
 fn why(code: Option<i32>) -> String {
     match code {
         // pkexec: 126 = the password box was dismissed or the password was wrong, 127 = not authorised
-        Some(126) | Some(127) => "this needs an administrator".into(),
+        Some(126) | Some(127) => "administrator permission wasn't given".into(),
         Some(c) => format!("it stopped with an error (code {c})"),
         None => "it was stopped".into(),
     }
@@ -1412,7 +1412,7 @@ impl Job {
             } else {
                 self.op.cancelled()
             };
-            return format!("{undone}{}", if after_update { " The system update before it stays." } else { "" });
+            return format!("{undone}{}", if after_update { " The system update that ran first stays installed." } else { "" });
         }
         let (gone, many) = listed(&self.names.gone);
         let (were, stay) = if many { ("were", "stay") } else { ("was", "stays") };
@@ -2011,7 +2011,7 @@ mod tests {
         let (rest, names_again) = j.again(&[step(0), step(126)]);
         assert_eq!(rest, [step(126)]);
         let j = ends(rest, names_again);
-        let text = "Canceled: this needs an administrator. Tarot and Ciphers were removed; Sarina is still installed.";
+        let text = "Canceled: administrator permission wasn't given. Tarot and Ciphers were removed; Sarina is still installed.";
         assert_eq!(j.status, failed(text));
         let j = ends(vec![step(0)], j.names);
         assert_eq!(j.status, Status::Done);
@@ -2489,9 +2489,9 @@ log '[ALPM] transaction started'
             (done.get(), note)
         };
         let none = format!("the new software for {} couldn't be installed", crate::catalog::system_name());
-        assert_eq!(refused(0), (1, format!("{none}: this needs an administrator")));
+        assert_eq!(refused(0), (1, format!("{none}: administrator permission wasn't given")));
         // given for the first tries and not after them
-        let late = "LIMBO (it stopped with an error (code 1)); NOTES and VIEWER (this needs an administrator)";
+        let late = "LIMBO (it stopped with an error (code 1)); NOTES and VIEWER (administrator permission wasn't given)";
         assert_eq!(refused(2), (3, format!("{none}: {late}")));
     }
 
@@ -2543,7 +2543,7 @@ log '[ALPM] transaction started'
             (1, "-> could not find all required packages: dep-a", ""),
             (1, "-> error fetching spotify: Cloning into 'spotify'...", ""),
             (1, "-> error installing repo packages", ""),
-            (126, "exit status 126", ": this needs an administrator"),
+            (126, "exit status 126", ": administrator permission wasn't given"),
             (1, "==> Making package: spotify 2-1\n-> request failed: Get \"https://aur.archlinux.org/x\"", ": it didn't respond"),
         ] {
             c.has("waits", "mesa 1-1 -> 2-1\n");
@@ -2560,7 +2560,7 @@ log '[ALPM] transaction started'
         c.aur(1, both);
         let (j, _, _) = c.update(&[], &[]);
         assert_eq!((j.status, j.note.as_str(), j.aur_left), (Status::Done, "", false));
-        let refused = "this needs an administrator";
+        let refused = "administrator permission wasn't given";
         for (ends, why) in [(4, "it stopped with an error (code 4)"), (126, refused), (127, "yay couldn't be started")] {
             c.aur(ends, "-> something else");
             assert_eq!(c.update(&[], &[]).0.note, format!("the apps from the AUR couldn't be updated: {why}"));
@@ -2575,7 +2575,7 @@ log '[ALPM] transaction started'
         let c = Computer::new("first");
         c.has("waits", "mesa 1-1 -> 2-1\n");
         let error = "it stopped with an error (code 1)";
-        for (file, why) in [("no-update", error), ("no-lists", error), ("no-rights", "Canceled: this needs an administrator")] {
+        for (file, why) in [("no-update", error), ("no-lists", error), ("no-rights", "Canceled: administrator permission wasn't given")] {
             c.has(file, "");
             let (j, did, _) = c.update(&["notes"], &["notes"]);
             assert_eq!((did, &j.status), (vec!["pacman -Syu --noconfirm".into()], &Status::Failed(why.into())), "{file}");
@@ -2681,7 +2681,7 @@ log '[ALPM] transaction started'
         j.shares = vec![true; 2];
         assert_eq!(j.cancelled(), "Anything already updated stays updated.");
         j.step = 1;
-        assert_eq!(j.cancelled(), "Anything downloaded or installed was removed. The system update before it stays.");
+        assert_eq!(j.cancelled(), "Anything downloaded or installed was removed. The system update that ran first stays installed.");
     }
 
     /// YGG-583: yay and a component's command ask the helper several times, and a cancel takes back only the request that runs:
@@ -2696,7 +2696,7 @@ log '[ALPM] transaction started'
             (SUDO_WRAPPER, Op::Remove, false, Op::Remove.cancelled().into()),
             ("pkexec", Op::Install, false, Op::Install.cancelled().into()),
             ("flatpak", Op::Reinstall, false, Op::Install.cancelled().into()),
-            ("yay", Op::Reinstall, true, format!("{stays} The system update before it stays.")),
+            ("yay", Op::Reinstall, true, format!("{stays} The system update that ran first stays installed.")),
         ] {
             let step = (prog.to_string(), vec![]);
             let steps = if first { vec![update.clone(), step] } else { vec![step] };

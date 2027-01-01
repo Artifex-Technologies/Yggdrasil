@@ -84,7 +84,7 @@ fn no_network_no_room_or_nothing_to_get() {
     let mut f = live.fake();
     f.mirror.avail = GB / 4;
     assert_eq!(live.prefetch(&mut f, CHOICES, &|| false), 3);
-    assert!(f.out.last().unwrap().starts_with("WARN there isn't enough space"));
+    assert!(f.out.last().unwrap().starts_with("WARN there isn't enough free memory"));
     assert!(!pacman_calls(&f).iter().any(|a| a.contains(&"-Swdd".to_string())), "nothing fetched without room");
     // what the medium has needs nothing
     let mut f = live.fake();

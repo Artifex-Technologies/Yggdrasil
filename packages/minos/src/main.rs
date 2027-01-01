@@ -3596,6 +3596,7 @@ impl App {
                     let r = r.map_err(|e| if job.stopped { "Stopped".into() } else { e });
                     status = Some(match &r {
                         Ok(p) => format!("Scrubbed copy saved: {}", p.file_name().unwrap_or_default().to_string_lossy()),
+                        Err(_) if job.stopped => format!("Stopped scrubbing {}", job.name),
                         Err(e) => format!("Couldn't scrub {}: {e}", job.name),
                     });
                     job.result = Some(r);
@@ -3803,6 +3804,7 @@ impl App {
                             format!("Clean copy saved: {}", p.file_name().unwrap_or_default().to_string_lossy())
                         }
                         Ok(_) => format!("No hidden info found in {}", job.name),
+                        Err(_) if job.stopped => format!("Stopped removing hidden info from {}", job.name),
                         Err(e) => format!("Couldn't remove hidden info from {}: {e}", job.name),
                     });
                     job.result = Some(r);
@@ -4975,6 +4977,7 @@ impl App {
                                 app.status = match tried {
                                     Ok(1) => format!("Uploading {name} to Proton Drive again..."),
                                     Ok(n) => format!("Uploading {n} files in {name} to Proton Drive again..."),
+                                    Err(e) if e.starts_with("Couldn't retry") => e,
                                     Err(e) => format!("Couldn't retry the sync: {e}"),
                                 };
                             },
@@ -4997,7 +5000,10 @@ impl App {
                         say(if failed == 0 {
                             "Downloaded to your computer".into()
                         } else {
-                            format!("Downloaded, but {failed} files couldn't be read. Check Proton Drive's connection")
+                            format!(
+                                "Downloaded, but {failed} file{} couldn't be read. Check Proton Drive's connection",
+                                if failed == 1 { "" } else { "s" }
+                            )
                         });
                     });
                 }
@@ -6306,7 +6312,7 @@ impl eframe::App for App {
             let busy = self.proton_busy;
             let window = smallwin::window(egui::Id::unique("minos-proton"), "Connect Proton Drive").stays(busy);
             let shown = window.show(&ctx, |ui| {
-                ui.label("Proton email or username");
+                ui.label("Proton email or user name");
                 ui.add(egui::TextEdit::singleline(&mut f[0]).desired_width(f32::INFINITY));
                 ui.add_space(4.0);
                 ui.label("Password");

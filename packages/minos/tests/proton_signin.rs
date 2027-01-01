@@ -173,7 +173,7 @@ fn a_user_name_that_would_break_the_config_is_refused_before_anything_runs() {
     let _g = ENV.lock().unwrap_or_else(|e| e.into_inner());
     let w = World::new("refused");
     let e = cloud::save_proton_signin("me\nclient_uid = x", PASSWORD, "", "").unwrap_err();
-    assert!(e.contains("username"), "{e}");
+    assert!(e.contains("user name"), "{e}");
     let e = cloud::save_proton_signin("me@example.invalid", PASSWORD, "", "12 34").unwrap_err();
     assert!(e.contains("two-factor"), "{e}");
     assert_eq!(w.log("argv"), "");

@@ -739,7 +739,7 @@ pub fn login_history() -> (Vec<LogEntry>, Vec<LogEntry>) {
                 continue;
             }
             let when = p[d..d + 5].join(" ");
-            let ended = if l.contains("still logged in") { "still signed in".to_string() } else { "signed out".to_string() };
+            let ended = if l.contains("still logged in") { "still signed in".to_string() } else { "logged out".to_string() };
             ok.push(LogEntry { time: 0, title: format!("{} on {}", p[0], p[1]), detail: format!("{when} · {ended}"), failed: false });
         }
     }

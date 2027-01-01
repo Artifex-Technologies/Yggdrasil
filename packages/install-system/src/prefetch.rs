@@ -211,7 +211,7 @@ impl Ctx<'_> {
         if first.code == 0 {
             let list = listed(&first.stdout);
             if !self.room_for(dir, list.iter().map(|x| x.1).sum())? {
-                self.say("WARN", "there isn't enough space for the packages")?;
+                self.say("WARN", "there isn't enough free memory for the packages")?;
                 return Ok(3);
             }
             got = self.get_each(dir, &list, stop)?;
@@ -233,7 +233,7 @@ impl Ctx<'_> {
                     return Ok(3);
                 }
                 if !self.room_for(dir, list.iter().map(|x| x.1).sum())? {
-                    self.say("WARN", "there isn't enough space for the packages")?;
+                    self.say("WARN", "there isn't enough free memory for the packages")?;
                     return Ok(3);
                 }
                 got = self.get_each(dir, &list, stop)?;

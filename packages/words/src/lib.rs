@@ -259,7 +259,7 @@ fn run(mut c: Command, img: GrayImage, go_on: &mut dyn FnMut(Duration) -> bool) 
         return Err(TOO_LONG.into());
     }
     c.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
-    let mut child = c.spawn().map_err(|e| format!("bwrap could not be started: {e}"))?;
+    let mut child = c.spawn().map_err(|e| format!("couldn't start bwrap: {e}"))?;
     let (mut to, from, err) = (child.stdin.take().unwrap(), child.stdout.take().unwrap(), child.stderr.take().unwrap());
     std::thread::spawn(move || {
         let head = format!("P5\n{} {}\n255\n", img.width(), img.height());

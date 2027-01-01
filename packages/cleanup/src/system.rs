@@ -319,8 +319,7 @@ pub fn read(said: &str) -> Option<Vec<Outcome>> {
 /// Why nothing of the system's was cleaned: how pkexec ended.
 pub fn refused(code: Option<i32>, said: &str) -> String {
     match code {
-        Some(126) => "The system files weren't cleaned up because no password was entered.".into(),
-        Some(127) => "The system files weren't cleaned up. You don't have permission to do that.".into(),
+        Some(126 | 127) => "The system files weren't cleaned up because administrator permission wasn't given.".into(),
         _ => format!("The system files weren't cleaned up: {}", said.trim().lines().last().unwrap_or("the helper didn't respond")),
     }
 }

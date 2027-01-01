@@ -1839,7 +1839,7 @@ mod tests {
         parts[0].fs_free = None;
         assert!(kept_esp_note(&parts[0], Loader::Grub).contains("checked when installation starts"));
         m.set_use("/dev/vda1", Some(Use { mount: "/boot/efi".into(), format: Some("vfat".into()) }));
-        assert_eq!(problem(&m, size, &parts, "gpt").as_deref(), Some("An EFI partition that's formatted needs at least 260 MB"));
+        assert_eq!(problem(&m, size, &parts, "gpt").as_deref(), Some("A new or newly formatted EFI partition needs at least 260 MB"));
     }
 
     /// YGG-314: Windows shrunk among the partitions: never below what it needs, never over a partition made in the room it gave; its

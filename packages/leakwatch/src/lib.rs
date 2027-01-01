@@ -230,7 +230,7 @@ pub fn warning(s: &Series, v: &Verdict) -> (String, String) {
     let span = format!("{:.0} hours", v.hours.max(1.0));
     match s.kind {
         Kind::Process => (
-            format!("{} keeps using more memory", s.name),
+            format!("Memory use keeps growing: {}", s.name),
             format!(
                 "{} went from {} to {} over {span} and hasn't gone back down. Restart it to free the memory. For details, run: \
                  yggdrasil-leakwatch report",

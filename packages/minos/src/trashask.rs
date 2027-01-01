@@ -1,6 +1,6 @@
-//! `minos trash: --empty-trash` (the dock's Empty Trash): only a small pop-up with the question and OK / Cancel, no file window.
+//! `minos trash: --empty-trash` (the dock's Empty Trash): only a small pop-up with the question and Delete permanently / Cancel, no file window.
 //! Nothing of the file window is loaded (no state, listing, thumbnails or icons): the items are only listed. The items in the
-//! trash when the pop-up opens are the ones counted in the question and the only ones OK deletes (something trashed while the
+//! trash when the pop-up opens are the ones counted in the question and the only ones Delete permanently deletes (something trashed while the
 //! pop-up is open stays), with the same code as the button inside Minos (`fileops::empty_trash`); Cancel, Esc or closing the
 //! pop-up changes nothing. From a few seconds on it shows how far it is. When something could not be deleted, or the trash is not one that is
 //! emptied (its folder is a link), the pop-up says so (OK closes it). The panel watches the trash, so the dock's icon turns empty by itself.
@@ -136,7 +136,7 @@ impl eframe::App for Dialog {
                         if cancel.clicked() {
                             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                         }
-                        if ui.add(egui::Button::new("Delete").min_size(vec2(90.0, 30.0))).clicked() {
+                        if ui.add(egui::Button::new("Delete permanently").min_size(vec2(90.0, 30.0))).clicked() {
                             self.start(&ctx);
                         }
                     });

@@ -371,7 +371,7 @@ impl Panel {
             ui.label(RichText::new("Loading your cloud drives...").color(pal.dim));
             return;
         };
-        // a drive's own page, from its row or its (i): what it is, its folder, its state, Mount / Unmount, At sign-in, Remove
+        // a drive's own page, from its row or its (i): what it is, its folder, its state, Mount / Unmount, Mount at sign-in, Remove
         match self.open.as_ref().and_then(|n| drives.iter().find(|s| &s.drive.name == n)).cloned() {
             Some(s) => {
                 let (mount, login) = self.drive_page(ui, pal, &s);
@@ -908,7 +908,7 @@ impl Panel {
         };
         let (name, provider, mount) = (run.name.clone(), run.provider, run.mount.clone());
         if !ok {
-            f.error = "The sign-in didn't finish. See the output from rclone above".into();
+            f.error = "Couldn't finish signing in. Try again".into();
             f.run = None;
             return;
         }

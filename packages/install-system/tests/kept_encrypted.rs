@@ -183,7 +183,7 @@ fn a_wrong_password_is_said_in_step_1_and_changes_nothing() {
     assert_eq!(live.run(&mut f, &[], &plan("/home", &typed(OLD_PW), true)), 0, "{:?}", f.out);
 }
 
-const UNFINISHED: &str = "/dev/vdy3 is still being re-encrypted. Nothing has been changed. Finish that first (cryptsetup reencrypt --resume-only /dev/vdy3), and don't remove any of its keys";
+const UNFINISHED: &str = "the re-encryption of /dev/vdy3 isn't finished. Nothing has been changed. Finish it first (cryptsetup reencrypt --resume-only /dev/vdy3), and don't remove any of its keys";
 
 /// In an encryption that is being made anew both keys are needed: it is found out before it is opened, and no advice costs a key.
 #[test]
@@ -426,8 +426,7 @@ fn two_folders_of_one_number_on_a_kept_home_are_named() {
     f.disks[1].parts[2].files = ["ada/letter", "grace/letter"].map(|file| (file.into(), "Dear".into())).to_vec();
     let number = std::fs::metadata(live.dir.path("")).unwrap().uid();
     assert_eq!(live.run(&mut f, &[], &plan("/home", "", false)), 0, "{:?}", f.out);
-    let warned =
-        f.out.iter().any(|l| l.starts_with("WARN /home has more that belongs to account number ") && l.contains(": \"grace\". If it's"));
+    let warned = f.out.iter().any(|l| l.starts_with("WARN \"grace\" in /home has the same account number as "));
     assert_eq!(warned, (1000..60000).contains(&number), "{:?}", f.out);
 }
 

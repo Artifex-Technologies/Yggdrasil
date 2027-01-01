@@ -488,8 +488,8 @@ several windows each click goes to the next.)
 
 The Trash sits at the end of the dock (the lower end on a side). A click opens it in Minos; a right click (or a long press) shows its menu:
 **Open**, and **Empty Trash** while the trash holds something (it is not there while the trash is empty). Empty Trash shows
-only a small pop-up with the question ("Delete N items permanently? This can't be undone.") and two buttons, **OK** and
-**Cancel** (Cancel is chosen first: Enter and Esc cancel). It opens no Minos window: OK empties the trash and the icon turns
+only a small pop-up with the question ("Delete N items permanently? This can't be undone.") and two buttons, **Delete permanently** and
+**Cancel** (Cancel is chosen first: Enter and Esc cancel). It opens no Minos window: Delete permanently empties the trash and the icon turns
 empty, Cancel deletes nothing. Emptying that takes longer than two seconds says how far it is, and a trash that cannot be used (its
 folder is a link, or belongs to someone else) says why nothing was deleted. It works with no Minos open. The icon and its menu are about the home trash only: what was deleted
 on another drive lies in that drive's trash, which Minos shows. The words follow the layout: in the

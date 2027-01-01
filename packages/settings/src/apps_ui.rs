@@ -557,7 +557,7 @@ impl App {
                             }
                         });
                     }
-                    ui::row(ui, pal, false, "Can see other apps", Some("Off. It can't see what else is running"), |ui| {
+                    ui::row(ui, pal, false, "Can see other apps", Some("When this is off, it can't see what else is running"), |ui| {
                         changed |= ui::switch(ui, pal, &mut p.see_others).changed();
                     });
                 }

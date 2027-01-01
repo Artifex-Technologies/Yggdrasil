@@ -76,7 +76,7 @@ pub fn blocks(cfg: Option<&Config>, st: &CardState, app: bool) -> Value {
         _ => text.to_string(),
     };
     let mut b = vec![
-        json!({"section": "PLACE"}),
+        json!({"section": "LOCATION"}),
         json!({"list": [
             {"id": "mode:auto", "title": "Automatic", "note": place_note("auto", "From your IP address, using beaconDB. Off while a VPN is on"), "on": mode == "auto"},
             {"id": "mode:timezone", "title": "From time zone", "note": place_note("timezone", "Approximate, works offline"), "on": mode == "timezone"},

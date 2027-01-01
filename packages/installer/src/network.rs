@@ -792,7 +792,7 @@ fn form(ui: &mut egui::Ui, pal: &Palette, net: &mut Net, snap: &Snapshot) -> For
                     let what = if many {
                         format!("{label}: a private address just for this network")
                     } else {
-                        "A private address just for this network (created when it joins).".into()
+                        "A private address just for this network (created when you join).".into()
                     };
                     ui.label(RichText::new(what).color(pal.dim));
                 }

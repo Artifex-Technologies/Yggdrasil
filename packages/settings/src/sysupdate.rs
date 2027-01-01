@@ -563,7 +563,7 @@ mod tests {
         // nobody asked them (YGG-497): not their fault
         s.asked = Asked::Not;
         let line = last_checked(&s, s.checked + 60, true);
-        assert!(line.ends_with("(the package lists are from the last time the system checked)"), "{line}");
+        assert!(line.ends_with("(the update servers weren't contacted, so the package lists may be out of date)"), "{line}");
         s.asked = Asked::Busy;
         assert!(last_checked(&s, s.checked + 60, true).ends_with("(another update check was still running)"));
         assert!(

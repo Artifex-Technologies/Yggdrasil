@@ -619,7 +619,7 @@ impl Panel {
                     pal,
                     false,
                     "Not holding: Heimdall's service for holds isn't running",
-                    Some("This is turned on, but heimdall-respond.path, which carries out the holds, isn't running, so nothing is held"),
+                    Some("This is turned on, but nothing new will be held until heimdall-respond.path is running"),
                     |ui| {
                         if ui.add_enabled(!busy, egui::Button::new("Start")).clicked() {
                             want = Some(Want::Start);

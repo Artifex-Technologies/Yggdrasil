@@ -3632,7 +3632,7 @@ mod tests {
         assert_eq!(super::updates_line(0, 0, Some(Asked::NoAnswer), None), "No known updates (an update server didn't respond).");
         assert_eq!(
             super::updates_line(3, 0, Some(Asked::Not), None),
-            "3 packages can be updated (the package lists are from the last time the system checked)."
+            "3 packages can be updated (the update servers weren't contacted, so the package lists may be out of date)."
         );
         // nor when an app from the AUR could not be asked about (YGG-542)
         let silent = Some("it didn't respond");

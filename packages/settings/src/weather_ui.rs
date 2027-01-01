@@ -170,7 +170,7 @@ impl App {
             });
             if w.follows() {
                 if let Some(n) = &w.name {
-                    ui::row(ui, pal, false, "Location", Some("Approximate: the city or region"), |ui| {
+                    ui::row(ui, pal, false, "Place", Some("Approximate: the city or region"), |ui| {
                         ui.label(RichText::new(n).color(pal.dim));
                     });
                 }
@@ -178,7 +178,7 @@ impl App {
             }
             let chosen = w.mode.as_deref() == Some("manual") || st.choosing;
             let name = w.name.as_deref().filter(|_| !st.choosing).unwrap_or("Search for a place below");
-            ui::row(ui, pal, false, "Location", Some(name), |ui| {
+            ui::row(ui, pal, false, "Place", Some(name), |ui| {
                 match ui::segmented(ui, pal, &["From time zone", "Chosen location"], usize::from(chosen)) {
                     Some(0) if st.choosing => st.choosing = false,
                     Some(0) if !st.busy => call = words(&["timezone"]),

@@ -1181,8 +1181,8 @@ impl<'a> Ctx<'a> {
             let slots = self.key_slots(dev)?;
             if slots.as_ref().is_some_and(crate::key_slots::Header::unfinished) {
                 return stop(format!(
-                    "{dev} is still being re-encrypted. Nothing has been changed. Finish that first (cryptsetup reencrypt --resume-only \
-                     {dev}), and don't remove any of its keys until then. Then install again"
+                    "the re-encryption of {dev} isn't finished. Nothing has been changed. Finish it first (cryptsetup reencrypt \
+                     --resume-only {dev}), and don't remove any of its keys until then. Then install again"
                 ));
             }
             if p.at("encrypt").truthy() && !self.has_room(dev, slots)? {
@@ -1999,8 +1999,8 @@ impl<'a> Ctx<'a> {
                     self.say(
                         "WARN",
                         &format!(
-                            "/home has more that belongs to account number {number}, like /home/{login}, so it now \
-                                               belongs to {login}: {name:?}. If it's someone else's, give it to their account. Run as \
+                            "{name:?} in /home has the same account number as /home/{login} ({number}), so it now \
+                                               belongs to {login} too. If it's someone else's, give it to their account. Run as \
                                                root: chown -R NAME: /home/FOLDER"
                         ),
                     )?;
@@ -2105,7 +2105,12 @@ impl<'a> Ctx<'a> {
             }
         }
         if left > 0 {
-            self.say("WARN", &format!("{left} of the networks saved in the installer weren't copied because they aren't regular files"))?;
+            let text = if left == 1 {
+                "1 of the networks saved in the installer wasn't copied because it isn't a regular file".to_string()
+            } else {
+                format!("{left} of the networks saved in the installer weren't copied because they aren't regular files")
+            };
+            self.say("WARN", &text)?;
         }
         if got.is_empty() {
             return Ok(());
@@ -3859,7 +3864,7 @@ mod tests {
         let formatted = beside_windows_plan(100, r#""vfat""#);
         assert_eq!(
             manual_fits(&formatted, &[beside_windows(100, Some(usual))], Loader::Grub).unwrap().as_deref(),
-            Some("an EFI partition that's formatted needs at least 260 MB")
+            Some("a new or newly formatted EFI partition needs at least 260 MB")
         );
         assert_eq!(manual_fits(&beside_windows_plan(300, r#""vfat""#), &[beside_windows(300, Some(0))], Loader::Grub).unwrap(), None);
     }

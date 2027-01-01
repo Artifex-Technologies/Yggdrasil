@@ -2638,7 +2638,7 @@ fn restore(root: &Path, items: &[PathBuf], drives: &dyn Drive) -> Restored {
 pub fn unwritten_status(stats: &Stats) -> Vec<String> {
     let mut parts = vec![];
     if stats.kept > 0 {
-        parts.push(format!("{} copied, but the originals are still there", stats.kept));
+        parts.push(format!("{} copied, but the original{} still there", stats.kept, if stats.kept == 1 { " is" } else { "s are" }));
     }
     if stats.unwritten > 0 {
         parts.push(format!("{} {EJECT_FIRST}", stats.unwritten));

@@ -335,7 +335,7 @@ impl App {
         let all: Vec<Busy> = sorted(m.busy.iter().filter(|b| self.matches(&b.name)).cloned().collect(), self.busy_sort);
         if all.is_empty() {
             ui.add_space(8.0);
-            let none = if self.search.is_empty() { "No app used much." } else { "No app with that name." };
+            let none = if self.search.is_empty() { "No apps were busy." } else { "No app with that name." };
             ui.label(RichText::new(none).color(pal.dim));
             return;
         }

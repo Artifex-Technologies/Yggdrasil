@@ -124,7 +124,7 @@ impl Here {
                     state.words().to_lowercase()
                 ))
             }
-            State::Absent => return not("your computer's firmware doesn't have Secure Boot"),
+            State::Absent => return not("your computer doesn't support it"),
             State::Unknown => return not("couldn't read the state of Secure Boot"),
         }
         if loader == Loader::Grub && !tpm2 {
@@ -527,10 +527,7 @@ mod tests {
             assert!(why.ends_with("To set up Secure Boot, clear the firmware's Secure Boot keys before installing"), "{why}");
         }
         // no Secure Boot at all, or a state that could not be read: no advice about clearing keys
-        assert_eq!(
-            decide(State::Absent, Loader::Grub, true, true, false, false, none),
-            no("your computer's firmware doesn't have Secure Boot")
-        );
+        assert_eq!(decide(State::Absent, Loader::Grub, true, true, false, false, none), no("your computer doesn't support it"));
         assert_eq!(decide(State::Unknown, Loader::Grub, true, true, false, false, none), no("couldn't read the state of Secure Boot"));
         assert_eq!(
             decide(State::SetupMode, Loader::Grub, false, true, false, false, none),

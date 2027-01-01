@@ -715,7 +715,7 @@ impl State {
                 pal,
                 true,
                 "Layout",
-                Some("For every account on your computer and the sign-in screen. You'll be asked for your password"),
+                Some("For every account on your computer and the login screen. You'll be asked for your password"),
                 |ui| {
                     egui::ComboBox::from_id_salt("kb-layout")
                         .width(240.0_f32.min(ui.available_width()))
@@ -1098,7 +1098,7 @@ struct LightRow<'a> {
 
 /// Said of an effect the lighting service draws.
 fn drawn_line() -> String {
-    format!("Run by the lighting service at {} frames per second while selected", lights::draw::FPS)
+    format!("The lighting service runs this effect at {} frames per second while it's selected", lights::draw::FPS)
 }
 
 /// What the effect row says when every device shows one choice: the devices that cannot show the effect (they show the
@@ -1122,7 +1122,7 @@ fn together_note(devices: &[razer::Device], l: &Light) -> Option<String> {
     let drawn = names(&|d| lights::plan::drawn_effect(d, l.effect).is_some());
     if !drawn.is_empty() {
         let fps = lights::draw::FPS;
-        lines.push(format!("run for {} by the lighting service at {fps} frames per second while selected", drawn.join(", ")));
+        lines.push(format!("the lighting service runs this effect on {} at {fps} frames per second while it's selected", drawn.join(", ")));
     }
     let mut text = lines.join("; ");
     if let Some(first) = text.get(..1) {
@@ -1378,12 +1378,12 @@ mod tests {
         assert_eq!(
             note(LightEffect::Flame, Colours::One).unwrap(),
             format!(
-                "Run for Razer Keyboard (example), Razer Mouse (example) by the lighting service at {fps} frames per second while selected"
+                "The lighting service runs this effect on Razer Keyboard (example), Razer Mouse (example) at {fps} frames per second while it's selected"
             )
         );
         assert_eq!(
             note(LightEffect::Breathing, Colours::Random).unwrap(),
-            format!("Run for Razer Mouse (example) by the lighting service at {fps} frames per second while selected"),
+            format!("The lighting service runs this effect on Razer Mouse (example) at {fps} frames per second while it's selected"),
             "the keyboard breathes in random colours itself"
         );
         assert_eq!(

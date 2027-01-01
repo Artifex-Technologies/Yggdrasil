@@ -90,7 +90,7 @@ pub struct List {
 pub struct Asked {
     pub ip: String,
     pub mac: String,
-    /// What it did, for people ("asked its name (NetBIOS)").
+    /// What it did, for people ("asked for your computer's name (NetBIOS)").
     pub what: String,
     /// Seconds since 1970.
     pub time: i64,
@@ -100,15 +100,15 @@ pub struct Asked {
 pub fn asked_what(proto: &str, port: &str, icmp: &str) -> String {
     match (proto, port) {
         _ if (proto == "ICMP" && icmp == "8") || (proto == "ICMPv6" && icmp == "128") => "pinged your computer".into(),
-        ("UDP", "137") => "asked for its name (NetBIOS)".into(),
-        ("UDP", "5353") => "queried it directly (multicast DNS)".into(),
-        (_, "5355") => "asked for its name (LLMNR)".into(),
-        ("UDP", "1900") => "queried it over UPnP".into(),
-        ("UDP", "161") => "asked for its details (SNMP)".into(),
+        ("UDP", "137") => "asked for your computer's name (NetBIOS)".into(),
+        ("UDP", "5353") => "queried your computer directly (multicast DNS)".into(),
+        (_, "5355") => "asked for your computer's name (LLMNR)".into(),
+        ("UDP", "1900") => "queried your computer over UPnP".into(),
+        ("UDP", "161") => "asked for your computer's details (SNMP)".into(),
         ("TCP", "445" | "139") => "tried Windows file sharing".into(),
         ("TCP", "22") => "tried SSH".into(),
         (_, p) if !p.is_empty() && p.len() <= 5 && p.bytes().all(|b| b.is_ascii_digit()) => format!("tried port {p}"),
-        _ => "sent it a packet".into(),
+        _ => "sent your computer a packet".into(),
     }
 }
 
@@ -526,10 +526,13 @@ mod tests {
         // another kind of alert
         assert_eq!(
             got,
-            vec![("192.0.2.23", "0E:00:00:00:00:05", "asked for its name (NetBIOS)"), ("192.0.2.24", "", "pinged your computer")]
+            vec![
+                ("192.0.2.23", "0E:00:00:00:00:05", "asked for your computer's name (NetBIOS)"),
+                ("192.0.2.24", "", "pinged your computer")
+            ]
         );
         assert_eq!(asked_what("TCP", "8080", ""), "tried port 8080");
-        assert_eq!(asked_what("TCP", "80; rm", ""), "sent it a packet", "only a port number is shown");
+        assert_eq!(asked_what("TCP", "80; rm", ""), "sent your computer a packet", "only a port number is shown");
         assert!(parse_asked("not json", "wlan0", 0).is_empty());
     }
 

@@ -112,7 +112,7 @@ impl Asked {
             Asked::NoAnswer => Some("an update server didn't respond"),
             Asked::Failed => Some("the package lists couldn't be refreshed"),
             Asked::Busy => Some("another update check was still running"),
-            Asked::Not => Some("the package lists are from the last time the system checked"),
+            Asked::Not => Some("the update servers weren't contacted, so the package lists may be out of date"),
         }
     }
 }

@@ -106,7 +106,11 @@ const WORDS: [(Cause, &[&str]); 12] = [
         Cause::NoConnection,
         &["no such host", "server misbehaving", "network is unreachable", "no route to host", "connection refused", "connection reset"],
     ),
-    (Cause::NoAnswer, &["timeout", "timed out", "deadline exceeded", "isn't responding", "no answer from rclone", "unexpected eof"]),
+    // "does not answer": in the notes of older versions on files that still wait (held.rs)
+    (
+        Cause::NoAnswer,
+        &["timeout", "timed out", "deadline exceeded", "isn't responding", "does not answer", "no answer from rclone", "unexpected eof"],
+    ),
     (Cause::Changed, &["source file is being updated", "changed meanwhile"]),
     (Cause::Altered, &["corrupted on transfer"]),
     (Cause::Folder, &["is a directory not a file"]),
@@ -370,7 +374,7 @@ pub fn retry(drive: &CloudDrive, names: &[PathBuf]) -> Result<usize, String> {
             let told = sender.as_ref().is_ok_and(|s| s.send(name.as_os_str().as_bytes()).is_ok());
             // nobody would ask the cloud first whether it has something newer
             told.then_some(()).ok_or_else(|| {
-                "the part of Minos that uploads them isn't running. They'll be uploaded the next time the drive starts".into()
+                "the part of Minos that handles uploads isn't running. Uploading continues the next time the drive starts".into()
             })
         });
         match own.into_iter().chain(told).reduce(Result::and).unwrap_or_else(|| Err("nothing is waiting there anymore".into())) {
@@ -448,6 +452,7 @@ mod tests {
             (&format!("{post}context deadline exceeded (Client.Timeout exceeded while awaiting headers)"), Cause::NoAnswer),
             ("can't copy - source file is being updated (size changed from 3 to 4)", Cause::Changed),
             ("corrupted on transfer: sizes differ src 3 vs dst 4", Cause::Altered),
+            ("the cloud does not answer", Cause::NoAnswer), // a note of an older version
             ("is a directory not a file", Cause::Folder),
             ("something new", Cause::Said("something new".into())),
         ] {

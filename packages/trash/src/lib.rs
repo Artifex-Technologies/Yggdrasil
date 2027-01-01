@@ -113,7 +113,7 @@ impl Bin {
             Ok(d) => Some(d),
             Err(e) if e.kind() == io::ErrorKind::NotFound => None,
             Err(e) => {
-                refused.push(format!("The trash's \"{name}\" folder was left alone: {}", dir::why(&e)));
+                refused.push(format!("The trash's \"{name}\" folder was skipped: {}", dir::why(&e)));
                 None
             }
         };

@@ -564,7 +564,7 @@ fn a_folder_that_may_not_be_read_is_named_and_left_as_it_is() {
         let caches: Vec<_> = found[0].items.iter().map(|i| (i.name(), i.partial)).collect();
         assert_eq!(caches, [("Vivaldi".to_string(), true), ("pip".into(), true)]);
         assert_eq!(names(&found, Kind::Downloads), ["old"], "something new may be in the others");
-        let trash = "The trash's \"files\" folder was left alone: permission denied";
+        let trash = "The trash's \"files\" folder was skipped: permission denied";
         let near = |app: &str| format!("~/.cache/{app} was skipped: a folder in it can't be read, so it may contain more than a cache");
         let yay = "~/.cache/yay was skipped: permission denied".to_string();
         assert_eq!(refused(&found), [near("chromium"), near("librewolf"), near("thunderbird"), yay, trash.into()]);

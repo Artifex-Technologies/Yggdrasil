@@ -36,6 +36,7 @@ impl Status {
             Status::Fetching(_, 0) => "Getting ready: checking what to download…".into(),
             Status::Fetching(k, n) => format!("Getting ready: {k} of {n} packages downloaded"),
             Status::Done(0) => "Getting ready: nothing to download".into(),
+            Status::Done(1) => "Getting ready: 1 package downloaded".into(),
             Status::Done(n) => format!("Getting ready: all {n} packages downloaded"),
             Status::NotDone(why) => format!("Getting ready stopped ({why}). The remaining packages are downloaded during installation"),
         }

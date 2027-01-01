@@ -652,7 +652,7 @@ fn a_trash_that_is_not_used_says_why() {
     t.file("elsewhere/a.txt", 1);
     symlink(t.0.join("elsewhere"), root.join("files")).unwrap();
     assert!(trash_items(&root).is_empty());
-    assert_eq!(refused(&root), ["The trash's \"files\" folder was left alone: it's a link to somewhere else"]);
+    assert_eq!(refused(&root), ["The trash's \"files\" folder was skipped: it's a link to somewhere else"]);
     fs::remove_file(root.join("files")).unwrap();
     assert_eq!(refused(&root), Vec::<String>::new());
 }

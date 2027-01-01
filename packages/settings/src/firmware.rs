@@ -561,7 +561,7 @@ impl State {
         };
         let head = match &self.data.listing {
             None => "Loading…".to_string(),
-            Some(Err(_)) => "Couldn't reach fwupd".to_string(),
+            Some(Err(_)) => "Couldn't check for firmware updates".to_string(),
             Some(Ok(l)) if l.updates.is_empty() => "Your devices' firmware is up to date".to_string(),
             Some(Ok(l)) if l.updates.len() == 1 => "1 firmware update".to_string(),
             Some(Ok(l)) => format!("{} firmware updates", l.updates.len()),
@@ -584,7 +584,7 @@ impl State {
         self.status_lines(ui, pal);
         let mut update: Option<(String, String)> = None;
         if let Some(Err(e)) = &self.data.listing {
-            ui::group(ui, pal, None, |ui| ui::row(ui, pal, true, e, Some("The fwupd service isn't responding"), |_| {}));
+            ui::group(ui, pal, None, |ui| ui::row(ui, pal, true, e, None, |_| {}));
         }
         if let Some(Ok(l)) = self.data.listing.clone() {
             if !l.updates.is_empty() {

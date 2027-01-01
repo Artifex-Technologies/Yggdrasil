@@ -94,8 +94,8 @@ settings (new windows and tabs, hidden items, the transparent window) are in Min
   two minutes for the other shows what the other has at hand, marked "(another update check was still running)", and Settings
   does not keep that answer: the next opening shows the answer kept before, and checks as it would for that one (missing or
   over 15 minutes old, and updates not paused). One that cannot use the private database otherwise (no runtime folder of the
-  user's alone, root, a list that cannot be linked in) shows what pacman's own databases know, marked "(the package
-  lists are from the last time the system checked)". Both give the download sizes. An update line whose
+  user's alone, root, a list that cannot be linked in) shows what pacman's own databases know, marked "(the update
+  servers weren't contacted, so the package lists may be out of date)". Both give the download sizes. An update line whose
   name or versions hold anything but what package names and versions are made of is dropped. The page checks when it opens if the last check is over 15 minutes old (and updates are not paused),
   and on the button; never in the background (there is no timer). The last answer is kept in
   `~/.local/state/yggdrasil/system-updates` (`$XDG_STATE_HOME` when that is an absolute path), so the page shows it at once.
@@ -337,7 +337,7 @@ settings (new windows and tabs, hidden items, the transparent window) are in Min
     with the message of Heimdall's own polkit action (`org.heimdall.respond`: changing whether Heimdall holds remote-access
     tools I have not approved, or releasing a hold), and Heimdall enables and starts `heimdall-respond.path` itself where it
     does not run. Off runs `heimdalld respond off`; what is held stays held. When the switch is on but the unit does not
-    run, a row says nothing is held and offers Start, which runs `heimdalld respond on` again.
+    run, a row says nothing new will be held and offers Start, which runs `heimdalld respond on` again.
   - **Each hold**: the tool, its kind, when it was held, why (the alert), and each step in plain words: the service stopped
     and disabled (and how it was before), the connections and listening sockets cut (they cannot be put back), the program
     moved into quarantine (its mode and owner) or not moved, with the error of a step that failed. Holds still in place come
@@ -730,7 +730,7 @@ settings (new windows and tabs, hidden items, the transparent window) are in Min
     second and 3 MB of memory.
   - Links are not followed and no other drive is entered. A file with several names counts once, and so does what is mounted in a
     second place. Restore points are not counted: they share most of what they hold with the system.
-  - "Couldn't be opened" is what the drive has in use beyond what was found: folders that belong to the system or to somebody else, the
+  - "Not counted" is what the drive has in use beyond what was found: folders that belong to the system or to somebody else, the
     restore points' own share and the file system's own room.
   - Things under 1 MB have no block, and a folder shows its biggest 40; the rest is "Smaller items".
   - Code: `src/drivemap_ui.rs`, and `src/map.rs` in packages/cleanup.
@@ -829,13 +829,13 @@ settings (new windows and tabs, hidden items, the transparent window) are in Min
     state it was left in; also handed to the login screen, [LOGIN_SCREEN.md](LOGIN_SCREEN.md); `numlock` in `~/.config/yggdrasil/input.conf`, taken when the desktop starts: the compositor sets the
     lock and every keyboard's light, also one plugged in later, and Remember keeps the state in the file `numlock` of the
     account's state folder each time the key changes it), the layout and its variant (the system's, for every account and
-    the sign-in screen from its next start: `localectl set-x11-keymap`, which asks for the password, then the running session
+    the login screen from its next start: `localectl set-x11-keymap`, which asks for the password, then the running session
     at once), and
     "Keyboard and mouse lights off while dimmed", moved here from Power (the same `lights_off` in
     `~/.config/yggdrasil/idle.conf`). Below them Shortcuts, Spelling and languages, and the Color Picker, as before.
   - **Keyboard > Remapped keys:** Caps Lock as Ctrl or Esc, for instance, or a key that does nothing. The key is
     pressed (any but Fn, which most keyboards do not report), and what it acts as is pressed too or chosen from a list. It holds
-    at once, for every keyboard, in programs, shortcuts and on the lock screen; the sign-in screen has the keys as they are, and
+    at once, for every keyboard, in programs, shortcuts and on the lock screen; the login screen has the keys as they are, and
     so does the on-screen keyboard. Two keys set to act as each other change places. Kept in `input.conf` by the kernel's
     numbers of the keys (`key.58 = 29`; 0 does nothing). `src/acting_ui.rs`, `packages/wm/src/acting.rs`.
   - **Keyboard > Shortcuts:** every shortcut of the desktop with its keys, in groups and with a search. A click on the keys asks
@@ -952,7 +952,7 @@ About only when switched on, have no picture.
 | **Appearance > Wallpaper**: the lock screen and the desktop previewed side by side, the wallpapers below (the one in use marked), then the folders and the slideshow. | ![Settings > Appearance > Wallpaper](../assets/screenshots/settings-wallpaper.png) |
 | **Appearance > Lock screen**: the designs with their previews. | ![Settings > Appearance > Lock screen](../assets/screenshots/settings-lock-screen-designs.png) |
 | **Cloud Storage**: the cloud drives Minos lists, each with its state and an (i) to its own page (`system.json`'s made-up drives). | ![Settings > Cloud Storage](../assets/screenshots/settings-cloud-drives.png) |
-| **Cloud Storage, a drive's page** (its (i)): kind, folder, state, Mount / Unmount, At sign-in, Remove. | ![Settings > Cloud Storage > a drive](../assets/screenshots/settings-cloud-drive-page.png) |
+| **Cloud Storage, a drive's page** (its (i)): type, folder, status, Mount / Unmount, Mount at sign-in, Remove. | ![Settings > Cloud Storage > a drive](../assets/screenshots/settings-cloud-drive-page.png) |
 | **Cloud Storage, adding one**: What to add (a drop-down), the name and the folder it is mounted at. | ![Settings > Cloud Storage, adding a drive](../assets/screenshots/settings-cloud-drives-add.png) |
 | **Apps**: Default Apps and Optional software on a card at the top, then every installed app A to Z under its letter, with a search. | ![Settings > Apps](../assets/screenshots/settings-apps-list.png) |
 | **Apps > Default Apps**: what opens each kind of file. | ![Settings > Apps > Default Apps](../assets/screenshots/settings-default-apps.png) |
@@ -1038,7 +1038,7 @@ About only when switched on, have no picture.
   - **The page** (Power > Cooling, or `yggdrasil-settings power:cooling`; `power:fans` also works): the processor's and the card's temperatures,
     whether fan control is on, and for each port its speed now (percent and RPM, or "no speed signal").
     - Each card is headed by its port. Its first line is a text box with the person's own name for what is plugged in
-      (up to 60 characters; "Graphics card pump", "Top exhaust"), with the speed now on the right. Kind makes the port a
+      (up to 60 characters; "Graphics card pump", "Top exhaust"), with the speed now on the right. Type makes the port a
       pump or a fan, because no two computers are wired alike.
     - A pump gets one slider, 60-100 %.
     - A fan gets Quiet, Balanced (casefan's default) or Cool, or Custom: its own processor and graphics card curves, dragged
@@ -1086,7 +1086,7 @@ About only when switched on, have no picture.
   - **Snapshots…** on a stopped guest that has a disk of its own (Limbo's LIM-21; needs a Limbo with
     37bdb43). The window lists the guest's snapshots, oldest first, with their times in UTC (`limbo instance snapshots NAME
     --json`, as the person). Take a snapshot now is greyed out at Limbo's limit of 8. Each snapshot has Go back… (what
-    changed since is deleted; the snapshot stays) and Forget…, and both ask first (`limbo instance snapshot | restore |
+    changed since is deleted; the snapshot stays) and Delete…, and both ask first (`limbo instance snapshot | restore |
     forget-snapshot`, through pkexec when Limbo asks for the password). Not looked at on screen.
     **Keep snapshots from before each start** (YGG-686: Off, 1, 3 or 5) has Limbo take one by itself and keep the newest ones (`limbo instance set
     NAME --start-snapshots`); they stand under a title of their own in the list and do not count for the limit. The row is only there with
