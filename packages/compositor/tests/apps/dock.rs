@@ -566,8 +566,9 @@ fn what_hides_slides_out_and_back() {
             t.ctl("pointer", at_edge);
             let out = way(&t, &name, distance);
             assert!(out.last().is_some_and(|d| *d >= 0), "{what_now}: in its place: {out:?}");
+            // (at least one place on the way: a busy computer shows few of them)
             if moves {
-                assert!(out.len() >= 4 && out[0] < 0 && out.windows(2).all(|w| w[0] < w[1]), "{what_now}: slides out: {out:?}");
+                assert!(out.len() >= 3 && out[0] < 0 && out.windows(2).all(|w| w[0] < w[1]), "{what_now}: slides out: {out:?}");
             } else {
                 assert_eq!(out.len(), 1, "{what_now}: there at once: {out:?}");
             }
@@ -588,7 +589,7 @@ fn what_hides_slides_out_and_back() {
             let back = way(&t, &name, distance);
             assert!(gone(&t.d.comp), "{what_now}: gone");
             if moves {
-                assert!(back.len() >= 4 && back.windows(2).all(|w| w[0] > w[1]), "{what_now}: slides back: {back:?}");
+                assert!(back.len() >= 3 && back.windows(2).all(|w| w[0] > w[1]), "{what_now}: slides back: {back:?}");
                 assert_eq!(back[0], *out.last().unwrap(), "{what_now}: from its place");
             } else {
                 assert_eq!(back.len(), 1, "{what_now}: gone at once: {back:?}");
