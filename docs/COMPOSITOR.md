@@ -952,6 +952,18 @@ XWayland starts with the first X11 program, so without one it costs nothing.
 A program's window shows its first picture 0.12 to 0.15 s after its start (Calculator 117 ms, Settings 126 ms, Minos 131 ms, Agora
 145 ms; headless, Mesa drawing on the processor, shaders compiled at an earlier start). The very first start compiles them and takes
 0.22 to 0.31 s. To measure again: the test `start_times` in `tests/look.rs`.
+How it is built (YGG-89): opt-level 2 and thin LTO, since more of either made nothing measurably quicker. Eight rounds in turn of
+`idle_cost`, headless, drawn on the processor; the median of a frame with an 800x600 window, and the lowest and the highest round:
+
+| opt-level, LTO, units | a frame | this program | the panel | building them, in turn |
+|---|---|---|---|---|
+| 2, thin, 16 (as it is) | 0.93 ms (0.77 to 1.17) | 17.0 MB | 15.1 MB | 98 s and 100 s |
+| 3, thin, 16 | 1.03 ms (0.78 to 1.79) | 16.8 MB | 15.2 MB | 104 s and 116 s |
+| 2, fat, 1 | 0.86 ms (0.74 to 1.61) | 14.1 MB | 11.9 MB | 207 s and 178 s |
+| 3, fat, 1 | 0.85 ms (0.74 to 1.56) | 14.7 MB | 12.3 MB | 200 s and 210 s |
+
+At rest each takes nothing, and the memory is the same within 0.1 MB. The rounds of one build lie further apart than the builds do.
+Fat LTO would make the two programs 6 MB smaller and their build twice as long.
 The config files are watched, not looked at now and then (`packages/compositor/src/configs.rs`): a change to one of them is in force a
 moment later (below), and nothing wakes the compositor while none changes (`tests/headless.rs`).
 A file saved in steps (YGG-138): Vim and Emacs save by renaming the file to a backup, then making, writing and

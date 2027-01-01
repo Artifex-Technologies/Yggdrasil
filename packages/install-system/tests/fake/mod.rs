@@ -156,6 +156,120 @@ impl Ntfs {
 /// What a made-up MBR table's extended partition has as its `fstype`: lsblk says 1 KiB of it, sfdisk its size.
 pub const EXTENDED: &str = "extended";
 
+/// The salt of the key in a slot that SECRET opens: another one for each key.
+pub fn salt_of(secret: &[u8]) -> String {
+    format!("salt{:x}", secret.iter().fold(7u64, |sum, b| sum.wrapping_mul(31).wrapping_add(*b as u64)))
+}
+
+/// A LUKS2 token: number, type, the slots it names, and the salt that the installer's has.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Token {
+    pub number: String,
+    pub kind: String,
+    pub slots: Vec<String>,
+    pub salt: Option<String>,
+}
+
+/// An encrypted partition with something on it, as cryptsetup sees it: what opens each slot, and its tokens.
+#[derive(Clone, Debug, Default)]
+pub struct Luks {
+    pub inside: String,
+    pub slots: Vec<(String, Vec<u8>)>,
+    pub tokens: Vec<Token>,
+    pub label: String,
+    /// `cryptsetup reencrypt` was begun and not ended
+    pub unfinished: bool,
+    /// LUKS1 has no tokens, and nothing that --dump-json-metadata could show
+    pub first_version: bool,
+    /// Its header in this file instead, for the real cryptsetup (which opens nothing here: that needs root)
+    pub image: Option<std::path::PathBuf>,
+}
+
+impl Luks {
+    /// What cryptsetup does with ARGV on the partition DEV: its exit code and what it prints.
+    fn cryptsetup(&mut self, argv: &[String], stdin: Option<&str>, dev: &str) -> Output {
+        let after = |flag: &str| argv.iter().position(|a| a == flag).map(|i| argv[i + 1].clone());
+        let opens = argv[1] == "open";
+        if let Some(image) = &self.image {
+            use std::io::Write;
+            let mut real: Vec<String> = argv[1..].iter().map(|a| if a == dev { image.display().to_string() } else { a.clone() }).collect();
+            if opens && !argv.iter().any(|a| a == "--test-passphrase") {
+                real.pop();
+                real.retain(|a| a != "--readonly");
+                real.push("--test-passphrase".into());
+            }
+            let mut c = std::process::Command::new("cryptsetup");
+            c.args(real).stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped());
+            let mut child = c.spawn().unwrap();
+            child.stdin.take().unwrap().write_all(stdin.unwrap_or("").as_bytes()).unwrap();
+            let r = child.wait_with_output().unwrap();
+            return out(r.status.code().unwrap(), &String::from_utf8_lossy(&r.stdout), &String::from_utf8_lossy(&r.stderr));
+        }
+        let secret = after("--key-file").map(|k| if k == "-" { stdin.unwrap().as_bytes().to_vec() } else { std::fs::read(k).unwrap() });
+        let found = |slots: &[(String, Vec<u8>)]| slots.iter().find(|(_, s)| Some(s) == secret.as_ref()).map(|(n, _)| n.clone());
+        match argv[1].as_str() {
+            // (cryptsetup asks the tokens first: the TPM gives its key whatever was typed)
+            "open" if self.tokens.iter().any(|t| t.kind == "systemd-tpm2") && !argv.iter().any(|a| a == "--disable-external-tokens") => {
+                out(0, "", "")
+            }
+            "open" => match after("--key-slot") {
+                Some(n) if !self.slots.iter().any(|(slot, s)| *slot == n && Some(s) == secret.as_ref()) => out(2, "", "No key available\n"),
+                None if found(&self.slots).is_none() => out(2, "", "No key available with this passphrase.\n"),
+                _ => out(0, "", ""),
+            },
+            "luksDump" if self.first_version && argv[2] == "--dump-json-metadata" => out(1, "", "Operation not supported\n"),
+            "luksDump" if self.first_version => {
+                let used = |n: u32| self.slots.iter().any(|(slot, _)| *slot == n.to_string());
+                let lines = (0..8).map(|n| format!("Key Slot {n}: {}\n", if used(n) { "ENABLED" } else { "DISABLED" }));
+                out(0, &lines.collect::<String>(), "")
+            }
+            "luksDump" => {
+                let slots = self.slots.iter().map(|(n, s)| format!(r#""{n}":{{"type":"luks2","kdf":{{"salt":"{}"}}}}"#, salt_of(s)));
+                let slots: Vec<String> = slots.chain(self.unfinished.then(|| r#""31":{"type":"reencrypt"}"#.to_string())).collect();
+                let tokens = self.tokens.iter().map(|t| {
+                    let salt = t.salt.as_ref().map(|s| format!(r#","salt":"{s}""#)).unwrap_or_default();
+                    format!(r#""{}":{{"type":"{}","keyslots":{:?}{salt}}}"#, t.number, t.kind, t.slots)
+                });
+                let tokens: Vec<String> = tokens.collect();
+                out(0, &format!(r#"{{"keyslots":{{{}}},"tokens":{{{}}}}}"#, slots.join(","), tokens.join(",")), "")
+            }
+            "luksAddKey" => {
+                assert!(found(&self.slots).is_some(), "{argv:?}");
+                let n = after("--new-key-slot").unwrap_or_else(|| self.slots.len().to_string());
+                assert!(!self.slots.iter().any(|(slot, _)| *slot == n), "{argv:?}");
+                self.slots.push((n, std::fs::read(argv.last().unwrap()).unwrap()));
+                out(0, "", "")
+            }
+            "token" if argv[2] == "import" => {
+                let token = install_system::pyjson::loads(stdin.unwrap(), 20).unwrap();
+                let slot = token.at("keyslots").as_list().unwrap()[0].as_str().unwrap().to_string();
+                assert!(self.slots.iter().any(|(n, _)| *n == slot), "cryptsetup refuses a token for no slot");
+                let number = (0..).map(|n: u32| n.to_string()).find(|n| !self.tokens.iter().any(|t| t.number == *n)).unwrap();
+                let salt = token.at("salt").as_str().map(str::to_string);
+                self.tokens.push(Token { number, kind: token.at("type").as_str().unwrap().into(), slots: vec![slot], salt });
+                out(0, "", "")
+            }
+            "token" => {
+                let n = after("--token-id").unwrap();
+                self.tokens.retain(|t| t.number != n);
+                out(0, "", "")
+            }
+            "luksKillSlot" | "luksRemoveKey" => {
+                let n = if argv[1] == "luksKillSlot" { argv.last().cloned() } else { found(&self.slots) }.unwrap();
+                self.slots.retain(|(slot, _)| *slot != n);
+                self.tokens.iter_mut().for_each(|t| t.slots.retain(|slot| *slot != n));
+                assert!(argv[1] == "luksRemoveKey" || found(&self.slots).is_some(), "the last key that was given would go");
+                out(0, "", "")
+            }
+            "config" => {
+                self.label = after("--label").unwrap();
+                out(0, "", "")
+            }
+            _ => out(0, "", ""),
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct Disk {
     pub path: String,
@@ -302,6 +416,8 @@ pub struct Fake {
     pub first_lba: HashMap<String, i128>,
     pub installed: Vec<String>,
     pub groups: Vec<String>,
+    /// The encrypted partitions with something on them, by device
+    pub luks: std::collections::HashMap<String, Luks>,
     /// argv prefixes that fail (inside the new system: the program's own argv)
     pub fail: Vec<Vec<String>>,
     pub target: String,
@@ -475,6 +591,7 @@ impl Fake {
             first_lba: HashMap::new(),
             installed: ["vivaldi", "firefox"].iter().map(|s| s.to_string()).collect(),
             groups: ["users", "wheel", "audio"].iter().map(|s| s.to_string()).collect(),
+            luks: Default::default(),
             fail: vec![],
             target: target.into(),
             medium: medium(),
@@ -1015,8 +1132,8 @@ impl Fake {
                 }
                 out(0, "", "")
             }
-            // useradd -m: the account's line in the new system's /etc/passwd and its home, where that system's
-            // /etc/default/useradd puts homes (HOME=; /home when it says nothing)
+            // useradd: the account's line in the new system's /etc/passwd and, with -m, its home, where that system's
+            // /etc/default/useradd puts homes (HOME=; /home when it says nothing). It makes none where a link leads to nothing
             ["useradd", .., login] => {
                 let base = std::fs::read_to_string(format!("{}/etc/default/useradd", self.target))
                     .ok()
@@ -1024,10 +1141,18 @@ impl Fake {
                     .unwrap_or_else(|| "/home".into());
                 let passwd = format!("{}/etc/passwd", self.target);
                 let mut text = std::fs::read_to_string(&passwd).unwrap_or_default();
-                text.push_str(&format!("{login}:x:1000:1000::{base}/{login}:/bin/bash\n"));
+                let number = a.iter().position(|x| *x == "-u").map_or("1000", |i| a[i + 1]);
+                text.push_str(&format!("{login}:x:{number}:{number}::{base}/{login}:/bin/bash\n"));
                 std::fs::write(&passwd, text).unwrap();
-                std::fs::create_dir_all(format!("{}{base}/{login}", self.target)).unwrap();
+                let home = format!("{}{base}/{login}", self.target);
+                if a.contains(&"-m") && std::fs::create_dir_all(&home).is_err() {
+                    return out(12, "", &format!("useradd: cannot create directory {base}/{login}"));
+                }
                 out(0, "", "")
+            }
+            ["getent", "passwd", number] => {
+                let passwd = std::fs::read_to_string(format!("{}/etc/passwd", self.target)).unwrap_or_default();
+                out(if passwd.lines().any(|l| l.split(':').nth(2) == Some(number)) { 0 } else { 2 }, "", "")
             }
             ["getent", "group", g] => {
                 if self.groups.iter().any(|x| x == g) {
@@ -1136,6 +1261,21 @@ impl System for Fake {
         }
         let rest = &argv[1..];
         Ok(match argv[0].as_str() {
+            "cryptsetup" if argv.iter().any(|a| self.luks.contains_key(a)) => {
+                let dev = argv.iter().find(|a| self.luks.contains_key(*a)).unwrap();
+                let luks = self.luks.get_mut(dev).unwrap();
+                let r = luks.cryptsetup(argv, stdin, dev);
+                if r.code == 0 && argv[1] == "open" && argv.last() != Some(dev) {
+                    self.fs.insert(format!("/dev/mapper/{}", argv.last().unwrap()), luks.inside.clone());
+                }
+                r
+            }
+            // one that was made right before: the key file's slot
+            "cryptsetup" if argv[1] == "luksDump" => out(
+                0,
+                &format!(r#"{{"keyslots":{{"0":{{"kdf":{{"salt":"{}"}}}}}},"tokens":{{}}}}"#, salt_of(argv.last().unwrap().as_bytes())),
+                "",
+            ),
             "lsblk" => self.lsblk(rest),
             "findmnt" => match &self.live {
                 Some((src, _)) if !self.in_ram => out(0, &format!("{src}\n"), ""),
@@ -1179,6 +1319,11 @@ impl System for Fake {
                     let mut kept = self.disks.iter().flat_map(|d| d.parts.iter().map(move |q| (part_name(&d.path, q.n), &q.fstype)));
                     let kept = kept.find(|(p, fs)| *p == dev && !fs.is_empty()).map(|(_, fs)| fs.clone());
                     out(0, &format!("{}\n", self.fs.get(&dev).cloned().or(kept).unwrap_or_else(|| "ext4".into())), "")
+                } else if argv[2] == "LABEL" {
+                    match self.luks.get(&dev).map(|l| l.label.as_str()) {
+                        None | Some("") => out(2, "", ""),
+                        Some(label) => out(0, &format!("{label}\n"), ""),
+                    }
                 } else if argv[2] == "PARTUUID" {
                     out(0, &format!("{}\n", partuuid_of(&dev)), "")
                 } else {

@@ -348,12 +348,30 @@ pub fn extended_problem(dev: &str, n: i128, size: i128) -> Option<String> {
     is_extended(n, size).then(|| format!("{dev} is an extended partition, which only holds others: choose another partition"))
 }
 
+/// Why a partition of `size` bytes cannot be formatted as `format` for `mount`, or None: mkfs.xfs makes none below 300 MiB, mkfs.btrfs none
+/// below 109, and an encrypted partition's first 16 MiB are its header (cryptsetup's own size of it).
+pub fn small_problem(mount: &str, format: &str, size: i128, encrypted: bool) -> Option<String> {
+    let least = match format {
+        "xfs" => 300,
+        "btrfs" => 109,
+        _ => 1,
+    } + if encrypted { 16 } else { 0 };
+    (size < least * MIB).then(|| {
+        let what = if encrypted { "encrypted and formatted" } else { "formatted" };
+        format!("the partition for {mount} is too small to be {what} as {format}: it needs at least {least} MB")
+    })
+}
+
 /// Why the existing partition `dev`, which holds `fstype`, cannot be used as `mount` without formatting it, or None. (The EFI partition
 /// has rules of its own: esp.rs.)
 pub fn kept_problem(dev: &str, fstype: &str, mount: &str) -> Option<String> {
     let otherwise = "format it or choose another partition";
     if mount == "swap" {
         return (fstype != "swap").then(|| format!("{dev} is no swap partition: {otherwise}"));
+    }
+    // (no advice to format it: its files would be gone)
+    if fstype == "crypto_LUKS" {
+        return Some(format!("{dev} is encrypted: type its password to keep it as {mount}"));
     }
     if fstype.is_empty() {
         return Some(format!("{dev} has no file system to keep: format it"));

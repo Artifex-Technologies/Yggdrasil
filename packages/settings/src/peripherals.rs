@@ -26,6 +26,16 @@ use yggdrasil_wm::input::{self, Accel, InputConf, Pointer};
 use crate::razer::{self, Change};
 use crate::{sys, ui};
 
+/// What tells the login screen, which cannot read input.conf, that Num Lock at sign-in was changed: the arguments for pkexec (None: it
+/// was not). Its own state is not kept there, so Remember is on.
+fn login_screen_numlock(before: &InputConf, now: &InputConf) -> Option<[&'static str; 3]> {
+    let choice = |c: &InputConf| c.numlock.unwrap_or_default();
+    (choice(before) != choice(now)).then(|| {
+        let [flag, word] = yggdrasil_conf::greeter::numlock_args(choice(now) != input::NumLock::Off);
+        [yggdrasil_conf::display::SYSTEM_HELPER, flag, word]
+    })
+}
+
 /// The choices for Num Lock at sign-in, in the order they are shown, and their words.
 const NUMLOCKS: [input::NumLock; 3] = [input::NumLock::On, input::NumLock::Off, input::NumLock::Remember];
 const NUMLOCK_WORDS: [&str; 3] = ["On", "Off", "Remember"];
@@ -313,12 +323,16 @@ impl State {
             let r = if crate::fixture::get().is_some() {
                 Err("A made-up system (a fixture): nothing is changed.".to_string())
             } else {
-                now.save().and_then(|_| match sys::desk() {
-                    // the compositor reads input.conf again
-                    Some(d) => d.reload(),
-                    // no compositor of ours: kept for the next sign-in
-                    None => Ok(()),
-                })
+                // (another login screen has no such helper)
+                let handed = login_screen_numlock(&before, &now).filter(|args| std::path::Path::new(args[0]).exists());
+                now.save()
+                    .and_then(|_| match sys::desk() {
+                        // the compositor reads input.conf again
+                        Some(d) => d.reload(),
+                        // no compositor of ours: kept for the next sign-in
+                        None => Ok(()),
+                    })
+                    .and_then(|_| handed.map_or(Ok(()), |args| sys::act("pkexec", &args)))
             };
             *before = now;
             let _ = tx.send(match r {
@@ -618,13 +632,20 @@ impl State {
                 }
             });
             let now = conf.numlock.unwrap_or_default();
-            ui::row(ui, pal, false, "Num Lock at sign-in", Some("What the number pad does when the desktop starts"), |ui| {
-                let at = NUMLOCKS.iter().position(|n| *n == now).unwrap_or(0);
-                if let Some(i) = ui::segmented(ui, pal, &NUMLOCK_WORDS, at) {
-                    conf.numlock = Some(NUMLOCKS[i]);
-                    commit = true;
-                }
-            });
+            ui::row(
+                ui,
+                pal,
+                false,
+                "Num Lock at sign-in",
+                Some("What the number pad does at the login screen and when the desktop starts"),
+                |ui| {
+                    let at = NUMLOCKS.iter().position(|n| *n == now).unwrap_or(0);
+                    if let Some(i) = ui::segmented(ui, pal, &NUMLOCK_WORDS, at) {
+                        conf.numlock = Some(NUMLOCKS[i]);
+                        commit = true;
+                    }
+                },
+            );
             ui::row(ui, pal, false, "Try it", Some("Hold a key down in the box"), |ui| {
                 ui::field(ui, pal, &mut self.try_text, "Type here", 220.0, false);
             });
@@ -1433,6 +1454,13 @@ mod tests {
             let c = InputConf { numlock: Some(n), ..Default::default() };
             assert_eq!(InputConf::parse(&c.text()).numlock, Some(n));
         }
+        // the login screen is told of a change, and of nothing else
+        let with = |numlock| InputConf { numlock, ..Default::default() };
+        let told = |a, b| login_screen_numlock(&with(a), &with(b)).map(|args| args.join(" "));
+        let (on, off, remember) = (Some(input::NumLock::On), Some(input::NumLock::Off), Some(input::NumLock::Remember));
+        assert_eq!(told(None, off).unwrap(), "/usr/lib/yggdrasil/greeter-display --numlock off");
+        assert_eq!(told(off, remember).unwrap(), "/usr/lib/yggdrasil/greeter-display --numlock on");
+        assert_eq!([told(None, on), told(off, off)], [None, None]);
     }
 
     #[test]

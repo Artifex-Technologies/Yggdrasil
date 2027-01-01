@@ -126,7 +126,7 @@ pub fn run() -> eframe::Result {
             .with_always_on_top(),
         ..Default::default()
     };
-    eframe::run_native(
+    yggdrasil_ui::drawing::run_once(
         &title,
         options,
         Box::new(move |cc| {
