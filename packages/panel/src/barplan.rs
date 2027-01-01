@@ -95,9 +95,9 @@ impl Plan {
         self.slots.iter().filter(|s| s.show == Show::Folded && s.which != Which::Arrow).map(|s| &s.which)
     }
 
-    /// Whether the text of a countdown is to be seen on the bar.
-    pub fn counting(&self) -> bool {
-        self.slots.iter().any(|s| s.counts.is_some() && s.show == Show::Full)
+    /// Whether the text of a countdown that still runs at `now` is to be seen on the bar.
+    pub fn counting(&self, now: i64) -> bool {
+        self.slots.iter().any(|s| s.counts.is_some_and(|until| now < until) && s.show == Show::Full)
     }
 }
 
@@ -462,9 +462,10 @@ mod tests {
         for (room, shows) in [(210.0, Show::Full), (150.0, Show::Small), (130.0, Show::Folded)] {
             let p = fresh(&items, room);
             assert_eq!(show(&p, &Which::Addon("timer".into())), shows);
-            assert_eq!(p.counting(), shows == Show::Full, "{shows:?}");
+            assert_eq!(p.counting(8), shows == Show::Full, "{shows:?}");
+            assert!(!p.counting(9), "{shows:?}: it is over");
         }
-        assert!(!fresh(&calm(), 2000.0).counting(), "nothing counts down");
+        assert!(!fresh(&calm(), 2000.0).counting(0), "nothing counts down");
     }
 
     /// A countdown as the bar measures it: every digit as wide as the widest.

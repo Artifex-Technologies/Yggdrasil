@@ -222,10 +222,11 @@ watch = %h/.claude/sessions /var/lib/x/sessions   # absolute (%h is the home fol
 A file written, made or removed in one runs the command again, at most once a minute (a folder that is not there yet is waited
 for). The folders are watched with inotify, never looked at on a timer, so `interval` can stay long (it is only the backstop).
 `"ring": 0-100` in the JSON draws a small ring before the text, filled that far, in the text's colour (amber or red with the
-state): how far a limit is used, say.
+state): how far a limit is used, say. A side taskbar, which has room for an icon or a few letters, leaves it out.
 
-Instead of `command`, an add-on can name `file = %h/.local/state/NAME/bar.json` (the same JSON, read again as soon as it
-changes: its folder is watched; no file yet means just the icon, if any) or a fixed `text = 2FA` (or no text at all: the icon alone, a button for the add-on's window). Any of them can add:
+Instead of `command`, an add-on can name `file = %S/NAME/bar.json` (the same JSON, read again as soon as it
+changes: its folder is watched; no file yet means just the icon, if any. `%S` is the folder programs keep their state in:
+`$XDG_STATE_HOME`, else `~/.local/state`) or a fixed `text = 2FA` (or no text at all: the icon alone, a button for the add-on's window). Any of them can add:
 
 ```
 icon = timer-symbolic                  # an icon theme name, drawn before the text in the text's colour
@@ -275,8 +276,8 @@ Claude's tab. While the app does not run that tab has one button of its own, Ope
 
 #### The screen sharing item (packages/portal)
 
-`screen-sharing.conf`, shipped with yggdrasil-portal, is a `file` item: the portal writes `~/.local/state/yggdrasil/screen-sharing.json`
-whenever a program starts or stops sharing a screen on Yggdrasil's own compositor. While nothing is shared it is off; while
+`screen-sharing.conf`, shipped with yggdrasil-portal, is a `file` item: the portal writes `screen-sharing.json` in
+Yggdrasil's state folder (`~/.local/state/yggdrasil`, or where `XDG_STATE_HOME` says) whenever a program starts or stops sharing a screen on Yggdrasil's own compositor. While nothing is shared it is off; while
 anything is, a red "Sharing" pill with the screen-shared icon, whose card lists each program (by its menu entry, else "A
 program") with the screens it sees, and a Stop sharing button: its `act`, `yggdrasil-portal --stop-sharing`, has the running
 portal end every share at once (each program is told its session closed).

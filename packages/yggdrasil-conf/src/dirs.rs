@@ -39,7 +39,11 @@ pub fn data() -> PathBuf {
 }
 pub fn state() -> PathBuf {
     ready();
-    xdg("XDG_STATE_HOME", ".local/state").join(NAME)
+    state_home().join(NAME)
+}
+/// The folder every program keeps its state in, each in one of its own.
+pub fn state_home() -> PathBuf {
+    xdg("XDG_STATE_HOME", ".local/state")
 }
 pub fn cache() -> PathBuf {
     ready();

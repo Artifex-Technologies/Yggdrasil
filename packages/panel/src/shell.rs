@@ -1260,14 +1260,21 @@ pub fn pane_list(w: f32, h: f32, month: bool) -> (f32, f32, f32, f32) {
     (w - CAL_W - 8.0, top, CAL_W, h - top - 10.0)
 }
 
+/// Whether the pane on a surface of `w` by `h` has the month. It makes way where no notification would have room under it, unless it
+/// was `asked` for (a click on the date); for a question that waits it does in any case.
+pub fn pane_month(m: &Model, w: f32, h: f32, asked: bool) -> bool {
+    let n = &m.notifs;
+    n.is_empty() || asked && !n.waits() || pane_list(w, h, true).3 >= n.needs()
+}
+
 /// What `paint_calendar` draws from (the list in the pane has its own, `notify::list_key`).
-pub fn calendar_key(k: &mut Key, m: &Model, offset: i32) {
-    k.add((offset, m.today, &m.clock_secs, &m.hang));
+pub fn calendar_key(k: &mut Key, m: &Model, (offset, asked): (i32, bool)) {
+    k.add((offset, asked, m.today, &m.clock_secs, &m.hang));
 }
 
 /// With `pane` the calendar sits at the top of a pane that runs the full height of the right edge (the
 /// Notification Center draws its list below the calendar, `pane_list`); the pane's own rectangle is `pane_rect`. `offset` None:
-/// the date alone, without a month.
+/// the date alone, without a month. The date has a caret where a click on it brings the month over the list, and folds it away again.
 pub fn paint_calendar(pix: &mut Pixmap, s: f32, m: &Model, offset: Option<i32>, fonts: &Fonts, pane: bool) -> (f32, f32, f32, f32) {
     use crate::calendar;
     pix.fill(paint::color((0, 0, 0, 0)));
@@ -1304,6 +1311,10 @@ pub fn paint_calendar(pix: &mut Pixmap, s: f32, m: &Model, offset: Option<i32>, 
     paint::draw_text(pix, &fonts.bold, 14.0 * s, (cx + pad) * s, (cy + 28.0) * s, text, &title);
     let tw = paint::text_width(&fonts.bold, 14.0 * s, &m.clock_secs);
     paint::draw_text(pix, &fonts.bold, 14.0 * s, (cx + cw - pad) * s - tw, (cy + 28.0) * s, text, &m.clock_secs);
+    if pane && !m.notifs.waits() && !pane_month(m, w, pix.height() as f32 / s, false) {
+        let end = cx + pad + paint::text_width(&fonts.bold, 14.0 * s, &title) / s;
+        crate::centre::caret(pix, s, (end + 14.0, cy + 28.0), offset.is_some(), dim);
+    }
 
     // the month being shown
     if let Some(offset) = offset {
@@ -2533,6 +2544,36 @@ pub(crate) mod tests {
         if let Some(dir) = std::env::var_os("NOTIFY_PNG_DIR") {
             pix.save_png(std::path::Path::new(&dir).join("pane.png")).unwrap();
         }
+    }
+
+    /// In the pane on the smallest screen with the largest text the month makes way for a notification, and comes back when the date is
+    /// clicked, but not over a question. With room for both it stays.
+    #[test]
+    fn the_panes_list_has_room_for_a_notification() {
+        use crate::notify::{paint_list, NAct, Notif};
+        let Some(fonts) = Fonts::load() else { return };
+        let mut icons = Icons::new();
+        let mut m = bare_model(PanelConf { notify_pane: true, ..PanelConf::default() });
+        let (w, h) = (1024.0 / 1.75, 600.0 / 1.75 - 28.0);
+        assert!(pane_month(&m, w, h, false), "nothing to show");
+        m.notifs.add(Notif { asks: None, ..crate::notify::tests::n(1, "Mail", "Lunch?", 1) });
+        assert!(!pane_month(&m, w, h, false) && pane_month(&m, w, h, true));
+        assert!(pane_month(&m, 1366.0 / 1.5, 768.0 / 1.5 - 28.0, false), "room for both");
+        let mut pix = Pixmap::new((w * 2.0) as u32, (h * 2.0) as u32).unwrap();
+        paint_calendar(&mut pix, 2.0, &m, None, &fonts, true);
+        let area = pane_list(w, h, false);
+        m.notifs.quiet().settle((area.2, area.3), &fonts);
+        let hits = paint_list(&mut pix, 2.0, area, &m.notifs, &crate::quick::pal(true), (0.0, 0.0), 60, &fonts, &mut icons);
+        if let Some(dir) = std::env::var_os("NOTIFY_PNG_DIR") {
+            pix.save_png(std::path::Path::new(&dir).join("pane-small.png")).unwrap();
+        }
+        let row = hits.iter().find(|(_, a)| *a == NAct::Open(1)).expect("the notification").0;
+        assert!(row.1 >= area.1 && row.1 + row.3 <= area.1 + area.3 - 34.0, "{row:?} whole over the foot of {area:?}");
+        let under = pane_list(w, h, true);
+        let hits = paint_list(&mut pix, 2.0, under, &m.notifs, &crate::quick::pal(true), (0.0, 0.0), 60, &fonts, &mut icons);
+        assert!(hits.is_empty(), "no buttons over the month's days");
+        m.notifs.add(Notif { asks: Some(":1.5".into()), ..crate::notify::tests::n(2, "Firewall", "Allow?", 2) });
+        assert!(!pane_month(&m, w, h, true), "a question comes first");
     }
 
     /// YGG-622: how long the first picture of the start menu keeps the panel's thread, with this computer's own apps and icons:

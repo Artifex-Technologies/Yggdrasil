@@ -80,14 +80,22 @@ impl Integration {
             .then(|| format!("{}:{port}", if host == "localhost" { "127.0.0.1" } else { host }))
     }
 
-    /// A path value (absolute only); `%h` becomes the home folder and `%u` the user's name.
+    /// A path value (absolute only), with its folders filled in (`expand`).
     pub fn path(&self, key: &str) -> Option<PathBuf> {
-        let v = self.get(key)?;
-        let user = std::env::var("USER").unwrap_or_default();
-        let home = std::env::var("HOME").unwrap_or_default();
-        let v = v.replace("%h", home.trim_end_matches('/')).replace("%u", &user);
+        let v = expand(self.get(key)?);
         (v.starts_with('/') && !v.split('/').any(|part| part == "..")).then(|| PathBuf::from(v))
     }
+}
+
+/// A path value with its folders filled in: `%h` is the home folder, `%S` the one programs keep their state in (XDG_STATE_HOME, else
+/// `~/.local/state`) and `%u` the user's name.
+pub fn expand(value: &str) -> String {
+    let var = |name: &str| std::env::var(name).unwrap_or_default();
+    fill(value, &var("HOME"), &crate::dirs::state_home().to_string_lossy(), &var("USER"))
+}
+
+fn fill(value: &str, home: &str, state: &str, user: &str) -> String {
+    value.replace("%h", home.trim_end_matches('/')).replace("%S", state.trim_end_matches('/')).replace("%u", user)
 }
 
 /// A Settings control an integration declares: `switch.ID`, `choice.ID` or `action.ID = label | description | /path/command`.
@@ -200,6 +208,13 @@ mod tests {
         assert!(!gone.programs_installed(&BAR_ITEM_PROGRAMS), "one of them missing");
         assert!(gone.programs_installed(&["command"]), "only the keys asked about count");
         assert!(!i("kind = bar-item\ncommand = /etc/passwd\n").programs_installed(&["command"]), "a file that cannot be run");
+    }
+
+    #[test]
+    fn a_path_names_the_folder_programs_keep_their_state_in() {
+        let fill = |v: &str| fill(v, "/home/zl/", "/data/state", "zl");
+        assert_eq!(fill("%S/yggdrasil/bar.json"), "/data/state/yggdrasil/bar.json");
+        assert_eq!(fill("%h/a /var/%u"), "/home/zl/a /var/zl");
     }
 
     #[test]
