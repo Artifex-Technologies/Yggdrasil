@@ -48,6 +48,7 @@ pub mod osk;
 pub mod pale;
 pub mod password_icon;
 pub mod power_supply;
+pub mod proton;
 #[cfg(unix)]
 pub mod restart;
 #[cfg(unix)]

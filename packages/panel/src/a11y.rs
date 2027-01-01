@@ -128,6 +128,7 @@ pub fn describe(a: &Action, m: &Model) -> Option<(Role, String, String)> {
         }
         Action::Network => button("Network".into()),
         Action::Bluetooth => button("Bluetooth".into()),
+        Action::Vpn => Some((Role::Button, crate::vpn::shown(m)?.words(), "Opens Proton VPN".into())),
         Action::Addon(i) => {
             let a = m.addons.get(*i)?;
             Some((Role::Button, format!("{}, {}", a.name, a.words(m.now_secs)), "Opens its details".into()))
@@ -1086,6 +1087,7 @@ mod tests {
             conf: Default::default(),
             dark: true,
             status: Default::default(),
+            proton_vpn: false,
             trash_full: false,
             ask_lit: true,
         };
@@ -1150,6 +1152,7 @@ mod tests {
             conf: Default::default(),
             dark: true,
             status: Default::default(),
+            proton_vpn: false,
             trash_full: false,
             ask_lit: false,
         };
@@ -1235,6 +1238,24 @@ mod tests {
         assert_eq!(left(&mut m, 720), "Timer, Tea 12 minutes left");
         assert_eq!((left(&mut m, 719), left(&mut m, 661)), (left(&mut m, 720), left(&mut m, 720)));
         assert_eq!((left(&mut m, 60).as_str(), left(&mut m, 0).as_str()), ("Timer, Tea 1 minute left", "Timer, Tea 0 minutes left"));
+    }
+
+    /// Proton VPN's button says its state, with the country in words, and what a click does.
+    #[test]
+    fn the_vpns_button_says_its_state_and_the_country_in_words() {
+        use crate::vpn::{country, Vpn};
+        let mut m = crate::quick::tests_model();
+        assert_eq!(describe(&Action::Vpn, &m), None, "not without the app");
+        m.proton_vpn = true;
+        for (state, name) in [
+            (Vpn::Off, "Proton VPN, not connected"),
+            (Vpn::Wait, "Proton VPN, waiting for its server"),
+            (Vpn::On(None), "Proton VPN, connected"),
+            (Vpn::On(country("CH-US#1")), "Proton VPN, connected, United States"),
+        ] {
+            m.status.vpn = state;
+            assert_eq!(describe(&Action::Vpn, &m), Some((Role::Button, name.into(), "Opens Proton VPN".into())));
+        }
     }
 
     /// The Windows-style layout's date and time button says the unread count and Do not disturb, and the open notification

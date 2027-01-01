@@ -1,16 +1,18 @@
-//! What the top bar shows besides the clock: the desktops (workspaces), the network and Bluetooth.
+//! What the top bar shows besides the clock: the desktops (workspaces), the network, Proton VPN (vpn.rs) and Bluetooth.
 //! Read on threads of their own when they change, so the bar never waits on them and nothing is read while nothing happens: the
 //! desktops from the compositor (yggdrasil-wm) after its events say they moved, by the thread that hears those; the network and
 //! Bluetooth with the system's own tools after NetworkManager or BlueZ signal a change on the system bus. Neither waits for the
 //! other: a compositor that is busy may take long to answer, and so may bluetoothctl. The parsing is separate from the commands so
 //! it can be tested.
 
+use std::path::PathBuf;
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use yggdrasil_wm::own::patience;
 
 use crate::asks::{Asked, PATIENCE};
+use crate::vpn::{self, Vpn};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum Net {
@@ -83,6 +85,7 @@ pub struct Status {
     pub current: usize,
     pub net: Net,
     pub bt: Bt,
+    pub vpn: Vpn,
     /// The compositor says a window is being moved (its "move" and "moved"): only then does the panel look for a drag to the
     /// notch (YGG-145).
     pub moving: bool,
@@ -95,7 +98,7 @@ pub enum News {
     /// one to another may change nothing of it, but what lies under the pop-ups.
     Desktops(Option<(Vec<Desktop>, usize)>),
     Moving(bool),
-    Links(Net, Bt),
+    Links(Net, Bt, Vpn),
 }
 
 impl Status {
@@ -107,7 +110,7 @@ impl Status {
             // (the bar keeps what it has)
             News::Desktops(None) => {}
             News::Moving(moving) => self.moving = moving,
-            News::Links(net, bt) => (self.net, self.bt) = (net, bt),
+            News::Links(net, bt, vpn) => (self.net, self.bt, self.vpn) = (net, bt, vpn),
         }
         Status { moving: before.moving, ..self.clone() } != before
     }
@@ -119,6 +122,8 @@ pub const MAX_DESKTOPS: usize = 9;
 fn out(cmd: &str, args: &[&str]) -> String {
     std::process::Command::new(cmd)
         .args(args)
+        // (what it says is compared with English words)
+        .env("LC_ALL", "C.UTF-8")
         .stdin(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
         .output()
@@ -174,15 +179,44 @@ pub fn net_from(route: &str, sys: &std::path::Path, devices: &str, wifi: &str) -
     }
 }
 
-fn read_net() -> Net {
-    net_from(
-        &std::fs::read_to_string("/proc/net/route").unwrap_or_default(),
-        std::path::Path::new("/sys"),
-        &out("nmcli", &["-t", "-f", "TYPE,STATE", "device"]),
-        // the signal of the network in use only: never a scan (`dev wifi` alone rescans when the last scan is 30 s old and
-        // waits for it, 5.4 s on the laptop: YGG-129)
-        &out("nmcli", &["-t", "-f", "IN-USE,SIGNAL", "dev", "wifi", "list", "--rescan", "no"]),
-    )
+/// Runs nmcli with these arguments.
+type Nmcli = Box<dyn Fn(&[&str]) -> String + Send>;
+
+/// Where the network and Bluetooth are read from.
+struct Sources {
+    nmcli: Nmcli,
+    bt: fn() -> Bt,
+    /// /proc/net/route and /sys.
+    route: PathBuf,
+    sys: PathBuf,
+}
+
+impl Sources {
+    fn real() -> Sources {
+        Sources { nmcli: Box::new(|args| out("nmcli", args)), bt: read_bt, route: "/proc/net/route".into(), sys: "/sys".into() }
+    }
+
+    fn net(&self) -> Net {
+        net_from(
+            &std::fs::read_to_string(&self.route).unwrap_or_default(),
+            &self.sys,
+            &(self.nmcli)(&["-t", "-f", "TYPE,STATE", "device"]),
+            // the signal of the network in use only: never a scan (`dev wifi` alone rescans when the last scan is 30 s old and
+            // waits for it, 5.4 s on the laptop: YGG-129)
+            &(self.nmcli)(&["-t", "-f", "IN-USE,SIGNAL", "dev", "wifi", "list", "--rescan", "no"]),
+        )
+    }
+
+    /// NetworkManager's connectivity check: "full", "limited", "portal", "none", "unknown".
+    fn connectivity(&self) -> String {
+        (self.nmcli)(&["-t", "-f", "CONNECTIVITY", "general"]).trim().to_string()
+    }
+
+    /// Proton VPN's connection, if it has one.
+    fn vpn(&self) -> Option<vpn::Link> {
+        let active = || (self.nmcli)(&["-t", "-f", vpn::FIELDS, "connection", "show", "--active"]);
+        vpn::tunnel_there(&self.sys).then(active).and_then(|active| vpn::link(&active))
+    }
 }
 
 fn read_bt() -> Bt {
@@ -196,14 +230,25 @@ pub struct Parts {
     pub bt: bool,
     /// The Wi-Fi in use has this signal strength now (from NetworkManager's signal itself: nothing to run).
     pub signal: Option<u8>,
+    /// The network was gone, or the computer slept, or this is the first reading: whether a VPN's server still answers is not known.
+    pub doubt: bool,
+    /// NetworkManager says that the computer goes to sleep, or that it does not sleep any more.
+    pub asleep: Option<bool>,
 }
 
 impl Parts {
-    const ALL: Parts = Parts { net: true, bt: true, signal: None };
+    const ALL: Parts = Parts { net: true, bt: true, signal: None, doubt: true, asleep: None };
     fn add(&mut self, o: Parts) {
         self.net |= o.net;
         self.bt |= o.bt;
         self.signal = o.signal.or(self.signal);
+        self.doubt |= o.doubt;
+        self.asleep = o.asleep.or(self.asleep);
+    }
+
+    /// NetworkManager's own state (its StateChanged): 10 asleep, 20 disconnected, 30 disconnecting, from 40 on it has or gets a network.
+    fn of_state(state: u32) -> Parts {
+        Parts { net: true, doubt: state < 40, asleep: Some(state == 10), ..Parts::default() }
     }
 }
 
@@ -211,6 +256,9 @@ impl Parts {
 /// and at least this often while it goes on.
 const QUIET: Duration = Duration::from_millis(150);
 const LONGEST: Duration = Duration::from_secs(1);
+/// Nothing signals that a VPN's server has answered. While that alone is missing it is looked for after this long, then after twice as
+/// long each time.
+const LOOK: Duration = Duration::from_millis(250);
 
 /// Reads the desktops, the network and Bluetooth at the start, and again only when something says they changed; sends each reading of
 /// the network and Bluetooth that looks different in the bar from the one before (the signal shows in four steps). A network that wants
@@ -219,7 +267,11 @@ const LONGEST: Duration = Duration::from_secs(1);
 /// `said`: what the compositor tells the panel alone. `asked`: what the panel asks the compositor, and tells it (asks.rs).
 pub fn spawn(tx: calloop::channel::Sender<News>, asked: Asked, said: impl Fn(yggdrasil_wm::PanelWord) + Send + 'static) {
     let (wake, woken) = mpsc::channel::<Parts>();
-    std::thread::spawn(move || watch_system_bus(wake));
+    std::thread::spawn(move || {
+        if let Ok(conn) = crate::bus::system().and_then(|b| b.build()) {
+            watch_system_bus(conn, wake);
+        }
+    });
     let desktops_tx = tx.clone();
     std::thread::spawn(move || {
         patience(PATIENCE);
@@ -229,64 +281,90 @@ pub fn spawn(tx: calloop::channel::Sender<News>, asked: Asked, said: impl Fn(ygg
         // (on another compositor there is nothing to hear)
         asked.until(None, None);
     });
-    std::thread::spawn(move || {
-        let (mut net, mut bt) = Default::default();
-        let mut connectivity = String::new();
-        let mut signing_in: Option<String> = None;
-        let mut parts = Parts::ALL;
-        let mut sent = None;
-        loop {
-            if parts.net {
-                net = read_net();
-                let c = connectivity_now();
-                if portal_appeared(&connectivity, &c) {
-                    let active = out("nmcli", &["-t", "-f", "UUID,TYPE", "connection", "show", "--active"]);
-                    if let Some(u) = active_wifi(&active) {
-                        prefer_while_signing_in(&u, true);
-                        signing_in = Some(u);
-                    }
-                    ask_portal_sign_in();
+    std::thread::spawn(move || read_links(&Sources::real(), &woken, |news| tx.send(news).is_ok()));
+}
+
+/// Reads the network, Proton VPN and Bluetooth, and again what `woken` says. `tell`: false when nobody hears it any more.
+fn read_links(from: &Sources, woken: &mpsc::Receiver<Parts>, tell: impl Fn(News) -> bool) {
+    let (mut net, mut bt) = Default::default();
+    let mut connectivity = String::new();
+    let mut signing_in: Option<String> = None;
+    let (mut link, mut follow, mut asleep, mut look) = (None, vpn::Follow::default(), false, LOOK);
+    let mut parts = Parts::ALL;
+    let mut sent = None;
+    let mut show = |net: Net, bt: Bt, vpn: Vpn| {
+        let looks = Some((net.icon(), bt, vpn));
+        std::mem::replace(&mut sent, looks) == looks || tell(News::Links(net, bt, vpn))
+    };
+    loop {
+        if parts.net {
+            net = from.net();
+            link = from.vpn();
+            look = LOOK;
+            let c = from.connectivity();
+            if portal_appeared(&connectivity, &c) {
+                let active = (from.nmcli)(&["-t", "-f", "UUID,TYPE", "connection", "show", "--active"]);
+                if let Some(u) = active_wifi(&active) {
+                    prefer_while_signing_in(&u, true);
+                    signing_in = Some(u);
                 }
-                if c == "full" {
-                    if let Some(u) = signing_in.take() {
-                        prefer_while_signing_in(&u, false);
-                    }
-                }
-                connectivity = c;
+                ask_portal_sign_in();
             }
-            if parts.bt {
-                bt = read_bt();
-            }
-            if let (Some(sig), false, Net::Wifi(_)) = (parts.signal, parts.net, net) {
-                net = Net::Wifi(sig);
-            }
-            let looks = Some((net.icon(), bt));
-            if looks != sent {
-                if tx.send(News::Links(net, bt)).is_err() {
-                    return;
-                }
-                sent = looks;
-            }
-            // wait for the next change, then for its burst to settle
-            let Ok(first) = woken.recv() else { return };
-            parts = first;
-            let until = Instant::now() + LONGEST;
-            while let Ok(p) = woken.recv_timeout(QUIET) {
-                parts.add(p);
-                if Instant::now() >= until {
-                    break;
+            if c == "full" {
+                if let Some(u) = signing_in.take() {
+                    prefer_while_signing_in(&u, false);
                 }
             }
+            connectivity = c;
         }
-    });
+        if parts.bt {
+            bt = (from.bt)();
+        }
+        if let (Some(sig), false, Net::Wifi(_)) = (parts.signal, parts.net, net) {
+            net = Net::Wifi(sig);
+        }
+        let slept = asleep;
+        asleep = parts.asleep.unwrap_or(slept);
+        let away = asleep || net == Net::Off;
+        let received = vpn::received(&from.sys);
+        let vpn = follow.state(link.as_ref(), received, parts.doubt || slept || away);
+        if !show(net, bt, vpn) {
+            return;
+        }
+        // wait for the next change
+        let first =
+            if !away && follow.awaits(link.as_ref(), received) { woken.recv_timeout(look) } else { woken.recv().map_err(Into::into) };
+        let first = match first {
+            Ok(first) => first,
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                look *= 2;
+                parts = Parts::default();
+                continue;
+            }
+            Err(mpsc::RecvTimeoutError::Disconnected) => return,
+        };
+        // then for its burst to settle; only that a VPN may be gone is told at once
+        parts = Parts::default();
+        let until = Instant::now() + LONGEST;
+        let mut next = Ok(first);
+        while let Ok(p) = next {
+            parts.add(p);
+            if p.doubt && matches!(vpn, Vpn::On(_)) && !show(net, bt, Vpn::Wait) {
+                return;
+            }
+            if Instant::now() >= until {
+                break;
+            }
+            next = woken.recv_timeout(QUIET);
+        }
+    }
 }
 
 /// The system bus's signals from NetworkManager and BlueZ (and either of them starting or stopping), as the parts to read again.
 /// Blocks on the bus; besides the Wi-Fi in use (asked once, then followed through the signals), nothing is asked of it.
-fn watch_system_bus(wake: mpsc::Sender<Parts>) {
+fn watch_system_bus(conn: zbus::blocking::Connection, wake: mpsc::Sender<Parts>) {
     use std::collections::HashMap;
     use zbus::zvariant::{OwnedObjectPath, OwnedValue};
-    let Ok(conn) = crate::bus::system().and_then(|b| b.build()) else { return };
     let Ok(dbus) = zbus::blocking::fdo::DBusProxy::new(&conn) else { return };
     let rules = [
         "type='signal',sender='org.freedesktop.NetworkManager'",
@@ -315,7 +393,7 @@ fn watch_system_bus(wake: mpsc::Sender<Parts>) {
                 Ok((name, _, _)) if name == "org.bluez" => Parts { bt: true, ..none },
                 Ok((name, _, _)) if name == "org.freedesktop.NetworkManager" => {
                     active = active_access_points(&conn);
-                    Parts { net: true, ..none }
+                    Parts { net: true, doubt: true, asleep: Some(false), ..none }
                 }
                 _ => continue,
             },
@@ -345,7 +423,8 @@ fn watch_system_bus(wake: mpsc::Sender<Parts>) {
                     a
                 })
             }
-            // NetworkManager's own StateChanged and the like
+            "StateChanged" if path == "/org/freedesktop/NetworkManager" => msg.body().deserialize().map_or(none, Parts::of_state),
+            // a device's StateChanged and the like
             _ => signal_parts(&path, "", &[], None, &[]),
         };
         if parts != none && wake.send(parts).is_err() {
@@ -457,11 +536,6 @@ fn watch_compositor(desk: yggdrasil_wm::Desk, asked: &Asked, tell: impl Fn(News)
         }
         asked.until(None, Some(Duration::from_secs(5)));
     }
-}
-
-/// NetworkManager's connectivity check (`nmcli -t -f CONNECTIVITY general`): "full", "limited", "portal", "none", "unknown".
-fn connectivity_now() -> String {
-    out("nmcli", &["-t", "-f", "CONNECTIVITY", "general"]).trim().to_string()
 }
 
 /// An address that a sign-in page catches: plain http (a portal cannot redirect https), and NetworkManager's own check, so a
@@ -633,12 +707,12 @@ mod tests {
     fn what_was_read_again_changes_its_part_alone() {
         let desktops = |n: usize| vec![Desktop::default(); n];
         let mut s = Status::default();
-        assert!(s.take(News::Links(Net::Wired, Bt::On)));
-        assert!(!s.take(News::Links(Net::Wired, Bt::On)), "the same again");
+        assert!(s.take(News::Links(Net::Wired, Bt::On, Vpn::Off)));
+        assert!(!s.take(News::Links(Net::Wired, Bt::On, Vpn::Off)), "the same again");
         assert!(s.take(News::Desktops(Some((desktops(2), 1)))));
         assert!(!s.take(News::Desktops(None)), "without an answer the bar keeps what it has");
         assert!(!s.take(News::Moving(true)), "nothing drawn changes");
-        assert_eq!(s, Status { desktops: desktops(2), current: 1, net: Net::Wired, bt: Bt::On, moving: true });
+        assert_eq!(s, Status { desktops: desktops(2), current: 1, net: Net::Wired, bt: Bt::On, vpn: Vpn::Off, moving: true });
         assert!(s.take(News::Desktops(Some((desktops(2), 0)))));
     }
 
@@ -686,5 +760,175 @@ mod tests {
         assert_eq!(parse_bt("Controller AA:BB\n\tPowered: no\n", ""), Bt::Off);
         assert_eq!(parse_bt(on, ""), Bt::On);
         assert_eq!(parse_bt(on, "Device 11:22 Headphones\n"), Bt::Connected);
+    }
+
+    /// A bus of the test's own.
+    fn bus(dir: &std::path::Path) -> (std::process::Child, impl Fn() -> zbus::blocking::Connection) {
+        let d = dir.display();
+        let conf = format!(
+            r#"<!DOCTYPE busconfig PUBLIC "-//freedesktop//DTD D-Bus Bus Configuration 1.0//EN"
+ "http://www.freedesktop.org/standards/dbus/1.0/busconfig.dtd">
+<busconfig><type>session</type><listen>unix:path={d}/bus</listen>
+<policy context="default"><allow send_destination="*" eavesdrop="true"/><allow eavesdrop="true"/><allow own="*"/></policy>
+</busconfig>"#
+        );
+        std::fs::write(dir.join("conf"), conf).unwrap();
+        let mut daemon = std::process::Command::new("dbus-daemon");
+        daemon.arg(format!("--config-file={d}/conf")).arg("--nofork");
+        // it never outlives the test, however that ends
+        unsafe {
+            std::os::unix::process::CommandExt::pre_exec(&mut daemon, || {
+                libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL);
+                Ok(())
+            })
+        };
+        let daemon = daemon.spawn().expect("dbus-daemon (the dbus package) runs");
+        let (since, at) = (Instant::now(), dir.join("bus"));
+        let connect = move || loop {
+            match std::os::unix::net::UnixStream::connect(&at) {
+                Ok(bus) => break zbus::blocking::connection::Builder::async_io_unix_stream(bus).build().unwrap(),
+                Err(e) => assert!(since.elapsed() < Duration::from_secs(30), "no bus: {e}"),
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        };
+        (daemon, connect)
+    }
+
+    /// NetworkManager as far as the panel asks it over the bus.
+    struct Manager;
+
+    #[zbus::interface(name = "org.freedesktop.NetworkManager")]
+    impl Manager {
+        fn get_devices(&self) -> Vec<zbus::zvariant::OwnedObjectPath> {
+            vec![]
+        }
+    }
+
+    /// A connection over OpenVPN that was there before the panel: nothing signals it, and its tunnel has no count to look at.
+    #[test]
+    fn an_openvpn_from_before_the_panel_is_found_without_a_signal() {
+        let dir = std::env::temp_dir().join(format!("ygg-openvpn-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("sys/class/net/tun0")).unwrap();
+        std::fs::write(dir.join("sys/class/net/tun0/tun_flags"), "0x1001").unwrap();
+        let nmcli: Nmcli = Box::new(|args| match args {
+            [.., "device"] => "wifi:connected\n".into(),
+            [.., "--active"] => "vpn:activated:p:ProtonVPN CH#1\n".into(),
+            _ => String::new(),
+        });
+        let from = Sources { nmcli, bt: Bt::default, route: dir.join("route"), sys: dir.join("sys") };
+        let (_wake, woken) = mpsc::channel();
+        let (tell, told) = mpsc::channel();
+        std::thread::spawn(move || read_links(&from, &woken, move |news| tell.send(news).is_ok()));
+        let next = || told.recv_timeout(Duration::from_secs(10));
+        assert_eq!(next(), Ok(News::Links(Net::Wifi(60), Bt::Missing, Vpn::Wait)));
+        assert_eq!(next(), Ok(News::Links(Net::Wifi(60), Bt::Missing, Vpn::On(vpn::country("CH#1")))));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// From NetworkManager's signals to what the bar is told, with a NetworkManager, an nmcli and a /sys of the test's own: the kill
+    /// switch alone, a server that takes its time, the computer's sleep, a network that goes, and the end.
+    #[test]
+    fn proton_vpn_is_followed_by_networkmanagers_signals() {
+        use std::sync::{Arc, Mutex};
+        let dir = std::env::temp_dir().join(format!("ygg-vpn-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let net = dir.join("sys/class/net");
+        std::fs::create_dir_all(net.join("pvpnksintrf0")).unwrap();
+        let (mut daemon, connect) = bus(&dir);
+        // what nmcli says of the devices and of the active connections, and how often it was asked for these
+        let says = Arc::new(Mutex::new(("wifi:connected\n", "dummy:activated:k:pvpn-killswitch\n", 0)));
+        let heard = says.clone();
+        let nmcli: Nmcli = Box::new(move |args| {
+            let mut says = heard.lock().unwrap();
+            match args {
+                [.., "device"] => says.0.into(),
+                [.., "--active"] => {
+                    says.2 += 1;
+                    says.1.into()
+                }
+                _ => String::new(),
+            }
+        });
+        let from = Sources { nmcli, bt: Bt::default, route: dir.join("route"), sys: dir.join("sys") };
+        let received = |bytes: u64| {
+            std::fs::create_dir_all(net.join("proton0/statistics")).unwrap();
+            // (never half written for the one who reads it)
+            std::fs::write(dir.join("rx"), bytes.to_string()).unwrap();
+            std::fs::rename(dir.join("rx"), net.join("proton0/statistics/rx_bytes")).unwrap();
+        };
+        let (wake, woken) = mpsc::channel();
+        let (tell, told) = mpsc::channel();
+        let (listens, manager) = (connect(), connect());
+        let path = "/org/freedesktop/NetworkManager";
+        manager.object_server().at(path, Manager).unwrap();
+        manager.request_name("org.freedesktop.NetworkManager").unwrap();
+        std::thread::spawn(move || watch_system_bus(listens, wake));
+        std::thread::spawn(move || read_links(&from, &woken, move |news| tell.send(news).is_ok()));
+        let next = || match told.recv_timeout(Duration::from_secs(30)) {
+            Ok(News::Links(net, _, vpn)) => (net != Net::Off, vpn),
+            other => panic!("{other:?}"),
+        };
+        let quiet = |what: &str| assert_eq!(told.recv_timeout(Duration::from_millis(700)), Err(mpsc::RecvTimeoutError::Timeout), "{what}");
+        let state =
+            |state: u32| manager.emit_signal(None::<&str>, path, path[1..].replace('/', ".").as_str(), "StateChanged", &state).unwrap();
+        assert_eq!(next(), (true, Vpn::Off));
+        // (the watcher listens once one of its signals has come through)
+        let since = Instant::now();
+        while says.lock().unwrap().2 == 0 {
+            assert!(since.elapsed() < Duration::from_secs(30), "no signal came through");
+            std::fs::create_dir_all(net.join("tun9")).unwrap();
+            std::fs::write(net.join("tun9/tun_flags"), "0x1001").unwrap();
+            state(70);
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        quiet("the kill switch is no connection");
+        let on = Vpn::On(vpn::country("CH-US#1"));
+        received(0);
+        says.lock().unwrap().1 = "dummy:activated:k:pvpn-killswitch\nwireguard:activating:p:ProtonVPN CH-US#1\n";
+        state(70);
+        assert_eq!(next(), (true, Vpn::Wait));
+        says.lock().unwrap().1 = "dummy:activated:k:pvpn-killswitch\nwireguard:activated:p:ProtonVPN CH-US#1\n";
+        state(70);
+        quiet("activated, and no answer yet");
+        // the server answers, which nothing signals
+        received(92);
+        assert_eq!(next(), (true, on));
+        let asked = says.lock().unwrap().2;
+        quiet("at rest");
+        assert_eq!(says.lock().unwrap().2, asked, "nothing is asked at rest");
+        // it sleeps and wakes up: NetworkManager still calls it activated
+        state(10);
+        assert_eq!(next(), (true, Vpn::Wait));
+        received(4000);
+        state(40);
+        state(70);
+        quiet("awake, and no answer since");
+        received(4092);
+        assert_eq!(next(), (true, on));
+        // the network goes and comes back
+        says.lock().unwrap().0 = "wifi:disconnected\n";
+        state(20);
+        assert_eq!(next(), (true, Vpn::Wait), "at once");
+        assert_eq!(next(), (false, Vpn::Wait));
+        says.lock().unwrap().0 = "wifi:connected\n";
+        state(70);
+        assert_eq!(next(), (true, Vpn::Wait));
+        received(4200);
+        assert_eq!(next(), (true, on));
+        // nmcli has no answer once: what the tunnel received before is none of the server's
+        let was = std::mem::take(&mut says.lock().unwrap().1);
+        state(70);
+        assert_eq!(next(), (true, Vpn::Off));
+        says.lock().unwrap().1 = was;
+        state(70);
+        assert_eq!(next(), (true, Vpn::Wait));
+        received(4300);
+        assert_eq!(next(), (true, on));
+        says.lock().unwrap().1 = "dummy:activated:k:pvpn-killswitch\n";
+        state(70);
+        assert_eq!(next(), (true, Vpn::Off), "the kill switch stays, the connection is gone");
+        let _ = (daemon.kill(), daemon.wait());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

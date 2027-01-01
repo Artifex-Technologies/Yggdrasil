@@ -7790,6 +7790,70 @@ fn a_tiling_screens_bar_shows_the_sign() {
     }
 }
 
+/// Proton VPN's state on the bar and on a taskbar at the bottom and at a side, by its app alone: with the pointer on it a card says it
+/// in words, at the right place; a press starts the app, or brings its window forward. It goes when Settings hides it, comes back, and
+/// goes with the app. NetworkManager and the app are not there.
+#[test]
+fn proton_vpns_state_is_on_the_bar_and_leads_to_its_app() {
+    let Some(panel) = program("YGGDRASIL_TEST_PANEL") else { return };
+    for (conf, side) in [("", false), ("layout = windows\n", false), ("layout = windows\ntaskbar_edge = left\n", true)] {
+        let _l = limit(200, "Proton VPN on the bar");
+        let entry = "home/.local/share/applications/proton.vpn.app.gtk.desktop";
+        // (without the apps of the computer this runs on, which may have it)
+        let mut t = Asked::start_on(LAPTOP, &panel, conf, &[("XDG_DATA_DIRS", "/nowhere")], |dir| {
+            std::fs::create_dir_all(dir.join(entry).parent().unwrap()).unwrap();
+            std::fs::create_dir_all(dir.join("bin")).unwrap();
+            std::os::unix::fs::symlink("/usr/bin/setsid", dir.join("bin/setsid")).unwrap();
+            write_script(&dir.join("bin/ygg-test-vpn"), &format!("#!/bin/sh\necho began >> '{}'\n", dir.join("began").display()));
+            std::fs::write(dir.join(entry), "[Desktop Entry]\nType=Application\nName=Proton VPN\nExec=ygg-test-vpn\n").unwrap();
+        });
+        let card = |t: &Asked| layer(&t.comp.layers(), "yggdrasil-dock-name").filter(|l| l.size.0 > 0).cloned();
+        let LayerInfo { at, size, .. } = t.bar();
+        // from the far end on, until the card comes
+        let place = |back: i32| if side { (at.0 + size.0 / 2, at.1 + size.1 - back) } else { (at.0 + size.0 - back, at.1 + size.1 / 2) };
+        let found = |t: &Asked| {
+            (20..400).step_by(8).map(place).find(|p| {
+                t.moved_onto(*p);
+                std::thread::sleep(Duration::from_millis(60));
+                card(t).is_some()
+            })
+        };
+        let mut on = None;
+        for _ in 0..5 {
+            on = on.or_else(|| found(&t));
+        }
+        let on = on.expect("Proton VPN's place");
+        t.shot(&format!("vpn-{}", conf.replace([' ', '\n', '='], "")));
+        let c = card(&t).unwrap();
+        match (side, conf.is_empty()) {
+            (true, _) => assert!(c.at.0 == at.0 + size.0 + 8 && c.at.1 < on.1 && on.1 < c.at.1 + c.size.1, "{c:?} beside {on:?}"),
+            (_, true) => assert_eq!(c.at.1, at.1 + size.1 + 8, "under the bar"),
+            _ => assert_eq!(c.at.1 + c.size.1 + 8, at.1, "over the taskbar"),
+        }
+
+        t.comp.must("click");
+        t.wait(20, "the app is started", |t| t.comp.dir.join("began").exists());
+        let mut client = t.comp.connect();
+        for id in ["proton.vpn.app.gtk", "other"] {
+            let w = client.window(id, id);
+            client.draw(&w, (200, 100), BLUE);
+        }
+        t.wait(10, "another window in front", |t| t.comp.focus().contains("other"));
+        t.click(on);
+        t.wait(10, "its window in front", |t| t.comp.focus().contains("proton.vpn.app.gtk"));
+        assert_eq!(std::fs::read_to_string(t.comp.dir.join("began")).unwrap().lines().count(), 1, "started once");
+
+        t.moved_onto(on);
+        t.wait(10, "the card", |t| card(t).is_some());
+        t.set("bar-hidden", "proton-vpn\n");
+        t.wait(10, "hidden in Settings", |t| card(t).is_none());
+        t.set("bar-hidden", "");
+        t.wait(10, "shown again", |t| card(t).is_some());
+        std::fs::remove_file(t.comp.dir.join(entry)).unwrap();
+        t.wait(20, "the app removed", |t| card(t).is_none());
+    }
+}
+
 /// A right-click menu and an add-on's card have the keyboard as they open: Escape closes them before anything on them was pressed, and the
 /// keys go through what is on them. A press on another button of the bar opens that one's card in the place of the open one, a second
 /// press closes it. Beside a dock down the left side a menu hangs from its button too.
