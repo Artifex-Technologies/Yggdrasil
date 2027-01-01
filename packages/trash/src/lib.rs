@@ -37,6 +37,9 @@ pub struct Bin {
     files: Option<Dir>,
     info: Option<Dir>,
     pub refused: Vec<String>,
+    /// Whether the drive has one file for "Notes.txt" and "notes.txt" although its folders show two: some clouds do. Who opens the trash
+    /// says so.
+    pub any_case: bool,
 }
 
 /// An item of the trash that somebody works on ([`Bin::restores`], [`Bin::keeps`]): the lock on its record.
@@ -115,7 +118,7 @@ impl Bin {
             }
         };
         let (files, info) = (part("files"), part("info"));
-        Bin { root, files, info, refused }
+        Bin { root, files, info, refused, any_case: false }
     }
 
     /// The items in it.
@@ -233,7 +236,7 @@ impl Bin {
     pub fn make(root: Dir) -> io::Result<Bin> {
         let files = root.make(Path::new("files"))?;
         let info = root.make(Path::new("info"))?;
-        Ok(Bin { root, files: Some(files), info: Some(info), refused: Vec::new() })
+        Ok(Bin { root, files: Some(files), info: Some(info), refused: Vec::new(), any_case: false })
     }
 
     /// Moves `name` out of the folder `from` into the trash. Its record says that it was at `original`, so that Minos can put it
@@ -248,7 +251,7 @@ impl Bin {
             let kept = record_name(&item);
             let turn = files.turn()?;
             // an item without a record has its name too
-            if files.meta(&item).is_ok() {
+            if files.meta(&item).is_ok() || self.any_case && (like(files, &item)? || like(info, &kept)?) {
                 continue;
             }
             // the record first: it takes the name, for every program that follows the specification
@@ -296,6 +299,13 @@ fn record_name(item: &OsStr) -> OsString {
     let mut name = item.to_os_string();
     name.push(RECORD);
     name
+}
+
+/// Whether something in `dir` has this name but for the capitals.
+fn like(dir: &Dir, name: &OsStr) -> io::Result<bool> {
+    let any_case = |name: &OsStr| name.to_string_lossy().to_lowercase();
+    let name = any_case(name);
+    Ok(dir.names()?.iter().any(|n| any_case(n) == name))
 }
 
 /// `notes.txt`, then `notes.2.txt`, `notes.3.txt`..., none longer than [`LONGEST`]: the end of what is before the ending goes.

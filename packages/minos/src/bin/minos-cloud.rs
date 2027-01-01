@@ -31,7 +31,7 @@ use std::process::{Child, Command, ExitCode, Stdio};
 use std::time::{Duration, Instant};
 
 use minos_core::cloud::{self, Link, Problem};
-use minos_core::drives::CloudDrive;
+use minos_core::drives::{self, CloudDrive};
 use minos_core::fileops;
 use minos_core::held::{self, Drive, Stay, Traits};
 use yggdrasil_clouddrives::{self as cd, Kind};
@@ -155,8 +155,17 @@ impl Drop for Ahead<'_> {
 fn park(drive: &CloudDrive) -> Result<(), String> {
     // nothing at all is touched when the folder may not be taken
     drive.check_folder().map_err(|e| e.to_string())?;
+    // what the drive stands for, when that is not known or something would be taken from there: somebody may have changed it since
+    let asked = drive.unknown() || !drive.left_behind().is_empty();
+    let ahead = if asked { Ahead::start(drive).ok() } else { None };
+    let told = ahead.as_ref().is_some_and(|ahead| drive.note_cache(&ahead.socket));
+    let (left, why) = if asked && !told { (drive.left_behind().len(), None) } else { drive.take_over() };
+    if left > 0 {
+        let why = why.map_or("it is not known whether they are this drive's".into(), |e| fileops::reason(&e));
+        eprintln!("{left} waiting uploads are still among the files of another drive, until the next start: {why}");
+    }
     let (data, meta) = drive.cache().ok_or("no home folder")?;
-    let parked = held::park(&data, &meta, &drive.places, || Ahead::start(drive));
+    let parked = held::park(&data, &meta, &drive.places, || ahead.map_or_else(|| Ahead::start(drive), Ok));
     let (aside, stay, took) = parked
         .inspect_err(|e| drive.uploads_in_the_way(&data, e))
         .map_err(|e| format!("uploads that wait: {e}. The drive stays off until the next try"))?;
@@ -165,7 +174,13 @@ fn park(drive: &CloudDrive) -> Result<(), String> {
     }
     // rclone begins with the uploads it kept while it still looks up the others: they wait until it is mounted and `resume-uploads` has
     // seen to them
-    drive.set_env(&if stay.is_empty() { String::new() } else { format!("RCLONE_VFS_WRITE_BACK={}s\n", 5 + took.as_secs()) });
+    let wait = if stay.is_empty() { String::new() } else { format!("RCLONE_VFS_WRITE_BACK={}s\n", 5 + took.as_secs()) };
+    let cache = drive.cache_env();
+    match drive.set_env(&(cache.clone() + &wait)) {
+        // its rclone would be at work on the files of another drive
+        Err(e) if !cache.is_empty() => return Err(format!("its rclone cannot be given a cache of its own: {e}")),
+        _ => {}
+    }
     let _ = fs::remove_file(stay_file(drive));
     if !stay.is_empty() {
         let noted = serde_json::to_vec(&stay).map_err(Into::into).and_then(|text| fs::write(stay_file(drive), text));
@@ -198,7 +213,7 @@ fn stay(drive: &CloudDrive) -> Vec<Stay> {
 
 /// Once it is mounted. The unit's ExecStartPost must return at once, so the slow part runs as its own process.
 fn resume(drive: &CloudDrive, unit: &[&str]) -> Result<(), String> {
-    drive.note_cache();
+    drive.note_cache(&drive.socket);
     if !drive.places.iter().any(|p| p.is_dir()) && stay(drive).is_empty() {
         return Ok(());
     }
@@ -225,6 +240,10 @@ fn removal(args: &[&str]) -> Option<Result<(), String>> {
 /// The unit of a cloud drive's mount runs these around rclone.
 fn unit_command(args: &[&str]) -> Option<Result<(), String>> {
     let (step, unit) = args.split_first().filter(|(step, _)| ["park-uploads", "resume-uploads", RUN, "put-back"].contains(step))?;
+    if *step == "park-uploads" {
+        // also of a unit that is not known: its rclone starts next
+        let _ = drives::turn();
+    }
     let drive = match unit {
         [] => CloudDrive::proton()?,
         [unit] => match CloudDrive::of_unit(unit) {
@@ -238,7 +257,7 @@ fn unit_command(args: &[&str]) -> Option<Result<(), String>> {
         "park-uploads" if drive.left_alone() => {
             let _ = fs::remove_file(stay_file(&drive));
             if !drive.drive.is_proton() {
-                drive.set_env("");
+                let _ = drive.set_env("");
             }
             Ok(())
         }

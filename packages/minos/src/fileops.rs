@@ -54,7 +54,7 @@ pub(crate) fn other_capitals(p: &Path) -> io::Result<Option<PathBuf>> {
 }
 
 /// Whether the folder `dir` is in such a cloud.
-fn folds(dir: &Path) -> bool {
+pub(crate) fn folds(dir: &Path) -> bool {
     #[cfg(test)]
     if tests::FOLDS.get() {
         return true;
@@ -2666,7 +2666,7 @@ pub fn emptied_status(e: &Emptied) -> String {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::scratch::Scratch;
 
@@ -5310,7 +5310,7 @@ mod tests {
         /// The disk with rclone's cache is full in this test, whose drives are [`LIKE_A_CLOUD`].
         pub(super) static CACHE_FULL: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
         /// In this test capitals do not count in the cloud, and the folder does not say so.
-        pub(super) static FOLDS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+        pub(crate) static FOLDS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
         /// This test's copies share their room, where the disk it runs on can do that.
         pub(super) static SHARES: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
         /// How long this test waits for a turn.
