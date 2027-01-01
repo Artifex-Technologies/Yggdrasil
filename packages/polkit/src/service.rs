@@ -2,7 +2,7 @@
 //! long as it runs: one that starts anew (an update, a crash) or for the first time (Bluetooth, with an adapter that is plugged in
 //! later) has to be told again. The bus says when a service comes or goes, so nothing here looks at a clock while nothing happens.
 //!
-//! Who owns the service's name is the only one who may ask. The bus's policy says who may take such a name.
+//! Who owns the service's name is the only one who may ask, and take a question back. The bus's policy says who may take such a name.
 
 use std::process::{Child, Command};
 use std::sync::mpsc::channel;
@@ -36,8 +36,39 @@ pub struct Service {
 struct Now {
     /// The connection that has the service's name (`:1.5`).
     owner: Option<String>,
-    /// The open boxes (their pids).
-    boxes: Vec<u32>,
+    /// The questions that wait for an answer, the oldest first.
+    open: Vec<Open>,
+    /// How many there have been: the last one's number.
+    count: u64,
+}
+
+struct Open {
+    number: u64,
+    /// What the service calls it when it takes it back.
+    key: String,
+    /// The pid of its box, once that is there.
+    shown: Option<u32>,
+}
+
+impl Now {
+    fn is_from_owner(&self, hdr: &Header<'_>) -> bool {
+        hdr.sender().is_some_and(|from| self.owner.as_deref() == Some(from.as_str()))
+    }
+
+    /// The name has another owner, or none: nobody waits for an answer to the last one's questions. Says how many those were.
+    fn belongs_to(&mut self, owner: Option<String>) -> usize {
+        self.owner = owner;
+        std::mem::take(&mut self.open).iter().map(Open::close).count()
+    }
+}
+
+impl Open {
+    fn close(&self) {
+        if let Some(pid) = self.shown {
+            // SAFETY: only a signal, to a box this program started; its pid is its own as long as it is here (`Question::over`)
+            unsafe { libc::kill(pid as i32, libc::SIGTERM) };
+        }
+    }
 }
 
 impl Service {
@@ -49,17 +80,28 @@ impl Service {
         self.now.lock().unwrap()
     }
 
-    /// A question that came with this message; None when it is not from the service.
-    pub fn question(self: &Arc<Service>, hdr: &Header<'_>) -> Option<Question> {
-        let from = hdr.sender()?.as_str();
-        (self.now().owner.as_deref() == Some(from)).then(|| Question { service: self.clone(), from: from.to_string() })
+    /// A question that came with this message; None when it is not from the service. `key` is what `cancel` knows it by. To be
+    /// called before the handler waits for anything: zbus starts the handlers in the order of the messages, so a cancel right
+    /// behind its question finds it.
+    pub fn question(self: &Arc<Service>, hdr: &Header<'_>, key: &str) -> Option<Question> {
+        let mut now = self.now();
+        if !now.is_from_owner(hdr) {
+            return None;
+        }
+        now.count += 1;
+        let number = now.count;
+        now.open.push(Open { number, key: key.to_string(), shown: None });
+        Some(Question { service: self.clone(), number })
     }
 
-    /// The service does not wait for the answer any more: closes the box, the last one when there are more.
-    pub fn cancel(&self) {
-        if let Some(pid) = self.now().boxes.pop() {
-            close(pid);
+    /// The service takes back its questions with this key. An open box closes, one that is not there yet does not open. Says how
+    /// many those were; None when the message is not from the service.
+    pub fn cancel(&self, hdr: &Header<'_>, key: &str) -> Option<usize> {
+        let mut now = self.now();
+        if !now.is_from_owner(hdr) {
+            return None;
         }
+        Some(now.open.extract_if(.., |o| o.key == key).map(|o| o.close()).count())
     }
 
     /// Signs up with the service whenever its name has a new owner. Returns when the bus is gone.
@@ -89,13 +131,9 @@ impl Service {
         Ok(())
     }
 
-    /// The service's name has a new owner, or none. Nobody waits for an answer to the last one's questions.
+    /// The service's name has a new owner, or none.
     fn belongs_to(self: &Arc<Service>, conn: &Connection, owner: Option<String>) {
-        let open = {
-            let mut now = self.now();
-            now.owner = owner.clone();
-            std::mem::take(&mut now.boxes).into_iter().map(close).count()
-        };
+        let open = self.now().belongs_to(owner.clone());
         if open > 0 {
             self.say(&format!("{} went while it asked: its question is closed", self.name));
         }
@@ -168,33 +206,45 @@ impl Lines {
     }
 }
 
-/// A question of the service, from the connection that had its name as it asked.
+/// A question of the service, which waits for an answer until this is dropped.
 pub struct Question {
     service: Arc<Service>,
-    from: String,
+    number: u64,
 }
 
 impl Question {
-    /// Starts the question's box, unless the service went meanwhile (it cannot go between the look and the start).
+    /// Starts the question's box, unless the service took the question back or went (it cannot between the look and the start).
     pub fn open(&self, program: &mut Command) -> std::io::Result<Child> {
         let mut now = self.service.now();
-        if now.owner.as_ref() != Some(&self.from) {
-            return Err(std::io::Error::other(format!("{} went", self.service.name)));
-        }
+        let Some(open) = now.open.iter_mut().find(|o| o.number == self.number) else {
+            return Err(std::io::Error::other(format!("{} does not wait for an answer any more", self.service.name)));
+        };
         let child = program.spawn()?;
-        now.boxes.push(child.id());
+        open.shown = Some(child.id());
         Ok(child)
     }
 
-    /// The box with this pid has ended.
-    pub fn closed(&self, pid: u32) {
-        self.service.now().boxes.retain(|b| *b != pid);
+    /// Waits for the end of the question's box; the question ends with it. The box's pid is given back last: before, a cancel could
+    /// still be sent to it, and it may be another program's by then.
+    pub fn over(&self, mut shown: Child) {
+        // SAFETY: `info` is this function's own; the kernel only writes to it
+        unsafe {
+            let mut info: libc::siginfo_t = std::mem::zeroed();
+            libc::waitid(libc::P_PID, shown.id(), &mut info, libc::WEXITED | libc::WNOWAIT);
+        }
+        self.ends();
+        let _ = shown.wait();
+    }
+
+    fn ends(&self) {
+        self.service.now().open.retain(|o| o.number != self.number);
     }
 }
 
-fn close(pid: u32) {
-    // SAFETY: only a signal, to a box this program started
-    unsafe { libc::kill(pid as i32, libc::SIGTERM) };
+impl Drop for Question {
+    fn drop(&mut self) {
+        self.ends();
+    }
 }
 
 /// Signs up with each service, now and whenever it starts anew. Returns when the bus is gone.
@@ -208,8 +258,19 @@ pub fn serve(conn: &Connection, services: [Arc<Service>; 3]) -> zbus::Result<()>
 }
 
 #[cfg(test)]
+impl Service {
+    /// One whose name this connection has.
+    pub fn of(owner: &str) -> Arc<Service> {
+        let service = Service::new("org.example", "agent", Box::new(|_, _| Ok(true)));
+        service.now().belongs_to(Some(owner.into()));
+        service
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use std::os::unix::net::UnixStream;
+    use std::os::unix::process::ExitStatusExt;
 
     use zbus::blocking::connection::Builder;
     use zbus::message::Message;
@@ -234,18 +295,77 @@ mod tests {
         assert_eq!(service.now().owner.as_deref(), Some(":1.5"));
     }
 
+    fn message(from: &str) -> Message {
+        Message::method_call("/", "Ask").unwrap().sender(from).unwrap().build(&()).unwrap()
+    }
+
+    /// A box that stays until it is closed, or for a minute.
+    fn shows(question: &Question) -> std::io::Result<Child> {
+        question.open(Command::new("/bin/sleep").arg("60"))
+    }
+
+    fn was_closed(mut shown: Child) -> bool {
+        shown.wait().unwrap().signal() == Some(libc::SIGTERM)
+    }
+
     #[test]
     fn no_box_opens_for_a_service_that_went_since_it_asked() {
-        let service = Service::new("org.example", "agent", Box::new(|_, _| Ok(true)));
-        let question = Question { service: service.clone(), from: ":1.5".into() };
-        service.now().owner = Some(":1.5".into());
-        let mut open = question.open(&mut Command::new("/bin/true")).unwrap();
-        assert_eq!(service.now().boxes, [open.id()]);
-        open.wait().unwrap();
-        question.closed(open.id());
-        service.now().owner = Some(":1.6".into());
-        assert!(question.open(&mut Command::new("/bin/true")).is_err());
-        assert!(service.now().boxes.is_empty());
+        let service = Service::of(":1.5");
+        let (one, other) = (message(":1.5"), message(":1.6"));
+        let [shown, waits] = ["a", "b"].map(|key| service.question(&one.header(), key).unwrap());
+        let open = shows(&shown).unwrap();
+        assert_eq!(service.now().belongs_to(Some(":1.6".into())), 2);
+        assert!(was_closed(open));
+        assert!(shows(&waits).is_err());
+        assert!(service.question(&one.header(), "c").is_none());
+        // the old ones end without a word about the next one's
+        let next = service.question(&other.header(), "a").unwrap();
+        drop((shown, waits));
+        assert_eq!(service.now().open.len(), 1);
+        drop(next);
+        assert!(service.now().open.is_empty());
+    }
+
+    #[test]
+    fn a_question_is_taken_back_by_its_key_and_no_other() {
+        let service = Service::of(":1.5");
+        let (one, other) = (message(":1.5"), message(":1.6"));
+        let [first, second, third] = ["first", "second", "third"].map(|key| service.question(&one.header(), key).unwrap());
+        let [a, mut b] = [&first, &second].map(|q| shows(q).unwrap());
+        assert_eq!(service.cancel(&other.header(), "first"), None, "somebody else");
+        assert_eq!(service.now().open.len(), 3);
+        assert_eq!(service.cancel(&one.header(), "first"), Some(1));
+        assert!(was_closed(a));
+        // one that is not there any more, one that never was, and one whose box is not open yet
+        assert_eq!(["first", "fourth", "third"].map(|key| service.cancel(&one.header(), key)), [Some(0), Some(0), Some(1)]);
+        assert!(shows(&third).is_err());
+        let left: Vec<String> = service.now().open.iter().map(|o| o.key.clone()).collect();
+        assert_eq!(left, ["second"], "nothing is kept of the others");
+        assert!(b.try_wait().unwrap().is_none());
+        assert_eq!(service.cancel(&one.header(), "second"), Some(1));
+        assert!(was_closed(b));
+        drop((first, second, third));
+    }
+
+    /// Its pid may be another program's as soon as it is given back.
+    #[test]
+    fn a_box_that_has_ended_keeps_its_pid_while_a_cancel_could_be_sent_to_it() {
+        let service = Service::of(":1.5");
+        let question = service.question(&message(":1.5").header(), "a").unwrap();
+        let shown = shows(&question).unwrap();
+        let pid = shown.id() as i32;
+        // SAFETY: signals to the box of this test
+        let signal = |signal| unsafe { libc::kill(pid, signal) } == 0;
+        let now = service.now();
+        std::thread::scope(|all| {
+            all.spawn(|| question.over(shown));
+            signal(libc::SIGKILL);
+            std::thread::sleep(Duration::from_millis(200));
+            let (listed, kept) = (now.open.len(), signal(0));
+            drop(now);
+            assert_eq!((listed, kept), (1, true));
+        });
+        assert!(service.now().open.is_empty() && !signal(0));
     }
 
     #[test]

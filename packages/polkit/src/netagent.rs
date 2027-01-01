@@ -6,6 +6,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
+use zbus::blocking::connection::Builder;
 use zbus::blocking::Connection;
 use zbus::zvariant::{OwnedValue, Value};
 
@@ -147,15 +148,13 @@ impl NetAgent {
     async fn get_secrets(
         &self,
         connection: Settings,
-        _connection_path: zbus::zvariant::OwnedObjectPath,
+        connection_path: zbus::zvariant::OwnedObjectPath,
         setting_name: String,
         hints: Vec<String>,
         flags: u32,
         #[zbus(header)] hdr: zbus::message::Header<'_>,
     ) -> Result<Settings, AgentError> {
-        let Some(question) = self.0.question(&hdr) else {
-            return Err(AgentError::PermissionDenied("only NetworkManager may ask".into()));
-        };
+        let question = self.0.question(&hdr, &key(&connection_path, &setting_name)).ok_or_else(not_nm)?;
         if flags & ALLOW_INTERACTION == 0 {
             return Err(AgentError::NoSecrets("this agent keeps no passwords; it only asks".into()));
         }
@@ -173,14 +172,28 @@ impl NetAgent {
         }
     }
 
-    fn cancel_get_secrets(&self, _connection_path: zbus::zvariant::OwnedObjectPath, _setting_name: String) {
-        self.0.cancel();
+    fn cancel_get_secrets(
+        &self,
+        connection_path: zbus::zvariant::OwnedObjectPath,
+        setting_name: String,
+        #[zbus(header)] hdr: zbus::message::Header<'_>,
+    ) -> Result<(), AgentError> {
+        self.0.cancel(&hdr, &key(&connection_path, &setting_name)).map(drop).ok_or_else(not_nm)
     }
 
     // NetworkManager keeps the secrets of its own connections; this agent stores nothing
     fn save_secrets(&self, _connection: Settings, _connection_path: zbus::zvariant::OwnedObjectPath) {}
 
     fn delete_secrets(&self, _connection: Settings, _connection_path: zbus::zvariant::OwnedObjectPath) {}
+}
+
+/// What NetworkManager names when it takes a question back. (A path has no space in it.)
+fn key(connection_path: &str, setting_name: &str) -> String {
+    format!("{connection_path} {setting_name}")
+}
+
+fn not_nm() -> AgentError {
+    AgentError::PermissionDenied("only NetworkManager may ask".into())
 }
 
 /// Opens the box in its network form and collects one answer per field; None when cancelled.
@@ -203,15 +216,14 @@ fn ask_in_box(ask: &Ask, question: &Question) -> Option<Vec<String>> {
     Some(out)
 }
 
-/// Exports the agent on the system bus, for NetworkManager to ask.
-pub fn service(conn: &Connection) -> zbus::Result<Arc<Service>> {
+/// Puts the agent on this connection, for NetworkManager to ask.
+pub fn service(bus: Builder<'static>) -> zbus::Result<(Builder<'static>, Arc<Service>)> {
     let sign_up = |conn: &Connection, nm: &str| {
         let (path, manager) = ("/org/freedesktop/NetworkManager/AgentManager", "org.freedesktop.NetworkManager.AgentManager");
         conn.call_method(Some(nm), path, Some(manager), "Register", &"org.yggdrasil.agent").map(|_| true)
     };
     let nm = Service::new(NM, "Wi-Fi and VPN password agent", Box::new(sign_up));
-    conn.object_server().at(OBJECT_PATH, NetAgent(nm.clone()))?;
-    Ok(nm)
+    Ok((bus.serve_at(OBJECT_PATH, NetAgent(nm.clone()))?, nm))
 }
 
 #[cfg(test)]
