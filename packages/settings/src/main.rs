@@ -2349,6 +2349,9 @@ impl App {
                     if !self.status.is_empty() {
                         ui.colored_label(pal.red, &self.status);
                     }
+                    if self.page != Page::Restore {
+                        self.once_ask = None; // (a question is not there any more when its page is opened again)
+                    }
                     match self.page {
                         Page::General => self.page_general(ui, &pal),
                         Page::Storage => match self.cleanup.as_mut().filter(|_| self.free_up) {
@@ -5455,6 +5458,19 @@ impl App {
         if let Some(older) = older {
             return ui::group(ui, pal, None, |ui| ui::row(ui, pal, true, yggdrasil_conf::older::TITLE, Some(&older.says()), |_| {}));
         }
+        if let Some(n) = once.chosen {
+            let list: &[restore::Snap] = if let restore::State::Ready(list) = &state { list } else { &[] };
+            let sub = restore::chosen_says(n, list, clock_24h);
+            let mut take_back = false;
+            ui::group(ui, pal, Some("The next start"), |ui| {
+                ui::row(ui, pal, true, "An older version is chosen", Some(&sub), |ui| {
+                    take_back = ui::quiet(ui, pal, "Take back").clicked();
+                });
+            });
+            if take_back {
+                self.change(ctx, restore::take_back);
+            }
+        }
         match state {
             restore::State::Unavailable(why) => {
                 ui::group(ui, pal, None, |ui| {
@@ -5482,16 +5498,6 @@ impl App {
             restore::State::Ready(list) => {
                 let mut make = false;
                 let mut remove: Option<u64> = None;
-                let (mut start, mut take_back) = (None, false);
-                let chosen = once.chosen.and_then(|n| list.iter().find(|s| s.number == n));
-                if let Some(s) = chosen {
-                    ui::group(ui, pal, Some("The next start"), |ui| {
-                        let sub = format!("{}, at the next start only. The one after it is the normal system again", restore::title(s));
-                        ui::row(ui, pal, true, "An older version is chosen", Some(&sub), |ui| {
-                            take_back = ui::quiet(ui, pal, "Take back").clicked();
-                        });
-                    });
-                }
                 ui::group(ui, pal, Some("Restore points"), |ui| {
                     ui::row(ui, pal, true, "Make one now", Some("A copy of the system as it is: go back to it if an update or a change goes wrong. Your files in the home folder are not part of it"), |ui| {
                         make = ui::quiet(ui, pal, "Make restore point").clicked();
@@ -5506,23 +5512,10 @@ impl App {
                             if s.cleanup.is_empty() && ui.button("Delete").clicked() {
                                 remove = Some(s.number);
                             }
-                            let can = once.points.contains(&s.number) && once.why.is_none() && once.chosen != Some(s.number);
-                            if can && self.once_ask != Some(s.number) && ui.button("Start once…").clicked() {
+                            if once.can(s.number) && ui.button("Start once…").clicked() {
                                 self.once_ask = Some(s.number);
                             }
                         });
-                        if self.once_ask == Some(s.number) {
-                            let (title, text) = restore::once_question(s, &once, yggdrasil_conf::older::home_is_apart());
-                            ui::row(ui, pal, false, &title, Some(&text), |ui| {
-                                // (from the right: Restart is the last one)
-                                if ui::quiet(ui, pal, "Restart").clicked() {
-                                    (start, self.once_ask) = (Some(s.number), None);
-                                }
-                                if ui::quiet(ui, pal, "Cancel").clicked() {
-                                    self.once_ask = None;
-                                }
-                            });
-                        }
                     }
                 });
                 if restore::some_cannot(&list, &once) {
@@ -5540,16 +5533,34 @@ impl App {
                 if let Some(n) = remove {
                     self.change(ctx, move || restore::delete(n));
                 }
-                if let Some(n) = start {
+                // (the page is read again while it is open, and then the restore point may be one that cannot be started any more)
+                let asked = self.once_ask.and_then(|n| list.iter().find(|s| s.number == n && once.can(n)));
+                let Some(s) = asked else {
+                    self.once_ask = None;
+                    return;
+                };
+                let mut answer = None;
+                let escaped = ui::dialog(format!("Start \u{201c}{}\u{201d} once?", restore::title(s))).width(420.0).show(ctx, |ui| {
+                    for (i, text) in restore::once_question(s, &once, clock_24h, yggdrasil_conf::older::home_is_apart()).iter().enumerate()
+                    {
+                        if i > 0 {
+                            ui.add_space(6.0);
+                        }
+                        ui.add(egui::Label::new(text).wrap());
+                    }
+                    answer = smallwin::answers(ui, pal, [smallwin::quiet("Cancel", false), smallwin::main("Restart", true)]);
+                });
+                if answer.is_some() || escaped {
+                    self.once_ask = None;
+                }
+                if answer == Some(true) {
                     let (tx, page, again) = (self.tx.clone(), self.page, ctx.clone());
                     let stays = move || {
                         let _ = tx.send(Msg::Done(page, Ok(())));
                         again.request_repaint();
                     };
+                    let n = s.number;
                     self.change(ctx, move || restore::start_once(n, stays));
-                }
-                if take_back {
-                    self.change(ctx, restore::take_back);
                 }
             }
         }

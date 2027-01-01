@@ -6,7 +6,7 @@
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::PathBuf;
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Stdio};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::time::{Duration, Instant};
 
@@ -43,10 +43,14 @@ impl World {
         for t in ["systemd-cat", "notify-send", "loginctl", "systemctl", "busctl", "pkexec"] {
             let p = dir.join("bin").join(t);
             // (busctl: logind, with nothing that holds the shutdown)
-            let body = match t {
+            let mut body = match t {
                 "busctl" => "echo 'a(ssssuu) 0'\n".to_string(),
                 _ => format!("l={t}; for a in \"$@\"; do l=\"$l [$a]\"; done; echo \"$l\" >> '{}/calls'\n", dir.display()),
             };
+            if t == "pkexec" {
+                // (its last word is `list` or `cancel`; a test may have a file for what it does then)
+                body += &format!("[ ! -e '{0}/'$3 ] || . '{0}/'$3\n", dir.display());
+            }
             // written by `install`: this process never holds it open for writing, which a parallel test's start would inherit
             let text = dir.join("text");
             std::fs::write(&text, format!("#!/bin/sh\n{body}")).unwrap();
@@ -96,19 +100,32 @@ impl World {
         w
     }
 
+    /// What the operating system's program for a start of a restore point does when it is asked `word`, in the shell's words.
+    fn once(&self, word: &str, does: &str) {
+        std::fs::write(self.dir.join(word), does).unwrap();
+    }
+
     /// Runs `yggdrasil-logout VERB` to its end: its exit code, and the programs it ran.
     fn run(&self, verb: &str) -> (Option<i32>, String) {
-        let mut child = Command::new(env!("CARGO_BIN_EXE_yggdrasil-logout"))
+        self.end_of(self.start(verb, &[]))
+    }
+
+    fn start(&self, verb: &str, more: &[(&str, &str)]) -> Child {
+        Command::new(env!("CARGO_BIN_EXE_yggdrasil-logout"))
             .env_clear()
             .env("PATH", self.dir.join("bin"))
             .env("XDG_RUNTIME_DIR", &self.dir)
             .env("WAYLAND_DISPLAY", "wayland-9")
             .env("YGGDRASIL_HOLD_NOTE", self.dir.join("no-note"))
             .env("YGGDRASIL_START_ONCE", "/usr/bin/os-start-once")
+            .envs(more.iter().copied())
             .arg(verb)
             .stdin(Stdio::null())
             .spawn()
-            .unwrap();
+            .unwrap()
+    }
+
+    fn end_of(&self, mut child: Child) -> (Option<i32>, String) {
         let until = Instant::now() + Duration::from_secs(90);
         while child.try_wait().unwrap().is_none() {
             if Instant::now() > until {
@@ -310,6 +327,9 @@ fn without_its_desktop_it_ends_nothing() {
     }
 }
 
+/// Set for the restart that `reboot-once` starts.
+const ONCE: (&str, &str) = ("YGGDRASIL_REBOOT_ONCE", "1");
+
 const TAKEN_BACK: &str = "pkexec [--disable-internal-agent] [/usr/bin/os-start-once] [cancel]";
 
 #[test]
@@ -317,7 +337,7 @@ fn a_restart_into_a_restore_point_is_a_restart_like_any() {
     let w = World::new("once", |_, _| says(""));
     let (code, calls) = w.run("reboot-once");
     assert_eq!((code, w.after().as_deref()), (Some(0), Some("reboot\n")), "{calls}");
-    assert!(!calls.contains("pkexec"), "{calls}");
+    assert!(!calls.contains(TAKEN_BACK), "{calls}");
     assert!(w.dir.join("yggdrasil-start-once").exists(), "the session's start takes the choice back when the restart is refused");
 }
 
@@ -354,17 +374,139 @@ fn a_newer_restart_into_a_restore_point_keeps_its_choice() {
     assert_eq!(std::fs::read_to_string(mark("once-newer")).unwrap(), "1");
 }
 
-/// Every process of a restart into a restore point was killed. The restart that somebody chooses later is one into the system itself.
+/// The mark of a newer one came while this call took its choice back.
 #[test]
-fn a_later_restart_takes_back_what_a_killed_one_left() {
-    let w = World::new("once-lost", |_, _| says(""));
+fn the_mark_goes_only_when_it_is_the_same_still() {
+    let w = World::without_control("once-between");
     let mark = w.dir.join("yggdrasil-start-once");
-    let mut dead = Command::new("true").spawn().unwrap();
-    dead.wait().unwrap();
-    std::fs::write(&mark, dead.id().to_string()).unwrap();
+    w.once("cancel", &format!("echo 1 > '{}'", mark.display()));
+    assert_eq!(w.run("reboot-once").0, Some(1));
+    assert_eq!(std::fs::read_to_string(&mark).unwrap(), "1\n");
+}
+
+/// Every process of a restart into a restore point was killed. The restart or the shutdown that somebody chooses later is one of the system
+/// itself. (A shutdown past a hold ends the computer before the session's start can see to it.)
+#[test]
+fn a_later_restart_or_shutdown_takes_back_what_a_killed_one_left() {
+    for verb in ["reboot", "poweroff"] {
+        let w = World::new(&format!("once-lost-{verb}"), |_, _| says(""));
+        let mark = w.dir.join("yggdrasil-start-once");
+        for left in ["1", ""] {
+            std::fs::write(&mark, left).unwrap();
+            let _ = std::fs::remove_file(w.dir.join("calls"));
+            let (code, calls) = w.run(verb);
+            assert_eq!((code, w.after(), calls.matches(TAKEN_BACK).count()), (Some(0), Some(format!("{verb}\n")), 1), "{calls}");
+            assert!(!mark.exists());
+        }
+    }
+}
+
+/// Restart is chosen while the restart into a restore point waits, which lives: this one is into the system itself, too.
+#[test]
+fn a_restart_in_place_of_one_into_a_restore_point_takes_the_choice_back() {
+    let w = World::new("once-replaced", |c, n| if c == "clients" && n == 0 { Does::Nothing } else { says("") });
+    let first = w.start("reboot-once", &[]);
+    while w.heard.recv_timeout(Duration::from_secs(60)).unwrap() != "clients" {}
     let (code, calls) = w.run("reboot");
     assert_eq!((code, w.after().as_deref(), calls.matches(TAKEN_BACK).count()), (Some(0), Some("reboot\n"), 1), "{calls}");
+    assert!(!w.dir.join("yggdrasil-start-once").exists());
+    let (code, calls) = w.end_of(first);
+    assert_eq!((code, w.after().as_deref(), calls.matches(TAKEN_BACK).count()), (Some(1), Some("reboot\n"), 1), "{calls}");
+}
+
+/// The session ends while the choice is taken back, and every process of this ends with it: the mark is there for the session's start. So it
+/// is when the choice could not be taken back.
+#[test]
+fn the_mark_stays_until_the_choice_is_taken_back() {
+    let w = World::without_control("once-cut");
+    let (mark, hangs) = (w.dir.join("yggdrasil-start-once"), w.dir.join("hangs"));
+    w.once("cancel", &format!("echo $$ > '{}'; exec /usr/bin/sleep 100", hangs.display()));
+    let mut once = w.start("reboot-once", &[]);
+    let until = Instant::now() + Duration::from_secs(60);
+    let cancels = loop {
+        match std::fs::read_to_string(&hangs).ok().filter(|t| t.ends_with('\n')) {
+            Some(pid) => break pid.trim().to_string(),
+            None => assert!(Instant::now() < until, "the choice is not taken back: {}", w.calls()),
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    once.kill().unwrap();
+    once.wait().unwrap();
+    assert!(Command::new("kill").args(["-9", &cancels]).status().unwrap().success());
+    assert!(mark.exists());
+    w.once("cancel", "exit 1");
+    let (code, calls) = w.run("reboot-once");
+    assert!(code == Some(1) && mark.exists() && calls.contains("the restore point for the next start stays chosen]"), "{calls}");
+}
+
+const LEFT: &str = "[The computer was not restarted] [The restore point you chose has left the boot menu, because programs were changed.";
+
+/// Packages were changed while the restart waited, and the restore point went out of the boot menu with that.
+#[test]
+fn a_restart_into_a_restore_point_that_has_left_the_menu_is_not_done() {
+    let answer = |chosen: &str| format!("echo '{{\"points\":[9,7],\"why\":null,\"chosen\":{chosen},\"password\":false}}'");
+    let w = World::new("once-left", |_, _| says(""));
+    w.once("list", &answer("null"));
+    let (code, calls) = w.run("reboot-once");
+    assert_eq!((code, w.after(), calls.matches(TAKEN_BACK).count()), (Some(1), None, 1), "{calls}");
+    assert!(calls.contains(LEFT) && !calls.contains("every window closed") && !calls.contains("lock-session"), "{calls}");
+    assert_eq!(w.heard(), [""; 0], "no window is asked to close");
+    // it is chosen still; the program gives no answer, and one that says nothing of it, and it fails after one; any other restart does not ask
+    for does in [&answer("7"), "", "echo '{\"points\":[9,7]}'", &format!("{}; exit 1", answer("null"))] {
+        w.once("list", does);
+        let (code, calls) = w.run("reboot-once");
+        assert_eq!((code, w.after().as_deref(), calls.matches(LEFT).count()), (Some(0), Some("reboot\n"), 1), "{does}: {calls}");
+        std::fs::remove_file(w.dir.join("yggdrasil-after-session")).unwrap();
+    }
+    w.once("list", &answer("null"));
+    let (code, calls) = w.run("reboot");
+    assert_eq!((code, calls.matches(LEFT).count()), (Some(0), 1), "{calls}");
+}
+
+/// One that was taken back by hand while the restart waits has no mark any more, and the restart goes on as its box says.
+#[test]
+fn a_choice_taken_back_by_hand_leaves_a_restart() {
+    let w = World::new("once-by-hand", |_, _| says(""));
+    w.once("list", "echo '{\"points\":[7],\"why\":null,\"chosen\":null,\"password\":false}'");
+    let (code, calls) = w.end_of(w.start("reboot", &[ONCE]));
+    assert_eq!((code, w.after().as_deref(), calls.contains(LEFT)), (Some(0), Some("reboot\n"), false), "{calls}");
+}
+
+/// So it is when that happens while the program is asked.
+#[test]
+fn a_choice_taken_back_by_hand_in_the_last_moment_leaves_a_restart() {
+    let w = World::new("once-by-hand-late", |_, _| says(""));
+    let mark = w.dir.join("yggdrasil-start-once");
+    w.once("list", &format!("/usr/bin/rm '{}'; echo '{{\"points\":[7],\"chosen\":null}}'", mark.display()));
+    let (code, calls) = w.run("reboot-once");
+    assert_eq!((code, w.after().as_deref(), calls.contains(LEFT)), (Some(0), Some("reboot\n"), false), "{calls}");
     assert!(!mark.exists());
+}
+
+/// A program that hangs does not keep an ordinary restart either: the choice stays, and so does the mark for the next one that looks.
+#[test]
+fn a_choice_that_is_not_taken_back_in_time_keeps_no_restart() {
+    let w = World::new("once-cancel-hangs", |_, _| says(""));
+    let (mark, hangs) = (w.dir.join("yggdrasil-start-once"), w.dir.join("hangs"));
+    std::fs::write(&mark, "1").unwrap();
+    w.once("cancel", &format!("echo $$ > '{}'; exec /usr/bin/sleep 100", hangs.display()));
+    let (code, calls) = w.run("reboot");
+    assert_eq!((code, w.after().as_deref(), mark.exists()), (Some(0), Some("reboot\n"), true), "{calls}");
+    assert!(calls.contains("[reboot: the restore point for the next start stays chosen]"), "{calls}");
+    let pid = std::fs::read_to_string(&hangs).unwrap();
+    assert!(Command::new("kill").args(["-9", pid.trim()]).status().unwrap().success(), "it was not asked");
+}
+
+/// A program that does not come back with its answer does not keep the restart.
+#[test]
+fn an_answer_that_does_not_come_is_not_waited_for() {
+    let w = World::new("once-silent", |_, _| says(""));
+    let hangs = w.dir.join("hangs");
+    w.once("list", &format!("echo $$ > '{}'; exec /usr/bin/sleep 100", hangs.display()));
+    let (code, calls) = w.run("reboot-once");
+    assert_eq!((code, w.after().as_deref()), (Some(0), Some("reboot\n")), "{calls}");
+    let pid = std::fs::read_to_string(&hangs).unwrap();
+    assert!(Command::new("kill").args(["-9", pid.trim()]).status().unwrap().success(), "it was not asked");
 }
 
 #[test]
@@ -406,12 +548,12 @@ fn a_terminal_that_closes_does_not_end_the_restart() {
     assert_eq!((code, w.after().as_deref(), calls.matches(TAKEN_BACK).count()), (Some(0), Some("reboot\n"), 0), "{calls}");
 }
 
-/// The runtime folder was full: the mark is there, and the number did not go into it.
+/// The runtime folder was full: the mark is there, and the number did not go into it. The restart that `once` started leaves it alone.
 #[test]
-fn a_mark_without_a_number_is_no_lost_one() {
+fn a_mark_without_a_number_is_the_restart_s_own() {
     let w = World::new("once-empty", |_, _| says(""));
     let mark = w.dir.join("yggdrasil-start-once");
     std::fs::write(&mark, "").unwrap();
-    let (code, calls) = w.run("reboot");
+    let (code, calls) = w.end_of(w.start("reboot", &[ONCE]));
     assert_eq!((code, calls.matches(TAKEN_BACK).count(), mark.exists()), (Some(0), 0, true), "{calls}");
 }

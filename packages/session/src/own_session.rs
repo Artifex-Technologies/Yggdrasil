@@ -222,33 +222,36 @@ pub fn begins() -> PathBuf {
     // (the panel's notice of an older version, which comes once in a session)
     let _ = std::fs::remove_file(runtime().join("yggdrasil-older-said"));
     // (a session that was cut short before its restart into a restore point)
-    if start_once::ended() {
-        start_once::take_back();
-    }
+    start_once::called_off(false);
     after_file
 }
 
 /// The session has ended: what the order in AFTER_FILE says is done.
 pub fn ended(after_file: &Path, say: fn(&str)) {
     let asked = std::fs::read(after_file).ok();
-    // (before the order goes: a yggdrasil-logout that is killed now looks for that first)
-    let once = start_once::ended();
+    let then = after(asked.as_deref());
+    // the restart into a restore point goes on here. (Before the order goes: a yggdrasil-logout that is killed now looks for that first, and
+    // then whether the restart is its own still)
+    if then == After::Systemctl("reboot") && start_once::on_its_way() {
+        start_once::begin();
+    }
     if asked.is_some() {
         let _ = std::fs::remove_file(after_file);
     }
-    let then = after(asked.as_deref());
-    let restarts = matches!(then, After::Systemctl("reboot"));
-    // a restart into a restore point that was chosen for it, and which does not come after all: the next start is the system's own
-    let take_back = || {
-        let back = start_once::take_back();
-        say(&format!("no restart: the restore point for the next start {}", if back { "was taken back" } else { "stays chosen" }));
+    // one that was on its way and does not come after all: the next start is the system's own
+    let called_off = || {
+        if let Some(done) = start_once::called_off(false) {
+            say(&format!("no restart: {done}"));
+        }
     };
-    if once && !restarts {
-        take_back();
+    if then != After::Systemctl("reboot") {
+        called_off();
     }
     if let After::Systemctl(what) = then {
-        if !power(what, say) && once && restarts {
-            take_back();
+        if !power(what, say) {
+            called_off();
+            // the login screen takes the console next: time to read why
+            std::thread::sleep(patience().min(Duration::from_secs(20)));
         }
     }
 }
@@ -307,6 +310,11 @@ pub fn check_text(nvidia: bool, own_panel: Option<&Path>, compositor: &str) -> S
 /// How often the end of a hold is looked for.
 const LOOK: Duration = Duration::from_secs(2);
 
+/// How long the end of a hold, or logind's answer, is waited for.
+fn patience() -> Duration {
+    Duration::from_secs(var("YGGDRASIL_HOLD_PATIENCE").and_then(|s| s.to_str()?.parse().ok()).unwrap_or(600))
+}
+
 /// The one way on that needs nothing of a system that has stopped answering. (Whether another console can be signed in to then, or
 /// Ctrl+Alt+Del does anything, depends on what broke.)
 const NO_ANSWER: &str = "The system has stopped answering: if it stays so and the update is surely over by now, \
@@ -326,7 +334,7 @@ const NO_ANSWER: &str = "The system has stopped answering: if it stays so and th
 fn power(what: &str, say: fn(&str)) -> bool {
     say(&format!("{what}, now that the session has ended"));
     let systemctl = var("YGGDRASIL_SYSTEMCTL").unwrap_or_else(|| "systemctl".into());
-    let patience = Duration::from_secs(var("YGGDRASIL_HOLD_PATIENCE").and_then(|s| s.to_str()?.parse().ok()).unwrap_or(600));
+    let patience = patience();
     // one line on the console, written over the last when it says something new
     let mut last = String::new();
     let mut show = |line: String| {
@@ -420,8 +428,6 @@ fn power(what: &str, say: fn(&str)) -> bool {
         end => format!("{} ", end.why()),
     };
     show(format!("{why}The computer stays on.\n"));
-    // the login screen takes the console next: time to read it
-    std::thread::sleep(patience.min(Duration::from_secs(20)));
     false
 }
 

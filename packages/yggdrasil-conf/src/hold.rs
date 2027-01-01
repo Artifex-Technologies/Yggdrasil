@@ -484,12 +484,12 @@ fn text(json: &str, key: &str) -> Option<String> {
 }
 
 /// Whether a value is over where this begins.
-fn ends(json: &str) -> bool {
+pub(crate) fn ends(json: &str) -> bool {
     json.trim_start().starts_with([',', '}'])
 }
 
 /// What stands from the value of one of a JSON object's own keys on (not one of an object inside it).
-fn value<'a>(json: &'a str, key: &str) -> Option<&'a str> {
+pub(crate) fn value<'a>(json: &'a str, key: &str) -> Option<&'a str> {
     let json = json.trim();
     let b = json.strip_suffix('}')?.as_bytes();
     let (mut depth, mut at, mut last) = (0, 0, "");

@@ -1,6 +1,6 @@
 //! In an older version, a restore point that was started from the boot menu or once from Settings: a notice after the sign-in says so, since
 //! nothing else on the screen does, and what is changed in the system there is gone with the session. Restart does what it does in the
-//! start menu, a countdown that can be cancelled. A click on the notice opens Settings > Restore points, which says the same.
+//! start menu, a countdown that can be cancelled. A click beside the buttons does nothing. Settings > Restore points says the same.
 //!
 //! It is looked at once, when the panel starts, and said once in a session. The list of the notifications is in the home folder, which the
 //! normal system has too, so one that was left there is taken away at the next start of the panel.
@@ -105,5 +105,6 @@ mod tests {
         let n = notice(&is().unwrap());
         assert!(is_one(&n) && n.asks.is_some() && n.body == is().unwrap().says());
         assert_eq!(notify::toast_actions(&n).iter().map(|(_, l)| l.as_str()).collect::<Vec<_>>(), ["Restart", "Later"]);
+        assert!(matches!(n.row_act(), notify::NAct::Row(_)), "a click beside the buttons does nothing");
     }
 }

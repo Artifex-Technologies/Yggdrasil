@@ -488,12 +488,16 @@ a word can ask for a password where `list` should not.
 It ends with 0, or with another number and a sentence on standard error. Settings restarts the computer after the choice. When
 that restart does not come about, also because I log out or shut down instead, the choice is taken back ([PANEL.md](PANEL.md), "A
 restart while programs are updated"). A choice made without that restart stays for the next start, also after a shutdown, and the page
-shows it with **Take back**.
+shows it with **Take back**, also to somebody who may not see the restore points.
 
-**In an older version** the panel says so after the sign-in, and Settings > Restore points says it in place of the list. An older
-version is a system whose kernel line has `systemd.volatile=overlay` and whose root is that layer in memory. `taken` names
-the word on that line that says when it was taken, as `WORD=2026-12-28T19:05:09Z` (UTC); without it, or with anything else in it,
-the notice has no date.
+Right before that restart `list` is asked once more, without waiting long for it. When `chosen` is null by then, because packages were
+changed and the restore point has left the boot menu, the computer is not restarted and a notification says why.
+
+**In an older version** the panel says so after the sign-in, and Settings > Restore points says it in place of the list. Both are the
+older version's own programs, so a restore point from before this version of Yggdrasil says nothing. An older version is a system whose
+kernel line has `rootflags=` with a path that contains `/.snapshots/NUMBER/`, and whose `/` is an overlay (`systemd.volatile=overlay`
+makes it one). `taken` names the word on that line that says when it was taken, as `WORD=2026-12-28T19:05:09Z` (UTC); without it, or
+with anything else in it, the notice has no date.
 
 ### `settings-page` (an OS page in Settings)
 

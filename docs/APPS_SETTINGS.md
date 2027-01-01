@@ -968,7 +968,7 @@ About only when switched on, have no picture.
 | **Users**: two accounts, the keyring. | ![Settings > Users](../assets/screenshots/settings-users.png) |
 | **Tools** (under System): the system's tools in one place, as Windows Tools has them (Task Manager, Event Viewer), each listed only when it is installed and opened in a window of its own. | ![Settings > Tools](../assets/screenshots/settings-tools.png) |
 | **Restore points** (only with Snapper set up for the system disk): Snapper's restore points, and how to go back to one. **Start once…** is beside those that the operating system can start at the next start and only then, to look at one before going back to it. | ![Settings > Restore points](../assets/screenshots/settings-restore.png) |
-| **Restore points, the question before it**: what will be gone afterwards, and what is kept. | ![Settings > Restore points, Start once](../assets/screenshots/settings-restore-once.png) |
+| **Restore points, the question before it**: which one comes up, what will be gone afterwards, and what is kept. | ![Settings > Restore points, Start once](../assets/screenshots/settings-restore-once.png) |
 | **Date & Time**: the time zone, set automatically or by hand: click your part of the map, or search the short list (about 80 friendly zones by UTC offset). | ![Settings > Date & Time](../assets/screenshots/settings-date-time.png) |
 | **Date & Time, light style**: the chosen zone in the highlight colour, orange unless the OS's branding names another. | ![Settings > Date & Time, light](../assets/screenshots/settings-date-time-light.png) |
 | **About**: the operating system, the computer and its parts. | ![Settings > About](../assets/screenshots/settings-about.png) |

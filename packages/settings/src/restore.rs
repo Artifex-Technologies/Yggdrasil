@@ -71,9 +71,9 @@ pub fn parse_list(json: &str) -> Vec<Snap> {
 }
 
 /// What to call a snapshot in the list. A pair snap-pac (snapper's pacman hook) took around a pacman command reads in plain
-/// words ("Before an update", "After installing foo"); any other description stays as it is.
+/// words ("Before an update", "After installing foo"); any other description is another program's words, on one line and not too long.
 pub fn title(s: &Snap) -> String {
-    match (s.description.as_str(), s.kind.as_str()) {
+    let title = match (s.description.as_str(), s.kind.as_str()) {
         ("timeline", _) => "Automatic (hourly)".to_string(),
         ("", "pre") => "Before a change".to_string(),
         ("", "post") => "After a change".to_string(),
@@ -81,7 +81,8 @@ pub fn title(s: &Snap) -> String {
         (d, "pre") => pacman_change(d).map_or_else(|| d.to_string(), |c| format!("Before {c}")),
         (d, "post") => pacman_change(&s.pre_description).map_or_else(|| d.to_string(), |c| format!("After {c}")),
         (d, _) => d.to_string(),
-    }
+    };
+    Some(yggdrasil_conf::hold::plain(&title, 100)).filter(|t| !t.is_empty()).unwrap_or_else(|| format!("Restore point {}", s.number))
 }
 
 /// When it was made: the day as this person's language and region write it, and the time as the desktop's clock does. What is no such
@@ -347,6 +348,13 @@ pub struct Once {
     pub password: bool,
 }
 
+impl Once {
+    /// Whether restore point N can be started once now.
+    pub fn can(&self, n: u64) -> bool {
+        self.points.contains(&n) && self.why.is_none() && self.chosen != Some(n)
+    }
+}
+
 /// The program's answer. What it does not say, or says in another way than agreed, offers nothing; only the disk's password is told of
 /// then.
 fn once_of(answer: &str) -> Once {
@@ -380,22 +388,36 @@ pub fn no_start(loader: Loader, r: &Recovery) -> String {
     format!("A restore point without \u{201c}Start once\u{2026}\u{201d} cannot be started with a desktop from the boot menu{has}.")
 }
 
+/// (Without a button beside it is also the one that is chosen, and that one can be.)
 pub fn some_cannot(list: &[Snap], once: &Once) -> bool {
-    let can = |s: &Snap| once.points.contains(&s.number);
-    once.why.is_none() && list.iter().any(can) && !list.iter().all(can)
+    let can = |s: &Snap| once.can(s.number);
+    once.chosen.is_none() && list.iter().any(can) && !list.iter().all(can)
 }
 
-/// The question before it: its title and its text. `s`: the restore point; `home`: the home folder is no part of it.
-pub fn once_question(s: &Snap, once: &Once, home: bool) -> (String, String) {
-    let was = yggdrasil_conf::older::date_of_local(&s.date)
-        .map_or("an earlier state of the system".into(), |d| format!("the system as it was on {d}"));
+/// Which one is chosen for the next start, and what that means. `list`: the restore points, as far as this person may see them.
+pub fn chosen_says(n: u64, list: &[Snap], clock_24h: bool) -> String {
+    let which = list
+        .iter()
+        .find(|s| s.number == n)
+        .map_or_else(|| format!("Restore point {n}"), |s| format!("{}, {}", title(s), made(s, clock_24h)));
+    format!("{which}. At the next start only; the one after it is the normal system again")
+}
+
+/// What the question before it says, in short paragraphs. `s`: the restore point; `home`: the home folder is no part of it.
+pub fn once_question(s: &Snap, once: &Once, clock_24h: bool, home: bool) -> Vec<String> {
+    let was = match yggdrasil_conf::older::date_of_local(&s.date) {
+        Some(_) => format!("the system as it was on {}", made(s, clock_24h)),
+        None => "an earlier state of the system".into(),
+    };
     let own = if home { "Your own files are kept." } else { "Files you save there are gone too: the home folder is part of it." };
-    let password = if once.password { " The start may ask for the disk's password or its recovery key." } else { "" };
-    let text = format!(
-        "This computer restarts, and comes up with {was}. That is for the next start only; the one after it is the normal system \
-         again. Programs you install and system settings you change in the older version are gone then. {own}{password}"
-    );
-    (format!("Start \u{201c}{}\u{201d} once?", title(s)), text)
+    let mut text = vec![
+        format!("This computer restarts, and comes up with {was}. That is for the next start only; the one after it is the normal system again."),
+        format!("Programs you install and system settings you change in the older version are gone then. {own}"),
+    ];
+    if once.password {
+        text.push("The start may ask for the disk's password or its recovery key.".into());
+    }
+    text
 }
 
 /// The restore point is what the next start starts (one administrator question), and the computer restarts, as from the start menu. `stays`
@@ -413,9 +435,11 @@ pub fn start_once(number: u64, stays: impl FnOnce() + Send + 'static) -> Result<
     Ok(())
 }
 
-/// The choice taken back.
+/// The choice taken back. A restart that still waits for its turn is one into the system itself then.
 pub fn take_back() -> Result<(), String> {
-    ask_once(&["cancel"])
+    ask_once(&["cancel"])?;
+    yggdrasil_conf::start_once::forget();
+    Ok(())
 }
 
 fn ask_once(words: &[&str]) -> Result<(), String> {
@@ -453,7 +477,8 @@ pub fn view() -> View {
         return View { older, state: State::Ready(vec![]), once: Once::default(), clock_24h };
     }
     let state = load();
-    let once = if matches!(&state, State::Ready(list) if !list.is_empty()) { once() } else { Once::default() };
+    // (also for somebody who may not see them: what the next start starts is everybody's)
+    let once = if matches!(state, State::Unavailable(_)) { Once::default() } else { once() };
     View { older, state, once, clock_24h }
 }
 
@@ -580,14 +605,69 @@ mod tests {
     #[test]
     fn the_question_says_what_is_lost_and_what_may_be_asked() {
         let s = Snap { date: "2026-12-28 19:05:09".into(), ..pre("pacman -Syu") };
-        let (title, text) = once_question(&s, &Once::default(), true);
-        assert_eq!(title, "Start \u{201c}Before an update\u{201d} once?");
-        let day = yggdrasil_conf::older::date_of_local(&s.date).unwrap();
-        assert!(text.contains(&format!("the system as it was on {day}. That is for the next start only")), "{text}");
-        assert!(text.ends_with("Your own files are kept."), "{text}");
-        let (_, text) = once_question(&Snap { date: "?".into(), ..s }, &Once { password: true, ..Once::default() }, false);
-        assert!(text.contains("an earlier state of the system") && text.contains("Files you save there are gone too"), "{text}");
-        assert!(text.ends_with("The start may ask for the disk's password or its recovery key."), "{text}");
+        let text = once_question(&s, &Once::default(), true, true);
+        assert_eq!(text.len(), 2, "{text:?}");
+        assert!(text[0].contains(&format!("the system as it was on {}. That is for the next start only", made(&s, true))), "{text:?}");
+        assert!(text[1].ends_with("are gone then. Your own files are kept."), "{text:?}");
+        let text = once_question(&Snap { date: "?".into(), ..s }, &Once { password: true, ..Once::default() }, true, false);
+        assert!(text[0].contains("an earlier state of the system") && text[1].contains("Files you save there are gone too"), "{text:?}");
+        assert_eq!(text[2..], ["The start may ask for the disk's password or its recovery key."]);
+    }
+
+    /// The mark of a restart that waits goes with the choice, or that restart would not be done and say that programs were changed.
+    #[test]
+    fn a_choice_taken_back_by_hand_has_no_mark_any_more() {
+        const DONE: &str = "TAKE_BACK_TEST";
+        if let Some(done) = std::env::var_os(DONE) {
+            // (in a process of its own, with an environment of its own)
+            return assert_eq!(take_back().is_ok(), done == "0");
+        }
+        let dir = std::env::temp_dir().join(format!("yggdrasil-settings-take-back-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mark = dir.join("yggdrasil-start-once");
+        std::fs::write(&mark, "1").unwrap();
+        // (`true` and `false` in place of pkexec)
+        for (ends, with) in [("1", "false"), ("0", "true")] {
+            let pkexec = dir.join("pkexec");
+            let _ = std::fs::remove_file(&pkexec);
+            std::os::unix::fs::symlink(format!("/usr/bin/{with}"), &pkexec).unwrap();
+            let run = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "restore::tests::a_choice_taken_back_by_hand_has_no_mark_any_more"])
+                .env_clear()
+                .envs([("PATH", &dir), ("XDG_RUNTIME_DIR", &dir)])
+                .envs([(DONE, ends), ("YGGDRASIL_START_ONCE", "/usr/bin/os-start-once")])
+                .output()
+                .unwrap();
+            assert!(run.status.success(), "{}", String::from_utf8_lossy(&run.stdout));
+            assert_eq!(mark.exists(), ends == "1", "it stays when the choice does");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Two restore points have the same name more often than not.
+    #[test]
+    fn the_chosen_one_is_named_with_its_day_and_time() {
+        let s = Snap { date: "2026-12-28 19:05:09".into(), ..pre("pacman -Syu") };
+        let (is, at) = (s.number, made(&s, false));
+        let list = [s];
+        let means = "At the next start only; the one after it is the normal system again";
+        assert_eq!(chosen_says(is, &list, false), format!("Before an update, {at}. {means}"));
+        assert_eq!(chosen_says(7, &list, false), format!("Restore point 7. {means}"), "one that this person may not see");
+    }
+
+    /// A description is any program's that may make restore points.
+    #[test]
+    fn a_description_is_one_line_of_plain_words() {
+        let odd = format!("A copy\u{201d} once?\n\nIt is safe:\u{202e} nothing\tis lost.{}{}", "\n".repeat(60), "x".repeat(200));
+        for kind in ["pre", "post", "single"] {
+            let title = title(&Snap { kind: kind.into(), ..pre(&odd) });
+            assert!(title.starts_with("A copy\u{201d} once? It is safe: nothing is lost. xxx"), "{title}");
+            assert_eq!(title.chars().count(), 100);
+        }
+        assert_eq!(title(&pre("\n\u{202e}")), "Restore point 40");
+        // (the list keeps what Snapper has: where snap-pac has cut a command off is seen by its length)
+        let json = serde_json::json!({"root": [{"number": 41, "type": "single", "description": odd}]}).to_string();
+        assert_eq!(parse_list(&json)[0].description, odd);
     }
 
     #[test]
@@ -616,6 +696,8 @@ mod tests {
         for none in [once(&[], None), once(&[7], None), once(&[38, 41], None), once(&[41], Some("Later."))] {
             assert!(!some_cannot(&list, &none), "{none:?}");
         }
+        // (the one that is chosen has no button either)
+        assert!(!some_cannot(&list, &Once { chosen: Some(38), ..once(&[41, 38], None) }));
     }
 
     fn pre(description: &str) -> Snap {

@@ -320,7 +320,9 @@ day it is from, that programs installed and system settings changed there are go
 kept. Where the home folder is part of the layer in memory, it begins with the files saved there being gone too. "The next start is
 the normal system again." is said only where the boot loader makes that certain.
 - It stays on screen until it is answered, and comes once in a session. **Restart** is the start menu's, with its countdown.
-  **Later** closes it. A click on it opens Settings > Restore points, which says the same.
+  **Later** closes it. A click beside the buttons does nothing. Settings > Restore points says the same as the notice.
+- The notice comes from the panel of the older version. A restore point from before this version of Yggdrasil has none that knows of
+  it, so there it does not come, and Settings there does not say it either.
 - The list of notifications is in the home folder, which the normal system has too. A notice left there goes when the panel starts.
 - The day is written as my region writes it. Where the operating system does not say when the restore point was taken
   ([INTEGRATIONS.md](INTEGRATIONS.md), "recovery"), it says "This is an earlier state of the system."

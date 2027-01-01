@@ -286,11 +286,15 @@ asks logind whether a program holds the shutdown. Then it closes nothing yet, an
   programs that hold the shutdown, such as a copy. What the system itself is doing goes on without the session, so that is not
   waited for, and at the end the box speaks only of my own programs.
 
-**A restart for a restore point** (Settings > Restore points, **Start once…**) is `yggdrasil-logout reboot-once`. The restore point was
-chosen for the next start before it. When that restart does not come about, because I cancel it or because logind refuses it, the
-choice is taken back, so the older version does not come up at a start days later. That is so in Safe Mode too, and when I log out or
-shut down in place of it. A choice made earlier stays when I cancel an
-ordinary restart, and Settings shows it with **Take back**.
+**A restart for a restore point** (Settings > Restore points, **Start once…**) is `yggdrasil-logout reboot-once`. The restore point
+was chosen for the next start before it. When that restart does not come about, because I cancel it or because logind refuses it,
+the choice is taken back, so the older version does not come up at a start days later. That is so in Safe Mode too, and when I log
+out, shut down or choose an ordinary Restart in place of it. Should the session end in the middle of that, the program that started
+the session does it, or else the next session. A restart or a shutdown that goes past Yggdrasil may leave the choice:
+`systemctl poweroff` in a terminal, or the computer's own power button once nothing holds the computer on any more. When programs
+were changed while the restart waited, the restore point may have left the boot menu. Then the computer is not restarted, no window
+is closed, and a notification says why. A choice made in another way stays when I cancel an ordinary restart, and Settings shows it
+with **Take back**.
 
 **A panel that is started anew** does not end the wait. `yggdrasil-logout` leaves the panel's unit at its start: it asks my user
 manager for a unit of its own, which ends with the session. The new panel knows nothing of the restart and does nothing for it, so

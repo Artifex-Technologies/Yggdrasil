@@ -5,6 +5,7 @@
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
 use std::sync::Mutex;
+use std::time::{Duration, Instant};
 
 /// Held while a stand-in is written and while a program is started. A program started by another test (they run on threads
 /// of this one process) inherits, between its fork and its exec, every file this process has open: a stand-in still open for
@@ -102,6 +103,11 @@ impl World {
 
     /// The same, with what it wrote on the screen (the console the compositor has given back).
     fn run_shown(&self, extra: &[(&str, &Path)]) -> (i32, String) {
+        let o = start(&mut self.command(extra)).wait_with_output().expect("the session runs");
+        (o.status.code().unwrap_or(-1), String::from_utf8_lossy(&o.stdout).into_owned())
+    }
+
+    fn command(&self, extra: &[(&str, &Path)]) -> Command {
         let b = |n: &str| self.dir.join("bin").join(n);
         let mut c = Command::new(env!("CARGO_BIN_EXE_yggdrasil-compositor-session"));
         c.env_clear()
@@ -118,8 +124,7 @@ impl World {
         for (k, v) in extra {
             c.env(k, v);
         }
-        let o = start(&mut c).wait_with_output().expect("the session runs");
-        (o.status.code().unwrap_or(-1), String::from_utf8_lossy(&o.stdout).into_owned())
+        c
     }
 
     /// Something holds the shutdown from now on.
@@ -211,7 +216,8 @@ fn a_restart_into_a_restore_point_that_does_not_come_takes_the_choice_back() {
         assert_eq!(w.run(&[("YGGDRASIL_HOLD_PATIENCE", Path::new("1"))]), 0);
         assert_eq!(w.log("pkexec"), if taken { vec![BACK] } else { vec![] }, "{after:?} {refused}");
         assert_eq!(w.journal("restore point for the next start was taken back").len(), usize::from(taken));
-        assert!(!w.dir.join("run/yggdrasil-start-once").exists());
+        // (a restart that comes takes the folder with it)
+        assert_eq!(w.dir.join("run/yggdrasil-start-once").exists(), !taken);
     }
     // what a session left that was cut short is taken back when the next one begins; any other restart leaves a choice alone. The panel says
     // in each session that this is an older version
@@ -227,6 +233,47 @@ fn a_restart_into_a_restore_point_that_does_not_come_takes_the_choice_back() {
     }
     assert_eq!(w.journal("reboot given up").len(), 2, "{:?}", w.log("systemd-cat"));
     assert!(!w.dir.join("run/yggdrasil-older-said").exists());
+}
+
+/// The console says that the computer stays on, and whoever reads it may switch the computer off: the choice is taken back by then. While
+/// the restart is waited for, it is the session's start that sees to it.
+#[test]
+fn the_choice_is_taken_back_before_the_time_for_reading() {
+    let w = World::new("once-reading");
+    w.plan(0, Some("reboot\n"));
+    std::fs::write(w.dir.join("log/plan-once"), "").unwrap();
+    w.holds("Minos", 1000);
+    let mut session = start(&mut w.command(&[("YGGDRASIL_HOLD_PATIENCE", Path::new("4"))]));
+    let until = Instant::now() + Duration::from_secs(60);
+    let wait = |what: &str| {
+        while w.log(what).is_empty() {
+            assert!(Instant::now() < until, "no {what}");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    };
+    wait("power");
+    let of = std::fs::read_to_string(w.dir.join("run/yggdrasil-start-once")).unwrap();
+    wait("pkexec");
+    std::thread::sleep(Duration::from_secs(1));
+    let reads = session.try_wait().unwrap().is_none();
+    session.wait().unwrap();
+    assert_eq!((of, reads), (session.id().to_string(), true));
+}
+
+/// What could not be taken back is tried again when the next session begins.
+#[test]
+fn a_choice_that_stays_is_taken_back_by_the_next_session() {
+    let w = World::new("once-again");
+    let mark = w.dir.join("run/yggdrasil-start-once");
+    w.plan(0, None);
+    std::fs::write(w.dir.join("log/plan-once"), "").unwrap();
+    w.tool("pkexec", "#!/bin/sh\nexit 1\n");
+    w.run(&[]);
+    assert_eq!((w.journal("restore point for the next start stays chosen").len(), mark.exists()), (1, true));
+    w.tool("pkexec", "#!/bin/sh\n");
+    std::fs::remove_file(w.dir.join("log/plan-once")).unwrap();
+    w.run(&[]);
+    assert!(!mark.exists());
 }
 
 /// An update that began after the log-out looked: logind refuses the restart, and the session has ended already. It is waited
