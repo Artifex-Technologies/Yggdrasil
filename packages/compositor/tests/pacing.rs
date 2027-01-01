@@ -966,22 +966,32 @@ fn what_changes_over_a_full_screen_game_does_not_keep_its_frame_back() {
     assert_eq!(rx.recv_timeout(Duration::from_secs(2)).unwrap(), "frame-times HEADLESS-1 refresh_mhz=5000");
     let ms = Duration::from_millis;
     let games_flip = || std::iter::repeat_with(|| next_flip(&rx, 2.0)).find(|l| field(l, "game") == Some(1)).unwrap();
-    // (the best of three: a busy computer can be late)
-    let mut took = vec![];
-    for (i, colour) in [RED, GREEN, YELLOW].into_iter().enumerate() {
+    // (the best of three: a busy computer can be late; a try counts only when the game's commit came in the first half of the
+    // refresh, for right before the vblank the change is on its way already, and the game's frame rightly goes out after it)
+    let (mut took, mut early) = (vec![], 0);
+    for (i, colour) in [RED, GREEN, YELLOW].into_iter().cycle().take(20).enumerate() {
         // a flip just now, so the vblanks are known
         settle(&comp);
         while rx.try_recv().is_ok() {}
         c.draw(&w, (640, 480), BLUE);
         games_flip();
+        let flipped = Instant::now();
         std::thread::sleep(ms(10));
         c.draw_layer(&over, if i % 2 == 0 { GREEN } else { RED });
         std::thread::sleep(ms(30));
         c.draw(&w, (640, 480), colour);
+        let committed = flipped.elapsed();
         let flip = games_flip();
-        took.push(field(&flip, "commit_us").unwrap_or_else(|| panic!("commit_us in {flip}")));
+        let t = field(&flip, "commit_us").unwrap_or_else(|| panic!("commit_us in {flip}"));
+        took.push((committed, t));
+        early += usize::from(committed < ms(100));
+        if early == 3 || (committed < ms(100) && t < 200_000) {
+            break;
+        }
     }
-    assert!(took.iter().any(|t| *t < 200_000), "from the game's commit to its flip, at 200000 µs a refresh: {took:?}");
+    assert!(early > 0, "no commit of the game in the first half of a refresh: {took:?}");
+    let in_time = took.iter().any(|(committed, t)| *committed < ms(100) && *t < 200_000);
+    assert!(in_time, "the game's commit after the flip before, and from it to its own flip in µs, at 200000 a refresh: {took:?}");
     // the game stands still: each change is shown by itself, at the vblank after it
     settle(&comp);
     while rx.try_recv().is_ok() {}
