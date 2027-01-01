@@ -175,29 +175,26 @@ pub struct Report {
 /// every app list (taking out only what the user removed in Yggdrasil and what a switched-off pack had put there).
 pub fn sync(list: &mut WordList, bridges: &[Bridge], packs: &PackWords) -> Report {
     let mut r = Report::default();
-    let mut seen: Vec<(usize, BTreeSet<String>)> = vec![];
-    for (i, b) in bridges.iter().enumerate() {
-        let words = b.read();
+    let mut seen: Vec<(&Bridge, BTreeSet<String>)> = vec![];
+    for b in bridges {
+        let mut words = b.read();
+        let left = packs.left_by_packs(&words);
+        words.retain(|w| !left.contains(w));
         for w in &words {
             // an app is where a word came from only when the list did not have it yet (otherwise it is our own word, written there),
-            // and a pack's word in an app's list was put there by a sync
-            if !list.contains(w) && !packs.all.contains(w) && list.add(w, &b.app) {
+            // and a word of a pack that is on was put there by a sync
+            if !list.contains(w) && !packs.on.contains(w) && list.add(w, &b.app) {
                 r.added.push((w.clone(), b.app.clone()));
             }
         }
-        seen.push((i, words));
+        seen.push((b, words));
     }
     let all: BTreeSet<String> = list.words().map(str::to_string).collect();
-    for (i, words) in seen {
-        let b = &bridges[i];
-        // keep what the app has (unless removed in Yggdrasil, or a pack's word while that pack is off), add everything the user
-        // has and every word of the packs that are on
-        let want: BTreeSet<String> = words
-            .into_iter()
-            .filter(|w| !list.is_removed(w) && (!packs.all.contains(w) || packs.on.contains(w) || all.contains(w)))
-            .chain(all.iter().cloned())
-            .chain(packs.on.iter().cloned())
-            .collect();
+    for (b, words) in seen {
+        // keep what the app has (unless removed in Yggdrasil, or left there by a pack that is off now), add everything the user has
+        // and every word of the packs that are on
+        let want: BTreeSet<String> =
+            words.into_iter().filter(|w| !list.is_removed(w)).chain(all.iter().cloned()).chain(packs.on.iter().cloned()).collect();
         // no empty files where an app had none
         if !b.path.exists() && want.is_empty() {
             continue;
@@ -250,7 +247,6 @@ fn sync_locked() -> Result<(Report, usize, usize), String> {
     // the computer's shared words reach every app like a pack that is always on: in the apps' lists, never in the user's
     let mut packs = crate::packs::words_for(&conf.active_packs());
     let shared = crate::words::global();
-    packs.all.extend(shared.iter().cloned());
     packs.on.extend(shared);
     let r = sync(&mut list, &bridges, &packs);
     list.save().map_err(|e| e.to_string())?;
@@ -384,15 +380,53 @@ mod tests {
         assert_eq!(list.entries().find(|(w, _)| *w == "Sarina").map(|(_, f)| f.len()), Some(0));
         // a pack that is on reaches the apps without joining the user's list; switched off, it leaves them again
         let mut packs = PackWords::default();
-        packs.all.extend(["Kubernetes".to_string(), "Sarina".to_string()]);
-        packs.on = packs.all.clone();
+        let tech: BTreeSet<String> = ["Kubernetes", "Ansible", "Sarina"].map(String::from).into();
+        packs.on = tech.clone();
         sync(&mut list, &bridges, &packs);
         assert!(gtk.read().contains("Kubernetes") && viv.read().contains("Kubernetes"));
         assert!(!list.contains("Kubernetes"), "pack words are not the user's words");
         packs.on.clear();
+        packs.off.push(tech);
         sync(&mut list, &bridges, &packs);
         assert!(!gtk.read().contains("Kubernetes"), "a switched-off pack's words leave the apps");
         assert!(gtk.read().contains("Sarina"), "unless the user has the word too");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_word_added_in_an_app_stays_though_a_switched_off_pack_has_it() {
+        let d = tmp("off-pack");
+        let words = |w: &[&str]| -> BTreeSet<String> { w.iter().map(|w| w.to_string()).collect() };
+        let gtk = Bridge { app: "GTK apps (en_US)".into(), path: d.join("en_US.dic"), format: Format::Lines };
+        let viv = Bridge { app: "Vivaldi".into(), path: d.join("Custom Dictionary.txt"), format: Format::Chromium };
+        let bridges = vec![gtk.clone(), viv.clone()];
+        let names = words(&["Ada", "Grace", "Lovelace", "Hopper", "Turing"]);
+        let off = PackWords { on: words(&["Kubernetes"]), off: vec![names.clone()] };
+        let mut list = WordList::default();
+        // "Add to dictionary" in Vivaldi, which marks the name: the pack is off
+        viv.write(&words(&["Kubernetes", "Lovelace"])).unwrap();
+        let r = sync(&mut list, &bridges, &off);
+        assert_eq!(r.added, [("Lovelace".to_string(), "Vivaldi".to_string())]);
+        assert!(viv.read().contains("Lovelace") && gtk.read().contains("Lovelace"));
+        assert!(sync(&mut list, &bridges, &off).written.is_empty(), "a second sync changes nothing");
+        // the pack on and off again: its words come and go, that one stays
+        let mut on = off.clone();
+        on.on.extend(on.off.remove(0));
+        sync(&mut list, &bridges, &on);
+        assert!(names.is_subset(&viv.read()));
+        sync(&mut list, &bridges, &off);
+        assert_eq!(viv.read(), words(&["Kubernetes", "Lovelace"]));
+        // a browser that ran all the time writes the whole pack back from memory with a word added since: only that one is the user's
+        let mut memory = words(&["Kubernetes", "Fylgja"]);
+        memory.extend(names);
+        viv.write(&memory).unwrap();
+        let r = sync(&mut list, &bridges, &off);
+        assert_eq!(r.added, [("Fylgja".to_string(), "Vivaldi".to_string())]);
+        assert_eq!(viv.read(), words(&["Fylgja", "Kubernetes", "Lovelace"]));
+        // taken out in Yggdrasil it stays out
+        list.remove("Lovelace");
+        sync(&mut list, &bridges, &off);
+        assert!(!viv.read().contains("Lovelace") && !gtk.read().contains("Lovelace"));
         let _ = std::fs::remove_dir_all(&d);
     }
 }
