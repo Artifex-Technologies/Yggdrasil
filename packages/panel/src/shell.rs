@@ -1619,7 +1619,7 @@ fn start_pal(dark: bool) -> StartPal {
 #[allow(clippy::too_many_arguments)] // drawing: the pixmap, scale, fonts and icons, then what to draw and where
 fn app_icon(pix: &mut Pixmap, s: f32, icons: &mut Icons, fonts: &Fonts, app: &App, x: f32, y: f32, size: f32) {
     match icons.get_app(&app.icon, (size * s) as u32) {
-        Some(p) => paint::draw_pixmap(pix, p, (x * s) as i32, (y * s) as i32),
+        Some(p) => paint::draw_app(pix, p, (x * s) as i32, (y * s) as i32),
         None => {
             let (tile, ink) = paint::letter_tile();
             paint::fill_rounded(pix, x * s, y * s, size * s, size * s, size * 0.24 * s, tile);

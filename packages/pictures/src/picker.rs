@@ -51,7 +51,15 @@ pub fn pick() -> Option<PathBuf> {
     uris.into_iter().next().map(|u| path_of(u.into()))
 }
 
-/// The file's bytes on the clipboard, as what FORMAT says they are; wl-copy goes on serving them by itself.
+/// wl-copy has what it needs; it goes on serving it by itself, and its first process says whether the clipboard took it.
+fn taken(mut c: std::process::Child) -> Result<(), String> {
+    match c.wait() {
+        Ok(status) if status.success() => Ok(()),
+        _ => Err("the clipboard did not take it".into()),
+    }
+}
+
+/// The file's bytes on the clipboard, as what FORMAT says they are. (Not for the window's own thread: it waits.)
 pub fn copy(path: &Path, format: &str) -> Result<(), String> {
     let kind = match format {
         "PNG" => "image/png",
@@ -67,9 +75,18 @@ pub fn copy(path: &Path, format: &str) -> Result<(), String> {
     let file = std::fs::File::open(path).map_err(|e| e.to_string())?;
     let mut run = Command::new("wl-copy");
     let run = run.args(["--type", kind]).stdin(file).stdout(Stdio::null()).stderr(Stdio::null());
+    taken(run.spawn().map_err(|e| format!("wl-copy: {e}"))?)
+}
+
+/// Puts words on the clipboard. (It waits too.)
+pub fn copy_text(text: &str) -> Result<(), String> {
+    let mut run = Command::new("wl-copy");
+    let run = run.args(["--type", "text/plain"]).stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null());
     let mut c = run.spawn().map_err(|e| format!("wl-copy: {e}"))?;
-    std::thread::spawn(move || c.wait());
-    Ok(())
+    let mut to = c.stdin.take().ok_or("wl-copy takes nothing")?;
+    let _ = std::io::Write::write_all(&mut to, text.as_bytes());
+    drop(to);
+    taken(c)
 }
 
 /// Brings back what went to the trash, and says where it is now.

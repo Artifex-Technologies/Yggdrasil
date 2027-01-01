@@ -1,0 +1,19 @@
+[package]
+name = "yggdrasil-words"
+version = "0.1.0"
+edition = "2021"
+description = "Reads the words in a picture on this computer, with tesseract in a sealed box"
+license = "MPL-2.0"
+
+[lib]
+name = "yggdrasil_words"
+path = "src/lib.rs"
+
+[dependencies]
+image = { version = "0.25.10", default-features = false }
+
+[dev-dependencies]
+image = { version = "0.25.10", default-features = false, features = ["png"] }
+
+[profile.test]
+opt-level = 2

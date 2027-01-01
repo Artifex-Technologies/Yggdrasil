@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::Arc;
 use std::time::Instant;
 
-use eframe::egui::{self, pos2, vec2, Color32, CornerRadius, Key, RichText, Sense, Stroke, StrokeKind};
+use eframe::egui::{self, pos2, vec2, CornerRadius, Key, RichText, Sense, Stroke, StrokeKind};
 use yggdrasil_ui::theme::Palette;
 
 use crate::displays::{self, Change, Keep, ScreenMode};
@@ -349,7 +349,7 @@ fn arrangement(ui: &mut egui::Ui, pal: &Palette, outs: &[Output], st: &mut State
                 let fill = if dark { pal.tint(0.55) } else { pal.accent };
                 (fill, pal.on(fill))
             }
-            (false, true) => (Color32::from_gray(48), pal.dim),
+            (false, true) => (pal.sidebar, pal.dim),
             (false, false) => (pal.hover, pal.text),
         };
         let r = r.shrink(1.5);

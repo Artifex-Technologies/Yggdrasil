@@ -20,11 +20,23 @@ pub fn switch(ui: &mut egui::Ui, pal: &Palette, on: &mut bool) -> egui::Response
     // no name of its own: an empty one would hide the row's
     resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Switch, ui.is_enabled(), state, ""));
     let t = ui.ctx().animate_bool(resp.id, *on);
-    let track = if *on { pal.accent } else { pal.hover };
+    let track = if *on { pal.accent } else { pal.switch_off() };
     ui.painter().rect_filled(rect, CornerRadius::same(12), track);
     let x = egui::lerp(rect.left() + 12.0..=rect.right() - 12.0, t);
     ui.painter().circle_filled(egui::pos2(x, rect.center().y), 9.0, if *on { pal.on_accent() } else { Color32::WHITE });
     resp
+}
+
+/// A progress bar whose track is seen in the light style too, where egui's is white like the fields.
+pub fn progress(ui: &mut egui::Ui, bar: egui::ProgressBar) -> egui::Response {
+    ui.scope(|ui| {
+        let v = ui.visuals_mut();
+        if !v.dark_mode {
+            v.extreme_bg_color = v.widgets.inactive.bg_fill;
+        }
+        ui.add(bar)
+    })
+    .inner
 }
 
 /// A text box for a password: it hides what is typed, and keeps no undo history. egui keeps that history with the box's id, also after

@@ -517,7 +517,8 @@ impl App {
                 } else {
                     pal.field
                 };
-                ui.painter().rect_filled(r, CornerRadius::same(8), fill);
+                let edge = ui.visuals().widgets.inactive.bg_stroke;
+                ui.painter().rect(r, CornerRadius::same(8), fill, edge, egui::StrokeKind::Inside);
                 let ink = if on {
                     pal.on_accent()
                 } else if left == 0 {
@@ -671,9 +672,9 @@ impl eframe::App for App {
         theme::apply_accessibility(ui.ctx());
         let ctx = ui.ctx().clone();
         chrome::resize_edges(&ctx);
-        let accent = theme::system_accent();
-        theme::apply(&ctx, true, accent);
-        let pal = theme::palette_for(true, accent);
+        let (dark, accent) = (theme::system_dark(), theme::system_accent());
+        theme::apply(&ctx, dark, accent);
+        let pal = theme::palette_for(dark, accent);
 
         self.poll_making();
         self.keys(&ctx);

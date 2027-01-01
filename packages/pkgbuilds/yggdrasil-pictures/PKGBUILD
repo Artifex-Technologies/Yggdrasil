@@ -6,8 +6,11 @@ pkgdesc="Picture viewer: each picture is read by a locked-in process of its own"
 arch=('x86_64')
 url="https://github.com/Artifex-Technologies/Yggdrasil"
 license=('MPL-2.0')
-# fontconfig: letters in SVG pictures too; wl-clipboard: Copy; xdg-desktop-portal: "Open" asks with the desktop's own dialog
-depends=('gcc-libs' 'libxkbcommon' 'wayland' 'vulkan-icd-loader' 'libglvnd' 'fontconfig' 'wl-clipboard' 'xdg-desktop-portal')
+# fontconfig: letters in SVG pictures too; wl-clipboard: Copy; xdg-desktop-portal: "Open" asks with the desktop's own dialog;
+# bubblewrap: the box that the words of a picture are read in
+depends=('gcc-libs' 'libxkbcommon' 'wayland' 'vulkan-icd-loader' 'libglvnd' 'fontconfig' 'wl-clipboard' 'xdg-desktop-portal' 'bubblewrap')
+optdepends=('tesseract: find and copy the words in a picture'
+            'tesseract-data-eng: English for it (other languages: tesseract-data-*)')
 makedepends=('cargo')
 options=('!lto')
 

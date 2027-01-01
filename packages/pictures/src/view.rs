@@ -25,6 +25,11 @@ impl Default for View {
 }
 
 impl View {
+    /// The whole picture, turned to the right this many times.
+    pub fn turned_by(turns: u8) -> View {
+        View { turns, ..Default::default() }
+    }
+
     /// The picture's size as it is turned.
     pub fn turned(&self, pic: Vec2) -> Vec2 {
         if self.turns % 2 == 1 {

@@ -263,9 +263,9 @@ impl eframe::App for App {
         theme::apply_accessibility(ui.ctx());
         let ctx = ui.ctx().clone();
         chrome::resize_edges(&ctx);
-        let accent = theme::system_accent();
-        theme::apply(&ctx, true, accent);
-        let pal = theme::palette_for(true, accent);
+        let (dark, accent) = (theme::system_dark(), theme::system_accent());
+        theme::apply(&ctx, dark, accent);
+        let pal = theme::palette_for(dark, accent);
         self.receive();
         ctx.request_repaint_after(Duration::from_millis(250));
 

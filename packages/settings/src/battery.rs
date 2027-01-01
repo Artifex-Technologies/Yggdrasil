@@ -10,7 +10,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use eframe::egui::{self, pos2, vec2, Align2, CornerRadius, FontId, Rect, RichText, Sense};
-use yggdrasil_ui::theme::Palette;
+use yggdrasil_ui::{sysicon, theme::Palette};
 
 use crate::{loading, sys, ui, App, Page};
 
@@ -406,10 +406,10 @@ impl App {
                         ui.horizontal(|ui| {
                             let (r, _) = ui.allocate_exact_size(vec2(22.0, 22.0), Sense::hover());
                             match icon {
-                                Some(path) => egui::Image::new(format!("file://{}", path.display())).paint_at(ui, r),
+                                Some(path) if sysicon::paint_file(ui.painter(), r, path) => {}
                                 None if *system => crate::icons::paint(ui.painter(), r.shrink(2.0), crate::icons::Icon::Gear, pal.dim),
                                 // an app without an icon: a tile with its first letter, as on the Apps page
-                                None => {
+                                _ => {
                                     let fill = pal.tint(0.55);
                                     ui.painter().rect_filled(r, CornerRadius::same(5), fill);
                                     let l: String = name.chars().next().map(|c| c.to_uppercase().collect()).unwrap_or_default();

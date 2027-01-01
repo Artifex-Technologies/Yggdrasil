@@ -119,7 +119,7 @@ impl SettingsWin {
                             ui.label("How solid");
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                 let mut v = c.minos_opacity.clamp(MINOS_OPACITY_MIN, 100);
-                                if ui.add(egui::Slider::new(&mut v, MINOS_OPACITY_MIN..=100).suffix(" %")).changed() {
+                                if ui.add(egui::Slider::new(&mut v, MINOS_OPACITY_MIN..=100).trailing_fill(true).suffix(" %")).changed() {
                                     c.minos_opacity = v;
                                     changed = true;
                                 }

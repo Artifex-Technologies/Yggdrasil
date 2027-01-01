@@ -2214,8 +2214,11 @@ impl App {
                 Some(partitions::Beside::Fits { size, after, .. }) => partitions::beside_line(&self.os, *size, *after),
                 Some(partitions::Beside::Shrink { from, to, size, .. }) => partitions::shrink_line(&self.os, *from, *to, *size),
                 Some(partitions::Beside::TooSmall { needs, largest, refused }) => {
-                    let mut what =
-                        format!("Needs {} of free space; the largest on this disk is {}", whole_gb(*needs), human_size(*largest));
+                    let mut what = format!(
+                        "Needs {} of free space; the largest on this disk is {}",
+                        whole_gb(*needs),
+                        partitions::less_than(*largest, *needs)
+                    );
                     if self.probing(&d.path) {
                         what.push_str(". Checking whether Windows' C: can be shrunk to make room");
                     } else if let Some(why) = refused {
@@ -2684,7 +2687,8 @@ impl App {
                 if waiting {
                     // the part still missing shows on the question's own dark ground, too
                     ui.visuals_mut().extreme_bg_color = pal.border;
-                    ui.add(egui::ProgressBar::new(self.updates.share()).fill(pal.accent)).accessible_name("Updates");
+                    yggdrasil_ui::widgets::progress(ui, egui::ProgressBar::new(self.updates.share()).fill(pal.accent))
+                        .accessible_name("Updates");
                     ui.add_space(6.0);
                     ui.add(egui::Label::new(&left).wrap());
                     ui.add(egui::Label::new(RichText::new("The install goes on by itself when they are there.").color(pal.dim)).wrap());
@@ -2918,8 +2922,9 @@ impl App {
     fn installing_page(&mut self, ui: &mut egui::Ui, pal: &Palette) {
         heading(ui, pal, "Installing", "This takes a few minutes. Please keep the computer on.");
         let (n, total, text) = self.step.clone();
-        ui.add(egui::ProgressBar::new(bar(n, total, self.progress)).desired_width(ui.available_width().min(460.0)).fill(pal.accent))
-            .accessible_name("Installing");
+        let done = egui::ProgressBar::new(bar(n, total, self.progress));
+        let done = done.desired_width(ui.available_width().min(460.0)).fill(pal.accent);
+        yggdrasil_ui::widgets::progress(ui, done).accessible_name("Installing");
         ui.add_space(6.0);
         ui.label(if total > 0 { format!("{text} ({n} of {total})") } else { "Starting...".into() });
         if !self.doing.is_empty() {
@@ -6101,7 +6106,7 @@ mod tests {
             "Make room in Windows first. The largest free space on this disk is 5.0 GB, and installing beside Windows needs 30 GB in \
              one piece. In Windows, turn off Fast Startup (Control Panel > Power Options > Choose what the power buttons do) and \
              hibernation (powercfg /h off, as administrator), so Windows closes its disk fully. Then open Disk Management, \
-             right-click C:, choose Shrink Volume and enter at least 30720 MB. Start from this USB stick again afterwards."
+             right-click C:, choose Shrink Volume and enter at least 30800 MB. Start from this USB stick again afterwards."
         );
     }
 

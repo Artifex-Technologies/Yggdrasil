@@ -17,10 +17,13 @@ const BASE: [&str; 2] = ["Liki", "hicolor"];
 pub const DEFAULT_APP_ICON: &str = "application-default-icon";
 const CONTEXTS: [&str; 6] = ["places", "mimetypes", "devices", "apps", "status", "actions"];
 
+/// The light page an app's icon stands on, where a white one gets an edge (`yggdrasil_conf::pale`).
+type Ground = Option<[u8; 3]>;
+
 #[derive(Default)]
 struct Cache {
     found: HashMap<String, Option<PathBuf>>,
-    tex: HashMap<(String, u32), Option<TextureHandle>>,
+    tex: HashMap<(String, u32, Ground), Option<TextureHandle>>,
 }
 
 /// The chain to look icons up in: the pack chosen in Settings > Appearance > Icons first (so another pack changes what is shown),
@@ -103,6 +106,14 @@ fn roots() -> Vec<PathBuf> {
     v
 }
 
+/// The file of a name, which may be a file itself (`paint_file`).
+fn file_of(name: &str) -> Option<PathBuf> {
+    if name.starts_with('/') {
+        return Some(PathBuf::from(name)).filter(|p| p.is_file());
+    }
+    find(name)
+}
+
 /// The icon file for a name in the theme chain, vector first.
 pub fn find(name: &str) -> Option<PathBuf> {
     let exts = ["svg", "png"];
@@ -136,12 +147,12 @@ pub fn find(name: &str) -> Option<PathBuf> {
     None
 }
 
-fn render(path: &Path, px: u32) -> Option<ColorImage> {
+fn render(path: &Path, px: u32, ground: Ground) -> Option<ColorImage> {
     let data = std::fs::read(path).ok()?;
-    drawn(&data, path.extension().is_some_and(|e| e == "png"), px)
+    drawn(&data, path.extension().is_some_and(|e| e == "png"), px, ground)
 }
 
-fn drawn(data: &[u8], png: bool, px: u32) -> Option<ColorImage> {
+fn drawn(data: &[u8], png: bool, px: u32, ground: Ground) -> Option<ColorImage> {
     let mut pm = resvg::tiny_skia::Pixmap::new(px, px)?;
     if png {
         let src = resvg::tiny_skia::Pixmap::decode_png(data).ok()?;
@@ -158,6 +169,9 @@ fn drawn(data: &[u8], png: bool, px: u32) -> Option<ColorImage> {
         let ty = (px as f32 - sz.height() * s) / 2.0;
         resvg::render(&tree, resvg::tiny_skia::Transform::from_scale(s, s).post_translate(tx, ty), &mut pm.as_mut());
     }
+    if let Some(ground) = ground {
+        yggdrasil_conf::pale::outline(pm.data_mut(), px as usize, ground);
+    }
     // tiny-skia is premultiplied; egui wants straight alpha.
     let mut rgba = Vec::with_capacity((px * px * 4) as usize);
     for p in pm.pixels() {
@@ -173,6 +187,10 @@ fn cache(ctx: &Context) -> Arc<Mutex<Cache>> {
 
 /// Paint the first icon of `names` that exists in the theme into `rect`. False if none does.
 pub fn paint(painter: &Painter, rect: Rect, names: &[&str]) -> bool {
+    paint_on(painter, rect, names, None)
+}
+
+fn paint_on(painter: &Painter, rect: Rect, names: &[&str], ground: Ground) -> bool {
     let ctx = painter.ctx();
     refresh(ctx);
     let px = ((rect.width().min(rect.height()) * ctx.pixels_per_point()).ceil() as u32).clamp(16, 512);
@@ -185,11 +203,11 @@ pub fn paint(painter: &Painter, rect: Rect, names: &[&str]) -> bool {
     for name in names {
         // the password box's is drawn in the accent, whatever the pack has
         let own = (*name == password_icon::APP).then(|| password_icon::svg(yggdrasil_conf::appearance::load().accent()));
-        let key = (own.clone().unwrap_or_else(|| name.to_string()), px);
+        let key = (own.clone().unwrap_or_else(|| name.to_string()), px, ground);
         if !c.tex.contains_key(&key) {
             let image = match own {
-                Some(svg) => drawn(svg.as_bytes(), false, px),
-                None => c.found.entry(name.to_string()).or_insert_with(|| find(name)).clone().and_then(|p| render(&p, px)),
+                Some(svg) => drawn(svg.as_bytes(), false, px, ground),
+                None => c.found.entry(name.to_string()).or_insert_with(|| file_of(name)).clone().and_then(|p| render(&p, px, ground)),
             };
             let tex = image.map(|img| ctx.load_texture(format!("sysicon-{name}-{px}"), img, TextureOptions::LINEAR));
             c.tex.insert(key.clone(), tex);
@@ -202,9 +220,23 @@ pub fn paint(painter: &Painter, rect: Rect, names: &[&str]) -> bool {
     false
 }
 
-/// Like `paint`, for an app: an app that no pack has an icon for gets the default app icon, never a blank.
+/// Like `paint`, for an app: an app that no pack has an icon for gets the default app icon, never a blank, and a white icon an edge
+/// in the light style.
 pub fn paint_app(painter: &Painter, rect: Rect, names: &[&str]) -> bool {
-    paint(painter, rect, names) || paint(painter, rect, &[DEFAULT_APP_ICON])
+    let ground = light_page(painter.ctx());
+    paint_on(painter, rect, names, ground) || paint_on(painter, rect, &[DEFAULT_APP_ICON], ground)
+}
+
+/// Like `paint_app`, for an app's icon whose file is known (an SVG or a PNG). False when it cannot be read.
+pub fn paint_file(painter: &Painter, rect: Rect, file: &Path) -> bool {
+    let name = file.to_str().filter(|f| f.starts_with('/'));
+    name.is_some_and(|f| paint_on(painter, rect, &[f], light_page(painter.ctx())))
+}
+
+fn light_page(ctx: &Context) -> Ground {
+    let look = ctx.global_style();
+    let page = look.visuals.panel_fill;
+    (!look.visuals.dark_mode).then_some([page.r(), page.g(), page.b()])
 }
 
 /// Icon names for a folder, by its name ("Documents" gets the documents folder).
@@ -291,8 +323,29 @@ mod tests {
 
     #[test]
     fn the_password_boxs_icon_is_there_without_a_pack() {
-        let img = drawn(password_icon::svg([124, 84, 214]).as_bytes(), false, 56).unwrap();
+        let img = drawn(password_icon::svg([124, 84, 214]).as_bytes(), false, 56, None).unwrap();
         assert_eq!((img[(28, 8)], img[(20, 32)], img[(1, 28)].a()), (Color32::from_rgb(124, 84, 214), Color32::WHITE, 0));
+    }
+
+    #[test]
+    fn a_white_icon_has_an_edge_in_the_light_style_alone() {
+        let file = std::env::temp_dir().join(format!("sysicon-white-{}.svg", std::process::id()));
+        std::fs::write(&file, r##"<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32"><rect x="4" y="4" width="24" height="24" fill="#fff"/></svg>"##)
+            .unwrap();
+        let page = Some([250, 250, 253]);
+        let (plain, edged) = (render(&file, 32, None).unwrap(), render(&file, 32, page).unwrap());
+        assert_eq!((plain[(4, 16)], plain[(16, 16)]), (Color32::WHITE, Color32::WHITE));
+        assert!(edged[(4, 16)].r() < 160 && edged[(16, 16)] == Color32::WHITE, "{:?}", edged[(4, 16)]);
+
+        let ctx = Context::default();
+        let mut seen = vec![];
+        let mut out = ctx.run_ui(Default::default(), |ui| {
+            let r = Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(32.0, 32.0));
+            seen = vec![paint_file(ui.painter(), r, &file), paint_file(ui.painter(), r, Path::new("/no/such/icon.svg"))];
+        });
+        out.textures_delta.clear();
+        assert_eq!(seen[seen.len() - 2..], [true, false]);
+        let _ = std::fs::remove_file(&file);
     }
 
     #[test]

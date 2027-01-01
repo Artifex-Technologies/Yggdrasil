@@ -698,7 +698,8 @@ fn shrink(disk_size: u64, parts: &[Part], largest: u64, needs: u64, wanted: Opti
     let room = install_system::ntfs::room(&used, i128::from(disk_size), (i128::from(c.start), i128::from(c.size)), n.smallest());
     let (least, most) = (needs.div_ceil(GB) * GB, room.most.max(0) as u64 / GB * GB);
     if most < least {
-        let can = if room.most > 0 { format!("can give at most {}", human_size(room.most as u64)) } else { "has no room to give".into() };
+        let can =
+            if room.most > 0 { format!("can give at most {}", less_than(room.most as u64, needs)) } else { "has no room to give".into() };
         return too_small(Some(format!(
             "Windows' C: {can}: Windows uses {} of it and keeps 20 GB or a tenth of it free",
             human_size(n.used.max(0) as u64)
@@ -736,7 +737,7 @@ pub fn gb_slider(ui: &mut egui::Ui, name: &str, says: &str, gib: &mut u64, range
     const FIELD: f32 = 90.0;
     let both = ui.horizontal(|ui| {
         ui.spacing_mut().slider_width = (ui.available_width() - FIELD - 2.0 * ui.spacing().item_spacing.x).max(100.0);
-        let slider = ui.add(egui::Slider::new(gib, range.clone()).show_value(false).step_by(1.0));
+        let slider = ui.add(egui::Slider::new(gib, range.clone()).show_value(false).step_by(1.0).trailing_fill(true));
         let field = egui::DragValue::new(gib).range(range.clone()).speed(1.0).suffix(" GB");
         [slider, ui.add_sized([FIELD, ui.spacing().interact_size.y], field)]
     });
@@ -843,14 +844,31 @@ fn room_hint(lead: &str, needs: u64, largest: u64, open: &str) -> String {
     let has = if largest == 0 {
         "This disk has no free space".to_string()
     } else {
-        format!("The largest free space on this disk is {}", human_size(largest))
+        format!("The largest free space on this disk is {}", less_than(largest, needs))
     };
     format!(
         "{lead}. {has}, and installing beside Windows needs {} in one piece. {open} Disk Management, right-click C:, choose \
          Shrink Volume and enter at least {} MB. Start from this USB stick again afterwards.",
         whole_gb(needs),
-        needs.div_ceil(MIB)
+        shrink_by(needs)
     )
+}
+
+/// The MB to enter in Windows so that NEEDS bytes are free for certain, in full hundreds since somebody carries the number over to
+/// Windows. The free space is counted in whole MiB and ends one MiB before the disk does (`install_system::beside::place`), so up to
+/// two MiB of it are lost when Windows' partition or the disk ends elsewhere.
+fn shrink_by(needs: u64) -> u64 {
+    (needs.div_ceil(MIB) + 2).div_ceil(100) * 100
+}
+
+/// A size that is less than the NEEDS bytes (`whole_gb`) it is named beside: rounded down where it would read as large as those.
+pub fn less_than(b: u64, needs: u64) -> String {
+    let shown = human_size(b);
+    if shown == human_size(needs.div_ceil(GB) * GB) {
+        format!("{:.1} GB", (b * 10 / GB) as f64 / 10.0)
+    } else {
+        shown
+    }
 }
 
 /// A message of the install program's ("the EFI partition ...") as the window's sentences start.
@@ -1556,7 +1574,7 @@ mod tests {
         assert!(
             panel.ends_with(
                 "After those steps, open Disk Management, right-click C:, choose Shrink Volume and enter at least \
-                 30720 MB. Start from this USB stick again afterwards."
+                 30800 MB. Start from this USB stick again afterwards."
             ),
             "{panel}"
         );
@@ -1646,9 +1664,41 @@ mod tests {
             ),
             "{hint}"
         );
-        assert!(hint.contains("enter at least 30720 MB"), "{hint}");
+        assert!(hint.contains("enter at least 30800 MB"), "{hint}");
         assert!(make_room_hint(40 << 30, 3 << 30)
             .contains("The largest free space on this disk is 3.0 GB, and installing beside Windows needs 40 GB"));
+    }
+
+    /// YGG-806: whoever enters the number in Windows gets enough room wherever Windows' partition, the next one or the disk ends; and too
+    /// little room never reads as large as what is needed.
+    #[test]
+    fn the_number_to_enter_in_windows_is_enough() {
+        let (kib, start) = (1024, 101 * MIB);
+        let offs = [0, 4, 16, 512, 1000, 1020];
+        // (25 and 50 GB are full hundreds of MB already, so rounding up alone adds nothing to them)
+        let needs = [30, 31, 21, 25, 50].map(|gb| gb * GB);
+        for (needs, loader) in needs.into_iter().flat_map(|n| [(n, Loader::Grub), (n, Loader::SystemdBoot)]) {
+            let hint = make_room_hint(needs, 0);
+            let mb: u64 = hint.split("enter at least ").nth(1).unwrap().split(' ').next().unwrap().parse().unwrap();
+            let least = needs - if loader == Loader::SystemdBoot { GB } else { 0 };
+            for (at, disk_off) in offs.iter().flat_map(|a| offs.map(|d| (a * kib, d * kib))) {
+                let disk = 500 * GB + disk_off;
+                // C: as the last partition, up to the GPT's copy at the end of the disk (33 sectors), and before a recovery partition
+                let last = (disk - at - 17 * kib) / 512 * 512;
+                let recovery = (last - 750 * MIB, 700 * MIB);
+                for (end, after) in [(last, None), (recovery.0 - 4 * kib, Some(recovery)), (recovery.0, Some(recovery))] {
+                    let c = (start, end - start - mb * MIB);
+                    let used: Vec<(i128, i128)> =
+                        [Some((MIB, 100 * MIB)), Some(c), after].into_iter().flatten().map(|(s, n)| (s.into(), n.into())).collect();
+                    let place = install_system::beside::place(&used, disk.into(), least.into(), loader);
+                    assert!(place.is_ok(), "{needs} bytes, {mb} MB, the disk {disk}, Windows to {end}: {place:?}");
+                }
+            }
+        }
+        assert_eq!(less_than(30 * GB - MIB, 30 * GB), "29.9 GB");
+        assert_eq!(less_than(120 * GB - MIB, 120 * GB), "119.9 GB");
+        assert_eq!([less_than(5 * GB, 30 * GB), less_than(0, 30 * GB)], ["5.0 GB", "0 B"]);
+        assert!(make_room_hint(30 * GB, 30 * GB - MIB).contains("is 29.9 GB, and installing beside Windows needs 30 GB"));
     }
 
     #[test]
