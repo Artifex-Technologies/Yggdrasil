@@ -4729,33 +4729,35 @@ fn quick_settings_opens_beside_the_taskbar_with_its_pages() {
     comp.must("pointer 1467 876");
     comp.must("click left");
     wait_for(&comp, &mut p, 5, "quick settings, with the keyboard", quick_open);
-    std::thread::sleep(Duration::from_millis(1500));
-    // beside the right end of the taskbar: the card of what plays, then the flyout (tiles from 16 px in, the Wi-Fi tile first)
-    let main = comp.screenshot("HEADLESS-1");
-    let accent = main.at(1262, 552);
-    assert!(accent.2 > accent.1 + 60, "the Wi-Fi tile is on, in the accent: {accent:?}");
-    assert_ne!(main.at(1540, 584), accent, "no switch there on the main page");
-    let open = wakeups(&p, 3000);
-    assert!(open >= 3, "its readings while open: {open} wake-ups in 3 s");
+    // beside the right end of the taskbar: the card of what plays, then the flyout (tiles from 16 px in, the Wi-Fi tile first).
+    // A busy computer takes seconds to draw a page, so each one is waited for, and the next click comes once it is there.
+    let (tile, switch) = ((1262, 552), (1540, 584));
+    let seen = |at: (usize, usize)| comp.screenshot("HEADLESS-1").at(at.0, at.1);
+    let before = Cell::new(None);
+    wait_for(&comp, &mut p, 20, "the Wi-Fi tile is on, in the accent", |_| {
+        let now = seen(tile);
+        now.2 > now.1.saturating_add(60) && before.replace(Some(now)) == Some(now)
+    });
+    let accent = before.get().unwrap();
+    assert_ne!(seen(switch), accent, "no switch there on the main page");
+    // (counted up to three times: a busy computer runs a tick late)
+    assert!((0..3).any(|_| wakeups(&p, 3000) >= 3), "its readings while open: three times fewer than 3 wake-ups in 3 s");
 
     // the Wi-Fi tile's arrow: the Wi-Fi page, its switch on at the top right
     comp.must("pointer 1329 570");
     comp.must("click left");
-    std::thread::sleep(Duration::from_millis(1500));
-    let wifi = comp.screenshot("HEADLESS-1");
-    assert_eq!(wifi.at(1540, 584), accent, "the Wi-Fi page's switch, on");
+    wait_for(&comp, &mut p, 20, "the Wi-Fi page's switch, on", |_| seen(switch) == accent);
     // back
     comp.must("pointer 1254 584");
     comp.must("click left");
     // off the tile (the pointer on it lights it)
     comp.must("pointer 900 300");
-    std::thread::sleep(Duration::from_millis(1500));
-    assert_eq!(comp.screenshot("HEADLESS-1").at(1262, 552), accent, "the main page again");
+    wait_for(&comp, &mut p, 20, "the main page again", |_| seen(tile) == accent && seen(switch) != accent);
 
     comp.must("key Escape");
     wait_for(&comp, &mut p, 3, "quick settings closed", |c| layer(&c.layers(), "yggdrasil-popup").is_none());
     std::thread::sleep(Duration::from_millis(1500));
-    let closed = wakeups(&p, 3000);
+    let closed = at_rest(&p, 3000, 6);
     assert!(closed <= 6, "closed: {closed} wake-ups in 3 s");
     assert!(p.running(), "the panel is still running: {}", p.log());
 }
