@@ -8,6 +8,7 @@ use yggdrasil_conf::size::human_size;
 use yggdrasil_ui::{sysicon, theme::Palette};
 
 use crate::appmgr::{self, AppInfo, AppPolicy, Kind, NetMode};
+use crate::flatpak::{Flatpak, Location, Others};
 use crate::icons::Icon;
 use crate::ui::icon_button;
 use crate::{ui, App};
@@ -27,14 +28,25 @@ fn span(secs: u64) -> String {
     match secs {
         0..=59 => format!("{secs} s"),
         60..=3599 => format!("{} min", secs / 60),
+        _ if secs % 3600 < 60 => format!("{} h", secs / 3600),
         _ => format!("{} h {} min", secs / 3600, secs % 3600 / 60),
     }
 }
 
-fn ago(last: u64) -> String {
-    if last == 0 {
-        return "never opened from here".into();
+/// How often it was opened and for how long, for its page.
+fn used(a: &AppInfo) -> String {
+    let opened = match a.launches {
+        _ if a.last_used == 0 => "Never opened from here".to_string(),
+        1 => format!("Opened once from here, {}", ago(a.last_used)),
+        n => format!("Opened {n} times from here, last {}", ago(a.last_used)),
+    };
+    match a.seconds {
+        0 => opened,
+        s => format!("{opened}. Used for {} in total", span(s)),
     }
+}
+
+fn ago(last: u64) -> String {
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
     let s = now.saturating_sub(last);
     match s {
@@ -283,7 +295,8 @@ impl App {
         if let Some((id, what)) = action {
             let app = apps.iter().find(|a| a.id == id).cloned();
             match (what, app) {
-                ("open", _) => self.app_sel = Some(id),
+                // (what a Flatpak app may see is read anew: another program may have changed it)
+                ("open", _) => (self.app_sel, self.flatpak) = (Some(id), None),
                 ("remove", _) => self.app_confirm = Some(Confirm::Remove(id)),
                 ("close", Some(a)) => self.change(ctx, move || stop_app(&a)),
                 ("restart", Some(a)) => self.change(ctx, move || {
@@ -306,12 +319,9 @@ impl App {
         ui.add_space(6.0);
         ui.horizontal(|ui| {
             app_icon(ui, pal, &a, 40.0);
-            ui.vertical(|ui| {
-                ui.label(RichText::new(yggdrasil_ui::lookalike::visible(&a.name)).size(20.0).strong());
-                if !a.comment.is_empty() {
-                    ui.add(egui::Label::new(RichText::new(&a.comment).size(12.0).color(pal.dim)).wrap());
-                }
-            });
+            // (its name stands above, in the path)
+            let words = if a.comment.is_empty() { &a.id } else { &a.comment };
+            ui.add(egui::Label::new(RichText::new(words).color(pal.dim)).wrap());
         });
         // a name that imitates another (letters of another alphabet, hidden characters): what it really is
         if let Some((why, what)) = crate::privpack::name_warning(&a.name, &a.exec, self.lookalike_warn) {
@@ -438,32 +448,19 @@ impl App {
                     startup = Some(on);
                 }
             });
-            ui::row(
-                ui,
-                pal,
-                false,
-                "Status",
-                Some(&format!(
-                    "Opened {} time{} from here, last {}. Used for {} in total",
-                    a.launches,
-                    if a.launches == 1 { "" } else { "s" },
-                    ago(a.last_used),
-                    span(a.seconds)
-                )),
-                |ui| {
-                    if icon_button(ui, pal, Icon::Close, "Close", !a.running.is_empty(), false).clicked() {
-                        close = true;
-                    }
-                    if icon_button(ui, pal, Icon::Restart, "Restart", !a.running.is_empty(), false).clicked() {
-                        restart = true;
-                    }
-                    ui.label(RichText::new(if a.running.is_empty() { "Not running" } else { "Running" }).color(if a.running.is_empty() {
-                        pal.dim
-                    } else {
-                        pal.accent
-                    }));
-                },
-            );
+            ui::row(ui, pal, false, "Status", Some(&used(&a)), |ui| {
+                if icon_button(ui, pal, Icon::Close, "Close", !a.running.is_empty(), false).clicked() {
+                    close = true;
+                }
+                if icon_button(ui, pal, Icon::Restart, "Restart", !a.running.is_empty(), false).clicked() {
+                    restart = true;
+                }
+                ui.label(RichText::new(if a.running.is_empty() { "Not running" } else { "Running" }).color(if a.running.is_empty() {
+                    pal.dim
+                } else {
+                    pal.accent
+                }));
+            });
             if let Some((got, sent)) = a.bytes {
                 let words = format!("{} received and {} sent in the last 30 days", human_size(got), human_size(sent));
                 ui::row(ui, pal, false, "Internet", Some(&words), |_| {});
@@ -493,8 +490,13 @@ impl App {
             );
         });
 
-        // the sandbox is bubblewrap's: without it there is no sandbox section at all
-        if appmgr::has_sandbox() && std::path::Path::new("/usr/bin/bwrap").exists() {
+        if a.flatpak {
+            self.flatpak_group(ui, pal, ctx, &a);
+        }
+
+        // the sandbox is bubblewrap's: without it there is no sandbox section at all. A Flatpak app has Flatpak's, above (one that
+        // was put into this one earlier can still be taken out)
+        if appmgr::has_sandbox() && (!a.flatpak || a.policy.sandbox) && std::path::Path::new("/usr/bin/bwrap").exists() {
             ui::group(ui, pal, Some("Privacy sandbox (experimental)"), |ui| {
                 let mut p = a.policy.clone();
                 let mut changed = false;
@@ -606,6 +608,67 @@ impl App {
                 stop_app(&app)?;
                 std::thread::sleep(std::time::Duration::from_millis(900));
                 appmgr::launch(&app)
+            });
+        }
+    }
+
+    /// What a Flatpak app may see (flatpak.rs): where the computer is, and the other programs.
+    fn flatpak_group(&mut self, ui: &mut egui::Ui, pal: &Palette, ctx: &egui::Context, a: &AppInfo) {
+        let access = match &self.flatpak {
+            Some((id, access)) if *id == a.id => *access,
+            _ => {
+                self.flatpak = Some((a.id.clone(), None));
+                let (tx, ctx, id) = (self.tx.clone(), ctx.clone(), a.id.clone());
+                std::thread::spawn(move || {
+                    let access = Flatpak::here().access(&id);
+                    let _ = tx.send(crate::Msg::Flatpak(id, access));
+                    ctx.request_repaint();
+                });
+                None
+            }
+        };
+        let Some(access) = access else { return };
+        type Set = fn(&Flatpak, &str, bool) -> Result<(), String>;
+        let mut set: Option<(Set, bool)> = None;
+        ui::group(ui, pal, Some("Privacy"), |ui| {
+            if let Some(l) = access.location {
+                let words = match l {
+                    Location::Off => "Off: it is not told where you are",
+                    Location::Asks => "It asks you the first time",
+                    Location::Allowed => "You allowed it to see where you are",
+                    Location::Direct => "It can see where you are without asking",
+                };
+                ui::row(ui, pal, true, "Location", Some(words), |ui| {
+                    let mut on = l != Location::Off;
+                    if ui::switch(ui, pal, &mut on).changed() {
+                        set = Some((Flatpak::set_location, on));
+                    }
+                });
+            }
+            let first = access.location.is_none();
+            let words = match access.others {
+                Others::Hidden => "No: Flatpak hides them from it",
+                Others::Off => "Off: it cannot see what else is running",
+                Others::On => "It can see and control them. Some editors and terminals need this",
+            };
+            ui::row(ui, pal, first, "Can see other programs", Some(words), |ui| {
+                // (an app that does not ask for it has nothing to switch)
+                let mut on = access.others == Others::On;
+                if access.others != Others::Hidden && ui::switch(ui, pal, &mut on).changed() {
+                    set = Some((Flatpak::set_others, on));
+                }
+            });
+            if !a.running.is_empty() {
+                ui::footnote(ui, pal, "A change counts from the next time the app opens.");
+            }
+        });
+        if let Some((set, on)) = set {
+            let (tx, id) = (self.tx.clone(), a.id.clone());
+            self.change(ctx, move || {
+                let f = Flatpak::here();
+                let done = set(&f, &id, on);
+                let _ = tx.send(crate::Msg::Flatpak(id.clone(), f.access(&id)));
+                done
             });
         }
     }
@@ -771,6 +834,43 @@ mod tests {
         let there = [said("other"), said("cloud-waiting/work/saved 2026-12-24 07-00-00")];
         let _ = std::fs::remove_dir_all(&h);
         assert_eq!(there, [false, true]);
+    }
+
+    /// A Flatpak app's page has Flatpak's own sandbox, and not ours, unless the app was put into ours earlier. What is not there is
+    /// not shown: the location on a computer without a location service, a switch for what the app does not ask for.
+    #[test]
+    fn how_an_app_was_used_is_said_in_plain_words() {
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
+        let said = |launches, last_used, seconds| used(&AppInfo { launches, last_used, seconds, ..Default::default() });
+        assert_eq!(said(0, 0, 0), "Never opened from here");
+        assert_eq!(said(0, 0, 90), "Never opened from here. Used for 1 min in total");
+        assert_eq!(said(1, now - 600, 180_000), "Opened once from here, 10 min ago. Used for 50 h in total");
+        assert_eq!(said(7, now - 7200, 3720), "Opened 7 times from here, last 2 h ago. Used for 1 h 2 min in total");
+    }
+
+    #[test]
+    fn a_flatpak_apps_page_says_what_it_may_see() {
+        use crate::flatpak::Access;
+        let mut a = App::bare();
+        let app = AppInfo { id: "org.example.App".into(), name: "Example".into(), flatpak: true, ..Default::default() };
+        a.data.installed = Some(vec![app]);
+        a.app_sel = Some("org.example.App".into());
+        let (ctx, pal) = (egui::Context::default(), yggdrasil_ui::theme::palette(true));
+        let mut page = |access: Option<Access>| {
+            a.flatpak = Some(("org.example.App".into(), access));
+            let mut frame = || ui::headless::frame(&ctx, vec![], |ui| a.page_apps(ui, &pal, &ui.ctx().clone()));
+            frame();
+            frame().into_iter().map(|(t, _)| t).collect::<Vec<String>>()
+        };
+        let has = |page: &[String], words: &str| page.iter().any(|t| t == words);
+        let all = page(Some(Access { location: Some(Location::Asks), others: Others::On }));
+        assert!(has(&all, "Location") && has(&all, "It asks you the first time"), "{all:?}");
+        assert!(has(&all, "It can see and control them. Some editors and terminals need this"), "{all:?}");
+        assert!(!all.iter().any(|t| t.starts_with("Privacy sandbox")), "{all:?}");
+        let less = page(Some(Access { location: None, others: Others::Hidden }));
+        assert!(!has(&less, "Location") && has(&less, "No: Flatpak hides them from it"), "{less:?}");
+        // Flatpak does not know it: nothing is claimed
+        assert!(!has(&page(None), "Can see other programs"));
     }
 
     #[test]
