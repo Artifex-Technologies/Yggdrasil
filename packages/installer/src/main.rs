@@ -712,6 +712,14 @@ fn run_lines(cmd: &str, args: &[&str]) -> Vec<String> {
         .unwrap_or_default()
 }
 
+/// What an encrypted install says of the mount points OPEN, whose partitions it keeps.
+fn kept_open(open: &[String]) -> String {
+    match open {
+        [one] => format!("{one} is kept as it is and not encrypted"),
+        some => format!("{} are kept as they are and not encrypted", listed(some)),
+    }
+}
+
 /// The warning for an encrypted disk with a keyboard that is not plain US: the boot menu (GRUB) reads the password with the US
 /// layout, so letters that sit elsewhere on this keyboard come out differently there. None for US, and with systemd-boot,
 /// whose start-up image asks for the password with the keyboard chosen (the new system's vconsole.conf).
@@ -921,6 +929,8 @@ struct App {
     /// The OS's boot loader (its installer integration's `boot_loader`): GRUB, or systemd-boot with a boot partition beside
     /// Windows.
     boot_loader: Loader,
+    /// What the OS keeps on / (its installer integration's `on_root`): no partition of its own is offered for it.
+    on_root: Vec<String>,
     /// What this computer says of Secure Boot, when the OS has the install set it up (its integration's `secure_boot`).
     secure_boot: Option<secure_boot::Here>,
     manual: partitions::Layout,
@@ -1342,6 +1352,7 @@ impl App {
             mode_chosen: false,
             min_bytes: u64::try_from(settings.min_bytes).unwrap_or(u64::MAX),
             boot_loader: settings.boot_loader,
+            on_root: settings.on_root,
             // (the tests say themselves what the computer is)
             secure_boot: if cfg!(test) {
                 None
@@ -1800,7 +1811,7 @@ impl App {
         shown.filter(|_| self.mode_chosen && self.way == Way::Manual).or(self.chosen_disk())
     }
 
-    /// Only / is encrypted: the parts of the new system on partitions of their own that are not, while encryption is on ("/home").
+    /// What is formatted is encrypted: the parts of the new system on partitions that are kept as they are, while encryption is on ("/home").
     fn left_open(&self) -> Vec<String> {
         let layout = self.layout().filter(|_| self.encrypt);
         layout.map(|l| l.unencrypted(&self.disks)).unwrap_or_default()
@@ -2311,7 +2322,7 @@ impl App {
                     Some((_, why)) => Some(format!("Windows' C: could not be checked, so it cannot be shrunk ({why})")),
                     None => self.probing(shown).then(|| "Checking whether Windows' C: can be shrunk…".into()),
                 };
-                partitions::ui(ui, pal, &mut self.manual, &self.disks, unread.as_deref());
+                partitions::ui(ui, pal, &mut self.manual, &self.disks, unread.as_deref(), &self.on_root);
                 if let Some((needs_all, unplugged)) = self.needs_all_disks() {
                     ui.add_space(6.0);
                     ui.add(egui::Label::new(RichText::new(needs_all).color(if unplugged { pal.amber } else { pal.dim })).wrap());
@@ -2319,28 +2330,17 @@ impl App {
             }
         }
         ui.add_space(16.0);
-        let what = if self.way == Way::Erase { "Encrypt the disk (recommended)" } else { "Encrypt the system partition (/, recommended)" };
+        let what = if self.way == Way::Erase { "Encrypt the disk (recommended)" } else { "Encrypt the system's partitions (recommended)" };
         steady(ui, "encrypt", |ui| ui.checkbox(&mut self.encrypt, what));
-        let part = if self.way == Way::Erase { "disk" } else { "system partition" };
-        ui.label(RichText::new(format!("Without this password nobody can read the {part}, even with the computer in hand. It is asked each time the computer starts. If you forget it, the data cannot be recovered.")).color(pal.dim));
+        let part = if self.way == Way::Erase { "the disk" } else { "what is encrypted" };
+        ui.label(RichText::new(format!("Without this password nobody can read {part}, even with the computer in hand. It is asked each time the computer starts. If you forget it, the data cannot be recovered.")).color(pal.dim));
         let open = self.left_open();
         if !open.is_empty() {
-            let words = |n: usize| if n == 1 { ("is", "it") } else { ("are", "them") };
-            let (is, it) = words(open.len());
-            // (swap is a partition or nothing: it cannot go onto /)
-            let on_root: Vec<String> = open.iter().filter(|m| *m != "swap").cloned().collect();
-            let advice = match &on_root[..] {
-                [] => String::new(),
-                some => format!(" Leave {} on the system partition (/) to encrypt {} too.", listed(some), words(some.len()).1),
-            };
+            // (without the advice to format it, which would erase the files it is kept for)
+            let it = if open.len() == 1 { "it" } else { "them" };
+            let said = format!("{}: anyone who has the disk can read {it}.", kept_open(&open));
             ui.add_space(4.0);
-            ui.add(
-                egui::Label::new(
-                    RichText::new(format!("{} {is} not encrypted: anyone who has the disk can read {it}.{advice}", listed(&open)))
-                        .color(pal.amber),
-                )
-                .wrap(),
-            );
+            ui.add(egui::Label::new(RichText::new(said).color(pal.amber)).wrap());
         }
         if self.encrypt {
             ui.add_space(6.0);
@@ -3876,8 +3876,7 @@ impl App {
                         let encryption = match (self.encrypt, &open[..]) {
                             (false, _) => "off".to_string(),
                             (true, []) => "on".to_string(),
-                            (true, [_]) => format!("on, for the system partition: {} is not encrypted", listed(&open)),
-                            (true, _) => format!("on, for the system partition: {} are not encrypted", listed(&open)),
+                            (true, _) => format!("on; {}", kept_open(&open)),
                         };
                         let rows = [
                             ("Language", self.languages.label(&self.locale)),
@@ -7726,21 +7725,40 @@ mod tests {
         assert_eq!(app.needs_all_disks(), None);
     }
 
-    /// Only / is encrypted: the page and the Summary say which of the partitions chosen are not, and nothing of the kind without them.
+    /// What is formatted is encrypted: the page and the Summary say which of the partitions chosen are kept and are not, and nothing of the kind
+    /// without them.
     #[test]
     fn what_is_not_encrypted_is_said() {
         let mut app = App::new();
         app.demo("disk-two");
         assert!(app.encrypt);
-        let note = "/home is not encrypted";
-        assert!(window_says(&mut app).iter().any(|t| t.starts_with(note)));
+        assert!(!window_says(&mut app).iter().any(|t| t.contains("not encrypted")), "a new /home is encrypted too");
+        // /home, and then swap as well, on partitions that are kept
+        let keep = |app: &mut App, uses: &[(usize, &str)]| {
+            let home = &app.disks[0];
+            app.manual.show(&home.path);
+            let here = app.manual.here();
+            here.create.clear();
+            for (n, mount) in uses {
+                here.set_use(&home.parts[*n].path, Some(partitions::Use { mount: mount.to_string(), format: None }));
+            }
+        };
+        keep(&mut app, &[(1, "/home")]);
+        let note = "/home is kept as it is and not encrypted";
+        let said = window_says(&mut app);
+        assert!(said.contains(&format!("{note}: anyone who has the disk can read it.")));
+        assert!(said.iter().any(|t| t.starts_with("Without this password nobody can read what is encrypted, ")), "{said:?}");
+        keep(&mut app, &[(1, "/home"), (2, "swap")]);
+        let both = "/home and swap are kept as they are and not encrypted: anyone who has the disk can read them.";
+        assert!(window_says(&mut app).contains(&both.to_string()));
         app.encrypt = false;
-        assert!(!window_says(&mut app).iter().any(|t| t.contains(note)));
+        assert!(!window_says(&mut app).iter().any(|t| t.contains("not encrypted")));
         let mut app = App::new();
         app.demo("summary-two");
         let said = window_says(&mut app);
-        assert!(said.iter().any(|t| t == "on, for the system partition: /home is not encrypted"), "{said:?}");
-        assert!(said.contains(&"Changes to the disks".to_string()));
+        assert!(said.contains(&"on".to_string()) && said.contains(&"Changes to the disks".to_string()), "{said:?}");
+        keep(&mut app, &[(1, "/home")]);
+        assert!(window_says(&mut app).contains(&format!("on; {note}")));
         let mut app = App::new();
         app.demo("disk-manual");
         assert!(app.left_open().is_empty());
@@ -8055,16 +8073,5 @@ mod tests {
             wait_for_checks(&mut app);
             assert_eq!(app.confirm_erase, asks);
         }
-    }
-
-    /// Swap is a partition or nothing: nobody is told to leave it on /.
-    #[test]
-    fn the_advice_about_encryption_leaves_swap_out() {
-        let mut app = App::new();
-        app.demo("disk-two");
-        app.manual.show("/dev/nvme0n1");
-        app.manual.here().uses[0].1 = partitions::Use { mount: "swap".into(), format: Some("swap".into()) };
-        let said = window_says(&mut app);
-        assert!(said.contains(&"swap is not encrypted: anyone who has the disk can read it.".to_string()), "{said:?}");
     }
 }
