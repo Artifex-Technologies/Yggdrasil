@@ -19,8 +19,9 @@ testing = []
 # Every app here names the same list: Cargo turns a dependency's defaults on when any crate asks for them
 eframe = { version = "0.38.0", default-features = false, features = ["accesskit", "clipboard", "default_fonts", "links", "wayland", "wgpu", "x11"] }
 # egui itself (the one eframe uses) for its own emoji and symbol fonts behind the system font (fonts.rs): since 0.37 they are a
-# feature of their own, which eframe leaves off (it would take emoji from the system font scan instead)
-egui = { version = "0.38.0", default-features = false, features = ["monochrome_emoji_fonts"] }
+# feature of their own, which eframe leaves off (it would take emoji from the system font scan instead).
+# "experimental" opens its interface for a widget's own style: theme.rs draws the line around a text box in use by it
+egui = { version = "0.38.0", default-features = false, features = ["experimental", "monochrome_emoji_fonts"] }
 yggdrasil-conf = { path = "../yggdrasil-conf" }
 # fonts.rs: the CJK and Arabic fonts mapped from their files, not read (already in the tree through winit's Wayland side)
 memmap2 = "0.9"
