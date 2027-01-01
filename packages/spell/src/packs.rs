@@ -92,11 +92,27 @@ pub fn installed_in(dirs: &[PathBuf]) -> Vec<Pack> {
     out
 }
 
-/// The words of the packs that are on, and of every installed pack (to take out of the apps' lists what a switched-off pack put there).
+/// The words of the packs that are on, and those of each installed pack that is off (to take out of the apps' lists what it put there).
 #[derive(Default, Debug, Clone)]
 pub struct PackWords {
     pub on: BTreeSet<String>,
-    pub all: BTreeSet<String>,
+    pub off: Vec<BTreeSet<String>>,
+}
+
+impl PackWords {
+    /// What packs that are off have put into an app's list of these words. A sync puts all of a pack there, and an app that still has
+    /// it in memory writes all of it back: with more than half of a pack in the list, its words are the pack's. Fewer were added in
+    /// the app itself, by somebody who was shown them as misspelt.
+    pub fn left_by_packs(&self, words: &BTreeSet<String>) -> BTreeSet<String> {
+        let mut left = BTreeSet::new();
+        for pack in &self.off {
+            let (there, gone): (Vec<&String>, Vec<&String>) = pack.difference(&self.on).partition(|w| words.contains(*w));
+            if there.len() > gone.len() {
+                left.extend(there.into_iter().cloned());
+            }
+        }
+        left
+    }
 }
 
 pub fn words_for(on_ids: &[String]) -> PackWords {
@@ -117,9 +133,10 @@ pub fn words_for(on_ids: &[String]) -> PackWords {
             })
             .collect();
         if on_ids.contains(&p.id) {
-            w.on.extend(words.iter().cloned());
+            w.on.extend(words);
+        } else {
+            w.off.push(words.into_iter().collect());
         }
-        w.all.extend(words);
     }
     w
 }
