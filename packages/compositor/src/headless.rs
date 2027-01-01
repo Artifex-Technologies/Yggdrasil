@@ -643,9 +643,10 @@ impl Headless {
     /// frame callbacks go out, timed at that vblank), a screen whose hold ended sends the callbacks it owes, and each screen
     /// that changed and is neither queued nor held is drawn. A frame with a change is queued for the next vblank on the
     /// screen's grid; one with none holds the screen until then. With `all` (a screenshot shows what is pending) every screen
-    /// is drawn now, held, queued or not. The work that follows every pass is done whichever screens were drawn.
+    /// is drawn now, held, queued or not.
     fn pass(&mut self, app: &mut App, all: bool) {
         self.sync(app);
+        app.clock.begin_pass();
         let now = Instant::now();
         let mono = app.mono_now();
         for s in &mut self.screens {
@@ -787,15 +788,15 @@ impl Headless {
         self.serve_copies(app);
         self.serve_captures(app);
         self.look_at_corners(app);
-        // an animation running: its next frame, at each screen's own rate (not after a pass that looked at no screen: they all
-        // wait for a vblank then, and asking again would turn the loop round until it comes)
-        if looked && app.animating() {
-            app.wake();
+        // what follows a pass that drew, as on the hardware backend (an animation's next frame is at each screen's own rate: after a
+        // pass that looked at no screen they all wait for a vblank, and asking again would turn the loop round until it comes)
+        if looked {
+            app.keep_moving();
+            app.refresh_space();
+            app.foreign_refresh(None);
+            app.workspaces_refresh();
+            app.popups.cleanup();
         }
-        app.refresh_space();
-        app.foreign_refresh();
-        app.workspaces_refresh();
-        app.popups.cleanup();
         let _ = app.display_handle.flush_clients();
     }
 

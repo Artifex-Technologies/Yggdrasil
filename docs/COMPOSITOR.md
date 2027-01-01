@@ -223,11 +223,16 @@ faster one at its rate, instead of every screen's frames following whichever fli
   drawn again. A program's new frame right after input is still drawn at once and flips at the next vblank. A program that
   commits nothing in a loop gets at most one pass a refresh, the full screen window included; another program's new frame on that
   screen waits for the same vblank, up to one refresh.
-- **Only the screens a change touched** are drawn: a window's commit draws the screens it is on (when it moved or changed size,
-  those it was on as well), its menu's the screens the window and its menus were and are on, a panel's its own screen, the
-  pointer's move the screens its picture was and is on (near an edge, both). Keys, buttons and the wheel still wake every
-  screen, and so does the commit of an X11 window or menu (Smithay may count it on the wrong screen), of a window sliding or
-  fading, and of a panel's menu.
+- **Only the screens a change touched** are drawn (`src/state/screens.rs`): a window's commit draws the screens its picture and its
+  menus are on and those whose last picture still has them, an X11 menu's or tooltip's the same, a panel's and its menu's the
+  panel's screen, the pointer's move the screens its picture was and is on (near an edge, both). When a window moved or changed
+  size, the screens its border, shadow and controls reach are drawn too; at rest they are not, so a window beside another screen
+  leaves that one alone. While a window slides, grows or fades, its commits and the animation's own frames draw every screen between where
+  it is and where it goes, and none when nobody sees it (behind the lock, on a dark screen). A window that is minimized or on
+  another workspace draws none. All of this follows from where the compositor draws a window, for X11 windows as well: Smithay's
+  `Space` believes any shadow an X11 window names and can have it on the wrong screen. Keys, buttons and the wheel still wake every
+  screen, and so do a menu that goes, the commit of a drag's icon, and a window's or a menu's while the window switcher or the workspace
+  chooser is open. All screens drawn in one pass show the animations at the same time, so an animation ends on all of them.
 - **Over a full screen window at a fixed refresh** anything that is not that window's own frame (the pointer, a notification, a
   panel) waits for its next frame, or is drawn by itself shortly before the vblank it would have been shown at anyway (the time the
   screen takes to draw and 2 ms more): a flip that is queued cannot be taken back, so one queued early for the pointer kept the
@@ -243,7 +248,7 @@ faster one at its rate, instead of every screen's frames following whichever fli
   under a full screen window, on a dark screen or behind the lock, and it learns at once when it is seen again.
 - **Headless**, each output has its own rate (`--output 640x480@1@30`, 60 Hz unless given) and flips on its own simulated vblanks,
   so the tests above run in CI. `tests/pacing.rs` holds them: the rates per screen, a window moved and straddling, a commit
-  drawing only its screen, the first vblank after a key, a full screen window's frame after something else changed over it, the empty-commit loop, the covered and dark windows, the waiting wallpaper, the frame-times
+  drawing only its screen (X11 windows and menus in `tests/x11.rs`), an animation only those on its way, the first vblank after a key, a full screen window's frame after something else changed over it, the empty-commit loop, the covered and dark windows, the waiting wallpaper, the frame-times
   stream and a colour filter's rate.
 - **Measuring**: `yggdrasil-compositor ctl frame-times NAME` prints a line for each page flip of a screen (when, the gap since
   the one before, whether it carried a new frame of the full screen window and how long after that window's commit). The format
