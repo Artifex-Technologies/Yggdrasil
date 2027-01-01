@@ -7395,7 +7395,7 @@ fn the_smallest_screen_has_room_for_a_notification() {
     let all = [said(1, "Mail", "Lunch at noon?", "At the corner"), said(2, "Updates", "Three updates", "They wait")];
     let mut t = Asked::start_on(ONE_SCREEN, &panel, "", &[("YGGDRASIL_PANEL_TOAST_MS", "60000")], |dir| kept_before(dir, &all));
     for l in [NOTCH, CENTRE, PANE] {
-        let (w, h) = t.on_screen("1024x600", 250, l);
+        let (w, _) = t.on_screen("1024x600", 250, l);
         t.panel_call(l.open);
         // the light letters of a title and of its text, each in a row of its own: how many such lines are in this place
         let lines = |t: &Asked, (x, y, w, h): (i32, i32, i32, i32)| {
