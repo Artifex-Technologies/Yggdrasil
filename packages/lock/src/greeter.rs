@@ -20,6 +20,8 @@
 
 // shared with the lock screen, which also reads its own lock.conf, wallpaper and avatar
 mod a11y;
+#[cfg(test)]
+mod apart;
 #[allow(dead_code)] // shared with the lock screen: the signed-in account's own look is the lock's only
 mod design;
 mod draw;

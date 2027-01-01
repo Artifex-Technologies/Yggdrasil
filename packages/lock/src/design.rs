@@ -12,6 +12,9 @@ use tiny_skia::{Color, FilterQuality, GradientStop, LinearGradient, Paint, Pixma
 use crate::draw::{self, fill_circle, fill_rounded, Fonts, Rgba};
 use crate::readable::{self, Words, LARGE, SMALL};
 use crate::{osk, rain};
+use room::{Kind, Room, Row, Sheet, Stack, EDGE, LEAST};
+
+mod room;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Design {
@@ -73,6 +76,17 @@ pub struct Characters {
     logo: Option<Pixmap>,
 }
 
+#[cfg(test)]
+impl Characters {
+    /// A plain logo, and no characters.
+    #[allow(dead_code)] // the login screen's tests only
+    pub fn with_logo() -> Characters {
+        let mut logo = Pixmap::new(40, 40).unwrap();
+        logo.fill(Color::WHITE);
+        Characters { atlas: None, logo: Some(logo) }
+    }
+}
+
 /// The chosen design (Split unless lock.conf says otherwise).
 pub fn chosen() -> Design {
     Design::parse(yggdrasil_conf::lock::chosen()).unwrap_or(Design::Split)
@@ -99,8 +113,8 @@ pub struct Scene<'a> {
     pub accent: Rgba,
     /// The login screen's power buttons (the lock has none), drawn bottom right.
     pub power: &'a [PowerButton<'a>],
-    /// How far down the drop-downs in the login screen's top left corner reach (`picker::reach`), 0 without any.
-    pub drops: f32,
+    /// How far to the right and down the drop-downs in the login screen's top left corner reach (`picker::reach`), 0 without any.
+    pub drops: (f32, f32),
     /// The password field has the keyboard focus (not a power button): its accent edge is drawn bright.
     pub field_focus: bool,
     /// Bigger text, high contrast (Settings > Accessibility: the login screen's copy, the lock screen the account's own).
@@ -433,6 +447,8 @@ fn flat(r: u8, g: u8, b: u8, a: u8) -> Paint<'static> {
 
 fn avatar(pix: &mut Pixmap, s: &Scene, ink: &Ink, cx: f32, cy: f32, r: f32) {
     fill_circle(pix, cx, cy, r + 3.0, ink.or((255, 255, 255, 60), WHITE));
+    #[cfg(test)]
+    readable::tests::placed("(picture)", 0.0, (cx - r - 3.0, cy - r - 3.0, 2.0 * r + 6.0, 2.0 * r + 6.0));
     match (s.avatar, s.initials) {
         (None, Some(letters)) => {
             fill_circle(pix, cx, cy, r, ink.accent);
@@ -546,14 +562,10 @@ fn field(pix: &mut Pixmap, s: &Scene, ink: &Ink, (x, y, w, h): Area) {
     }
 }
 
-fn message(pix: &mut Pixmap, s: &Scene, ink: &Ink, x: f32, y: f32, size: f32) {
+/// What there is to say, in the designs that have it in the picture with the rest.
+fn message(pix: &mut Pixmap, s: &Scene, ink: &Ink, said: &Said) {
     if !s.message.is_empty() {
-        let said =
-            Words { font: &s.fonts.regular, size, x, cy: y, ink: if s.hint { ink.hint } else { ink.error }, text: s.message, least: SMALL };
-        if ink.over {
-            readable::shade_behind(pix, &[&said]);
-        }
-        said.draw(pix);
+        say_line(pix, &said.lines(&s.fonts.regular, s.message, if s.hint { ink.hint } else { ink.error }), ink);
     }
 }
 
@@ -575,12 +587,47 @@ struct Said {
     at: Side,
     cy: f32,
     size: f32,
-    /// It gets smaller where it would reach further right than this.
-    end: Option<f32>,
+    /// It begins no further to the left than here, and is no longer than this: it gets smaller then.
+    from: f32,
+    room: f32,
+    /// There is room for a second line under it, which comes first.
+    two: bool,
     /// With nothing to say it says what the keys do.
     help: bool,
 }
 
+impl Said {
+    /// At `size`, with all the width of a picture `w` wide.
+    fn new(at: Side, cy: f32, size: f32, w: f32) -> Said {
+        Said { at, cy, size, from: 8.0, room: if let Side::Left(x) = at { w - 8.0 - x } else { w - 16.0 }, two: false, help: false }
+    }
+
+    /// `text` in one line, or in two.
+    fn lines<'a>(&self, font: &'a ab_glyph::FontVec, text: &'a str, ink: Rgba) -> Vec<Words<'a>> {
+        let room = self.room;
+        let whole = fitting(font, self.size, text, room);
+        let in_two = |size: f32| {
+            let fits = |part: &str| draw::text_width(font, size, part) <= room;
+            let (first, second) = text.rmatch_indices(' ').map(|(i, _)| text.split_at(i)).find(|(first, _)| fits(first))?;
+            // (a dot between two things said is not needed where the line ends)
+            let (first, second) = (first.trim_end_matches([' ', '\u{b7}']), second.trim_start_matches([' ', '\u{b7}']));
+            fits(second).then(|| vec![first, second])
+        };
+        let sizes = std::iter::successors(Some(self.size), |size| Some(size * 0.96)).take_while(|size| self.two && *size > whole);
+        let (size, lines) = sizes.filter_map(|size| Some((size, in_two(size)?))).next().unwrap_or_else(|| (whole, vec![text]));
+        let line = |(i, text): (usize, &'a str)| {
+            let long = draw::text_width(font, size, text);
+            let x = match self.at {
+                Side::Left(x) => x,
+                Side::Middle(cx) => (cx - long / 2.0).min(self.from + room - long).max(self.from),
+            };
+            Words { font, size, x, cy: self.cy + i as f32 * 1.2 * size, ink, text, least: SMALL }
+        };
+        lines.into_iter().enumerate().map(line).collect()
+    }
+}
+
+#[derive(Clone, Copy)]
 enum Side {
     Left(f32),
     Middle(f32),
@@ -624,26 +671,16 @@ fn typed(pix: &mut Pixmap, s: &Scene, p: &Place) {
     if text.is_empty() {
         return;
     }
-    let (font, end) = (&s.fonts.regular, said.end.unwrap_or(f32::INFINITY));
-    let size = fitting(font, said.size, text, end - 20.0);
-    let x = match said.at {
-        Side::Left(x) => x,
-        Side::Middle(cx) => {
-            let long = draw::text_width(font, size, text);
-            let x = cx - long / 2.0;
-            if said.end.is_some() {
-                x.min(end - long).max(20.0)
-            } else {
-                x
-            }
-        }
-    };
     let ink = if help || s.hint { p.ink.hint } else { p.ink.error };
-    let line = Words { font, size, x, cy: said.cy, ink, text, least: SMALL };
-    if p.ink.over {
-        readable::shade_behind(pix, &[&line]);
+    say_line(pix, &said.lines(&s.fonts.regular, text, ink), &p.ink);
+}
+
+/// What is said under the field.
+fn say_line(pix: &mut Pixmap, lines: &[Words], ink: &Ink) {
+    if ink.over {
+        readable::shade_behind(pix, &lines.iter().collect::<Vec<_>>());
     }
-    line.draw(pix);
+    lines.iter().for_each(|l| l.draw(pix));
 }
 
 /// The lock screen at rest: the wallpaper, sharp and whole, with the time and the date where the design has them, and nothing of the
@@ -812,45 +849,92 @@ fn power_buttons(pix: &mut Pixmap, s: &Scene, height: f32) {
     }
 }
 
-/// Split without its pane.
-fn split_rest(pix: &mut Pixmap, s: &Scene) {
-    let h = pix.height() as f32;
-    let (ink, t) = (ink(s), text_scale(s, h));
-    background(pix, s, 0);
-    shade_top_bottom(pix, s, 64, 115);
-    // the clock, bottom left
+/// How wide Split's pane is, and the clock and the date beside it. Where not even smaller ones have room there, the pane takes the whole
+/// picture, and they stand in it.
+fn beside_pane<'a>(s: &'a Scene, ink: &Ink, w: f32, h: f32) -> (f32, Option<Vec<Words<'a>>>) {
+    let t = text_scale(s, h);
+    let wide = (w * 0.34 * t).clamp(420.0 * t, 560.0 * t).min(w);
+    // on a whole pixel: the 1-pixel edge at a fractional place trips tiny-skia's anti-aliasing (a debug assertion in
+    // hairline_aa, found by the compositor's headless test at 1280x720), and a whole pixel is crisper anyway
+    let left = (w - wide).round();
+    let clock = split_clock(s, ink, w, h, left);
+    (if clock.is_some() { left } else { 0.0 }, clock)
+}
+
+/// Split's clock with the date under it, at the bottom left, no further to the right than `end`; None: there is no room for them.
+fn split_clock<'a>(s: &'a Scene, ink: &Ink, w: f32, h: f32, end: f32) -> Option<Vec<Words<'a>>> {
     let big = (h * 0.13).max(48.0);
-    let clock = Words {
-        font: &s.fonts.bold,
-        size: big,
-        x: 72.0 * h / 1080.0 + 8.0,
-        cy: h - 64.0 * h / 1080.0 - big * 0.9,
-        ink: ink.text,
-        text: &s.time,
-        least: LARGE,
-    };
-    let date = Words {
-        font: &s.fonts.regular,
-        size: (h * 0.028).max(16.0) * t.min(1.5),
+    let small = (h * 0.028).max(16.0) * text_scale(s, h).min(1.5);
+    let (bold, regular) = (&s.fonts.bold, &s.fonts.regular);
+    let clock = |size, cy| Words { font: bold, size, x: 72.0 * h / 1080.0 + 8.0, cy, ink: ink.text, text: &s.time, least: LARGE };
+    let date = |size, cy, text| Words {
+        font: regular,
+        size,
         x: 76.0 * h / 1080.0 + 8.0,
-        cy: h - 64.0 * h / 1080.0 - big * 0.25 + 4.0,
+        cy,
         ink: ink.or(s.look.tones.date, HC_DIM),
-        text: &s.date,
+        text,
         least: SMALL,
     };
-    readable::say(pix, &[clock, date]);
+    let mut lines =
+        vec![clock(big, h - 64.0 * h / 1080.0 - big * 0.9), date(small, h - 64.0 * h / 1080.0 - big * 0.25 + 4.0, s.date.as_str())];
+    // (as wide as any time is: the clock does not change its size or its place with the minute)
+    let widest = at_widest(bold, &s.time);
+    let long = |l: &Words| l.x + draw::text_width(l.font, l.size, if l.text == s.time { &widest } else { l.text });
+    if end < w && lines.iter().any(|l| long(l) > end) {
+        // narrow: nearer to the edge, the clock smaller and the date in two lines
+        let x = lines[0].x.min(end * 0.08);
+        let room = end * 0.94 - x;
+        let (day, rest) = s.date.split_once(", ").unwrap_or(("", &s.date));
+        let of_date = fitting(regular, fitting(regular, small, day, room), rest, room);
+        let of_clock = fitting(bold, big, &widest, room);
+        if of_date < LEAST.max(small * 0.6) || of_clock < 40.0 {
+            return None;
+        }
+        let last = lines[1].cy;
+        lines = vec![
+            clock(of_clock, last - 1.9 * of_date - of_clock * 0.5),
+            date(of_date, last - 1.2 * of_date, day),
+            date(of_date, last, rest),
+        ];
+        lines.iter_mut().for_each(|l| l.x = x);
+    }
+    // above the power buttons, and not under the drop-downs
+    let room = Room::of(s, w, h);
+    let to = lines.iter().map(long).fold(0.0, f32::max);
+    let (last, first) = (lines.last()?.letters(), Words { text: &widest, ..lines[0].clone() }.letters());
+    let up = (last.1 + last.3 - room.floor(to)).max(0.0);
+    let top = first.1 - up;
+    lines.iter_mut().for_each(|l| l.cy -= up);
+    (top >= room.ceiling(lines[0].x)).then_some(lines)
+}
+
+/// Split without its pane.
+fn split_rest(pix: &mut Pixmap, s: &Scene) {
+    let (w, h) = (pix.width() as f32, pix.height() as f32);
+    let ink = ink(s);
+    background(pix, s, 0);
+    shade_top_bottom(pix, s, 64, 115);
+    // (as they are beside the pane, where they are, so that it comes in over the rest)
+    if let Some(lines) = beside_pane(s, &ink, w, h).1.or_else(|| split_clock(s, &ink, w, h, w)) {
+        readable::say(pix, &lines);
+    }
 }
 
 fn split(pix: &mut Pixmap, s: &Scene) -> Place {
     let (w, h) = (pix.width() as f32, pix.height() as f32);
-    let (ink, t) = (ink(s), text_scale(s, h));
-    split_rest(pix, s);
+    let ink = ink(s);
+    let (px, clock) = beside_pane(s, &ink, w, h);
+    if clock.is_some() {
+        split_rest(pix, s);
+    } else {
+        background(pix, s, 0);
+        shade_top_bottom(pix, s, 64, 115);
+    }
+    let sheet = split_sheet(s, &ink, (w, h), px, clock.is_none());
     // the panel: the wallpaper blurred and darkened, a dark wash over it, a thin edge on its left (high contrast: black, the
     // edge white)
-    let pw = (w * 0.34 * t).clamp(420.0 * t, 560.0 * t).min(w);
-    // on a whole pixel: the 1-pixel edge below at a fractional place trips tiny-skia's anti-aliasing (a debug assertion in
-    // hairline_aa, found by the compositor's headless test at 1280x720), and a whole pixel is crisper anyway
-    let px = (w - pw).round();
+    let pw = w - px;
     if !ink.hc {
         if let Some(b) = s.blurred {
             pix.draw_pixmap(
@@ -866,20 +950,65 @@ fn split(pix: &mut Pixmap, s: &Scene) -> Place {
         let panel = Rect::from_xywh(px, 0.0, pw, h).unwrap();
         pix.fill_rect(panel, &flat(r, g, b, 150), Transform::identity(), None);
         // (darker over a bright picture: all that stands on it has to read, also in the field, which stays lighter than the panel)
-        let said = (px, h / 2.0 - 62.0 * t, pw, 142.0 * t);
+        let (from, to) = sheet.column();
+        let said = (px, from, pw, to - from);
         let dark = readable::shade_for(pix, said, ink.dim, ink.fill.3, SMALL);
         pix.fill_rect(panel, &flat(0, 0, 0, dark), Transform::identity(), None);
     }
-    let edge = ink.or((255, 255, 255, 36), WHITE);
-    pix.fill_rect(Rect::from_xywh(px, 0.0, 1.0, h).unwrap(), &flat(edge.0, edge.1, edge.2, edge.3), Transform::identity(), None);
+    if px > 0.0 {
+        let edge = ink.or((255, 255, 255, 36), WHITE);
+        pix.fill_rect(Rect::from_xywh(px, 0.0, 1.0, h).unwrap(), &flat(edge.0, edge.1, edge.2, edge.3), Transform::identity(), None);
+    }
     // who, and the field
+    if let Some((cx, cy, r)) = sheet.face {
+        avatar(pix, s, &ink, cx, cy, r - 3.0);
+    }
+    sheet.clock.iter().chain(&sheet.names).for_each(|l| l.draw(pix));
+    Place { ink, field: sheet.field, said: Some(sheet.said), left: px }
+}
+
+/// What stands on Split's pane, which begins at `px`.
+fn split_sheet<'a>(s: &'a Scene, ink: &Ink, (w, h): (f32, f32), px: f32, with_clock: bool) -> Sheet<'a> {
+    let t = text_scale(s, h);
+    let (regular, bold) = (&s.fonts.regular, &s.fonts.bold);
+    let wide = (w * 0.34 * t).clamp(420.0 * t, 560.0 * t).min(w);
     let margin = 56.0 * t;
     let left = px + margin;
-    avatar(pix, s, &ink, left + 42.0 * t, h / 2.0 - 130.0 * t, 42.0 * t);
-    draw::draw_text(pix, &s.fonts.regular, 17.0 * t, left, h / 2.0 - 52.0 * t, ink.dim, &s.greeting);
-    draw::draw_text(pix, &s.fonts.bold, 30.0 * t, left, h / 2.0 - 18.0 * t, ink.text, s.user);
-    let said = Said { at: Side::Left(left), cy: h / 2.0 + 110.0 * t, size: 16.0 * t, end: None, help: false };
-    Place { ink, field: (left, h / 2.0 + 26.0 * t, pw - margin * 2.0, 54.0 * t), said: Some(said), left: px }
+    let line = |font, size, cy, ink, text| Words { font, size, x: left, cy, ink, text, least: SMALL };
+    let mut usual = Sheet {
+        clock: vec![],
+        names: vec![
+            line(regular, 17.0 * t, h / 2.0 - 52.0 * t, ink.dim, s.greeting.as_str()),
+            line(bold, 30.0 * t, h / 2.0 - 18.0 * t, ink.text, s.user),
+        ],
+        face: Some((left + 42.0 * t, h / 2.0 - 130.0 * t, 42.0 * t + 3.0)),
+        logo: None,
+        field: (left, h / 2.0 + 26.0 * t, wide - margin * 2.0, 54.0 * t),
+        said: Said::new(Side::Left(left), h / 2.0 + 110.0 * t, 16.0 * t, w),
+    };
+    let room = Room::of(s, w, h);
+    usual.keep_apart(s, &room);
+    if !with_clock && room.holds(s, &usual) {
+        return usual;
+    }
+    let mut rows = vec![
+        Row { kind: Kind::Picture, high: 104.0, line: None },
+        Row { kind: Kind::Greeting, high: 24.0, line: Some(line(regular, 17.0, 0.0, ink.dim, s.greeting.as_str())) },
+        Row { kind: Kind::Name, high: 46.0, line: Some(line(bold, 30.0, 0.0, ink.text, s.user)) },
+    ];
+    if with_clock {
+        rows.splice(0..0, clock_rows(s, ink, (h * 0.13).max(48.0), (h * 0.028).max(16.0) * t.min(1.5)));
+    }
+    let stack = Stack { rows, field: ((wide - margin * 2.0) / t, 54.0), text: 16.0, scale: t, near: (Side::Left(left), usual.field.1) };
+    stack.put(s, (px, 0.0, w - px, h), &room).unwrap_or(usual)
+}
+
+/// The clock and the date over a sign-in that stands by itself.
+fn clock_rows<'a>(s: &'a Scene, ink: &Ink, big: f32, small: f32) -> [Row<'a>; 2] {
+    let (ink, of_date) = (ink.text, ink.or(s.look.tones.date, HC_DIM));
+    let time = Words { font: &s.fonts.bold, size: big, x: 0.0, cy: 0.0, ink, text: &s.time, least: LARGE };
+    let date = Words { font: &s.fonts.regular, size: small, x: 0.0, cy: 0.0, ink: of_date, text: &s.date, least: SMALL };
+    [Row { kind: Kind::Clock, high: 0.9 * big, line: Some(time) }, Row { kind: Kind::Clock, high: 1.9 * small, line: Some(date) }]
 }
 
 fn panel_mask(w: u32, h: u32, from_x: f32) -> tiny_skia::Mask {
@@ -921,16 +1050,40 @@ fn classic(pix: &mut Pixmap, s: &Scene) -> Place {
     pix.fill(Color::from_rgba8(bg.0, bg.1, bg.2, 255));
     let f = s.fonts;
     let k = h / 720.0;
-    let tw = draw::text_width(&f.bold, 104.0 * k, &s.time);
-    draw::draw_text(pix, &f.bold, 104.0 * k, (w - tw) / 2.0, h * 0.26, ink.or(clock, WHITE), &s.time);
-    let dw = draw::text_width(&f.regular, 24.0 * k, &s.date);
-    draw::draw_text(pix, &f.regular, 24.0 * k, (w - dw) / 2.0, h * 0.26 + 76.0 * k, ink.or(date, HC_DIM), &s.date);
+    let line = |font, size: f32, cy, ink, text, least| {
+        let x = (w - draw::text_width(font, size, text)) / 2.0;
+        Words { font, size, x, cy, ink, text, least }
+    };
+    let (clock, date, name) = (ink.or(clock, WHITE), ink.or(date, HC_DIM), ink.or(name, WHITE));
     let (fw, fh) = ((380.0 * k * t).min(w - 40.0), 52.0 * k * t);
     let (fx, fy) = ((w - fw) / 2.0, h * 0.58);
-    let uw = draw::text_width(&f.bold, 18.0 * k * t, s.user);
-    draw::draw_text(pix, &f.bold, 18.0 * k * t, (w - uw) / 2.0, fy - 26.0 * k * t, ink.or(name, WHITE), s.user);
-    let said = Said { at: Side::Middle(w / 2.0), cy: fy + fh + 34.0 * k * t, size: 16.0 * t, end: None, help: false };
-    Place { ink, field: (fx, fy, fw, fh), said: Some(said), left: 0.0 }
+    let mut usual = Sheet {
+        clock: vec![
+            line(&f.bold, 104.0 * k, h * 0.26, clock, s.time.as_str(), LARGE),
+            line(&f.regular, 24.0 * k, h * 0.26 + 76.0 * k, date, s.date.as_str(), SMALL),
+        ],
+        names: vec![line(&f.bold, 18.0 * k * t, fy - 26.0 * k * t, name, s.user, SMALL)],
+        face: None,
+        logo: None,
+        field: (fx, fy, fw, fh),
+        said: Said::new(Side::Middle(w / 2.0), fy + fh + 34.0 * k * t, 16.0 * t, w),
+    };
+    let room = Room::of(s, w, h);
+    usual.keep_apart(s, &room);
+    let sheet = if room.holds(s, &usual) {
+        usual
+    } else {
+        let k = k.max(1.0);
+        let mut rows = Vec::from(clock_rows(s, &ink, 104.0 * k, 24.0 * k));
+        for (row, ink) in rows.iter_mut().zip([clock, date]) {
+            row.line.iter_mut().for_each(|l| l.ink = ink);
+        }
+        rows.push(Row { kind: Kind::Name, high: 34.0 * k, line: Some(line(&f.bold, 18.0 * k, 0.0, name, s.user, SMALL)) });
+        let stack = Stack { rows, field: (380.0 * k, 52.0 * k), text: 16.0, scale: t, near: (Side::Middle(w / 2.0), fy) };
+        stack.put(s, (0.0, 0.0, w, h), &room).unwrap_or(usual)
+    };
+    sheet.clock.iter().chain(&sheet.names).for_each(|l| l.draw(pix));
+    Place { ink, field: sheet.field, said: Some(sheet.said), left: 0.0 }
 }
 
 /// Black over the whole width of the picture, `dark` from its upper edge to `to` (or from its lower edge up to there), and from there on
@@ -969,7 +1122,8 @@ fn mist(pix: &mut Pixmap, s: &Scene, rest: bool) -> Place {
     }
     let (regular, bold) = (&s.fonts.regular, &s.fonts.bold);
     // (on the login screen under its drop-downs)
-    let row = if s.drops > 0.0 { s.drops + POWER_GAP } else { 0.0 };
+    let drops = s.drops.1;
+    let row = if drops > 0.0 { drops + POWER_GAP } else { 0.0 };
     // (no smaller than reads well, as long as the name, the field and the message have room)
     let k = (h / 900.0).max(((h - row) / (34.0 + 122.0 * t)).min(0.8)).clamp(0.5, 2.0);
     let (face, name, at_field, said) = (84.0 * k * t, 36.0 * k * t, 48.0 * k * t, 38.0 * k * t);
@@ -1011,9 +1165,9 @@ fn mist(pix: &mut Pixmap, s: &Scene, rest: bool) -> Place {
         Words { font, size, x: cx - draw::text_width(font, size, text) / 2.0, cy, ink, text, least }
     };
     // (the drop-downs' words are as light as these)
-    let mut dark = if ink.hc { 0 } else { readable::shade_for(pix, (0.0, 0.0, w, s.drops), s.look.tones.text, ink.fill.3, SMALL) };
+    let mut dark = if ink.hc { 0 } else { readable::shade_for(pix, (0.0, 0.0, w, drops), s.look.tones.text, ink.fill.3, SMALL) };
     if !with_clock {
-        band(pix, s.drops, h * 0.25, dark, false);
+        band(pix, drops, h * 0.25, dark, false);
     } else {
         let k = of_clock;
         let top = row.max(44.0 * k);
@@ -1029,13 +1183,19 @@ fn mist(pix: &mut Pixmap, s: &Scene, rest: bool) -> Place {
     }
     // under the field what there is to say, on the lock else what the keys do
     let at = (cx - fw / 2.0, y.max(0.0), fw, at_field);
-    let below = Said {
+    let mut below = Said {
         at: Side::Middle(cx),
         cy: at.1 + at_field + said / 2.0 + 2.0,
         size: 16.0 * k.max(0.9) * t,
-        end: Some(end),
+        from: EDGE,
+        room: end - EDGE,
+        two: false,
         help: s.power.is_empty(),
     };
+    if fitting(regular, below.size, room::longest(s), below.room) < LEAST {
+        // (beside the power buttons: two lines that can be read, in the height of one)
+        below = Said { cy: below.cy - 0.6 * LEAST, size: LEAST, two: true, ..below };
+    }
     let place = |ink| Place { ink, field: at, said: Some(below), left: 0.0 };
     if rest {
         return place(ink);
@@ -1060,17 +1220,9 @@ fn mist(pix: &mut Pixmap, s: &Scene, rest: bool) -> Place {
 
 /// Zen without its field.
 fn zen_rest(pix: &mut Pixmap, s: &Scene) {
-    let (w, h) = (pix.width() as f32, pix.height() as f32);
-    let ink = ink(s);
     background(pix, s, 90);
     shade_top_bottom(pix, s, 40, 90);
-    let tw = draw::text_width(&s.fonts.regular, h * 0.1, &s.time);
-    let font = &s.fonts.regular;
-    let clock = Words { font, size: h * 0.1, x: (w - tw) / 2.0, cy: h * 0.38, ink: ink.text, text: &s.time, least: LARGE };
-    let size = (h * 0.024).max(15.0);
-    let dw = draw::text_width(font, size, &s.date);
-    let date = Words { font, size, x: (w - dw) / 2.0, cy: h * 0.38 + h * 0.07, ink: ink.dim, text: &s.date, least: SMALL };
-    readable::say(pix, &[clock, date]);
+    readable::say(pix, &zen_sheet(s, pix.width() as f32, pix.height() as f32).clock);
 }
 
 fn zen(pix: &mut Pixmap, s: &Scene) -> Place {
@@ -1079,10 +1231,40 @@ fn zen(pix: &mut Pixmap, s: &Scene) -> Place {
 }
 
 fn zen_place(s: &Scene, w: f32, h: f32) -> Place {
-    let t = text_scale(s, h);
+    let Sheet { field, said, .. } = zen_sheet(s, w, h);
+    Place { ink: ink(s), field, said: Some(said), left: 0.0 }
+}
+
+fn zen_sheet<'a>(s: &'a Scene, w: f32, h: f32) -> Sheet<'a> {
+    let (ink, t, font) = (ink(s), text_scale(s, h), &s.fonts.regular);
+    let line = |size: f32, cy, ink, text, least| {
+        let x = (w - draw::text_width(font, size, text)) / 2.0;
+        Words { font, size, x, cy, ink, text, least }
+    };
+    let (big, small) = (h * 0.1, (h * 0.024).max(15.0));
     let fw = (300.0 * t).min(w - 40.0);
-    let said = Said { at: Side::Middle(w / 2.0), cy: h * 0.58 + 76.0 * t, size: 16.0 * t, end: None, help: false };
-    Place { ink: ink(s), field: ((w - fw) / 2.0, h * 0.58, fw, 44.0 * t), said: Some(said), left: 0.0 }
+    let mut usual = Sheet {
+        clock: vec![
+            line(big, h * 0.38, ink.text, s.time.as_str(), LARGE),
+            line(small, h * 0.38 + h * 0.07, ink.dim, s.date.as_str(), SMALL),
+        ],
+        names: vec![],
+        face: None,
+        logo: None,
+        field: ((w - fw) / 2.0, h * 0.58, fw, 44.0 * t),
+        said: Said::new(Side::Middle(w / 2.0), h * 0.58 + 76.0 * t, 16.0 * t, w),
+    };
+    let room = Room::of(s, w, h);
+    usual.keep_apart(s, &room);
+    if room.holds(s, &usual) {
+        return usual;
+    }
+    let mut rows = clock_rows(s, &ink, big.max(40.0), small);
+    for (row, ink) in rows.iter_mut().zip([ink.text, ink.dim]) {
+        row.line.iter_mut().for_each(|l| (l.font, l.ink) = (font, ink));
+    }
+    let near = (Side::Middle(w / 2.0), usual.field.1);
+    Stack { rows: rows.into(), field: (300.0, 44.0), text: 16.0, scale: t, near }.put(s, (0.0, 0.0, w, h), &room).unwrap_or(usual)
 }
 
 fn poster(pix: &mut Pixmap, s: &Scene) -> Place {
@@ -1091,23 +1273,54 @@ fn poster(pix: &mut Pixmap, s: &Scene) -> Place {
     let t = text_scale(s, h);
     background(pix, s, 70);
     shade_top_bottom(pix, s, 50, 110);
+    let day = Words { font: &s.fonts.regular, size: 0.0, x: 72.0, cy: h - 150.0 * t, ink: ink.dim, text: &s.date, least: SMALL };
+    let small = (h * 0.022).max(14.0);
+    let mut usual = Sheet {
+        clock: vec![],
+        names: vec![Words { size: small * t, ..day.clone() }],
+        face: None,
+        logo: None,
+        field: (72.0, h - 110.0 * t, (340.0 * t).min(w - 144.0), 46.0 * t),
+        said: Said::new(Side::Left(72.0), h - 40.0 * t, 16.0 * t, w),
+    };
+    let room = Room::of(s, w, h);
+    usual.keep_apart(s, &room);
+    let sheet = if room.holds(s, &usual) {
+        usual
+    } else {
+        let rows = vec![Row { kind: Kind::Name, high: 2.0 * small, line: Some(Words { size: small, ..day }) }];
+        let stack = Stack { rows, field: (340.0, 46.0), text: 16.0, scale: t, near: (Side::Left(72.0), usual.field.1) };
+        stack.put(s, (0.0, 0.0, w, h), &room).unwrap_or(usual)
+    };
+    // the hour and the minutes, as large as the rest leaves room for
     let (hh, mm) = s.time.split_once(':').unwrap_or(("--", "--"));
-    let size = h * 0.34;
-    let hw = draw::text_width(&s.fonts.bold, size, hh);
-    let mwid = draw::text_width(&s.fonts.bold, size, mm);
+    let (font, text_ink) = (&s.fonts.bold, ink.text);
     // (a shade for more than the hour needs: the accent under it stays one)
-    let figures = |x: f32, cy: f32, text| Words { font: &s.fonts.bold, size, x, cy, ink: ink.text, text, least: SMALL };
-    let hour = figures(w - 90.0 - hw, h * 0.30, hh);
-    let mut minutes = figures(w - 90.0 - mwid, h * 0.30 + size * 0.95, mm);
-    readable::shade_behind(pix, &[&hour, &minutes]);
-    minutes.ink = readable::lighter(pix, minutes.area(), ink.accent);
-    hour.draw(pix);
-    minutes.draw(pix);
-    let size = (h * 0.022).max(14.0) * t;
-    let date = Words { font: &s.fonts.regular, size, x: 72.0, cy: h - 150.0 * t, ink: ink.dim, text: &s.date, least: SMALL };
-    readable::say(pix, &[date]);
-    let said = Said { at: Side::Left(72.0), cy: h - 40.0 * t, size: 16.0 * t, end: None, help: false };
-    Place { ink, field: (72.0, h - 110.0 * t, (340.0 * t).min(w - 144.0), 46.0 * t), said: Some(said), left: 0.0 }
+    let figure = |size: f32, cy: f32, text| {
+        let x = w - 90.0 - draw::text_width(font, size, text);
+        Words { font, size, x, cy, ink: text_ink, text, least: SMALL }
+    };
+    let full = h * 0.34;
+    let sizes = std::iter::successors(Some(full), |size| Some(size * 0.97)).take_while(|size| *size > 40.0);
+    // (where they are, else as near to it as there is room, a gap to the rest included)
+    let places = sizes.flat_map(|size| (0..20).map(move |i| (size, h * (0.30 - 0.015 * i as f32), POWER_GAP))).skip(1);
+    let mut places = std::iter::once((full, h * 0.30, 0.0)).chain(places);
+    let taken = sheet.parts(s, w);
+    // (as wide as any time is: they do not change their size with the minute)
+    let widest = at_widest(font, hh);
+    let fits = |&(size, top, gap): &(f32, f32, f32)| {
+        let around = |(x, y, w, h): Area| (x - gap, y - gap, w + 2.0 * gap, h + 2.0 * gap);
+        [top, top + size * 0.95].iter().all(|cy| room.fits(around(figure(size, *cy, &widest).letters()), &taken))
+    };
+    if let Some((size, top, _)) = places.find(fits) {
+        let (hour, mut minutes) = (figure(size, top, hh), figure(size, top + size * 0.95, mm));
+        readable::shade_behind(pix, &[&hour, &minutes]);
+        minutes.ink = readable::lighter(pix, minutes.area(), ink.accent);
+        hour.draw(pix);
+        minutes.draw(pix);
+    }
+    readable::say(pix, &sheet.names);
+    Place { ink, field: sheet.field, said: Some(sheet.said), left: 0.0 }
 }
 
 /// The size at which `text` takes no more than `room`, `size` at most.
@@ -1115,9 +1328,11 @@ fn fitting(font: &ab_glyph::FontVec, size: f32, text: &str, room: f32) -> f32 {
     size.min(size * room / draw::text_width(font, size, text).max(1.0))
 }
 
-fn centred(pix: &mut Pixmap, font: &ab_glyph::FontVec, size: f32, (cx, cy): (f32, f32), room: f32, c: Rgba, text: &str) {
-    let size = fitting(font, size, text, room);
-    draw::draw_text(pix, font, size, cx - draw::text_width(font, size, text) / 2.0, cy, c, text);
+/// A time or a date with the widest figure in the place of each: no other one takes more room.
+fn at_widest(font: &ab_glyph::FontVec, time: &str) -> String {
+    let wide = |c: &char| draw::text_width(font, 100.0, c.encode_utf8(&mut [0; 4]));
+    let widest = ('0'..='9').max_by(|a, b| wide(a).total_cmp(&wide(b))).unwrap_or('0');
+    time.chars().map(|c| if c.is_ascii_digit() { widest } else { c }).collect()
 }
 
 /// A ground of colour `c`, whole within its corners of radius `r`, and fainter and fainter over the `wide` pixels around it. Pixel by
@@ -1193,34 +1408,77 @@ fn characters(pix: &mut Pixmap, s: &Scene) -> Area {
         _ => w,
     };
     let cx = (w / 2.0).min(end - button - fw / 2.0).max(20.0 + fw / 2.0);
-    if !ink.hc {
-        soft_ground(pix, (cx - cw / 2.0, top, cw, ch), 24.0 * k, 90.0 * k, ground);
-    }
-    let mut y = top + pad;
-    if let Some(l) = logo {
-        // (as high as its light part: around the logo is a faint glow, which may reach under the clock)
+    let across = cw - 2.0 * pad;
+    let line = |font, size: f32, cy, ink, text, least| {
+        let size = fitting(font, size, text, across);
+        Words { font, size, x: cx - draw::text_width(font, size, text) / 2.0, cy, ink, text, least }
+    };
+    // (as high as its light part: around the logo is a faint glow, which may reach under the clock)
+    let logo = logo.map(|l| {
         let light = l.pixels().chunks(l.width() as usize).map(|row| row.iter().any(|p| p.red().max(p.green()).max(p.blue()) > 120));
         let rows: Vec<usize> = light.enumerate().filter(|(_, light)| *light).map(|(i, _)| i).collect();
-        let (from, to) = (rows.first().map_or(0, |r| *r), rows.last().map_or(l.height() as usize, |r| r + 1));
-        let sc = ((logo_h - 16.0 * k) / (to - from) as f32).min((cw - 2.0 * pad) / l.width() as f32);
-        let paint = PixmapPaint { quality: FilterQuality::Bicubic, ..Default::default() };
-        let place = Transform::from_scale(sc, sc).post_translate(cx - l.width() as f32 * sc / 2.0, y - from as f32 * sc);
-        pix.draw_pixmap(0, 0, l.as_ref(), &paint, place, None);
-        y += logo_h;
-    }
-    let room = cw - 2.0 * pad;
+        (l, rows.first().map_or(0, |r| *r) as f32, rows.last().map_or(l.height() as usize, |r| r + 1) as f32)
+    });
+    let logo_at = |(l, from, to): (&Pixmap, f32, f32), cx: f32, y: f32, high: f32, across: f32| {
+        let sc = (high / (to - from)).min(across / l.width() as f32);
+        (sc, (cx - l.width() as f32 * sc / 2.0, y, l.width() as f32 * sc, (to - from) * sc))
+    };
+    let mut y = top + pad + logo_h;
     // (with little height the clock is what is left out)
+    let mut clock = vec![];
     if y + texts <= h {
-        centred(pix, &s.fonts.bold, 88.0 * k, (cx, y + time / 2.0), room, ink.text, &s.time);
-        centred(pix, &s.fonts.regular, 19.0 * k * t, (cx, y + time + date / 2.0), room, ink.dim, &s.date);
+        clock.push(line(&s.fonts.bold, 88.0 * k, y + time / 2.0, ink.text, s.time.as_str(), LARGE));
+        clock.push(line(&s.fonts.regular, 19.0 * k * t, y + time + date / 2.0, ink.dim, s.date.as_str(), SMALL));
         y += time + date;
     }
-    centred(pix, &s.fonts.bold, 18.0 * k * t, (cx, y + name - 20.0 * k * t), room, ink.text, s.user);
     let at = (cx - fw / 2.0, y + name, fw, at_field);
-    field(pix, s, &ink, at);
-    let size = fitting(&s.fonts.regular, 16.0 * k.max(0.9) * t, s.message, cw.min(2.0 * (end - cx)).min(2.0 * cx - 20.0));
-    message(pix, s, &ink, cx - draw::text_width(&s.fonts.regular, size, s.message) / 2.0, at.1 + at.3 + said / 2.0 + 2.0, size);
-    at
+    let longest = cw.min(2.0 * (end - cx)).min(2.0 * cx - 20.0);
+    let said = Said {
+        from: cx - longest / 2.0,
+        room: longest,
+        ..Said::new(Side::Middle(cx), at.1 + at.3 + said / 2.0 + 2.0, 16.0 * k.max(0.9) * t, w)
+    };
+    let names = vec![line(&s.fonts.bold, 18.0 * k * t, y + name - 20.0 * k * t, ink.text, s.user, SMALL)];
+    let usual =
+        Sheet { clock, names, face: None, logo: logo.map(|l| logo_at(l, cx, top + pad, logo_h - 16.0 * k, across).1), field: at, said };
+    let room = Room::of(s, w, h);
+    let (sheet, on) = if room.now(s).holds(s, &usual) {
+        (usual, (cx - cw / 2.0, top, cw, ch))
+    } else {
+        let k = k.max(0.9);
+        let mut rows = Vec::from(clock_rows(s, &ink, 88.0 * k, 19.0 * k * t.min(1.5)));
+        if logo.is_some() {
+            rows.insert(0, Row { kind: Kind::Picture, high: 110.0 * k / t, line: None });
+        }
+        rows.push(Row { kind: Kind::Name, high: 36.0 * k, line: Some(line(&s.fonts.bold, 18.0 * k, 0.0, ink.text, s.user, SMALL)) });
+        let stack = Stack { rows, field: (330.0 * k, 50.0 * k), text: 16.0, scale: t, near: (Side::Middle(w / 2.0), at.1) };
+        match stack.put(s, (0.0, 0.0, w, h), &room) {
+            None => (usual, (cx - cw / 2.0, top, cw, ch)),
+            Some(mut sheet) => {
+                let (from, to) = sheet.column();
+                let top = sheet.face.map_or(from, |f| f.1 - f.2).min(from);
+                sheet.logo = sheet.face.take().zip(logo).map(|((cx, cy, r), l)| logo_at(l, cx, cy - r, 2.0 * r, across).1);
+                let to = to + sheet.said.size * if sheet.said.two { 3.1 } else { 1.9 };
+                let on = (sheet.field.0 - pad, top - pad, sheet.field.2 + 2.0 * pad, to - top + 2.0 * pad);
+                (sheet, on)
+            }
+        }
+    };
+    if !ink.hc {
+        soft_ground(pix, on, 24.0 * k, 90.0 * k, ground);
+    }
+    if let (Some((l, from, _)), Some(at)) = (logo, sheet.logo) {
+        let sc = at.2 / l.width() as f32;
+        let paint = PixmapPaint { quality: FilterQuality::Bicubic, ..Default::default() };
+        let place = Transform::from_scale(sc, sc).post_translate(at.0, at.1 - from * sc);
+        pix.draw_pixmap(0, 0, l.as_ref(), &paint, place, None);
+        #[cfg(test)]
+        readable::tests::placed("(logo)", 0.0, at);
+    }
+    sheet.clock.iter().chain(&sheet.names).for_each(|l| l.draw(pix));
+    field(pix, s, &ink, sheet.field);
+    message(pix, s, &ink, &sheet.said);
+    sheet.field
 }
 
 /// The parts of the paper doors in a picture this size: they slide away when the right password was typed (opening.rs).
@@ -1369,6 +1627,7 @@ pub fn doors_apart(s: &Scene, w: u32, h: u32) -> Option<(Pixmap, Vec<DoorPicture
 /// The doors themselves, and what is written on the wide one, around its middle.
 fn leaves(pix: &mut Pixmap, s: &Scene, parts: &Doors, ink: &Ink, t: f32) -> Area {
     let h = pix.height() as f32;
+    let free = Room::of(s, pix.width() as f32, h);
     let (x, top, lw, lh) = parts.wide;
     let clock = (h * 0.11).clamp(44.0, 150.0);
     let margin = 56.0 * t.min(lw / 420.0);
@@ -1379,33 +1638,58 @@ fn leaves(pix: &mut Pixmap, s: &Scene, parts: &Doors, ink: &Ink, t: f32) -> Area
     let small = lh < above + below;
     let mid = top + if small { lh / 2.0 } else { above.max(lh / 2.0) };
     let clock_y = mid - 190.0 * t - clock * 0.75;
-    let quiet = (clock_y - clock * 0.6 - top, mid + below - top);
-    leaf(pix, s, parts.wide, Some(if small { (0.0, lh) } else { quiet }));
-    if let Some(n) = parts.narrow {
-        leaf(pix, s, n, None);
-    }
-    if !small {
-        let size = fitting(&s.fonts.bold, clock, &s.time, room);
-        draw::draw_text(pix, &s.fonts.bold, size, left, clock_y, ink.text, &s.time);
-        let size = fitting(&s.fonts.regular, 19.0 * t, &s.date, room);
-        draw::draw_text(pix, &s.fonts.regular, size, left, clock_y + clock * 0.72, ink.dim, &s.date);
-    }
+    let (regular, bold) = (&s.fonts.regular, &s.fonts.bold);
+    let line = |font, size: f32, x: f32, cy, ink, text, least| {
+        let size = fitting(font, size, text, left + room - x);
+        Words { font, size, x, cy, ink, text, least }
+    };
     let low = lh / 2.0 < 140.0 * t;
     let (beside, name_y, said_y) =
         if low { (left, mid - 42.0 * t, mid + 50.0 * t) } else { (left + 88.0 * t, mid - 78.0 * t, mid + 62.0 * t) };
-    let fit = |font, size: f32, text: &str| fitting(font, size, text, left + room - beside);
+    let over = if small { format!("{}  {}", s.time, s.date) } else { s.greeting.clone() };
+    let mut names = vec![line(bold, 26.0 * t, beside, name_y, ink.text, s.user, SMALL)];
     if !low {
-        avatar(pix, s, ink, left + 36.0 * t, mid - 92.0 * t, 36.0 * t);
-        let line = if small { format!("{}  {}", s.time, s.date) } else { s.greeting.clone() };
-        draw::draw_text(pix, &s.fonts.regular, fit(&s.fonts.regular, 16.0 * t, &line), beside, mid - 108.0 * t, ink.dim, &line);
+        names.insert(0, line(regular, 16.0 * t, beside, mid - 108.0 * t, ink.dim, over.as_str(), SMALL));
     }
-    draw::draw_text(pix, &s.fonts.bold, fit(&s.fonts.bold, 26.0 * t, s.user), beside, name_y, ink.text, s.user);
-    // (the on-screen keyboard's button stands beside it, on the paper too)
-    let at = (left, mid - 22.0 * t, room - 48.0 * t, 54.0 * t);
-    field(pix, s, ink, at);
-    let size = fitting(&s.fonts.regular, 16.0 * t, s.message, room);
-    message(pix, s, ink, left, said_y, size);
-    at
+    let usual = Sheet {
+        clock: if small {
+            vec![]
+        } else {
+            vec![
+                line(bold, clock, left, clock_y, ink.text, s.time.as_str(), LARGE),
+                line(regular, 19.0 * t, left, clock_y + clock * 0.72, ink.dim, s.date.as_str(), SMALL),
+            ]
+        },
+        names,
+        face: (!low).then_some((left + 36.0 * t, mid - 92.0 * t, 36.0 * t + 3.0)),
+        logo: None,
+        // (the on-screen keyboard's button stands beside it, on the paper too)
+        field: (left, mid - 22.0 * t, room - 48.0 * t, 54.0 * t),
+        said: Said { room, ..Said::new(Side::Left(left), said_y, 16.0 * t, 0.0) },
+    };
+    let (sheet, quiet) = if free.holds(s, &usual) {
+        (usual, if small { (0.0, lh) } else { (clock_y - clock * 0.6 - top, mid + below - top) })
+    } else {
+        let mut rows = Vec::from(clock_rows(s, ink, clock, 19.0 * t.min(1.5)));
+        rows[1].line.iter_mut().for_each(|l| l.ink = ink.dim);
+        let line = |font, size, ink, text| Some(Words { font, size, x: 0.0, cy: 0.0, ink, text, least: SMALL });
+        rows.push(Row { kind: Kind::Greeting, high: 24.0, line: line(regular, 16.0, ink.dim, s.greeting.as_str()) });
+        rows.push(Row { kind: Kind::Name, high: 42.0, line: line(bold, 26.0, ink.text, s.user) });
+        let stack = Stack { rows, field: (room / t - 48.0, 54.0), text: 16.0, scale: t, near: (Side::Left(left), usual.field.1) };
+        // (within the frame)
+        (stack.put(s, (x + 26.0, top + 20.0, lw - 52.0, lh - 40.0), &free).unwrap_or(usual), (0.0, lh))
+    };
+    leaf(pix, s, parts.wide, Some(quiet));
+    if let Some(n) = parts.narrow {
+        leaf(pix, s, n, None);
+    }
+    if let Some((cx, cy, r)) = sheet.face {
+        avatar(pix, s, ink, cx, cy, r - 3.0);
+    }
+    sheet.clock.iter().chain(&sheet.names).for_each(|l| l.draw(pix));
+    field(pix, s, ink, sheet.field);
+    message(pix, s, ink, &sheet.said);
+    sheet.field
 }
 
 /// A wallpaper picture, scaled to cover `w` x `h` (cropped from the middle).
@@ -1590,7 +1874,7 @@ mod tests {
             initials,
             accent: (40, 160, 120, 255),
             power: &[],
-            drops: 0.0,
+            drops: (0.0, 0.0),
             field_focus: true,
             look,
             characters: None,
@@ -1661,7 +1945,7 @@ mod tests {
                         initials: Some("E"),
                         accent: (40, 160, 120, 255),
                         power: &[],
-                        drops: 0.0,
+                        drops: (0.0, 0.0),
                         field_focus: true,
                         look,
                         characters: None,
@@ -1743,7 +2027,7 @@ mod tests {
             initials: Some("E"),
             accent: (40, 160, 120, 255),
             power: &[],
-            drops: 0.0,
+            drops: (0.0, 0.0),
             field_focus: true,
             look,
             characters: None,
