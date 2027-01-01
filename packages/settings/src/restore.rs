@@ -686,9 +686,9 @@ mod tests {
     #[test]
     fn the_line_about_the_others_has_the_menu_s_words() {
         let r = Recovery { boot_menu: Some("the two newest".into()), boot_menu_grub: Some("every one".into()), ..Recovery::default() };
-        assert!(no_start(Loader::SystemdBoot, &r).ends_with("from the boot menu: the menu has the two newest."));
-        assert!(no_start(Loader::Grub, &r).ends_with("from the boot menu: the menu has every one."));
-        assert!(no_start(Loader::Grub, &Recovery::default()).ends_with("cannot be started with a desktop from the boot menu."));
+        assert!(no_start(Loader::SystemdBoot, &r).ends_with(" The boot menu has the two newest."));
+        assert!(no_start(Loader::Grub, &r).ends_with(" The boot menu has every one."));
+        assert_eq!(no_start(Loader::Grub, &Recovery::default()), "Only some restore points can be started once.");
     }
 
     #[test]

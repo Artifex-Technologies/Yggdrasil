@@ -4,6 +4,7 @@ use std::collections::HashMap;
 use std::sync::mpsc::Sender;
 use std::sync::Arc;
 
+use zbus::blocking::connection::Builder;
 use zbus::blocking::Connection;
 use zbus::zvariant::{OwnedValue, Value};
 
@@ -101,12 +102,11 @@ impl Bridge<'_> {
         Ok(Bridge { question, child, stdin, stdout })
     }
 
-    /// Ends the box and forgets its pid.
+    /// Ends the box, and the question with it.
     pub fn close(mut self) {
         self.send(serde_json::json!({"t": "done"}));
         drop(self.stdin);
-        let _ = self.child.wait();
-        self.question.closed(self.child.id());
+        self.question.over(self.child);
     }
 
     /// Asks a yes-or-no question; false when cancelled or when the box was closed.
@@ -155,7 +155,7 @@ impl Agent {
         identities: Vec<(String, HashMap<String, OwnedValue>)>,
         #[zbus(header)] hdr: zbus::message::Header<'_>,
     ) -> zbus::fdo::Result<()> {
-        let question = self.polkit.question(&hdr).ok_or_else(|| zbus::fdo::Error::AccessDenied("only polkit may ask".into()))?;
+        let question = self.polkit.question(&hdr, &cookie).ok_or_else(not_polkit)?;
         let me = self.uid;
         // for pkexec, polkit's details name the program that will run (resolved by pkexec itself) and its command line
         let program = details.get("program").cloned().unwrap_or_default();
@@ -163,10 +163,14 @@ impl Agent {
         blocking::unblock(move || authenticate(me, &question, action_id, message, program, command_line, cookie, identities)).await
     }
 
-    /// polkit gave up on the request (the program asking ended): close the box.
-    fn cancel_authentication(&self, _cookie: String) {
-        self.polkit.cancel();
+    /// polkit gave up on the request with this cookie (the program asking ended): close its box.
+    fn cancel_authentication(&self, cookie: String, #[zbus(header)] hdr: zbus::message::Header<'_>) -> zbus::fdo::Result<()> {
+        self.polkit.cancel(&hdr, &cookie).map(drop).ok_or_else(not_polkit)
     }
+}
+
+fn not_polkit() -> zbus::fdo::Error {
+    zbus::fdo::Error::AccessDenied("only polkit may ask".into())
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -230,8 +234,8 @@ fn process_start_time(pid: u32) -> Option<u64> {
     after.split_whitespace().nth(19)?.parse().ok()
 }
 
-/// Exports the agent on the system bus, for polkit to ask about this session or process.
-pub fn service(conn: &Connection, subject: Subject) -> zbus::Result<Arc<Service>> {
+/// Puts the agent on this connection, for polkit to ask about this session or process.
+pub fn service(bus: Builder<'static>, subject: Subject) -> zbus::Result<(Builder<'static>, Arc<Service>)> {
     let (kind, details): (&str, HashMap<&str, Value>) = match subject {
         Subject::Session(id) => ("unix-session", HashMap::from([("session-id", Value::from(id))])),
         Subject::Process(pid) => {
@@ -251,8 +255,8 @@ pub fn service(conn: &Connection, subject: Subject) -> zbus::Result<Arc<Service>
     };
     let polkit = Service::new(POLKIT, "authentication agent", Box::new(sign_up));
     // SAFETY: getuid cannot fail
-    conn.object_server().at(OBJECT_PATH, Agent { uid: unsafe { libc::getuid() }, polkit: polkit.clone() })?;
-    Ok(polkit)
+    let agent = Agent { uid: unsafe { libc::getuid() }, polkit: polkit.clone() };
+    Ok((bus.serve_at(OBJECT_PATH, agent)?, polkit))
 }
 
 #[cfg(test)]
@@ -269,6 +273,21 @@ mod tests {
         assert_eq!(choose_identity(&ids, 1000), Some(1000));
         assert_eq!(choose_identity(&ids, 1234), Some(0));
         assert_eq!(choose_identity(&[id("unix-group", "gid", 10)], 1000), None);
+    }
+
+    /// polkit's cookie says which. (No test lets a question of polkit's get as far as its box: the computer's own helper would be
+    /// asked to check a password.)
+    #[test]
+    fn a_cancel_is_for_the_question_with_its_cookie() {
+        let polkit = Service::of(":1.5");
+        let agent = Agent { uid: 0, polkit: polkit.clone() };
+        let from = |sender: &str| zbus::message::Message::method_call("/", "Cancel").unwrap().sender(sender).unwrap().build(&()).unwrap();
+        let (one, other) = (from(":1.5"), from(":1.6"));
+        let [first, second] = ["1-a", "2-b"].map(|cookie| polkit.question(&one.header(), cookie).unwrap());
+        assert!(agent.cancel_authentication("1-a".into(), other.header()).is_err());
+        agent.cancel_authentication("1-a".into(), one.header()).unwrap();
+        let opens = |question: &Question| question.open(&mut std::process::Command::new("/bin/true")).map(|mut c| c.wait()).is_ok();
+        assert!(!opens(&first) && opens(&second));
     }
 
     #[test]

@@ -151,5 +151,6 @@ Installs the operating system from its live medium; every page with a picture: [
   switcher show the box with the lock that is in it, in the accent and with every icon pack.
   It signs up with polkit, NetworkManager and BlueZ when the session starts, and again with each of them that starts anew (after an
   update, say) or only later (Bluetooth, with an adapter plugged in later). A box whose service goes while it asks closes, since
-  nobody waits for its answer any more.
+  nobody waits for its answer any more; so does the box of a question that is taken back (the program that asked for the
+  administrator ended, say), and no other that is open.
   ![The password box, asked by an installation in Agora](../assets/screenshots/password-box.png)

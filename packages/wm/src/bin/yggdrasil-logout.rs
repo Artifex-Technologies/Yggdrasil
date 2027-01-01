@@ -398,9 +398,10 @@ impl Call {
         None
     }
 
-    /// The notice of what the box says, once.
+    /// The notice of what the box says, once. None while it only waits to hear that nothing is in the way: that is no news.
     fn tell_once(&mut self, s: &Shown) {
-        if !self.told.contains(&s.title) {
+        let only_asks = self.named.silent && !self.named.is();
+        if !only_asks && !self.told.contains(&s.title) {
             self.told.push(s.title.clone());
             tell(s);
         }

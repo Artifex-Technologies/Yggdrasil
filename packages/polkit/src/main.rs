@@ -57,9 +57,13 @@ fn main() -> eframe::Result {
     };
     // No window here: each request opens the password box as a process of its own. A service that is not there (no NetworkManager, no
     // Bluetooth) may come later, so this goes on without any of them too: it sleeps until the bus has something to say.
-    let end = zbus::blocking::Connection::system().and_then(|conn| {
-        let services = [agent::service(&conn, subject)?, netagent::service(&conn)?, btagent::service(&conn)?];
-        service::serve(&conn, services)
+    // The agents are there before the connection is: a service can ask as soon as it knows its agent, while this signs up with the
+    // next one. (Added to an open connection, they may hear nothing for a moment, and such a question never got an answer.)
+    let end = zbus::blocking::connection::Builder::system().and_then(|bus| {
+        let (bus, polkit) = agent::service(bus, subject)?;
+        let (bus, nm) = netagent::service(bus)?;
+        let (bus, bluez) = btagent::service(bus)?;
+        service::serve(&bus.build()?, [polkit, nm, bluez])
     });
     if let Err(e) = end {
         eprintln!("yggdrasil-polkit: ended: {e}");
