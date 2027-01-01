@@ -286,12 +286,24 @@ asks logind whether a program holds the shutdown. Then it closes nothing yet, an
   programs that hold the shutdown, such as a copy. What the system itself is doing goes on without the session, so that is not
   waited for, and at the end the box speaks only of my own programs.
 
+**A panel that is started anew** does not end the wait. `yggdrasil-logout` leaves the panel's unit at its start: it asks my user
+manager for a unit of its own, which ends with the session. The new panel knows nothing of the restart and does nothing for it, so
+it happens once, and one that I cancelled stays cancelled. Where no user manager answers, the wait ends with the panel, as before.
+
+**The computer's own power button** is logind's: it switches the computer off at once, or does what `HandlePowerKey` in logind's
+settings says. While something holds the shutdown, logind refuses that without a word. So the compositor runs `yggdrasil-logout
+power-button` for that key, and while something holds, the box comes that Shut down in the start menu brings (Restart's, when the
+button is set to restart). In every other case the command does nothing: nothing holds, logind does not answer, the button is set to
+something else, or another program has taken it over. On the lock screen the button still says nothing. After an update that left
+something to repair nothing holds any more, so there logind switches off without the question.
+
 Only logind's answer ends a wait, and only a whole one: a list that is cut short counts as silence. A logind that does not
 answer within two seconds holds nobody up at the first look; once something held, silence is no end of it. After ten seconds the
 box says that the system does not answer, and what it said last, and its button is the way out. The box is `yggdrasil-polkit
 --wait`, so it is there without the panel, in Safe Mode, too; should it not open, a notification says the same and it is tried
 again every ten seconds. It opens at the size my text size needs, and on a screen without that much room all of it is drawn
-smaller, so both buttons are in sight; a text that is too long for it can be scrolled.
+smaller, so both buttons are in sight; a text that is too long for it can be scrolled. When I change the text size while it is open
+it grows to the right and down, and the compositor moves it so that all of it stays on the screen.
 
 **A desktop that does not answer** (it hangs, or the computer is very busy) cannot say which windows are open. Then nothing ends:
 after ten seconds without an answer a notification says so and the screen locks, as when a window stays open. An answer that

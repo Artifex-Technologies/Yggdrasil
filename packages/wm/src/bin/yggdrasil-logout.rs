@@ -9,6 +9,12 @@
 //! once nothing is in the way (`Call::wait`). The box's button goes past exactly what the box names, and nothing else.
 //! logind alone says what holds: one that does not answer ends no wait for an update, only the button does.
 //!
+//! yggdrasil-logout power-button: the computer's own power button was pressed (the compositor runs it). logind answers that button
+//! by itself, and only while something holds the shutdown it refuses without a word: then this is the call for what the button is
+//! set to do, with the same box. With nothing in the way it does nothing.
+//!
+//! A call may wait for a long time, so it leaves the panel's unit first: a panel that is started anew does not end it.
+//!
 //! A compositor that does not answer (it hangs, or the computer is very busy) says nothing of its windows, so nothing ends then
 //! either: what it was told would be done once it goes on, with programs open that nobody asked.
 
@@ -321,8 +327,8 @@ struct Call {
 }
 
 impl Call {
-    /// With the first look done.
-    fn new(what: &str) -> Call {
+    /// With the first look done. `held`: what was found to hold before this call began.
+    fn new(what: &str, held: Vec<Hold>) -> Call {
         let (turn, knows) = Turn::new();
         let mut call = Call {
             what: what.into(),
@@ -336,11 +342,12 @@ impl Call {
         };
         // what the call before this one knows: its update may go on in a moment, and a silent logind does not say that it ended
         let update = Hold { who: hold::UPDATE.into(), why: String::new(), uid: 0, update: true, far: None };
-        let known = InTheWay { held: vec![update], ..InTheWay::default() };
-        if knows == UPDATE {
+        let found = !held.is_empty();
+        let known = InTheWay { held: if found { held } else { vec![update] }, ..InTheWay::default() };
+        if found || knows == UPDATE {
             call.now = known.clone();
         }
-        call.last = (!knows.is_empty()).then_some(known);
+        call.last = (found || !knows.is_empty()).then_some(known);
         call.look();
         call.turn.write();
         call
@@ -571,7 +578,7 @@ fn close_windows(desk: &Desk, what: &str, turn: &Turn) {
                 }
             }
             None if yggdrasil_wm::ended() => {
-                // no window is left to ask. The session's start reads the order in a moment, and this program ends with the panel:
+                // no window is left to ask. The session's start reads the order in a moment, and this program ends with the session:
                 // too late, and the login screen comes, with its own Restart and Shut down.
                 let _ = order(what);
                 journal(&format!("{what}: the compositor has ended by itself"));
@@ -622,14 +629,20 @@ fn systemctl(what: &str, past: bool) -> ! {
 }
 
 fn main() {
-    let what = std::env::args().nth(1).unwrap_or_else(|| "logout".into());
-    if !["logout", "reboot", "poweroff", "hibernate"].contains(&what.as_str()) {
-        eprintln!("usage: yggdrasil-logout logout|reboot|poweroff|hibernate");
+    let mut what = std::env::args().nth(1).unwrap_or_else(|| "logout".into());
+    if !["logout", "reboot", "poweroff", "hibernate", "power-button"].contains(&what.as_str()) {
+        eprintln!("usage: yggdrasil-logout logout|reboot|poweroff|hibernate|power-button");
         std::process::exit(2);
+    }
+    let mut held = vec![];
+    if what == "power-button" {
+        let Some((set, holds)) = hold::power_button() else { return };
+        (what, held) = (set.into(), holds);
     }
     let desk = Desk::detect();
     let go = desk.as_ref().map_or(Go::On, |desk| {
-        let mut call = Call::new(&what);
+        hold::leave_the_unit();
+        let mut call = Call::new(&what, held);
         loop {
             let Some(go) = call.wait() else { std::process::exit(1) };
             if what != "hibernate" {

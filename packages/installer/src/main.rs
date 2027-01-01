@@ -19,6 +19,7 @@ mod network;
 mod partitions;
 mod prefetch;
 mod readers;
+mod restart;
 mod updates;
 mod watching;
 
@@ -1009,6 +1010,8 @@ struct App {
     /// (Back after a failure keeps it), bounded; and the failure and Done pages' "Save the log" once it was clicked.
     install_log: Arc<Mutex<install_log::Log>>,
     save_log: Option<LogSave>,
+    /// Why Restart now on the Done page did not restart the computer.
+    not_restarted: restart::Why,
     /// The passwords the install program was given, which a saved log does not have in it (`remember_passwords`).
     passwords: Vec<String>,
     /// The Network step: what NetworkManager sees, a join under way, whether the step is skipped (online by cable).
@@ -1426,6 +1429,7 @@ impl App {
             failed: None,
             install_log: install_log.clone(),
             save_log: None,
+            not_restarted: restart::Why::default(),
             passwords: vec![],
             net: network::Net::new(if cfg!(test) { network::NOTHING } else { network::SYSTEM }),
             return_to: None,
@@ -3006,6 +3010,9 @@ impl App {
     /// The Done page: the notes, and "Save the log".
     fn done_page(&mut self, ui: &mut egui::Ui, pal: &Palette) {
         heading(ui, pal, "All done", &format!("{} is installed. Take out the USB stick and restart.", self.os));
+        if let Some(why) = self.not_restarted.lock().ok().and_then(|w| w.clone()) {
+            ui.add(egui::Label::new(RichText::new(why).color(pal.amber)).wrap());
+        }
         // Windows was shrunk (YGG-309, YGG-314): ntfsresize marked its disk to be checked
         if self.layout().is_some_and(|l| l.shrinks(&self.disks)) {
             ui.add(
@@ -4024,8 +4031,8 @@ impl App {
                 match self.page {
                     Page::Done => {
                         if ui.add(egui::Button::new(RichText::new("Restart now").color(pal.on_accent())).fill(pal.accent).min_size(vec2(120.0, 34.0))).clicked() {
-                            if let Some(mut restart) = self.restart_command() {
-                                let _ = restart.spawn();
+                            if let Some(command) = self.restart_command() {
+                                restart::now(command, &self.not_restarted, ui.ctx());
                             }
                         }
                     }
@@ -6428,6 +6435,11 @@ mod tests {
             assert!(!demo.running && demo.rest_to.is_none() && demo.command.is_none(), "{page}: no program runs");
             assert!(demo.restart_command().is_none(), "{page}: nothing to restart with");
         }
+        // why it did not restart is on the page
+        let mut done = App::new();
+        done.demo("done");
+        *done.not_restarted.lock().unwrap() = Some("Not restarted. Made-up reason.".into());
+        assert!(window_says(&mut done).iter().any(|t| t == "Not restarted. Made-up reason."));
         // outside the sample pages it restarts the computer (not run here)
         assert_eq!(App::new().restart_command().map(|c| c.get_program().to_owned()), Some("systemctl".into()));
         // Save the log
