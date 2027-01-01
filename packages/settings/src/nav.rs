@@ -125,7 +125,12 @@ impl App {
                     l.push("Optional software".into());
                 }
                 if let Some(id) = &self.app_sel {
-                    let name = self.data.installed.as_ref().and_then(|a| a.iter().find(|a| &a.id == id)).map(|a| a.name.clone());
+                    let name = self
+                        .data
+                        .installed
+                        .as_ref()
+                        .and_then(|a| a.iter().find(|a| &a.id == id))
+                        .map(|a| yggdrasil_ui::lookalike::visible(&a.name));
                     l.push(name.unwrap_or_else(|| id.clone()));
                 }
             }
