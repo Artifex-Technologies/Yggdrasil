@@ -2100,11 +2100,14 @@ fn an_os_s_browsers_are_offered_and_chosen_as_listed() {
 /// An OS's optional parts (OsFiles): every entry of its lists is read, each part names components that are on the list and
 /// install something; a part chosen is kept when the medium has it and left for the first login when it does not; a part not
 /// chosen takes its packages along, never one a chosen part needs or the base system has; the plan names only parts on the
-/// list; and an install on the made-up computer with every part chosen and none on the medium writes the first-login list.
+/// list; and an install on the made-up computer with every part chosen and none on the medium writes the first-login list, with
+/// the parts that need Secure Boot or encryption only where the new system gets it.
 #[test]
 fn an_os_s_optional_parts_are_offered_and_planned_as_listed() {
-    use install_system::catalog::{base_packages, component_packages, components, entries, extras_plan, id, texts};
+    use install_system::catalog::{base_packages, component_packages, components, entries, extras_plan, id, needs, texts};
+    use install_system::pyjson::Py;
     use std::collections::HashSet;
+    use yggdrasil_conf::needs::Need;
     let Some(files) = OsFiles::from_env() else {
         return;
     };
@@ -2167,20 +2170,41 @@ fn an_os_s_optional_parts_are_offered_and_planned_as_listed() {
     }
     let unknown = format!("{}-not-offered", ids.join("-"));
     assert_eq!(check(&[("extras", &json_list(&[unknown]))]).as_deref(), Some("unknown optional part chosen"));
-    // every part chosen, none of it on the medium: all of it at the first login
-    let (live, mut f) = files.live();
-    f.installed.retain(|p| !medium.contains(p));
-    assert_eq!(live.run(&mut f, &[], &plan_with(&[("extras", &json_list(&ids))])), 0, "{:?}", f.out);
-    let queue = parts(&ids);
-    match files.conf.get("first_login") {
-        Some(list) => {
-            let written = install_system::pyjson::loads(&live.read(&list[1..]), 20).unwrap();
-            assert_eq!(written.at("user").as_str(), Some("ada"));
-            let listed: Vec<String> = texts(written.at("components"));
-            assert_eq!(listed, queue, "{list}");
-            assert!(f.program_calls("chown").iter().any(|(a, _)| a.ends_with(&["ada".to_string(), list.to_string()])), "the new account's");
+    // every part chosen, none of it on the medium: all of it at the first login, but what needs something the new system does not
+    // get, which the install says. Once with nothing a part may need, once encrypted on a computer ready for Secure Boot.
+    for ready in [false, true] {
+        let (live, mut f) = files.live();
+        f.installed.retain(|p| !medium.contains(p));
+        let mut p = plan_with(&[("extras", &json_list(&ids))]);
+        if ready {
+            let setup_mode = format!("firmware/efi/efivars/SetupMode-{}", yggdrasil_conf::secure_boot::GLOBAL);
+            std::fs::write(live.dir.path(&setup_mode), [6, 0, 0, 0, 1]).unwrap();
+            f.medium.push(("usr/bin/sbctl".into(), "#!/bin/sh\n".into()));
+            p = encrypted(&p);
         }
-        None => assert!(f.out.iter().any(|l| l.starts_with("INFO not on the installer, to install from Agora: ")), "{:?}", f.out),
+        assert_eq!(live.run(&mut f, &[], &p), 0, "{:?}", f.out);
+        let met = |need: &Need| ready && (*need == Need::Encryption || os.secure_boot);
+        let (of_use, useless): (Vec<&Py>, Vec<&Py>) =
+            cat.iter().partition(|e| needs(e).unwrap_or_else(|| panic!("{}: needs something not known here", id(e))).iter().all(met));
+        let warned: Vec<&String> = f.out.iter().filter(|l| l.contains(" was not installed: it needs ")).collect();
+        assert_eq!(warned.len(), useless.len(), "{warned:?}");
+        for (said, e) in warned.iter().zip(&useless) {
+            let name = e.at("name").as_str().map_or_else(|| id(e), str::to_string);
+            assert!(said.starts_with(&format!("WARN {name} was not installed: it needs ")), "{said}");
+        }
+        let queue = parts(&of_use.into_iter().map(id).collect::<Vec<_>>());
+        match files.conf.get("first_login") {
+            Some(list) => {
+                let written = install_system::pyjson::loads(&live.read(&list[1..]), 20).unwrap();
+                assert_eq!(written.at("user").as_str(), Some("ada"));
+                assert_eq!(texts(written.at("components")), queue, "{list}, ready for Secure Boot and encrypted: {ready}");
+                assert!(
+                    f.program_calls("chown").iter().any(|(a, _)| a.ends_with(&["ada".to_string(), list.to_string()])),
+                    "the new account's"
+                );
+            }
+            None => assert!(f.out.iter().any(|l| l.starts_with("INFO not on the installer, to install from Agora: ")), "{:?}", f.out),
+        }
     }
 }
 
