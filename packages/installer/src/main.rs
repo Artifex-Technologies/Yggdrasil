@@ -4178,7 +4178,7 @@ fn main() -> eframe::Result {
             .with_decorations(false),
         ..Default::default()
     };
-    eframe::run_native(
+    yggdrasil_ui::drawing::run(
         "Install",
         options,
         Box::new(|cc| {
@@ -4335,7 +4335,7 @@ fn small_window(app: impl eframe::App + 'static) -> eframe::Result {
         viewport: egui::ViewportBuilder::default().with_inner_size([520.0, 260.0]).with_title("Install").with_app_id("yggdrasil-installer"),
         ..Default::default()
     };
-    eframe::run_native(
+    yggdrasil_ui::drawing::run(
         "Install",
         options,
         Box::new(move |cc| {

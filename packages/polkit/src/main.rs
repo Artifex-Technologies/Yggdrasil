@@ -102,7 +102,8 @@ fn dialog() -> eframe::Result {
     let (tx, rx) = channel();
     let ctx_slot: Arc<Mutex<Option<egui::Context>>> = Arc::new(Mutex::new(None));
     let wake_slot = ctx_slot.clone();
-    std::thread::spawn(move || {
+    // (begins with the window: when the graphics driver opens none, the box starts itself once more, and nothing is read before)
+    let read = move || {
         let wake = || {
             if let Some(c) = wake_slot.lock().unwrap().as_ref() {
                 c.request_repaint();
@@ -158,7 +159,7 @@ fn dialog() -> eframe::Result {
         }
         // the agent went away: nothing more can be answered
         quit_now(1);
-    });
+    };
     // opened at about the size it stays at: the compositor centers it by that
     let text = f32::from(yggdrasil_conf::PanelConf::load().text_scale) / 100.0;
     let options = eframe::NativeOptions {
@@ -171,13 +172,15 @@ fn dialog() -> eframe::Result {
             .with_always_on_top(),
         ..Default::default()
     };
-    eframe::run_native(
+    yggdrasil_ui::drawing::run(
         "Authentication required",
         options,
         Box::new(move |cc| {
             yggdrasil_ui::fonts::install(&cc.egui_ctx);
             cc.egui_ctx.set_zoom_factor(text);
-            Ok(Box::new(ui::App::new(rx, ctx_slot, &cc.egui_ctx)))
+            let app = ui::App::new(rx, ctx_slot, &cc.egui_ctx);
+            std::thread::spawn(read);
+            Ok(Box::new(app))
         }),
     )
 }
