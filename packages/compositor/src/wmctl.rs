@@ -155,8 +155,11 @@ pub fn command(words: &[&str], app: &mut App) -> Option<Result<Vec<String>, Stri
             app.set_maximized(&s, on);
             Ok(vec![])
         }),
-        ["send", id, n] => find(app, id).and_then(|(_, s)| {
+        ["send", id, n] => find(app, id).and_then(|(w, s)| {
             let n = workspace_number(n)?;
+            if app.minimized.contains(&w) {
+                return Err("send: a minimized window is on no workspace".into());
+            }
             app.move_to_workspace(&s, n);
             Ok(vec![])
         }),

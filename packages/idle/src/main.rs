@@ -2,8 +2,10 @@
 //!
 //! It asks the compositor (Wayland `ext-idle-notify-v1`) to tell it when the user has been idle for each of a list of times, and
 //! writes every change to ~/.local/state/yggdrasil/idle.log together with what else was going on (is the screen locked, which
-//! programs inhibit idling). By default it only OBSERVES: it changes nothing, which shows what would blank and lock the screen. With `mode = act` in ~/.config/yggdrasil/idle.conf it also performs the configured steps
-//! (lock, display off, suspend; dimming is not built yet), holding back locking and sleeping while something inhibits idling.
+//! programs inhibit idling). By default it only OBSERVES: it changes nothing, which shows what would blank and lock the screen.
+//! With `mode = act` in ~/.config/yggdrasil/idle.conf it also performs the configured steps: it dims the screen or covers it in
+//! black (dim.rs), shows the screensaver, locks, turns the displays off, suspends and hibernates. A program that inhibits idling
+//! (a film) holds all of them back, one that only inhibits sleep (an update) just the last two.
 //!
 //!   yggdrasil-idle            run in the foreground (autostart it)
 //!
@@ -12,15 +14,22 @@
 //!
 //! idle.conf (seconds of inactivity, 0 = never):
 //!   mode = observe            # or: act
+//!   dim = 300
+//!   dim_level = 30            # how bright the dimmed screen is, in percent
+//!   screensaver = 0
 //!   lock = 600
+//!   blank = 0                 # the screen covered in black
 //!   display_off = 900
 //!   suspend = 0
+//!   hibernate = 0
+//!   lights_off = true         # keyboard and mouse lights off with the screen dimmed, covered or off, or the screensaver on
 
 mod dim;
 mod inhibit;
 mod lid;
 mod lights;
 mod lock;
+mod pointer;
 mod policy;
 mod power;
 
@@ -117,24 +126,8 @@ pub struct App {
     screensaver: Option<std::process::Child>,
     /// The lights were told to go off and not yet to come back.
     lights_out: bool,
-    /// The pointer is hidden (dim or black screen): the compositor's own idle-pointer timeout as it was before, to put back.
-    pointer_was: Option<f32>,
-}
-
-/// The value this program sets the compositor's idle-pointer timeout to while it hides the pointer. Seeing it at start-up means
-/// an earlier run ended with the pointer hidden, so it is put back to 0 (the default).
-const POINTER_HIDDEN: f32 = 0.25;
-
-/// The compositor's idle-pointer timeout now (seconds; 0 = never hide), or None when no compositor answers (through
-/// yggdrasil-wm).
-fn pointer_timeout() -> Option<f32> {
-    yggdrasil_wm::Desk::detect()?.pointer_timeout()
-}
-
-fn set_pointer_timeout(secs: f32) {
-    if let Some(d) = yggdrasil_wm::Desk::detect() {
-        d.set_pointer_timeout(secs);
-    }
+    /// Hides the pointer on a dim or black screen (`true`) and shows it again (pointer.rs).
+    hide_pointer: std::sync::mpsc::Sender<bool>,
 }
 
 /// Keyboard and mouse lights off (`lights::Op::Off`) or back as they were (`On`): Yggdrasil's own (lights.rs, on its worker
@@ -194,9 +187,7 @@ impl Dispatch<ExtIdleNotificationV1, u32> for App {
                 if let Some(d) = app.dimmer.as_mut() {
                     d.hide();
                 }
-                if let Some(was) = app.pointer_was.take() {
-                    set_pointer_timeout(was);
-                }
+                let _ = app.hide_pointer.send(false);
                 // the screensaver ends as soon as the user is back (the key or click that woke it went to it, not to a program)
                 if let Some(mut c) = app.screensaver.take() {
                     let _ = c.kill();
@@ -247,13 +238,8 @@ impl App {
         if again.is_none() {
             log(&format!("doing {}", step.name()));
         }
-        if policy::hides_pointer(step) && self.pointer_was.is_none() {
-            // the pointer is drawn above everything (its own plane), so the dim and black covers never darken it: the compositor hides
-            // an unmoved pointer once it has been still this long, and it has been still for the whole idle time already
-            if let Some(was) = pointer_timeout() {
-                self.pointer_was = Some(if was == POINTER_HIDDEN { 0.0 } else { was });
-                set_pointer_timeout(POINTER_HIDDEN);
-            }
+        if policy::hides_pointer(step) {
+            let _ = self.hide_pointer.send(true);
         }
         if self.conf.lights_off && policy::darkens(step) && !self.lights_out {
             self.lights_out = true;
@@ -423,12 +409,8 @@ fn main() {
         later: None,
         screensaver: None,
         lights_out: false,
-        pointer_was: None,
+        hide_pointer: pointer::spawn(),
     };
-    // an earlier run may have ended with the user away: the pointer shows again
-    if pointer_timeout() == Some(POINTER_HIDDEN) {
-        set_pointer_timeout(0.0);
-    }
     // the same for lights an earlier run (or session) turned off and never put back: with nothing to put back, nothing is done
     lights(lights::Op::On);
     // and for screens an earlier run turned off: this one would not know, and the first input would leave them black

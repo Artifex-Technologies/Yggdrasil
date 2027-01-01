@@ -1067,6 +1067,8 @@ fn a_click_at_rest_lands_where_it_is_in_an_x11_window_that_came_or_moved() {
     };
     let click = || drop(comp.must("click"));
     clicked((150, 100), &click, "at first");
+    // (a window that moves within a tenth of a second after the mouse: its place is told again before the click)
+    std::thread::sleep(Duration::from_millis(150));
 
     // it moves under the mouse, and is maximized and goes back: the X server knows, the program hears nothing but the click
     while_stopped(xwayland, || drop(place(200, 150)));
@@ -6176,4 +6178,97 @@ fn the_magnifier_grows_a_full_screen_x11_window() {
     comp.wait(10, "the green square where it belongs", |c| count(c, (502, 502, 96, 96), green) == 96 * 96);
     comp.must("zoom 1");
     comp.wait(10, "as drawn again", |c| count(c, (200, 200, 50, 50), red) == 2500 && count(c, (300, 300, 50, 50), green) == 2500);
+}
+
+/// An X11 menu that is open while the screen's scale changes stays where the X server has it, though nothing moves it: it is drawn
+/// there and hears a click there. X11 programs count in the screen's pixels, so for them and on the screen that is the same place at
+/// every scale. Before, it was drawn at the place its old numbers gave at the new scale, until it moved.
+#[test]
+fn an_x11_menu_open_while_the_scale_changes_is_drawn_where_the_x_server_has_it() {
+    if !xwayland_installed() {
+        eprintln!("skipped: XWayland is not installed");
+        return;
+    }
+    let _l = limit(60, "an X11 menu while the scale changes");
+    let (comp, display) = with_xwayland_on(&["--size", "1000x600"], |_| {});
+    // (whole numbers at every scale: a menu is placed in points)
+    let at = (300, 240, 180, 120);
+    let menu = pop_up(&comp, &display, "Menu", "MENU", true, at);
+    for scale in [1.25, 1.5, 2.0, 1.0] {
+        comp.must(&format!("scale HEADLESS-1 {scale}"));
+        let grey = |c: &Compositor| {
+            let shot = c.screenshot("HEADLESS-1");
+            (shot.count(at, (0x80, 0x80, 0x80)), shot.count((0, 0, 1000, 600), (0x80, 0x80, 0x80)))
+        };
+        let start = Instant::now();
+        while grey(&comp) != (180 * 120, 180 * 120) {
+            assert!(start.elapsed() < Duration::from_secs(5), "at {scale}: {:?} of it drawn there and anywhere", grey(&comp));
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        assert_eq!(menu.x_window(), at, "for the X server, at {scale}");
+        while menu.heard().is_some() {}
+        comp.must(&format!("pointer {} {}", 420.0 / scale, 300.0 / scale));
+        comp.must("click");
+        let (_, heard) = presses(&comp, &format!("at {scale}"), &[&menu]);
+        assert_eq!(heard, (120, 60), "at {scale}");
+    }
+}
+
+/// The mouse comes into an X11 window and the window is moved right behind it: a click lands where the mouse is in the window.
+/// The mouse's place and the window's reach XWayland over two connections. When the window's came first, the mouse's was taken for one
+/// in its new place, and the click landed beside it by as much as the window had moved. XWayland finds both at once here, as on a busy
+/// computer, and which it reads first is its own affair: so many times.
+#[test]
+fn a_click_lands_where_the_mouse_is_in_an_x11_window_moved_right_behind_it() {
+    if !xwayland_installed() {
+        eprintln!("skipped: XWayland is not installed");
+        return;
+    }
+    let _l = limit(60, "clicks in an X11 window moved right behind the mouse");
+    let (comp, display) = with_xwayland_env(&["--size", "1000x600"], &[("YGGDRASIL_COMPOSITOR_DEBUG", "1")], |_| {});
+    let prog = placed(&comp, &display, "Prog", (100, 100, 300, 200));
+    let id = client_of(&comp, "Prog");
+    let xwayland = xwayland_of(&comp).expect("an Xwayland");
+    for n in 0..40 {
+        let from = comp.log_len();
+        // (each time another place for the mouse, which stays in the window)
+        let (x, y) = (200 + n, 180 + n % 7);
+        let to = if n % 2 == 0 { (140, 130) } else { (100, 100) };
+        while_stopped(xwayland, || {
+            comp.must(&format!("pointer {x} {y}"));
+            comp.must(&format!("place {id} {} {} 300 200", to.0, to.1));
+        });
+        comp.must("click");
+        let heard = presses(&comp, "moved behind the mouse", &[&prog]);
+        let want = ("Prog", (x - to.0, y - to.1));
+        assert!(heard == want || waited_out(&comp, from), "{n}: {heard:?}, wanted {want:?}\n{}", comp.log_tail(20));
+    }
+}
+
+/// The mouse rests in an X11 window and a finger taps somewhere else, in that window or in another one: a click without a movement
+/// lands where the mouse is seen, not where the finger was. XWayland has one pointer for both, and the tap took it along.
+#[test]
+fn a_click_at_rest_after_a_fingers_tap_lands_where_the_mouse_is() {
+    if !xwayland_installed() {
+        eprintln!("skipped: XWayland is not installed");
+        return;
+    }
+    let _l = limit(60, "a click at rest after a finger's tap");
+    let (comp, display) = with_xwayland_env(&["--size", "1000x600"], &[("YGGDRASIL_COMPOSITOR_DEBUG", "1")], |_| {});
+    let a = placed(&comp, &display, "Aa", (100, 100, 300, 300));
+    let b = placed(&comp, &display, "Bb", (500, 100, 300, 300));
+    for round in 0..3 {
+        for (tap, on, want) in [("300 350", &a, (200, 250)), ("600 200", &b, (100, 100))] {
+            let what = format!("round {round}, a tap at {tap}");
+            comp.must("pointer 150 180");
+            comp.must("click");
+            assert_eq!(presses(&comp, &what, &[&a, &b]), ("Aa", (50, 80)), "{what}: the click before it");
+            comp.must(&format!("touch-down 0 {tap}"));
+            let (who, at) = presses(&comp, &what, &[&a, &b]);
+            assert!(who == on.class && by_a_finger(at, want), "{what}: heard by {who} at {at:?}");
+            comp.must(if round == 1 { "touch-cancel" } else { "touch-up 0" });
+            comp.must("click");
+            assert_eq!(presses(&comp, &what, &[&a, &b]), ("Aa", (50, 80)), "{what}: the click after it");
+        }
+    }
 }

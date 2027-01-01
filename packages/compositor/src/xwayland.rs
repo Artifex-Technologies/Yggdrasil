@@ -434,6 +434,27 @@ fn set_x_resources(display: u32, set: Vec<(&'static str, String)>) {
     });
 }
 
+/// The picture an X11 menu has is as large as the X server's, in the screen's pixels, also at another scale: XWayland draws none anew
+/// for that. Smithay works a picture's size out as it comes, so this gives it the size the same one would have coming now; what
+/// XWayland says with the next one takes its place.
+fn recount_picture(x: &X11Surface, scale: f64) {
+    use smithay::backend::renderer::utils::{on_commit_buffer_handler, with_renderer_surface_state};
+    let Some(s) = x.wl_surface() else { return };
+    let Some(size) = with_renderer_surface_state(&s, |r| r.buffer_size()).flatten() else { return };
+    let stretched = with_states(&s, |st| {
+        let mut viewport = st.cached_state.get::<ViewportCachedState>();
+        // (not one that XWayland stretches itself, an old game's)
+        let stretched = viewport.pending().dst.is_some();
+        if !stretched {
+            viewport.current().dst = Some(size.to_f64().downscale(scale).to_i32_round());
+        }
+        stretched
+    });
+    if !stretched {
+        on_commit_buffer_handler::<App>(&s);
+    }
+}
+
 /// Is this window's program in opaque.conf?
 pub fn listed(x: &X11Surface, apps: &[String]) -> bool {
     let (c, i) = (x.class().to_ascii_lowercase(), x.instance().to_ascii_lowercase());
@@ -577,9 +598,22 @@ impl App {
         for x in self.overlays.iter().filter(|x| !x.is_override_redirect()) {
             let _ = x.configure(x.last_configure());
         }
+        // (one that places itself stays where it is on the X screen, with the picture it has)
+        for x in self.overlays.iter().filter(|x| x.is_override_redirect()) {
+            recount_picture(x, want);
+        }
         // where the pointer is was counted at the old scale
         self.pointed_early = matches!(self.has_pointer(), Some(state::PtrFocus::X11(..)));
         self.x11_resources(true);
+    }
+
+    /// Where an X11 menu or tooltip is on the screen. One that places itself (override-redirect) keeps its place and size on the X
+    /// screen when the scale X11 programs draw at changes, and the X server says nothing of it: its last word is counted anew.
+    pub fn overlay_rect(&self, x: &X11Surface) -> Rectangle<i32, Logical> {
+        match self.x11_last_had(x).filter(|_| x.is_override_redirect()) {
+            Some((place, scale)) => place.to_f64().upscale(scale / self.x11_client_scale()).to_i32_round(),
+            None => x.last_configure(),
+        }
     }
 
     /// The X11 menu or tooltip under the point: its window, its surface and where that surface's origin is on screen.
@@ -597,7 +631,7 @@ impl App {
             || self.pen.tool.as_ref().is_some_and(|t| t.is_grabbed());
         for x in self.overlays.iter().rev() {
             // the X window's place (its surface starts there, a shadow it draws included)
-            let loc = x.last_configure().loc;
+            let loc = self.overlay_rect(x).loc;
             let at = pos - loc.to_f64();
             let hit = if held {
                 x.surface_under(at, (0, 0), WindowSurfaceType::ALL)
@@ -680,9 +714,12 @@ impl XwmHandler for App {
 
     // a new window or menu is placed when it is shown (map_window_request, mapped_override_redirect_window); Smithay converts
     // its first geometry at the client scale as it is (0.7.0 rounded 1.25 down to 1)
-    fn new_window(&mut self, _xwm: XwmId, _window: X11Surface) {}
+    fn new_window(&mut self, _xwm: XwmId, window: X11Surface) {
+        self.x11_took(&window, window.last_configure());
+    }
 
     fn new_override_redirect_window(&mut self, _xwm: XwmId, window: X11Surface) {
+        self.x11_took(&window, window.last_configure());
         debug(|| format!("menu or tooltip {} made", window.window_id()));
     }
 
@@ -773,6 +810,12 @@ impl XwmHandler for App {
 
     fn mapped_override_redirect_window(&mut self, _xwm: XwmId, window: X11Surface) {
         debug(|| format!("menu or tooltip {} shown at {:?}", window.window_id(), window.last_configure()));
+        // (a window hidden, moved and shown again as a menu: Smithay asks for its place then, no ConfigureNotify tells it. One that
+        // is where it was last heard to be keeps the scale of then)
+        let place = window.last_configure();
+        if self.x11_last_had(&window).is_none_or(|(had, _)| had != place) {
+            self.x11_took(&window, place);
+        }
         self.wake();
         if !self.overlays.iter().any(|x| same(x, &window)) {
             self.overlays.push(window);
