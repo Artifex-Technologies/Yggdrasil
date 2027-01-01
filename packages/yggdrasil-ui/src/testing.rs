@@ -185,8 +185,13 @@ pub fn paints(shapes: &[egui::epaint::ClippedShape]) -> Vec<Paint> {
                 t.galley.mesh_bounds.translate(t.pos.to_vec2())
             }
             egui::Shape::Rect(r) => {
-                solid = r.fill.is_opaque() && r.brush.is_none();
+                solid = r.fill.is_opaque();
                 r.rect
+            }
+            // (a picture counts like the colored tile that a computer without icon packs has in its place; a shading does not)
+            egui::Shape::Mesh(m) if m.texture_id != egui::TextureId::default() => {
+                solid = true;
+                m.calc_bounds()
             }
             s => s.visual_bounding_rect(),
         };

@@ -1427,8 +1427,8 @@ impl App {
             Color32::from_white_alpha(200),
         );
         CardWords::new(ui, &e.name, tagline, size.x, big).paint(ui, rect.left_top());
-        let isz = if big { 72.0 } else { 52.0 };
-        self.icon(ui, Rect::from_min_size(rect.right_bottom() - vec2(isz + 20.0, isz + 18.0), vec2(isz, isz)), &e);
+        let corner = CardWords::picture(big);
+        self.icon(ui, Rect::from_min_size(rect.right_bottom() - corner, egui::Vec2::splat(corner.x - 20.0)), &e);
         if resp.clicked() {
             self.go(Page::Detail(idx));
         }
@@ -1438,7 +1438,9 @@ impl App {
     fn card_high(&self, ui: &egui::Ui, (id, tagline, _): &(String, String, String), width: f32, big: bool) -> f32 {
         let name = self.apps.iter().find(|a| &a.id == id).map_or("", |a| &a.name);
         let words = CardWords::new(ui, name, tagline, width, big);
-        (words.end() + 22.0).max(if big { 230.0 } else { 150.0 })
+        // (the picture at the lower right begins below the name)
+        let picture = words.name_end() + CardWords::picture(big).y;
+        (words.end() + 22.0).max(picture).max(if big { 230.0 } else { 150.0 })
     }
 
     /// The page's name, in the window's top strip or at the top of the page; an app's own page begins with the app's.
@@ -2470,6 +2472,15 @@ impl CardWords {
             tagline: lines(ui, tagline, small, Color32::from_white_alpha(230), width - 44.0 - picture),
             at,
         }
+    }
+
+    /// How far the picture's upper left corner is from the card's lower right one: 20 points beside the picture, 18 below it.
+    fn picture(big: bool) -> egui::Vec2 {
+        egui::Vec2::splat(if big { 72.0 } else { 52.0 }) + vec2(20.0, 18.0)
+    }
+
+    fn name_end(&self) -> f32 {
+        self.at[0] + more(&self.name) + first(&self.name) / 2.0
     }
 
     fn end(&self) -> f32 {
