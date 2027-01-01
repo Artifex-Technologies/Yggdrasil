@@ -144,6 +144,7 @@ integration file and
 | `prefetch` | `yes`: the window runs `COMMAND --prefetch` (with pkexec) while the person chooses, once online (below) | nothing is fetched beforehand |
 | `updates` | `yes`: while the install goes on, the updates since the medium was made are fetched onto the new disk (below) and installed as soon as all of them are in, or not at all | no updates are fetched |
 | `check_medium` | `yes`: the window runs `COMMAND --check-medium` (with pkexec) as it opens: the medium's image is read and checked while the person chooses (below) | the medium is not checked |
+| `graphics` | a program and its arguments that says which driver each graphics chip of this computer will get. The window runs it as it opens, as the live user, and it only looks. Each line it writes is a chip, for the Summary's Graphics line ("NVIDIA, driver nvidia-open"); a line that begins with `NOTE:` is shown there as a note (a card that no driver is there for). When it ends with an error nothing is shown and the install's log says why | no Graphics line |
 | `components` | what each optional part installs and switches on | |
 | `first_login` | where chosen parts the medium lacks are written down (`{"user", "components"}`) for the OS's own first-login program | they are left for Agora |
 | `base_packages` | the OS's base system: one package name a line, `#` comments (Labyrinth's `packages.base`). A part not chosen never takes one of these away, even when its component names it | a part not chosen takes all of its packages that no chosen part needs |

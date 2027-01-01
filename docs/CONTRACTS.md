@@ -17,6 +17,10 @@ The `bar-item` with the id `screen-sharing` is a sign: the panel shows it with i
 but `"state": "off"`, and `~/.config/yggdrasil/bar-hidden` does not count for it ([INTEGRATIONS.md](INTEGRATIONS.md), "The screen
 sharing item"). An older Yggdrasil treats it like any other add-on. Used by: yggdrasil-portal.
 
+The installer integration's `graphics` names a program of the OS that writes a line for each graphics chip with the driver it will
+get, and `NOTE:` lines ([INSTALLER.md](INSTALLER.md)). An older Yggdrasil ignores the key. Used by: Labyrinth OS
+(`labyrinth-hardware-setup --named`).
+
 The installer integration's `extras` file (its optional parts, also the device list the installed system offers from:
 [INSTALLER.md](INSTALLER.md), packages/device-offers) ticks an entry by `chosen_if_exists`, `chosen_if_usb` (+ `usb_kind`) and
 `chosen_if_machine`. `chosen_if_machine` may be a list of rules of which any one will do, and a rule may say

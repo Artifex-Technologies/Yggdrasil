@@ -10,6 +10,7 @@
 //! output and standard error is kept as the install's log (src/install_log.rs), which the failure and Done pages save. See
 //! docs/INSTALLER.md.
 
+mod graphics;
 mod install_log;
 mod instance;
 mod keyboard;
@@ -1000,6 +1001,8 @@ struct App {
     medium_check: Option<std::process::ChildStdin>,
     /// Why that check failed, when it did (YGG-294): said quietly on the Summary (the install goes on without the check).
     medium_problem: Arc<Mutex<Option<String>>>,
+    /// This computer's graphics chips and their drivers, as the OS's program names them (the Summary).
+    graphics: Arc<Mutex<graphics::Graphics>>,
     /// The install program's `--preflight` (YGG-272): step 1's checks, asked before anything is agreed. Without a plan as the
     /// window opens (the computer started in legacy mode: said on the Welcome page), and with the Disk page's plan before the
     /// question that starts the disk work (a damaged medium, a mounted disk, a layout that does not fit: said on the Disk page).
@@ -1240,7 +1243,13 @@ impl App {
             | "disk-bitlocker-erase"
             | "disk-none" => Page::Disk,
             "account" | "error-account-passwords-differ" => Page::Account,
-            "summary" | "summary-two" | "summary-beside" | "summary-beside-shrink" | "summary-battery" | "summary-started" => Page::Summary,
+            "summary"
+            | "summary-graphics"
+            | "summary-two"
+            | "summary-beside"
+            | "summary-beside-shrink"
+            | "summary-battery"
+            | "summary-started" => Page::Summary,
             "summary-updates" | "summary-updates-waiting" => Page::Summary,
             // `done` and `failed` leave it as an install does, by what is reported
             "installing" | "done" | "failed" => Page::Installing,
@@ -1253,6 +1262,11 @@ impl App {
         if self.page == Page::Summary {
             self.started = true;
             self.ready = what != "summary-started";
+            if what == "summary-graphics" {
+                let said =
+                    "Intel, driver Mesa (vulkan-intel)\nNVIDIA, no driver\nNOTE: This NVIDIA card is older than its driver supports.";
+                self.graphics = Arc::new(Mutex::new(graphics::read(said)));
+            }
         }
         self.demo_reports(what);
         // the window closed while the system is copied (the disk part, during the Account page)
@@ -1402,6 +1416,7 @@ impl App {
             ),
             medium_check: None,
             medium_problem: Default::default(),
+            graphics: Default::default(),
             computer_check: None,
             computer_problem: None,
             disk_check: None,
@@ -1453,6 +1468,31 @@ impl App {
         };
         let argv: Vec<String> = std::iter::once("pkexec".to_string()).chain(cmd).chain(["--check-medium".to_string()]).collect();
         self.run_medium_check(&argv);
+    }
+
+    /// Asks the OS's program (`graphics` in its installer integration) which drivers this computer's graphics chips will get, as
+    /// the window opens; the Summary shows the answer. It only looks, as the live user. Not for `--demo`.
+    fn start_graphics(&mut self, ctx: &egui::Context) {
+        let named = yggdrasil_conf::integrations::first("installer").and_then(|i| i.command("graphics"));
+        if let Some(argv) = named.filter(|_| !self.demo) {
+            self.ask_graphics(ctx, argv);
+        }
+    }
+
+    fn ask_graphics(&mut self, ctx: &egui::Context, argv: Vec<String>) {
+        let (log, graphics, ctx) = (self.install_log.clone(), self.graphics.clone(), ctx.clone());
+        std::thread::spawn(move || {
+            let said = graphics::ask(&argv);
+            let line = match &said {
+                Ok(g) => format!("graphics: {}", [&g.chips[..], &g.notes[..]].concat().join("; ")),
+                Err(why) => format!("the graphics chips' drivers are not known ({}): {why}", argv.join(" ")),
+            };
+            *graphics.lock().unwrap_or_else(|p| p.into_inner()) = said.unwrap_or_default();
+            if let Ok(mut l) = log.lock() {
+                l.push(format!("installer: {line}"));
+            }
+            ctx.request_repaint();
+        });
     }
 
     /// Runs `argv` as the check of the medium: its standard input held (closed when the window closes), what it writes on
@@ -3876,6 +3916,7 @@ impl App {
                             (true, [_]) => format!("on, for the system partition: {} is not encrypted", listed(&open)),
                             (true, _) => format!("on, for the system partition: {} are not encrypted", listed(&open)),
                         };
+                        let graphics = self.graphics.lock().map(|g| g.clone()).unwrap_or_default();
                         let rows = [
                             ("Language", self.languages.label(&self.locale)),
                             ("Keyboard", self.kb_chosen().map(KbChoice::label).unwrap_or_else(|| self.keymap.clone())),
@@ -3885,6 +3926,7 @@ impl App {
                             ("Encryption", encryption),
                             ("Account", format!("{} ({})", self.name.trim(), self.login)),
                             ("Computer's name", self.hostname.clone()),
+                            ("Graphics", graphics.chips.join("\n")),
                             ("Layout", layout_summary(self.layout).to_string()),
                             ("Font", if font_page_wanted(&self.font_found) { font_summary(self.font, self.font_mono) } else { String::new() }),
                             ("Browsers", if self.browsers.is_empty() {
@@ -3928,6 +3970,10 @@ impl App {
                                     ui.add(egui::Label::new(format!("•  {line}")).wrap());
                                 }
                             }
+                        }
+                        for note in &graphics.notes {
+                            ui.add_space(10.0);
+                            ui.add(egui::Label::new(RichText::new(note).color(pal.amber)).wrap());
                         }
                         if let Some(note) = network::summary_note(self.net.snap.as_ref()) {
                             ui.add_space(10.0);
@@ -4125,6 +4171,7 @@ fn main() -> eframe::Result {
             let mut app = App::new();
             app.start_medium_check();
             app.start_computer_check(&cc.egui_ctx);
+            app.start_graphics(&cc.egui_ctx);
             Ok(Box::new(app))
         }),
     )
@@ -7385,6 +7432,34 @@ mod tests {
         frame(&ctx, &mut w, vec![key(egui::Key::Tab)]);
         let (_, commands) = frame(&ctx, &mut w, vec![key(egui::Key::Enter)]);
         assert!(commands.contains(&egui::ViewportCommand::Close), "Close");
+    }
+
+    /// YGG-276: what the OS's program says of the graphics chips stands on the Summary, its note in full; without such a program,
+    /// or when it fails, there is no Graphics line, and the log says why.
+    #[test]
+    fn the_summary_names_the_graphics_chips_and_their_drivers() {
+        let asked = |script: &str| {
+            let mut app = App::new();
+            app.demo("summary");
+            app.ask_graphics(&egui::Context::default(), vec!["/bin/sh".into(), "-c".into(), script.into()]);
+            let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+            while !app.install_log.lock().unwrap().text().contains("installer: graphics: ")
+                && !app.install_log.lock().unwrap().text().contains("drivers are not known")
+            {
+                assert!(std::time::Instant::now() < until, "the program ended");
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            let log = app.install_log.lock().unwrap().text();
+            (window_says(&mut app), log)
+        };
+        let (says, log) = asked("echo 'Intel, driver Mesa'; echo 'NVIDIA, no driver'; echo 'NOTE: This card is too old.'");
+        for words in ["Graphics", "Intel, driver Mesa\nNVIDIA, no driver", "This card is too old."] {
+            assert!(says.iter().any(|s| s == words), "{words:?} in {says:?}");
+        }
+        assert!(log.contains("installer: graphics: Intel, driver Mesa; NVIDIA, no driver; This card is too old.\n"), "{log}");
+        let (says, log) = asked("echo 'AMD, driver Mesa'; exit 1");
+        assert!(!says.iter().any(|s| s == "Graphics"), "{says:?}");
+        assert!(log.contains("drivers are not known (/bin/sh -c "), "{log}");
     }
 
     /// YGG-294: the check of the medium failing (a stand-in that writes on standard error and exits 1, run as the window runs
