@@ -7251,6 +7251,7 @@ fn a_row_higher_than_its_list_is_read_to_its_end() {
             t.shot(&format!("high-{}-{text}-{way}", l.what.replace("the ", "")));
             // on and on, and a press on its first button once that is in sight: cut off by the list's foot it does not take it yet
             let (x, y) = (l.area.0 + l.area.2 / 2, caret.1.min(screen.1 * 3 / 5));
+            let mut on_yes = false;
             let since = Instant::now();
             while t.kept("A long question") {
                 assert!(since.elapsed() < Duration::from_secs(2 * LONG), "{what}: never answered\n{}", t.p.log());
@@ -7272,12 +7273,15 @@ fn a_row_higher_than_its_list_is_read_to_its_end() {
                         (1..=6).for_each(|i| drop(t.comp.must(&format!("touch-move 0 {x} {}", y - 40 * i))));
                         t.comp.must("touch-up 0");
                     }
+                    // a press before the question has been in its place for SEEN is not taken: again, and no Tab, which goes on to "no"
+                    _ if on_yes => t.keys(&["Return"]),
                     (_, None) => drop(t.comp.must("key Down")),
                     // (Down goes on from the last button to the calendar there, so from the caret with Tab, which shows the row's end)
                     (_, Some(_)) if l.conf == CENTRE.conf => {
                         t.keys(&["Tab"]);
                         std::thread::sleep(2 * SEEN);
                         t.keys(&["Return"]);
+                        on_yes = true;
                     }
                     // (to the row's end, and from its caret to the button)
                     (_, Some(_)) => {

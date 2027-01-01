@@ -737,15 +737,6 @@ pub fn slider_range(
     .inner
 }
 
-pub fn gib(bytes: u64) -> String {
-    let g = bytes as f64 / 1e9;
-    if g >= 1000.0 {
-        format!("{:.1} TB", g / 1000.0)
-    } else {
-        format!("{g:.0} GB")
-    }
-}
-
 /// A row that opens a page: the whole row is the button, with a `>` at the end. `extra` draws anything between the text and the `>`.
 /// Returns true when it was clicked. To screen readers the row is a button named `title`, described by `subtitle`.
 pub fn nav_row(

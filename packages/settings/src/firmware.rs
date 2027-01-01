@@ -23,6 +23,7 @@ use std::process::{Command, Stdio};
 use std::sync::mpsc::{channel, Receiver, Sender};
 
 use eframe::egui::{self, RichText};
+use yggdrasil_conf::size::human_size;
 use yggdrasil_ui::theme::Palette;
 
 use crate::{sysupdate, ui};
@@ -636,7 +637,7 @@ impl State {
             sub.insert(0, d.vendor.clone());
         }
         if r.size > 0 {
-            sub.push(sysupdate::size(r.size));
+            sub.push(human_size(r.size));
         }
         if matches!(r.urgency.as_str(), "high" | "critical") {
             sub.push(format!("urgency {}", r.urgency));

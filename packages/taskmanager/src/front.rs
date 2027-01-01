@@ -455,7 +455,7 @@ impl App {
         }
         for d in &data.sys.disks {
             let name = if d.model.is_empty() { &d.name } else { &d.model };
-            part(ui, pal, t.disk, "Storage", name, &format!("{}, {}", size(d.size), d.kind));
+            part(ui, pal, t.disk, "Storage", name, &format!("{}, {}", human_size(d.size), d.kind));
             if data.health.get(&d.name).is_some_and(|h| !h.wrong.is_empty()) {
                 ui.add(egui::Label::new(RichText::new("This disk reports a problem: see Performance.").size(12.0).color(pal.red)).wrap());
                 ui.add_space(12.0);

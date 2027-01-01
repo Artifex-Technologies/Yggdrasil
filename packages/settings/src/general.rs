@@ -3,6 +3,7 @@
 //! own that moved in here from the sidebar; Storage and Language & Region are new and small; Keyboard is Peripherals' own page.
 
 use eframe::egui::{self, RichText};
+use yggdrasil_conf::size::human_size;
 use yggdrasil_ui::theme::Palette;
 
 use crate::icons::Icon;
@@ -63,15 +64,6 @@ pub fn parse_df(text: &str) -> Vec<Disk> {
     }
     disks.sort_by_key(|d| (d.mount != "/", d.mount.clone()));
     disks
-}
-
-/// A size for Storage: megabytes under a gigabyte (a boot partition), else as everywhere else in Settings.
-fn size(bytes: u64) -> String {
-    if bytes < 1_000_000_000 {
-        format!("{} MB", bytes / 1_000_000)
-    } else {
-        ui::gib(bytes)
-    }
 }
 
 pub fn storage() -> Storage {
@@ -313,7 +305,7 @@ impl App {
             let title = if d.mount == "/" { "This computer".to_string() } else { d.mount.clone() };
             ui::group(ui, pal, Some(&title), |ui| {
                 ui.add_space(8.0);
-                ui.label(RichText::new(format!("{} of {} used", size(d.used), size(d.size))).size(15.0).strong());
+                ui.label(RichText::new(format!("{} of {} used", human_size(d.used), human_size(d.size))).size(15.0).strong());
                 ui.add_space(6.0);
                 let frac = if d.size > 0 { d.used as f32 / d.size as f32 } else { 0.0 };
                 let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 12.0), egui::Sense::hover());
@@ -322,7 +314,7 @@ impl App {
                 fill.set_width(rect.width() * frac.clamp(0.0, 1.0));
                 ui.painter().rect_filled(fill, 6.0, yggdrasil_ui::theme::usage_color(pal, frac));
                 ui.add_space(4.0);
-                ui.label(RichText::new(format!("{} free", size(d.avail))).size(12.0).color(pal.dim));
+                ui.label(RichText::new(format!("{} free", human_size(d.avail))).size(12.0).color(pal.dim));
                 ui.add_space(8.0);
                 // (a boot partition is small, and only the administrator may look into it)
                 if !d.mount.starts_with("/boot") && !d.mount.starts_with("/efi") {
@@ -449,7 +441,7 @@ impl App {
             let sub = match n {
                 0 => sysupdate::none_line(&s).to_string(),
                 _ if s.download == 0 => format!("{n} to install, already downloaded"),
-                _ => format!("{n} to install, {} to download", sysupdate::size(s.download)),
+                _ => format!("{n} to install, {} to download", human_size(s.download)),
             };
             // as the head: without an update, the new packages are what waits
             let waiting = if n == 0 { s.joined } else { n };
@@ -549,7 +541,7 @@ impl App {
             return;
         }
         ui::group(ui, pal, None, |ui| {
-            let sub = format!("{} to download · Agora installs them with one administrator password", sysupdate::size(s.download));
+            let sub = format!("{} to download · Agora installs them with one administrator password", human_size(s.download));
             ui::row(ui, pal, true, &format!("{} updates", s.updates.len()), Some(&sub), |ui| {
                 if ui::action(ui, pal, "Update in Agora").clicked() {
                     open_updates();
@@ -569,7 +561,7 @@ impl App {
                         sub.push(u.repo.clone());
                     }
                     ui::row(ui, pal, i == 0, &u.name, Some(&sub.join(" · ")), |ui| {
-                        let size = if u.size == 0 { "downloaded".to_string() } else { sysupdate::size(u.size) };
+                        let size = if u.size == 0 { "downloaded".to_string() } else { human_size(u.size) };
                         ui.label(RichText::new(size).color(pal.dim));
                     });
                 }

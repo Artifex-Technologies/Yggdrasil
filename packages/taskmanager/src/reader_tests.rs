@@ -739,12 +739,12 @@ fn a_connection_leads_to_its_program() {
     let line = |w: &Window<App>, name: &str| {
         w.nodes().filter(|n| n.label() == Some(name)).filter_map(|n| n.description().map(str::to_string)).collect::<Vec<_>>()
     };
-    assert_eq!(line(&w, "Paint"), ["Connected, 203.0.113.9, port 443 (HTTPS), TCP, 3.0 MB received, 2 KB sent"], "its helper's");
+    assert_eq!(line(&w, "Paint"), ["Connected, 203.0.113.9, port 443 (HTTPS), TCP, 2.9 MB received, 2.0 KB sent"], "its helper's");
     let mut both = line(&w, "tool-30");
     both.sort();
     assert_eq!(
         both,
-        ["Connected, 198.51.100.4, port 22 (SSH), TCP, 3.0 MB received, 2 KB sent", "Waiting, open to The network, port 8080, TCP"]
+        ["Connected, 198.51.100.4, port 22 (SSH), TCP, 2.9 MB received, 2.0 KB sent", "Waiting, open to The network, port 8080, TCP"]
     );
     let foreign = w.nodes().filter_map(|n| n.label()).filter(|l| l.starts_with("A program of")).count();
     assert_eq!(foreign, 1);

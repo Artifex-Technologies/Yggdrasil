@@ -641,7 +641,7 @@ settings (where it opens, hidden items, the see-through window) are in Minos its
   remotes), and Remove (asks first, and says how many files are not in the cloud yet and where they go; removes the rclone sign-in
   and the mount service, never files in the cloud). Each drive is changed by itself: its page and the list say what is under way,
   and meanwhile the other drives and Add can be used. A mount that is under way can be stopped there. In Minos's sidebar a mounted
-  drive shows how full it is as its row's bar (red past 90 %), and its hover text says "5 GB used of 15 GB" (YGG-182). That figure
+  drive shows how full it is as its row's bar (red past 90 %), and its hover text says "5.0 GB used of 15.0 GB" (YGG-182). That figure
   is `rclone about REMOTE: --json`, asked on a thread of its own at most every five minutes a drive and never on a frame. A
   service without quotas shows only what is used, and no bar. **Add a cloud drive**: "What to add" is a drop-down of
   Proton Drive, Google Drive, OneDrive, Dropbox, Box, WebDAV / Nextcloud, S3, an existing rclone remote, or a folder a sync app
@@ -1063,7 +1063,7 @@ About only when switched on, have no picture.
     licenses (masked).
   - **Ask for my password for Limbo changes:** the switch (`pkexec limbo settings password on|off`).
   - **New guests get:** the processors and memory a guest gets when its description names none (0 is Limbo's own, 2 and
-    4096 MiB; `pkexec limbo settings defaults CPUS MEMORY_MB`, read from `limbo settings show`'s status; needs a Limbo
+    4096 MB; `pkexec limbo settings defaults CPUS MEMORY_MB`, read from `limbo settings show`'s status; needs a Limbo
     with 37099a0). Not looked at on screen.
   - **Start, Stop, Free space…** on the person's own guests: run as the person; when Limbo answers `password_required` the
     same command runs again through pkexec. A held guest has no buttons; its row says "held by Heimdall". Nor has any guest while

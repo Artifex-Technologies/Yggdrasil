@@ -280,7 +280,7 @@ Startup steps once: after a reason that gives them, it goes on "Or make room in 
 - Windows marked it to be checked (ntfsresize: "Volume is scheduled for check"; "start Windows, let it check its disk, shut it
   down, then start from this USB stick again");
 - it is mounted, ntfsresize cannot read it (its own words), or Windows cannot give as much as installing beside it needs
-  ("Windows' C: can give at most 9 GB: Windows uses 440 GB of it and keeps 20 GB or a tenth of it free");
+  ("Windows' C: can give at most 9.1 GB: Windows uses 440 GB of it and keeps 20 GB or a tenth of it free");
 - the read as root failed ("Windows' C: could not be checked (the administrator's permission was not given)"); Look again reads
   it again.
 
