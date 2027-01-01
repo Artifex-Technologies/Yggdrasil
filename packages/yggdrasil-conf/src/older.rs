@@ -65,7 +65,7 @@ impl Older {
         } else {
             format!("Files you save here will be lost when you restart, and so will apps you install and system settings you change. {of}")
         };
-        let next = if self.normal_next { " The next restart takes you back to your current system." } else { "" };
+        let next = if self.normal_next { " The next restart takes you back to your normal system." } else { "" };
         lost + next
     }
 }
@@ -293,7 +293,7 @@ mod tests {
         assert_eq!(
             is.says(),
             "This is an earlier version of your system. Apps you install and system settings you change here will be lost when you \
-             restart. Your personal files are kept. The next restart takes you back to your current system."
+             restart. Your personal files are kept. The next restart takes you back to your normal system."
         );
         (is.home_stays, is.normal_next) = (false, false);
         assert_eq!(

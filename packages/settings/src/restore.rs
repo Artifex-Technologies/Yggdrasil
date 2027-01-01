@@ -319,8 +319,8 @@ pub fn going_back(loader: Loader, r: &Recovery) -> (&'static str, String) {
     }
     said.push(match &r.rollback {
         Some(p) => format!(
-            "To restore any other one, use a terminal: run0 {p} list shows the numbers, run0 {p} NUMBER restores that one at the \
-             next restart, and run0 {p} undo reverses it"
+            "To go back to any restore point, use a terminal: run0 {p} list shows the numbers, run0 {p} NUMBER restores that one at \
+             the next restart, and run0 {p} undo reverses it"
         ),
         None if r.undo_update => format!("For any other restore point, you can copy files back. {SNAPPER_FILES}"),
         None => format!("This system can't restore a whole restore point from here, but you can copy files back. {SNAPPER_FILES}"),
@@ -386,7 +386,7 @@ pub fn no_start(loader: Loader, r: &Recovery) -> String {
         Loader::Grub => &r.boot_menu_grub,
     };
     let has = menu.as_ref().map(|m| format!(" The boot menu has {m}.")).unwrap_or_default();
-    format!("Only some restore points can be started once.{has}")
+    format!("Start once is only available for some restore points.{has}")
 }
 
 /// (Without a button beside it is also the one that is chosen, and that one can be.)
@@ -401,7 +401,7 @@ pub fn chosen_says(n: u64, list: &[Snap], clock_24h: bool) -> String {
         .iter()
         .find(|s| s.number == n)
         .map_or_else(|| format!("Restore point {n}"), |s| format!("{}, {}", title(s), made(s, clock_24h)));
-    format!("{which}. Applies to the next restart only")
+    format!("{which}. Applies only the next time your computer starts")
 }
 
 /// What the question before it says, in short paragraphs. `s`: the restore point; `home`: the home folder is no part of it.
@@ -416,7 +416,7 @@ pub fn once_question(s: &Snap, once: &Once, clock_24h: bool, home: bool) -> Vec<
         "Files you save there won't be kept either, because the restore point includes your home folder."
     };
     let mut text = vec![
-        format!("Your computer will restart {was}. The next restart after that brings you back to your current system."),
+        format!("Your computer will restart {was}. The next restart after that brings you back to your normal system."),
         format!("Apps you install and system settings you change while you're there won't be kept. {own}"),
     ];
     if once.password {
@@ -653,7 +653,7 @@ mod tests {
         let s = Snap { date: "2026-12-28 19:05:09".into(), ..pre("pacman -Syu") };
         let (is, at) = (s.number, made(&s, false));
         let list = [s];
-        let means = "Applies to the next restart only";
+        let means = "Applies only the next time your computer starts";
         assert_eq!(chosen_says(is, &list, false), format!("Before an update, {at}. {means}"));
         assert_eq!(chosen_says(7, &list, false), format!("Restore point 7. {means}"), "one that this person may not see");
     }
@@ -688,7 +688,7 @@ mod tests {
         let r = Recovery { boot_menu: Some("the two newest".into()), boot_menu_grub: Some("every one".into()), ..Recovery::default() };
         assert!(no_start(Loader::SystemdBoot, &r).ends_with(" The boot menu has the two newest."));
         assert!(no_start(Loader::Grub, &r).ends_with(" The boot menu has every one."));
-        assert_eq!(no_start(Loader::Grub, &Recovery::default()), "Only some restore points can be started once.");
+        assert_eq!(no_start(Loader::Grub, &Recovery::default()), "Start once is only available for some restore points.");
     }
 
     #[test]
@@ -835,8 +835,8 @@ mod tests {
             how,
             "To try a restore point, hold Space while your computer starts and choose one from the boot menu. It lists the two newest \
              restore points from before an update (the fresh install until there are two). To undo the last update, start Safe Mode \
-             and choose Undo the last update. To restore any other one, use a terminal: run0 labyrinth-rollback list shows the \
-             numbers, run0 labyrinth-rollback NUMBER restores that one at the next restart, and run0 labyrinth-rollback undo \
+             and choose Undo the last update. To go back to any restore point, use a terminal: run0 labyrinth-rollback list shows \
+             the numbers, run0 labyrinth-rollback NUMBER restores that one at the next restart, and run0 labyrinth-rollback undo \
              reverses it"
         );
     }

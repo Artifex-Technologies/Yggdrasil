@@ -1941,7 +1941,8 @@ fn once_child() {
     const CHOSEN: &str = "Starting from a restore point";
     let ctx = context();
     let shows = |r: &mut Rig, name: &str| r.look().things.iter().any(|(_, t)| t.name == name);
-    let line = |r: &mut Rig| r.look().things.iter().any(|(_, t)| t.name.starts_with("Only some restore points can be started once."));
+    let line =
+        |r: &mut Rig| r.look().things.iter().any(|(_, t)| t.name.starts_with("Start once is only available for some restore points."));
     let mut r = Rig::new(&ctx, Page::Restore, None);
     r.size = SIZES[0];
     r.frames(3);
@@ -1996,7 +1997,7 @@ fn not_allowed_child() {
     for name in ["Get access\u{2026}", "Starting from a restore point", "Cancel"] {
         assert!(there.iter().any(|t| t == name), "no {name}: {there:?}");
     }
-    assert!(there.iter().any(|t| t.starts_with("Restore point 41. Applies to the next restart only")), "{there:?}");
+    assert!(there.iter().any(|t| t.starts_with("Restore point 41. Applies only the next time your computer starts")), "{there:?}");
     println!("DONE");
 }
 

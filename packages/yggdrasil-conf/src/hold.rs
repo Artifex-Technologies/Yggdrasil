@@ -55,7 +55,7 @@ impl Hold {
     pub fn says(&self) -> String {
         match (self.update, self.who.as_str(), self.why.as_str()) {
             (true, ..) => ["Updates in progress.", &self.how_far()].join(" ").trim_end().to_string(),
-            (_, _, "") => format!("Waiting for {}.", self.name("an app")),
+            (_, _, "") => ended(&format!("Waiting for {}", self.name("an app"))),
             (_, _, why) => format!("{}: {}", self.name("An app"), ended(why)),
         }
     }
@@ -89,21 +89,34 @@ pub fn says(held: &[Hold]) -> String {
 pub fn others(held: &[Hold]) -> String {
     match held {
         [] | [_] => String::new(),
-        [_, h] => format!("Also waiting for {}.", h.name("another app")),
+        [_, h] => ended(&format!("Also waiting for {}", h.name("another app"))),
         _ => format!("Also waiting for {} other apps.", held.len() - 1),
     }
 }
 
-/// A program's own words as a sentence: with one full stop at the end, and none after words that were cut short.
-fn ended(why: &str) -> String {
-    match why.trim_end_matches(['.', ' ']) {
-        why if why.ends_with(['\u{2026}', '!', '?']) => why.to_string(),
-        why => format!("{why}."),
+/// A program's own words as a sentence: with one full stop at the end, and none after words that were cut short or that end with
+/// another mark (the Chinese and the Arabic ones too).
+pub fn ended(words: &str) -> String {
+    match words.trim_end_matches(['.', ' ', ':', ',', ';']) {
+        words if words.ends_with(['\u{2026}', '!', '?', '\u{3002}', '\u{ff01}', '\u{ff1f}', '\u{61f}']) => words.to_string(),
+        words => format!("{words}."),
     }
 }
 
-/// How many programs a box names before it counts the rest.
+/// A sentence with a capital letter at its start, but a name such as "iPhone" as it is written.
+fn capital(sentence: &str) -> String {
+    let mut letters = sentence.chars();
+    match letters.next() {
+        Some(first) if !sentence.split(' ').next().unwrap_or_default().contains(char::is_uppercase) => {
+            first.to_uppercase().chain(letters).collect()
+        }
+        _ => sentence.to_string(),
+    }
+}
+
+/// How many programs a box names before it counts the rest, and how many letters each may say then.
 const NAMED: usize = 3;
+const EACH: usize = 60;
 
 /// What holds, for a box: its title, and what stands under that. (No verb follows a program's name: "Files is" reads as a mistake, and
 /// "Files are" as another thing.)
@@ -111,11 +124,14 @@ pub fn titled(held: &[Hold]) -> (String, String) {
     match held {
         [h, ..] if h.update => ("Updates in progress".into(), [h.how_far(), others(held)].join(" ").trim().to_string()),
         [h] => {
-            let why = if h.why.is_empty() { String::new() } else { ended(&h.why) };
+            let why = if h.why.is_empty() { String::new() } else { capital(&ended(&h.why)) };
             (format!("Waiting for {}", h.name("an app")), why)
         }
         _ => {
-            let one = |h: &Hold| if h.why.is_empty() { format!("{}.", h.name("An app")) } else { h.says() };
+            let one = |h: &Hold| match plain(&h.why, EACH) {
+                why if why.is_empty() => ended(h.name("An app")),
+                why => Hold { why, ..h.clone() }.says(),
+            };
             let mut all: Vec<String> = held.iter().take(NAMED).map(one).collect();
             if held.len() > NAMED {
                 all.push(format!("And {} more.", held.len() - NAMED));
@@ -401,6 +417,8 @@ fn holds(list: &str, what: What, far: impl Fn() -> Option<(u32, u32)>) -> Option
         What::Sleep => "sleep",
         What::PowerButton => "handle-power-key",
     };
+    // (words without a letter or a digit say nothing)
+    let said = |text: &str, max| Some(plain(text, max)).filter(|t| t.contains(char::is_alphanumeric)).unwrap_or_default();
     let mut held = entries
         .iter()
         .filter(|e| e[3] == "block" && e[0].split(':').any(|w| w == name))
@@ -408,7 +426,7 @@ fn holds(list: &str, what: What, far: impl Fn() -> Option<(u32, u32)>) -> Option
             let uid = e[4].parse().ok()?;
             let update = uid == 0 && e[1] == UPDATE;
             let far = if update { far() } else { None };
-            Some(Hold { who: plain(&e[1], 60), why: plain(&e[2], 160), uid, update, far })
+            Some(Hold { who: said(&e[1], 60), why: said(&e[2], 160), uid, update, far })
         })
         .collect::<Option<Vec<Hold>>>()?;
     held.sort_by_key(|h| !h.update);
@@ -664,15 +682,29 @@ mod tests {
         assert_eq!(when_done("logout", &shutdown(&[UPDATING])), "You'll be logged out when the updates are finished.");
         assert_eq!(when_done("poweroff", &shutdown(&[copy])), "Your computer will shut down when it's finished.");
         // one full stop, whatever the program wrote
-        for (why, shown) in [("Saving.", "Saving."), ("Saving...", "Saving."), ("Saving\u{2026}", "Saving\u{2026}"), ("Save?", "Save?")] {
+        for (why, shown) in [
+            ("Saving.", "Saving."),
+            ("Saving...", "Saving."),
+            ("Saving\u{2026}", "Saving\u{2026}"),
+            ("Save?", "Save?"),
+            ("Copying:", "Copying."),
+        ] {
             assert_eq!(ended(why), shown);
         }
+        let inc = |why: &str| shutdown(&[&format!(r#""shutdown" "Foo Inc." "{why}" "block" 1000 99"#)]);
+        assert_eq!(says(&inc("...")), "Waiting for Foo Inc.");
+        assert_eq!(super::titled(&inc("saving your work")).1, "Saving your work.");
+        assert_eq!(super::titled(&inc("iPhone backup")).1, "iPhone backup.");
+        // several with long words: each is cut, so that what comes after them is still seen
+        let long = |who: &str| format!(r#""shutdown" "{who}" "{}" "block" 1000 99"#, "why ".repeat(50));
+        let text = super::titled(&shutdown(&[&long("A"), &long("B"), &long("C"), copy])).1;
+        assert!(text.chars().count() < 210 && text.ends_with("why\u{2026} And 1 more."), "{text}");
         // the title and what stands under it
         let titled = |list: &[&str]| titled(&shutdown(list));
         let pair = |title: &str, text: &str| (title.to_string(), text.to_string());
         assert_eq!(titled(&[UPDATING, copy]), pair("Updates in progress", "61 of 290 complete. Also waiting for Minos."));
         assert_eq!(titled(&[copy]), pair("Waiting for Minos", "Copying."));
-        assert_eq!(titled(&[nameless]), pair("Waiting for an app", "x."));
+        assert_eq!(titled(&[nameless]), pair("Waiting for an app", "X."));
         assert_eq!(titled(&[r#""shutdown" "Minos" "" "block" 1000 99"#]), pair("Waiting for Minos", ""));
         assert_eq!(titled(&[copy, backup]), pair("Waiting for 2 apps", "Minos: Copying. Backup: Saving."));
         let (third, fourth) = (r#""shutdown" "Disks" "" "block" 1000 97"#, same);

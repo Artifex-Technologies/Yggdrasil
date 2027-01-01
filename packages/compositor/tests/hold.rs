@@ -275,13 +275,55 @@ fn a_restart_waits_for_the_update_and_then_goes_on_by_itself() {
     let (calls, shown) = (w.read("calls"), w.read("box"));
     assert!(!calls.contains("systemctl") && !calls.contains("pkcheck"), "{calls}");
     // for whoever went on working on another desktop: once, though the box said it after the first transaction too
-    let notice = "notify-send [-a] [Desktop] [-u] [critical] [-i] [dialog-warning] [Ready to restart] [Your computer will restart in a few seconds.]\n";
+    let notice = "notify-send [-a] [Desktop] [-u] [critical] [-i] [dialog-warning] [--] [Ready to restart] [Your computer will restart in a few seconds.]\n";
     assert_eq!((calls.matches(notice).count(), calls.matches("notify-send").count()), (1, 1), "{calls}");
     assert_eq!(shown.matches("Ready to restart\t").count(), 2, "{shown}");
     let lines: Vec<&str> = shown.lines().collect();
     assert!(lines.windows(2).all(|l| l[0] != l[1]), "a line is a picture drawn, so it comes only when it is new: {shown}");
     assert_eq!(calls.matches("yggdrasil-polkit [--wait]").count(), 1, "one box for the whole wait: {calls}");
     assert!(calls.contains("[echo] [reboot waits: Updates in progress. 61 of 290 complete.]"), "{calls}");
+}
+
+/// The copy has ended, which a notice said, and then an update takes the hold: that this has ended too is told again.
+#[test]
+fn each_thing_that_has_ended_is_told() {
+    let Some(mut w) = World::new() else { return };
+    let _l = limit(90, "each end");
+    let copy = copy();
+    let told = |w: &World| w.read("calls").matches("[--] [Ready to restart]").count();
+    w.holds(&[&copy]);
+    let mut child = w.start("reboot");
+    w.until(10, "the copy", |w| w.says("Waiting for Minos"));
+    w.holds(&[]);
+    w.until(10, "its end is told", |w| told(w) == 1);
+    w.holds(&[UPDATE]);
+    w.until(10, "the update", |w| w.says("Updates in progress"));
+    w.holds(&[]);
+    w.until(10, "its end is told too", |w| told(w) == 2);
+    assert_eq!(w.ends(40, &mut child), 0);
+    assert_eq!(told(&w), 2, "{}", w.read("calls"));
+}
+
+/// No box can draw and logind is silent: a notice says that the system is asked, once.
+#[test]
+fn without_a_box_a_silent_logind_is_told() {
+    let Some(mut w) = World::new() else { return };
+    let _l = limit(90, "no box, silent");
+    w.stand_in("yggdrasil-polkit", "#!/bin/sh\nexit 1\n");
+    w.holds(&[UPDATE]);
+    let mut first = w.start("reboot");
+    w.until(10, "the update", |w| w.read("calls").contains("[--] [Updates in progress]"));
+    w.holds(&[]);
+    w.until(10, "its end", |w| w.read("calls").contains("[--] [Ready to restart]"));
+    w.write("slow", "");
+    let mut next = w.start("poweroff");
+    let asks = "[--] [Checking if it's safe to shut down] [Waiting for the system to respond.]";
+    w.until(40, "the silence", |w| w.read("calls").contains(asks));
+    w.waits(6, &mut next);
+    assert_eq!(w.read("calls").matches(asks).count(), 1, "{}", w.read("calls"));
+    assert_eq!(w.ends(20, &mut first), 1, "the newer call counts");
+    std::fs::remove_file(w.path("slow")).unwrap();
+    w.ends(40, &mut next);
 }
 
 #[test]
@@ -313,7 +355,7 @@ fn restart_anyway_asks_for_the_password_first_and_then_goes_past_the_hold() {
     // refused (no password, or the wrong one): everything is still there, and so is the question
     w.until(20, "a second box", |w| w.read("calls").matches("--wait").count() == 2);
     w.waits(3, &mut child);
-    assert!(w.read("box").contains("This needs an administrator."), "{}", w.read("box"));
+    assert!(w.read("box").contains("Only an administrator can restart now."), "{}", w.read("box"));
     // the password was right, but this computer has a second question while other people are signed in, and that was refused
     w.write("password", "");
     w.write("strict", "");
@@ -351,7 +393,8 @@ fn another_programs_hold_is_named_and_a_newer_call_takes_over() {
     let mut second = w.start("logout");
     assert_eq!(w.ends(10, &mut first), 1);
     w.until(10, "the second box", |w| {
-        w.read("box").contains("You'll be logged out when it's finished.\t\tIf you log out now, unfinished work could be lost.")
+        w.read("box")
+            .contains("You'll be logged out when it's finished.\t\tIf you log out now, it might not finish and you could lose work.")
     });
     w.waits(3, &mut second);
     // a service of the system goes on without the session: no reason to stay
@@ -880,10 +923,10 @@ fn a_way_past_a_hold_needs_the_password_that_was_asked_for_it() {
     let mut child = w.start("reboot");
     w.until(10, "the box", |w| w.says("Waiting for Minos"));
     w.press("anyway");
-    w.until(10, "refused", |w| w.read("box").contains("This needs an administrator."));
+    w.until(10, "refused", |w| w.read("box").contains("Only an administrator can restart now."));
     w.holds(&[]);
     w.until(10, "nothing holds", |w| w.says("Ready to restart"));
-    assert!(!w.read("box").lines().last().unwrap().contains("An administrator"), "{}", w.read("box"));
+    assert!(!w.read("box").lines().last().unwrap().contains("administrator"), "{}", w.read("box"));
     w.holds(&[&copy]);
     w.until(10, "it is named again", |w| w.says("Waiting for Minos"));
     w.write("password", "");
@@ -1027,7 +1070,7 @@ fn hibernate_asks_after_an_update_that_broke_off_and_closes_nothing() {
     let calls = w.read("calls");
     assert!(calls.contains("\nsystemctl hibernate\n"), "{calls}");
     assert!(
-        calls.ends_with("notify-send [-a] [Desktop] [-i] [dialog-information] [Couldn't hibernate] [The system didn't allow it.]\n"),
+        calls.ends_with("notify-send [-a] [Desktop] [-i] [dialog-information] [--] [Couldn't hibernate] [The system didn't allow it.]\n"),
         "{calls}"
     );
     assert!(w.window.is_some() && !w.close_asked() && w.after_session().is_empty());

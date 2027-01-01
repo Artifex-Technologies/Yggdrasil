@@ -384,7 +384,7 @@ fn watch() -> i32 {
                 LowAct::Warn(20) => notify("normal", "Battery low", &format!("{} % left. Plug in soon.", b.percent)),
                 LowAct::Warn(10) => notify("critical", "Battery very low", &format!("{} % left. Plug in now.", b.percent)),
                 LowAct::Warn(_) => {
-                    notify("critical", "Battery almost empty", "The computer goes to sleep in a minute unless it is plugged in.")
+                    notify("critical", "Battery almost empty", "Your computer will go to sleep in a minute unless you plug it in.")
                 }
                 LowAct::Sleep => {
                     if let Err(why) = hold::sleep("suspend") {
@@ -392,7 +392,7 @@ fn watch() -> i32 {
                             notify(
                                 "critical",
                                 "Plug in your computer now",
-                                &format!("The battery is almost empty, and your computer couldn't hibernate. {why}"),
+                                &format!("The battery is almost empty, and your computer couldn't go to sleep. {why}"),
                             );
                         }
                     }

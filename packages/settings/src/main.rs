@@ -5462,7 +5462,7 @@ impl App {
             let list: &[restore::Snap] = if let restore::State::Ready(list) = &state { list } else { &[] };
             let sub = restore::chosen_says(n, list, clock_24h);
             let mut take_back = false;
-            ui::group(ui, pal, Some("Next restart"), |ui| {
+            ui::group(ui, pal, Some("Next startup"), |ui| {
                 ui::row(ui, pal, true, "Starting from a restore point", Some(&sub), |ui| {
                     take_back = ui::quiet(ui, pal, "Cancel").clicked();
                 });
