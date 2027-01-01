@@ -346,6 +346,55 @@ fn shortcuts_maximize_snap_and_minimize() {
     assert_eq!(settle(&comp, &mut c, &w, "test.w", BLUE).rect(), (600, 284, 400, 300));
 }
 
+/// A dock that appears between a program's wish for full screen and its first picture of that size pushed the window aside, as if it
+/// were still floating, and asked it for a smaller size (YGG-569).
+#[test]
+fn a_window_about_to_be_full_screen_is_not_moved_clear_of_a_dock() {
+    let _l = limit(60, "about to be full screen");
+    let comp = Compositor::start(&["--size", "1600x900"]);
+    let mut c = comp.connect();
+    let w = c.window("test.game", "Game");
+    c.draw(&w, (640, 480), BLUE);
+    w.toplevel.set_fullscreen(None);
+    c.roundtrip();
+    assert_eq!(c.state.wins[w.index].size, (1600, 900));
+    let dock = c.layer_with(0, Layer::Top, "test-dock", Anchor::Bottom, DOCK, DOCK.1 as i32, KeyboardInteractivity::None);
+    c.draw_layer(&dock, GREEN);
+    c.roundtrip();
+    assert_eq!(c.state.wins[w.index].size, (1600, 900), "asked for the whole screen still");
+    assert_eq!(comp.window("test.game").unwrap().at, (0, 0));
+    assert_eq!(settle(&comp, &mut c, &w, "test.game", BLUE).rect(), (0, 0, 1600, 900));
+}
+
+/// `send` of a window on a desktop that is not shown said ok and did nothing (YGG-569).
+#[test]
+fn a_window_is_sent_to_a_desktop_from_any_other() {
+    let _l = limit(60, "sent from another desktop");
+    let comp = Compositor::start(&["--size", "1600x900"]);
+    let mut c = comp.connect();
+    let [one, two] = ["test.one", "test.two"].map(|name| {
+        let w = c.window(name, name);
+        c.draw(&w, (400, 300), BLUE);
+        let id = comp.must("active")[0].split('\t').next().unwrap().to_string();
+        (w, id)
+    });
+    let on = |app: &str| comp.window(app).unwrap().workspace;
+    let send = |(_, id): &(Window, String), n: u32| comp.ctl(&format!("send {id} {n}"));
+    send(&one, 2).unwrap();
+    assert_eq!((on("test.one"), on("test.two")), (2, 1));
+    // from a desktop that is not shown to another one
+    send(&one, 5).unwrap();
+    assert_eq!((on("test.one"), comp.must("workspace")), (5, vec!["1".to_string()]));
+    assert_eq!(comp.must("workspaces").len(), 5);
+    // and to the one that shows: there it is the window in use, and the desktop it was alone on goes
+    send(&one, 1).unwrap();
+    assert_eq!((on("test.one"), comp.must("workspaces").len()), (1, 4));
+    assert!(comp.must("active")[0].starts_with(&format!("{}\t", one.1)));
+    // a minimized one is on none
+    comp.must(&format!("minimize {}", two.1));
+    assert!(send(&two, 3).unwrap_err().contains("minimized"));
+}
+
 #[test]
 fn a_full_screen_window_covers_the_bar_and_the_dock() {
     let _l = limit(60, "full screen");

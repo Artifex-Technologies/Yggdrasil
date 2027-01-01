@@ -2045,6 +2045,10 @@ impl App {
         self.clear_zones = zones;
         // each moved in place in the stack (place_at), so a window behind a full screen one stays behind it
         for w in self.floating_shown() {
+            // (full screen, maximized or snapped by what it was told, and not drawn yet: it has its place already)
+            if laid_out_ahead(&w) {
+                continue;
+            }
             let Some(loc) = self.space.element_location(&w) else { continue };
             // the size asked for when the program has not drawn it yet (a screen just changed under it: windows_follow_outputs)
             let r = Rectangle::new(loc, size_to_be(&w));
@@ -3410,9 +3414,24 @@ impl App {
         self.give_keyboard(next, SERIAL_COUNTER.next_serial());
     }
 
-    /// Send a window to another workspace (it disappears from this one).
+    /// Send a window to another workspace, from the one showing (it disappears) or from any other. One that comes to the workspace
+    /// showing is the window in use there. A minimized window stays where it is: it belongs to no workspace.
     pub fn move_to_workspace(&mut self, surface: &WlSurface, n: usize) {
         let n = n.min(WORKSPACES - 1);
+        if let Some(i) = self.parked.iter().position(|(w, _, _)| is_window_of(w, surface)) {
+            self.ws_count = self.ws_count.max(n + 1);
+            if n == self.current_ws {
+                let (window, _, loc) = self.parked.remove(i);
+                self.space.map_element(window, loc, false);
+                self.retile();
+                self.activate_surface(surface);
+            } else {
+                self.parked[i].1 = n;
+            }
+            self.trim_workspaces();
+            self.wake();
+            return;
+        }
         if n == self.current_ws {
             return;
         }
