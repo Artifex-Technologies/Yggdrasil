@@ -234,9 +234,9 @@ for p in welcome:1 appearance:2 network:3 network-hidden:3 error-network-passwor
             ;;
         error-network-password-refused)
             check "$page: the password field, still open, what is wrong with it its description" \
-                has "$t" ' +password text "Password for “Example-5G”" - The password wasn't accepted\. Nothing was saved\. Check it and try again\. actions=.*'
+                has "$t" ' +password text "Password for “Example-5G”" - The password wasn.t accepted\. Nothing was saved\. Check it and try again\. actions=.*'
             check "$page: and on the page, under the field" \
-                has "$t" ' +label "The password wasn't accepted\. Nothing was saved\. Check it and try again\."'
+                has "$t" ' +label "The password wasn.t accepted\. Nothing was saved\. Check it and try again\."'
             # a hidden network: its name is asked for once it was left empty, not as the form opens
             walk --press "Hidden network…" 2>> "$W/walk.log"
             walk_until "$W/hidden2.tree" ' +entry "Network name" .*'
@@ -316,7 +316,7 @@ for p in welcome:1 appearance:2 network:3 network-hidden:3 error-network-passwor
             check "$page: the way to install chosen, checked" \
                 has "$t" ' +radio button "Install alongside Windows" - .* uses the 530 GB of free space after Windows\. Windows and its files are kept \[checked\] actions=click'
             check "$page: what it does and where the boot menu goes, said on the page" \
-                has "$t" " +label \".* uses the 530 GB of free space after Windows\. Windows and its files are kept\. Its boot menu goes on Windows' EFI partition \(/dev/nvme0n1p1\) .*\""
+                has "$t" " +label \".* uses the 530 GB of free space after Windows\. Windows and its files are kept\. Its boot menu goes on Windows' EFI partition \(/dev/nvme0n1p1\),? .*\""
             check "$page: no note on making room" lacks "$t" ' +label "Make room in Windows first\. .*"'
             check "$page: Next goes on" has "$t" ' +button "Next" actions=click'
             ;;
