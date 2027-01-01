@@ -5477,7 +5477,7 @@ impl App {
         let (tx, ctx2) = (self.tx.clone(), ctx.clone());
         std::thread::spawn(move || {
             let a: Vec<&str> = args.iter().map(String::as_str).collect();
-            let r = users::manage(&a, stdin.as_deref()).map(|_| ok);
+            let r = users::manage(&a, stdin.as_deref(), &ok);
             let _ = tx.send(Msg::AccountDone(r));
             ctx2.request_repaint();
         });
@@ -5584,7 +5584,7 @@ impl App {
                         if admin {
                             args.push("--admin");
                         }
-                        let r = users::manage(&args, Some(&pw)).map(|_| format!("Account {login} created."));
+                        let r = users::manage(&args, Some(&pw), &format!("Account {login} created."));
                         let _ = tx.send(Msg::AccountDone(r));
                         ctx2.request_repaint();
                     });
@@ -5928,7 +5928,7 @@ impl App {
                     if home {
                         args.push("--delete-home");
                     }
-                    let r = users::manage(&args, None).map(|_| format!("{login} was removed."));
+                    let r = users::manage(&args, None, &format!("{login} was removed."));
                     let _ = tx.send(Msg::AccountDone(r));
                     ctx2.request_repaint();
                 });

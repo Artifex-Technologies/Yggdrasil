@@ -1,13 +1,15 @@
 //! The number of a new account, for the installer and Settings' account helper. Linux keeps the owner of a file as a number, and
 //! useradd only looks at the accounts that there are. So a folder in /home whose account is gone (a /home that was kept for a new
 //! install, an account deleted without its folder, a rollback to before an account was made) would belong to whoever gets its
-//! number next. Here a number that anything in /home has is taken.
+//! number next. Here a number that anything in /home has is taken, and one that an account ever had (`account_record`).
 
 use std::collections::BTreeSet;
 use std::io::ErrorKind;
 use std::ops::Range;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
+
+use crate::account_record::{self, Ever};
 
 /// People's numbers (login.defs starts there too). Settings shows and changes the accounts in this range.
 pub const PEOPLE: Range<u32> = 1000..60000;
@@ -51,11 +53,12 @@ pub fn before(homes: &Path, login: &str, passwd: &str, group: &str) -> Result<Op
     }))
 }
 
-/// A number that no account, no group and nothing directly in `homes` has. Counted up from the highest account, as useradd does: a
-/// number in between may have been somebody's whose files are still on another drive.
-pub fn next(homes: &Path, passwd: &str, group: &str) -> Result<u32, String> {
+/// A number that no account, no group and nothing directly in `homes` has, and that no account `ever` had. Counted up from the highest
+/// one, as useradd does: a number in between may have been somebody's whose files are still on another drive.
+pub fn next(homes: &Path, passwd: &str, group: &str, ever: &Ever) -> Result<u32, String> {
     let mut taken = given(passwd, group);
-    let mut people: BTreeSet<u32> = field(passwd, 2).collect();
+    taken.extend(ever.numbers());
+    let mut people: BTreeSet<u32> = field(passwd, 2).chain(ever.numbers()).collect();
     for (_, owner, its_group) in owners(homes)? {
         taken.extend([owner, its_group]);
         people.insert(owner);
@@ -77,8 +80,9 @@ pub fn shared(homes: &Path, login: &str, number: u32) -> Result<Option<PathBuf>,
     Ok(owners(homes)?.into_iter().find(|(path, owner, _)| *owner == number && *path != own).map(|(path, ..)| path))
 }
 
-/// Everything directly in `homes` with its owner and its group; of a link its own, not those of what it leads to.
-fn owners(homes: &Path) -> Result<Vec<(PathBuf, u32, u32)>, String> {
+/// Everything directly in `homes` with its owner and its group; of a link its own, not those of what it leads to. Without the record,
+/// which is nobody's folder.
+pub(crate) fn owners(homes: &Path) -> Result<Vec<(PathBuf, u32, u32)>, String> {
     let entries = match std::fs::read_dir(homes) {
         Ok(entries) => entries,
         Err(e) if e.kind() == ErrorKind::NotFound => return Ok(vec![]),
@@ -86,7 +90,11 @@ fn owners(homes: &Path) -> Result<Vec<(PathBuf, u32, u32)>, String> {
     };
     let mut out = vec![];
     for entry in entries {
-        let path = entry.map_err(|e| unread(homes, &e))?.path();
+        let entry = entry.map_err(|e| unread(homes, &e))?;
+        if entry.file_name().as_encoded_bytes().starts_with(account_record::NAME.as_bytes()) {
+            continue;
+        }
+        let path = entry.path();
         match std::fs::symlink_metadata(&path) {
             Ok(m) => out.push((path, m.uid(), m.gid())),
             // (it went away in between)
@@ -103,14 +111,14 @@ fn unread(path: &Path, e: &std::io::Error) -> String {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use std::os::unix::fs::{lchown, symlink};
 
-    struct Homes(std::path::PathBuf);
+    pub(crate) struct Homes(pub std::path::PathBuf);
 
     impl Homes {
-        fn new(name: &str) -> Homes {
+        pub fn new(name: &str) -> Homes {
             let d = std::env::temp_dir().join(format!("account-number-{}-{name}", std::process::id()));
             _ = std::fs::remove_dir_all(&d);
             std::fs::create_dir_all(&d).unwrap();
@@ -126,6 +134,11 @@ mod tests {
         fn drop(&mut self) {
             _ = std::fs::remove_dir_all(&self.0);
         }
+    }
+
+    /// Without a record.
+    fn next(homes: &Path, passwd: &str, group: &str) -> Result<u32, String> {
+        super::next(homes, passwd, group, &Ever::default())
     }
 
     const ROOT: &str = "root:x:0:0::/root:/bin/bash\n";

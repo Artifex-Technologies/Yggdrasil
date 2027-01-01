@@ -6,7 +6,8 @@
 //!   - only accounts from uid 1000 up to 59999 are touched, never one the operating system keeps, never the caller's own
 //!     (PKEXEC_UID, else SUDO_UID) where that matters, never one that is logged in, never the last administrator;
 //!   - a new account never gets a number that something in /home has (a folder that stayed when its account was deleted), unless
-//!     it is the folder of this very name (yggdrasil_conf::account_number);
+//!     it is the folder of this very name (yggdrasil_conf::account_number), and neither a number nor the ranges for containers
+//!     that an account had before (yggdrasil_conf::account_record);
 //!   - a password only ever goes to chpasswd on its standard input, never on a command line;
 //!   - the only groups switched are the optional ones this system has (OPTIONAL_GROUPS).
 //!
@@ -18,6 +19,7 @@ use std::os::unix::fs::PermissionsExt;
 
 use pycompat::json::{self, Map, Value};
 use yggdrasil_conf::account_number::{self, Before};
+use yggdrasil_conf::account_record::Ever;
 
 use crate::py::{self, Crash, R};
 
@@ -45,6 +47,10 @@ struct Env {
     protected_file: String,
     sudoers_d: String,
     homes: String,
+    /// whose containers have which numbers
+    ranges: [String; 2],
+    login_defs: String,
+    var: String,
     /// tests: no root needed, no visudo check
     test: bool,
 }
@@ -57,6 +63,9 @@ impl Env {
             protected_file: py::env_or("YGGDRASIL_PROTECTED_ACCOUNTS", "/etc/yggdrasil/protected-accounts"),
             sudoers_d: py::env_or("YGGDRASIL_SUDOERS_D", "/etc/sudoers.d"),
             homes: py::env_or("YGGDRASIL_HOMES", "/home"),
+            ranges: [py::env_or("YGGDRASIL_SUBUID", "/etc/subuid"), py::env_or("YGGDRASIL_SUBGID", "/etc/subgid")],
+            login_defs: py::env_or("YGGDRASIL_LOGIN_DEFS", "/etc/login.defs"),
+            var: py::env_or("YGGDRASIL_VAR", "/var"),
             test: py::env_set("YGGDRASIL_ACCOUNT_TEST"),
         }
     }
@@ -281,6 +290,43 @@ fn read_password() -> R<String> {
     Ok(line.trim_end_matches('\n').to_string())
 }
 
+/// The texts of /etc/subuid and /etc/subgid, which need not be there. One that cannot be read is not taken for an empty one.
+fn ranges_in(env: &Env) -> Result<[String; 2], String> {
+    let text = |path: &String| match fs::read(path) {
+        Ok(bytes) => Ok(String::from_utf8_lossy(&bytes).into_owned()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(String::new()),
+        Err(e) => Err(format!("{path}, which says what numbers containers have, cannot be read ({e})")),
+    };
+    let [uids, gids] = &env.ranges;
+    Ok([text(uids)?, text(gids)?])
+}
+
+/// The numbers and ranges that the accounts have and had, and the texts of `ranges_in`.
+fn ever(env: &Env, passwd: &str) -> Result<(Ever, [String; 2]), String> {
+    let ranges = ranges_in(env)?;
+    let mut ever = Ever::read(std::path::Path::new(&env.homes))?;
+    ever.add_accounts(passwd, ranges.each_ref().map(|text| text.as_str()));
+    ever.add_traces(std::path::Path::new(&env.homes), std::path::Path::new(&env.var));
+    Ok((ever, ranges))
+}
+
+/// `ever` by the accounts of this moment.
+fn known(env: &Env) -> Result<Ever, String> {
+    let passwd = fs::read(&env.passwd).map_err(|e| format!("{} cannot be read ({e})", env.passwd))?;
+    Ok(ever(env, &String::from_utf8_lossy(&passwd))?.0)
+}
+
+fn write(env: &Env, known: &Result<Ever, String>) -> Result<(), String> {
+    known.as_ref().map_err(String::clone)?.write(std::path::Path::new(&env.homes)).map_err(|e| e.to_string())
+}
+
+/// It stops nothing: an account has to be deleted on a full disk, too. Settings shows it after its own "was removed".
+fn say_unwritten(written: Result<(), String>) {
+    if let Err(e) = written {
+        eprintln!("The account's number could not be written down as used, so a later account may get it: {e}");
+    }
+}
+
 fn cmd_add(env: &Env, argv: &[String]) -> R<i32> {
     if need_root(env) {
         return Ok(1);
@@ -314,6 +360,10 @@ fn cmd_add(env: &Env, argv: &[String]) -> R<i32> {
     let comment = if full.is_empty() { name.clone() } else { full };
     let homes = std::path::Path::new(&env.homes);
     let (passwd, group) = (py::read_text(&env.passwd)?.unwrap_or_default(), py::read_text(&env.group)?.unwrap_or_default());
+    let (ever, ranges) = match ever(env, &passwd) {
+        Ok(known) => known,
+        Err(e) => return fail(&format!("could not create the account: {e}"), 1),
+    };
     let before = account_number::before(homes, name, &passwd, &group);
     let number = match &before {
         Ok(Some(Before::Own(number))) => match account_number::shared(homes, name, *number) {
@@ -328,15 +378,17 @@ fn cmd_add(env: &Env, argv: &[String]) -> R<i32> {
             "{}/{name} is there already and belongs to number {number}, which {name} cannot have: take another name, or move that folder first",
             env.homes
         )),
-        Ok(_) => account_number::next(homes, &passwd, &group),
+        Ok(_) => account_number::next(homes, &passwd, &group, &ever),
         Err(e) => Err(e.clone()),
     };
     let number = match number {
-        Ok(number) => number.to_string(),
+        Ok(number) => number,
         Err(e) => return fail(&format!("could not create the account: {e}"), 1),
     };
     let mut cmd: Vec<String> =
-        vec!["useradd".into(), "-m".into(), "-u".into(), number, "-s".into(), "/bin/bash".into(), "-c".into(), comment];
+        vec!["useradd".into(), "-m".into(), "-u".into(), number.to_string(), "-s".into(), "/bin/bash".into(), "-c".into(), comment];
+    let login_defs = String::from_utf8_lossy(&fs::read(&env.login_defs).unwrap_or_default()).into_owned();
+    cmd.extend(ever.options(number, ranges.each_ref().map(|text| text.as_str()), &login_defs));
     if !groups.is_empty() {
         cmd.push("-G".into());
         cmd.push(groups.join(","));
@@ -355,6 +407,7 @@ fn cmd_add(env: &Env, argv: &[String]) -> R<i32> {
         };
         return fail(&format!("could not set the password (the account was not kept): {}", err_or(&r, "chpasswd failed")), 1);
     }
+    say_unwritten(write(env, &known(env)));
     println!("created {name}");
     Ok(0)
 }
@@ -438,12 +491,16 @@ fn cmd_remove(env: &Env, argv: &[String]) -> R<i32> {
     if logged_in(name)? {
         return fail(&format!("{name} is logged in: log them out first"), 1);
     }
+    let known = known(env);
+    let written = write(env, &known);
     let mut cmd = vec!["userdel".to_string()];
     if delete_home {
         cmd.push("-r".into());
     }
     cmd.push(name.clone());
     let r = py::run(&cmd, None)?;
+    // (the folder that went may have made the room)
+    say_unwritten(written.or_else(|_| write(env, &known)));
     if r.code != 0 {
         return fail(&err_or(&r, "userdel failed"), 1);
     }

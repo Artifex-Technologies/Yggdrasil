@@ -372,7 +372,7 @@ fn the_account_s_folder_on_a_kept_home_is_its_own_again() {
         }
         assert_eq!(live.run(&mut f, &[], &plan("/home", "", false)), 0, "{:?}", f.out);
         let add = f.program_calls("useradd")[0].0.join(" ");
-        assert_eq!(add.ends_with(&format!(" -u {number} ada")), person && !taken, "{add}");
+        assert_eq!(add.contains(&format!(" -u {number} ")), person && !taken, "{add}");
         let warned = f.out.iter().any(|l| {
             l.starts_with(&format!("WARN /home/ada was there already and belongs to account number {number}, "))
                 && l.ends_with("as root: chown -R ada: /home/ada")
@@ -392,9 +392,34 @@ fn another_account_s_folder_on_a_kept_home_stays_theirs() {
     let person = (1000..59999).contains(&number);
     assert_eq!(live.run(&mut f, &[], &plan("/home", "", false)), 0, "{:?}", f.out);
     let add = f.program_calls("useradd")[0].0.join(" ");
-    assert!(add.ends_with(&format!(" -u {} ada", if person { number + 1 } else { 1000 })), "{add}");
+    assert!(add.contains(&format!(" -u {} ", if person { number + 1 } else { 1000 })), "{add}");
     let warned = f.out.iter().any(|l| l.starts_with("WARN /home has folders of accounts from before, which do not belong to ada. "));
     assert_eq!(warned, person, "{:?}", f.out);
+}
+
+/// The /home that is kept says which numbers the accounts of the earlier system had, also those whose folders are gone.
+#[test]
+fn a_number_that_an_account_of_the_earlier_system_had_is_not_given_again() {
+    let (live, mut f) = computer(home(), true);
+    f.disks[1].parts[2].fstype = "ext4".into();
+    f.disks[1].parts[2].files = vec![(".account-numbers".into(), "1004\n1004 subuid 800000 65536\n".into())];
+    assert_eq!(live.run(&mut f, &[], &plan("/home", "", false)), 0, "{:?}", f.out);
+    let add = f.program_calls("useradd")[0].0.join(" ");
+    assert!(add.ends_with(" -u 1005 -K SUB_UID_MIN=427680 -K SUB_GID_MIN=427680 ada"), "{add}");
+    let record = live.read("home/.account-numbers");
+    assert!(record.ends_with("\n1004\n1004 subuid 800000 65536\n1005\n"), "{record}");
+}
+
+/// A /var that is kept has their journals, where there is no record.
+#[test]
+fn a_number_that_the_kept_journal_names_is_not_given_again() {
+    let (live, mut f) = computer(home(), true);
+    f.disks[1].parts[2].fstype = "ext4".into();
+    f.disks[1].parts[2].files = vec![("log/journal/0123456789abcdef0123456789abcdef/user-1004.journal".into(), "".into())];
+    assert_eq!(live.run(&mut f, &[], &plan("/var", "", false)), 0, "{:?}", f.out);
+    let add = f.program_calls("useradd")[0].0.join(" ");
+    assert!(add.contains(" -u 1005 "), "{add}");
+    assert!(live.read("home/.account-numbers").contains("\n1004\n"));
 }
 
 /// Accounts that had one number after the other have both left a folder there: the log says that the other one goes to the new account too.
