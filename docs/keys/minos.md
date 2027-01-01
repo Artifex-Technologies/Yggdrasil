@@ -426,9 +426,28 @@ into the next drive that gets the name. This is a rename too: what is on another
 drive's folder, or in `~/.cache/rclone`. Settings says how many files these are and where they go. When a drive is added, the
 same is done with what is left of an earlier one of its name. What rclone's cache still has of a removed drive is deleted after
 that, but only copies of what the cloud has, those whose record says that nothing in them waits. They stay when a program has
-one of them open, and when the drive shares its place in the cache with another one. A drive does that when it is an alias into
-the other one's folder. While that one is on and uploads wait there, Settings does not remove the alias and says which drive to
-unmount first.
+one of them open.
+
+**Two drives of which one is an alias into the other.** An alias stands for a folder of another remote, and rclone keeps its files
+under that one's name. So both drives had theirs in the same place of rclone's cache, and rclone's manual says that two of it must
+not run on the same files. An alias therefore has a cache of its own, `~/.cache/rclone/minos-cloud-caches/NAME`, and both can be on
+together. To each other they are like two computers: what one saves the other shows once it has looked again, after five minutes at
+the most. Every other drive keeps its files where they always were, under a name that no other drive has.
+
+- **Uploads from before.** At the start of the alias `park-uploads` takes those that still wait in its old place along, each with
+  its record. Nothing is copied: a file gets its second name before it loses the first one, so one of the two places has all of it
+  even when the computer goes off in between, and the next start goes on. What cannot go along is set aside and goes into the cloud
+  as such files do. What can do neither (the disk is full) stays, is counted under the drive's row, and is tried again at the next
+  start. Before anything is taken, rclone is asked what the alias stands for. When you have pointed it at another folder since, or there
+  is no answer, the uploads stay with the other drive.
+- **When the other drive is on or starting,** its rclone may have these uploads at work. They are left to it: it sends them to the
+  same place in the cloud. The same goes for a mount that you made by hand, and when systemd does not say what the other drive does.
+- **When the alias is removed,** what waits in its own cache is moved out. What is in the other drive's place stays there and goes
+  up with that one. Without another drive there it is moved out, too.
+- **Not covered:** an alias whose unit you changed by hand still uses the old place. An rclone that you start yourself, in a terminal or
+  by a unit of your own, is seen once it has mounted. Before that it looks up its waiting uploads, and an alias that starts in this time
+  may take them along; they go into the cloud from there. And when you point an alias at another folder while uploads wait in its own
+  cache, these stay there: they are neither sent nor counted until it stands for the old folder again.
 
 **How they get into the drive.** Once the drive is on, `minos-cloud resume-uploads` sends what was set aside straight into the
 cloud. It does not copy the files into the mounted folder: it asks the rclone that runs the mount, by its control connection
@@ -479,7 +498,8 @@ can.
 - **Capitals** (OneDrive, Dropbox, Box): "Notes.txt" and "notes.txt" are one file there, and so Minos takes them for one. A file
   goes in with the capitals that the cloud has. A copy, a move or a new name in such a drive also counts "Notes.txt" as there when
   it is asked for "notes.txt", so Minos asks before it replaces it, and what would go there out of the trash stays in the trash.
-  (Other programs do not know this, and neither does the drive's own trash: of two such names in it one replaces the other.)
+  In the drive's own trash the second of two such names gets a number ("notes.2.txt"), and it goes back under its own name. (Other
+  programs do not know this.)
 - **Documents of the cloud's own** (Google's) have no length. No file replaces them.
 - **Names with control characters** (a Mac's folder icon ends in one): rclone writes a symbol for each of them, and the file is
   shown under that name. It uses the sign ‛ to quote such symbols, so a ‛ that quotes nothing is there twice.
@@ -495,8 +515,6 @@ can.
   computer saves in such a file in those seconds (a minute at most until it begins), or while it goes up, is replaced, and nobody is
   told. Nor is the cloud asked when you choose "Retry sync" on such an upload: it goes up at once. A file that is saved in the drive while it is on
   goes up by rclone alone: the cloud is not asked about it at all.
-- Two drives of which one is an alias into the other share their files in rclone's cache. rclone's manual says that two of it
-  should not run on the same files, and that data can be damaged. Have only one of them on at a time.
 - Proton keeps what was replaced among the earlier versions of the file. Another cloud may keep none.
 - A program that has the old version open and saves later replaces the new one, as it would after a change on any other computer.
   A file deleted from the drive before its waiting change is in comes back.

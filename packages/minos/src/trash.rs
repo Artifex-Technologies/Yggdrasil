@@ -182,7 +182,10 @@ impl Way {
         }
         let recorded = folder.strip_prefix(&top).unwrap_or(folder).to_path_buf();
         match Bin::on_drive(&top) {
-            Ok((root, bin)) => Ok(Way { root, bin, recorded }),
+            Ok((root, mut bin)) => {
+                bin.any_case = fileops::folds(&top);
+                Ok(Way { root, bin, recorded })
+            }
             Err(e) => Err(NoTrash::Unusable(Some(top), why(&e))),
         }
     }
@@ -375,6 +378,20 @@ mod tests {
         assert_eq!((back.restored, back.failed), (2, vec![]));
         assert_eq!(std::fs::read_to_string(t.0.join("moved/docs/a.txt")).unwrap(), "disk/docs/a.txt");
         assert!(t.0.join("moved/b.txt").exists() && names(&root.join("info")).is_empty());
+    }
+
+    /// OneDrive, Dropbox and Box have one file for both names.
+    #[test]
+    fn in_a_cloud_without_regard_to_capitals_both_items_are_kept() {
+        let t = Tmp::new("capitals");
+        let items = ["disk/Notes.txt", "disk/docs/notes.txt"].map(|f| t.file(f));
+        crate::fileops::tests::FOLDS.set(true);
+        let r = to_trash_on(&t, &items, &t.home());
+        let kept: Vec<_> = r.items.iter().map(|b| b.item.file_name().unwrap().to_str().unwrap()).collect();
+        assert_eq!(kept, ["Notes.txt", "notes.2.txt"]);
+        // (back in two folders, where nothing is in their way)
+        let back = restore_from_trash(&r.taken[0].0, &r.items.iter().map(|b| b.item.clone()).collect::<Vec<_>>());
+        assert_eq!((back.restored, back.failed, items.iter().all(|p| p.exists())), (2, vec![], true));
     }
 
     /// YGG-361: it went into a hidden folder on the stick, which stayed full.

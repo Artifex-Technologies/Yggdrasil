@@ -12,7 +12,10 @@ Linux has no single cloud API, so a drive is one of two things:
   systemd *user* service, `~/.config/systemd/user/yggdrasil-cloud-NAME.service`, so it stays up when Minos and Settings are
   closed. That file is written only when Mount or "Mount at sign-in" is used for the first time, and removed with the drive.
   Proton Drive's remote `proton` is mounted by the service that ships with Minos (`proton-drive.service`, at `~/ProtonDrive`), so
-  Minos's own Proton Drive sign-in and this list agree.
+  Minos's own Proton Drive sign-in and this list agree. rclone keeps the files of a mount in `~/.cache/rclone`, under the
+  remote's name. A remote that is an alias of a folder in another one would have them among the files of that one, so Minos'
+  step before the mount gives it a cache of its own; both can be on together
+  ([docs/keys/minos.md](../../docs/keys/minos.md), "Two drives of which one is an alias into the other").
 - **A folder a sync app keeps** (the Nextcloud or Proton Drive desktop app's folder): listed, never mounted.
 
 ## Signing in

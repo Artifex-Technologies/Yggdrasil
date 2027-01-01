@@ -5,6 +5,11 @@
 //! ~/ProtonDrive is always the drive's own. For any other drive a person may have chosen a folder that has files of theirs in it, and
 //! those are for no cloud. So what is in it is taken only when it was empty under this drive before, which every start notes, or when
 //! the drive's unit made it. In every other case nothing is touched, the drive stays off, and the person is told why.
+//!
+//! **Where rclone keeps its files.** Under the name of the remote, in one cache for all mounts. An alias stands for a folder of another
+//! remote, and rclone takes that one's name for it. So its files would be among those of the other drive, and two rclones must not be at
+//! work on the same files. An alias therefore gets a cache of its own ([`CloudDrive::own_cache`]), and every other drive stays where it
+//! is. What an alias still has in the other place goes along at its start, when no rclone is at work there ([`CloudDrive::take_over`]).
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -29,6 +34,36 @@ pub struct CloudDrive {
     pub places: Vec<PathBuf>,
 }
 
+/// In rclone's cache: the caches of the drives that have one of their own, each with the drive's name.
+const CACHES: &str = "minos-cloud-caches";
+
+/// The line by which a drive's rclone gets its own cache ([`CloudDrive::set_env`]).
+const CACHE_DIR: &str = "RCLONE_CACHE_DIR=";
+
+/// The cache that the drives share, when `dir` is one of a drive alone: the steps of its unit get that one from its environment, too.
+pub fn shared_cache(dir: &Path) -> &Path {
+    dir.parent().filter(|all| all.ends_with(CACHES)).and_then(Path::parent).unwrap_or(dir)
+}
+
+/// The files and their records in the cache `root`.
+fn parts(root: &Path, name: &Path) -> (PathBuf, PathBuf) {
+    (root.join("vfs").join(name), root.join("vfsMeta").join(name))
+}
+
+/// Whether files of the one are among those of the other.
+fn meet(a: &Path, b: &Path) -> bool {
+    a.starts_with(b) || b.starts_with(a)
+}
+
+/// Waits until no drive takes files over, and keeps the others from it. Every start of a drive passes here before its rclone starts: who
+/// has the turn and sees that the unit of another drive is off knows that its rclone does not start before the turn ends.
+pub fn turn() -> io::Result<fs::File> {
+    let run = std::env::var_os("XDG_RUNTIME_DIR").ok_or(io::ErrorKind::NotFound)?;
+    let file = fs::File::create(Path::new(&run).join("minos-cloud.lock"))?;
+    file.lock()?;
+    Ok(file)
+}
+
 /// What is known of a drive that Settings added, from one start to the next.
 #[derive(Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -37,7 +72,7 @@ struct Note {
     /// back when it fails.
     folder: PathBuf,
     empty: Vec<Id>,
-    /// Where rclone's cache has its files, when that is not under its name: an alias stands for a folder of another remote.
+    /// The name that rclone's cache has for its files, when that is not the drive's own: an alias stands for a folder of another remote.
     cache: Option<PathBuf>,
     /// Whether "Notes.txt" and "notes.txt" are one file in its cloud.
     fold: bool,
@@ -71,8 +106,13 @@ pub fn mounted(mountinfo: &str, drive: &Drive) -> bool {
 /// What is known of the drives is in `state`.
 pub fn fold(state: &Path, mountinfo: &str, dir: &Path) -> bool {
     let dir = real(mountinfo, dir);
-    let drive = places::mount_of(mountinfo, &dir).filter(|m| m.fstype == "fuse.rclone").and_then(|m| m.source.split_once(':'));
-    drive.is_some_and(|(name, _)| read_note(&note_file(state, name)).fold)
+    let Some(mount) = places::mount_of(mountinfo, &dir).filter(|m| m.fstype == "fuse.rclone") else { return false };
+    if mount.source.split_once(':').is_some_and(|(name, _)| read_note(&note_file(state, name)).fold) {
+        return true;
+    }
+    // rclone calls the mount of an alias by the remote that it stands for
+    let notes = fs::read_dir(state).into_iter().flatten().flatten().filter(|f| f.file_name().to_string_lossy().starts_with("minos-drive-"));
+    notes.map(|f| read_note(&f.path())).any(|n| n.fold && places::mounted_at(mountinfo, &n.folder).is_some_and(|m| m.point == mount.point))
 }
 
 fn note_file(state: &Path, name: &str) -> PathBuf {
@@ -91,6 +131,18 @@ fn all() -> Vec<Drive> {
         drives.push(cd::proton_drive(&paths.home));
     }
     drives
+}
+
+/// Whether some rclone of this account has files of this name, or of a folder in it or around it, at work in the cache that the drives
+/// share.
+fn shared_in_use(name: &Path) -> bool {
+    // SAFETY: a plain call
+    let (info, me) = (places::mountinfo(), unsafe { libc::geteuid() });
+    let apart = all().into_iter().filter_map(CloudDrive::new).filter(CloudDrive::apart);
+    let apart: Vec<PathBuf> = apart.filter_map(|d| Some(places::mounted_at(&info, d.folder())?.point)).collect();
+    let ours = |m: &places::Mount| m.user.is_none_or(|u| u == me) && !apart.contains(&m.point);
+    let all: Vec<PathBuf> = places::mounts(&info).filter(ours).filter_map(|m| m.cached_at()).collect();
+    all.iter().any(|at| meet(at, name))
 }
 
 impl CloudDrive {
@@ -156,23 +208,24 @@ impl CloudDrive {
 
     /// Writes them: `more`, and for a drive that Settings added rclone's flags --rc, --rc-addr and --rc-no-auth (a control connection that
     /// only this account can open) and --vfs-handle-caching. Proton Drive's unit has those itself.
-    pub fn set_env(&self, more: &str) {
+    pub fn set_env(&self, more: &str) -> io::Result<()> {
         let addr = self.socket.display();
         let own = format!("RCLONE_RC=true\nRCLONE_RC_ADDR=unix://{addr}\nRCLONE_RC_NO_AUTH=true\nRCLONE_VFS_HANDLE_CACHING=0\n");
         let text = if self.drive.is_proton() { more.into() } else { own + more };
-        let _ = if text.is_empty() { fs::remove_file(self.env_file()) } else { fs::write(self.env_file(), text) };
+        if text.is_empty() {
+            let _ = fs::remove_file(self.env_file());
+            return Ok(());
+        }
+        fs::write(self.env_file(), text)
     }
 
     pub fn mounted(&self) -> bool {
         mounted(&places::mountinfo(), &self.drive)
     }
 
-    /// Whether some rclone of this account has its cache in use: a person may have mounted it elsewhere too.
+    /// Whether some rclone of this account has its files in use: a person may have mounted it elsewhere too.
     fn in_use(&self) -> bool {
-        // SAFETY: a plain call
-        let me = unsafe { libc::geteuid() };
-        let ours = |m: places::Mount| m.fstype == "fuse.rclone" && m.source.starts_with(&self.remote) && m.user.is_none_or(|u| u == me);
-        self.mounted() || places::mounts(&places::mountinfo()).any(ours)
+        self.mounted() || shared_in_use(Path::new(&self.drive.name))
     }
 
     /// Whether there is nothing to do before the mount: when it is there already, nothing is in the way, and rclone has its cache in use.
@@ -211,20 +264,92 @@ impl CloudDrive {
         }
     }
 
-    /// Where rclone's cache has its files, and where their records.
-    pub fn cache(&self) -> Option<(PathBuf, PathBuf)> {
-        let (root, name) = (cloud::cache_root()?, self.note().cache.unwrap_or_else(|| self.drive.name.clone().into()));
-        Some((root.join("vfs").join(&name), root.join("vfsMeta").join(&name)))
+    /// The cache of its own that the drive has when it is an alias. It is kept when the remote is no alias any more: its files are there.
+    fn own_cache(&self) -> Option<PathBuf> {
+        let own = cloud::cache_root()?.join(CACHES).join(&self.drive.name);
+        let apart = || self.drive.provider() == Some("alias") || self.note().cache.is_some() || own.is_dir();
+        // as a unit's environment can hold it
+        (!self.drive.is_proton() && apart() && own.to_str().is_some() && cd::valid_path(&own)).then_some(own)
     }
 
-    /// Notes that and what its cloud makes of capitals, once the drive is on and its rclone can say it.
-    pub fn note_cache(&self) {
-        let ask = |fs: &str| cloud::rc_at(&self.socket, "operations/fsinfo", &[("fs", fs.as_ref())], Duration::from_secs(10)).ok();
+    /// The setting for the unit's rclone that gives it this cache.
+    pub fn cache_env(&self) -> String {
+        self.own_cache().map(|own| format!("{CACHE_DIR}{}\n", own.display())).unwrap_or_default()
+    }
+
+    /// Whether the unit's rclone was started with it. An earlier version of this program did not do that, and a unit that somebody changed
+    /// does not. The file goes when the unit ends.
+    fn apart(&self) -> bool {
+        fs::read_to_string(self.env_file()).is_ok_and(|env| env.lines().any(|l| l.starts_with(CACHE_DIR)))
+    }
+
+    /// The name that rclone has for its files.
+    fn cached_as(&self) -> PathBuf {
+        self.note().cache.unwrap_or_else(|| self.drive.name.clone().into())
+    }
+
+    /// Where its rclone has its files, and where their records.
+    pub fn cache(&self) -> Option<(PathBuf, PathBuf)> {
+        let own = self.own_cache().filter(|_| self.apart() || !self.mounted());
+        Some(parts(&own.or_else(cloud::cache_root)?, &self.cached_as()))
+    }
+
+    /// Where its files were before it got a cache of its own, when it has one: among those of another drive.
+    fn before(&self) -> Option<(PathBuf, PathBuf)> {
+        self.own_cache()?;
+        Some(parts(&cloud::cache_root()?, &self.cached_as()))
+    }
+
+    /// The uploads that are still there and that no rclone has at work.
+    pub fn left_behind(&self) -> Vec<PathBuf> {
+        let free = self.before().filter(|_| !shared_in_use(&self.cached_as()));
+        free.map_or(vec![], |(_, records)| held::waiting(&records))
+    }
+
+    /// Whether it is not known yet where that is. Its rclone can say it ([`Self::note_cache`]).
+    pub fn unknown(&self) -> bool {
+        self.own_cache().is_some() && self.note().cache.is_none()
+    }
+
+    /// Before the mount: takes the uploads that are still there into the drive's own cache, unless another rclone is at work on them or
+    /// about to be. That one sends them to the same place in the cloud. Returns how many stay, and why.
+    pub fn take_over(&self) -> (usize, Option<io::Error>) {
+        let Some(((data, meta), (own, own_meta))) = self.before().filter(|_| !self.unknown()).zip(self.cache()) else { return (0, None) };
+        // without a turn nobody knows what the others do
+        let _turn = match turn() {
+            Ok(turn) => turn,
+            Err(e) => return (self.left_behind().len(), Some(e)),
+        };
+        let (others, paths) = (self.same_cache(), cd::Paths::user());
+        // another alias that Minos starts has a cache of its own, too
+        let shares = others.iter().filter(|o| o.own_cache().is_none() || !cd::own_unit(&paths, &o.drive)).map(|o| o.drive.clone());
+        let shares: Vec<Drive> = shares.collect();
+        let units = cd::units(&cd::Real, &shares);
+        let off = |d: &Drive| d.unit().and_then(|u| units.get(&u)).is_some_and(|u| ["inactive", "failed"].contains(&&*u.active));
+        if shared_in_use(&self.cached_as()) || !shares.iter().all(off) {
+            return (0, None);
+        }
+        let first = !own.exists();
+        let stay = held::take_over((&data, &meta), (&own, &own_meta), &self.places);
+        // nobody else would ever delete what the drive had there of files that the cloud has
+        if first && others.is_empty() && inuse::look(std::slice::from_ref(&data), &[]).users.is_empty() {
+            held::forget_copies(&data, &meta);
+        }
+        stay
+    }
+
+    /// Notes what rclone calls its files and what its cloud makes of capitals, once an rclone with the control connection `socket` can say
+    /// it. Returns whether it did.
+    pub fn note_cache(&self, socket: &Path) -> bool {
+        let ask = |fs: &str| cloud::rc_at(socket, "operations/fsinfo", &[("fs", fs.as_ref())], Duration::from_secs(10)).ok();
         let info = self.note_file().and_then(|_| serde_json::from_str::<Value>(&ask(&self.remote)?).ok()).unwrap_or_default();
-        let (Some(name), Some(root)) = (info["Name"].as_str(), info["Root"].as_str()) else { return };
+        let (Some(name), Some(root)) = (info["Name"].as_str(), info["Root"].as_str()) else { return false };
         let cache = Path::new(name).join(root.trim_start_matches('/'));
         let fold = info["Features"]["CaseInsensitive"] == true;
-        self.set_note(&Note { cache: (cache != Path::new(&self.drive.name)).then_some(cache), fold, ..self.note() });
+        // (noted for every drive with a cache of its own: then it is known)
+        let other = cache != Path::new(&self.drive.name) || self.own_cache().is_some();
+        self.set_note(&Note { cache: other.then_some(cache), fold, ..self.note() });
+        true
     }
 
     // ---------------------------------------------------------------- its folder
@@ -390,11 +515,17 @@ impl CloudDrive {
 
     /// How many files are not in the cloud yet, and where they go when the drive is removed.
     pub fn not_in(&self) -> Option<(usize, Vec<PathBuf>)> {
-        let ((data, meta), here, out) = (self.cache()?, self.taken_along(), self.out());
-        let aside = held::waiting_names(&self.places);
-        let cached = held::pending(&data, &meta).iter().filter(|p| !aside.contains(&p.rel)).count();
+        let (caches, here, out) = (self.caches()?, self.taken_along(), self.out());
+        let mut names = held::waiting_names(&self.places);
+        let (aside, mut from) = (names.len(), vec![]);
+        for (data, meta) in &caches {
+            let before = names.len();
+            names.extend(held::pending(data, meta).into_iter().map(|p| p.rel));
+            from.extend((names.len() > before).then_some(&**data));
+        }
+        let cached = names.len() - aside;
         let waits = self.places.iter().filter(|p| !held::waiting_names(std::slice::from_ref(*p)).is_empty()).map(PathBuf::as_path);
-        let from = waits.chain((cached > 0).then_some(&*data)).chain((here > 0).then_some(self.folder()));
+        let from = waits.chain(from).chain((here > 0).then_some(self.folder()));
         let mut to: Vec<PathBuf> = vec![];
         for dir in from.filter_map(|from| held::out_to(from, &out)) {
             if !to.contains(dir) {
@@ -404,32 +535,42 @@ impl CloudDrive {
         Some((held::not_in_drive(&self.places, self.folder(), here, cached).files, to))
     }
 
-    /// The other drives that have files in the same place of rclone's cache: one of the two is an alias into the other.
-    fn same_cache(&self, data: &Path) -> Vec<CloudDrive> {
-        let others = all().into_iter().filter(|d| d.name != self.drive.name).filter_map(CloudDrive::new);
-        others.filter(|o| o.cache().is_some_and(|(theirs, _)| theirs.starts_with(data) || data.starts_with(theirs))).collect()
+    /// The other drives that have files where this one's are in the cache that all share, or had: one of the two is an alias into the
+    /// other. Of an alias that was never on that is not known, and it counts.
+    fn same_cache(&self) -> Vec<CloudDrive> {
+        let (mine, others) = (self.cached_as(), all().into_iter().filter(|d| d.name != self.drive.name).filter_map(CloudDrive::new));
+        others.filter(|o| o.unknown() || meet(&o.cached_as(), &mine)).collect()
+    }
+
+    /// The caches whose uploads go with the drive. Those that it has among the files of another drive stay, and go up with that one.
+    fn caches(&self) -> Option<Vec<(PathBuf, PathBuf)>> {
+        let alone = || self.same_cache().is_empty() && !shared_in_use(&self.cached_as());
+        Some([self.cache()?].into_iter().chain(self.before().filter(|_| alone())).collect())
     }
 
     /// Moves them there, and forgets what is known of the drive: rclone, and this program, would send them into the next one that gets
-    /// its name. The copies of what the cloud has are deleted, unless they may be another one's too.
+    /// its name. The copies of what the cloud has are deleted.
     pub fn move_out(&self) -> io::Result<()> {
         if self.in_use() {
             return Err(io::Error::other("it is still mounted"));
         }
-        let (data, meta) = self.cache().ok_or(io::ErrorKind::NotFound)?;
-        let others = self.same_cache(&data);
-        // whose the uploads are is not known then, and that one's rclone is at work on them
-        if let Some(on) = others.iter().find(|o| o.in_use()).filter(|_| !held::pending(&data, &meta).is_empty()) {
-            return Err(io::Error::other(format!("{} has its files in the same cloud folder. Unmount that one first", on.drive.label())));
-        }
+        let _turn = turn();
+        let caches = self.caches().ok_or(io::ErrorKind::NotFound)?;
         if self.taken_along() > 0 {
             held::take_folder(self.folder(), &self.places)?;
         }
-        held::move_out(&data, &meta, &self.places, &self.out())?;
-        let alone = others.is_empty() && self.note().cache.is_none();
+        for (data, meta) in &caches {
+            held::move_out(data, meta, &self.places, &self.out())?;
+        }
+        let (data, meta) = &caches[0];
         // (an rclone that somebody started by hand)
-        if alone && inuse::look(std::slice::from_ref(&data), &[]).users.is_empty() {
-            held::forget_copies(&data, &meta);
+        if inuse::look(std::slice::from_ref(data), &[]).users.is_empty() {
+            held::forget_copies(data, meta);
+        }
+        if let Some(own) = self.own_cache() {
+            for dir in [data, meta].into_iter().flat_map(|part| part.ancestors().take_while(|d| d.starts_with(&own))) {
+                let _ = fs::remove_dir(dir);
+            }
         }
         for file in self.note_file().into_iter().chain([self.why_file()]) {
             let _ = fs::remove_file(file);

@@ -590,6 +590,14 @@ impl Mount<'_> {
     pub fn is_proton(&self) -> bool {
         self.fstype == "fuse.rclone" && self.source == "proton:"
     }
+
+    /// Where rclone has the files of its mount in the cache that all its mounts share: the remote's name, then the folder of it that is
+    /// mounted. It calls a mount by these, and a folder of this computer by its path alone.
+    pub fn cached_at(&self) -> Option<PathBuf> {
+        let source = unescape_mount(self.source);
+        let (name, folder) = source.split_once(':').filter(|(name, _)| !name.contains('/')).unwrap_or(("local", &source));
+        (self.fstype == "fuse.rclone").then(|| Path::new(name).join(folder.trim_start_matches('/')))
+    }
 }
 
 /// The mounts in a copy of /proc/self/mountinfo, in its order: of two at the same place, the later one is on top.

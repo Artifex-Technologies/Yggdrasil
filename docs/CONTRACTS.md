@@ -392,8 +392,9 @@ folder) are rclone remotes; `[folder NAME]` sections (`path`) are folders a sync
 user unit `~/.config/systemd/user/yggdrasil-cloud-NAME.service` (written when Mount or "Mount at sign-in" is first
 used), except Proton Drive's remote `proton`, which uses `proton-drive.service` shipped with Minos. Format and rules:
 [packages/clouddrives/README.md](../packages/clouddrives/README.md). The folder belongs to the unit. Whether a drive is
-on is read from the mount table (`fuse.rclone`, source `NAME:`), never from files in the folder: what a program saves
-there while it is off goes into the cloud at the next start. How: [keys/minos.md](keys/minos.md).
+on is read from the mount table (`fuse.rclone`, source `NAME:`, or `REMOTE:FOLDER` for an alias), never from files in the
+folder: what a program saves there while it is off goes into the cloud at the next start. How:
+[keys/minos.md](keys/minos.md).
 
 - **The steps around the mount** come from Minos, as a drop-in for all these units:
   `/usr/lib/systemd/user/yggdrasil-cloud-.service.d/50-minos.conf`. It runs `minos-cloud park-uploads UNIT` before the
@@ -405,10 +406,14 @@ there while it is off goes into the cloud at the next start. How: [keys/minos.md
   rclone (its remote control, without a password, that only this account can open); by it Minos sends what waits.
   `yggdrasil-cloud-NAME.ahead.sock` is that of the rclone that asks the cloud before the mount, and is gone when the
   mount starts. `yggdrasil-cloud-NAME.env` has rclone's flags for the mount as variables, among them the control
-  connection. `yggdrasil-cloud-NAME.stay` lists the uploads that stay with rclone, for the step after the mount.
+  connection, and for an alias its own cache (`RCLONE_CACHE_DIR`); it is gone when the unit has ended.
+  `yggdrasil-cloud-NAME.stay` lists the uploads that stay with rclone, for the step after the mount.
   `yggdrasil-cloud-NAME.why` says in one sentence why the drive stays off when its files are the reason.
   Proton Drive's are `rclone-proton.sock`, `rclone-proton-ahead.sock`, `proton-drive.env`, `proton-drive.stay` and
-  `proton-drive.why`.
+  `proton-drive.why`. `minos-cloud.lock` is locked while an alias takes its uploads out of the cache that all drives
+  share; every `park-uploads` waits for it once, before its rclone starts.
+- **rclone's cache** is `~/.cache/rclone` (`vfs/NAME` and `vfsMeta/NAME`) for all drives but those that are an alias:
+  each of these has `~/.cache/rclone/minos-cloud-caches/NAME`, with the same two folders in it.
 - **Files wait** in `~/.local/share/minos/cloud-waiting/NAME` and `~/.local/share/minos/proton-waiting` until the cloud
   has them; what comes from another disk waits on that one, in `.waiting for NAME` (`.ProtonDrive waiting`) beside the
   drive's folder or in `~/.cache/rclone/minos-cloud-waiting/NAME` (`~/.cache/minos-proton-waiting`). They may be the

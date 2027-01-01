@@ -643,10 +643,11 @@ pub fn here_from_start(record: &serde_json::Value) -> Option<u64> {
     (!parts.is_empty()).then(|| parts.iter().fold(0, |here, (pos, len)| if *pos <= here { here.max(pos + len) } else { here }))
 }
 
+/// The folder of rclone's cache, which all drives share but those that have one of their own.
 pub fn cache_root() -> Option<PathBuf> {
     if let Ok(d) = std::env::var("RCLONE_CACHE_DIR") {
         if !d.is_empty() {
-            return Some(PathBuf::from(d));
+            return Some(crate::drives::shared_cache(Path::new(&d)).into());
         }
     }
     Some(dirs::cache_dir()?.join("rclone"))

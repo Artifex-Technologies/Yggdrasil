@@ -254,6 +254,33 @@ impl Pending {
         Ok(())
     }
 
+    /// Takes it into the cache `to`, which no rclone has at work, nor this one. The file and its record get a second name there before they
+    /// lose the first one, so at any moment one of the two caches has both. Of a file without its record, or a record without its file,
+    /// rclone deletes the rest, and that is never the last of it.
+    fn carry(&self, (data_dir, meta_dir): (&Path, &Path), to: (&Path, &Path)) -> io::Result<()> {
+        let [data, new] = [data_dir, to.0].map(|dir| dir.join(&self.rel));
+        let [meta, note] = [meta_dir, to.1].map(|dir| dir.join(&self.rel));
+        // (it is the same one when this was cut off before)
+        if !is_one(&data, &new) {
+            if Pending::new(to.0, to.1, self.rel.clone()).is_some() {
+                return Err(ErrorKind::AlreadyExists.into());
+            }
+            // a copy of what the cloud has, or the record that was there first
+            for old in [&new, &note] {
+                fs::remove_file(old).or_else(|e| if e.kind() == ErrorKind::NotFound { Ok(()) } else { Err(e) })?;
+            }
+            for dir in [&new, &note].into_iter().filter_map(|p| p.parent()) {
+                fs::create_dir_all(dir)?;
+            }
+            match fs::hard_link(&meta, &note) {
+                Err(e) if e.kind() != ErrorKind::NotFound => return Err(e),
+                _ => {}
+            }
+            fs::hard_link(&data, &new).inspect_err(|_| drop(fs::remove_file(&note)))?;
+        }
+        forget(data_dir, meta_dir, &self.rel)
+    }
+
     /// What the cloud has against it: None when it stays with rclone, else the kind it is set aside as and what it may replace. `there`
     /// is what the cloud said (None: nothing), `new` how many new files stay.
     fn against(&self, there: Option<Option<There>>, new: &mut usize) -> Option<(&'static str, Option<Vec<String>>)> {
@@ -273,6 +300,22 @@ impl Pending {
             }
         }
     }
+}
+
+/// Whether both are names of one file. A file with one name is not: a folder on the way to it is a link then.
+fn is_one(a: &Path, b: &Path) -> bool {
+    let id = |p: &Path| fs::symlink_metadata(p).ok().filter(|m| m.nlink() > 1).map(|m| (m.dev(), m.ino()));
+    id(a).is_some_and(|a| id(b) == Some(a))
+}
+
+/// Takes a file and its record out of rclone's cache. The record first: one that stays alone would be counted as an upload for good.
+fn forget(data_dir: &Path, meta_dir: &Path, rel: &Path) -> io::Result<()> {
+    for base in [meta_dir, data_dir] {
+        let gone = base.join(rel);
+        fs::remove_file(&gone).or_else(|e| if e.kind() == ErrorKind::NotFound { Ok(()) } else { Err(e) })?;
+        prune(&gone, base);
+    }
+    Ok(())
 }
 
 /// The uploads that rclone's cache in `data_dir` and `meta_dir` holds.
@@ -350,6 +393,35 @@ pub fn park<D: Drive>(
         aside += 1;
     }
     Ok((aside, stays, took.min(most)))
+}
+
+/// Takes the uploads out of the cache `from` into the cache `to`, each given as its folder of files and its folder of records. No rclone may
+/// have one of the two at work. Nothing is copied, so a full disk does not matter much. What cannot go there, because another save of the
+/// same file waits there or the disk gives no file a second name, is set aside. Returns how many stay where they are, and why the last one
+/// does: nothing is lost then, and the next start tries again.
+pub fn take_over(from: (&Path, &Path), to: (&Path, &Path), places: &[PathBuf]) -> (usize, Option<io::Error>) {
+    let (batch, mut stay) = (dated(places), (0, None));
+    for p in pending(from.0, from.1) {
+        let Err(e) = p.carry(from, to) else { continue };
+        // one with parts missing could not go in from there. It is set aside only when its name will not get free
+        let taken = matches!(e.kind(), ErrorKind::AlreadyExists | ErrorKind::NotADirectory | ErrorKind::IsADirectory);
+        let aside = if p.whole || taken {
+            let to = Path::new(&format!("{} {batch}", if p.whole { UPLOADS } else { INCOMPLETE })).join(&p.rel);
+            let over = if p.whole && p.noted { p.from.clone().map(|f| vec![f]) } else { Some(vec![]) };
+            set_note(&from.0.join(&p.rel), &to, over);
+            p.set_aside(from.0, from.1, places, &to)
+        } else {
+            Err(e)
+        };
+        if let Err(e) = aside {
+            stay = (stay.0 + 1, Some(e));
+        }
+    }
+    // one that was cut off before, and that the other drive sent since: two rclones would write into the one file
+    for rel in files_in(from.0).into_iter().filter(|rel| is_one(&from.0.join(rel), &to.0.join(rel))) {
+        let _ = forget(from.0, from.1, &rel);
+    }
+    stay
 }
 
 /// The first of `to` that is on the disk of `from`, so that a rename gets there.
@@ -2485,6 +2557,116 @@ mod tests {
         let (all, cache) = (waiting_places(Path::new("/home/u/ProtonDrive")), dirs::cache_dir().unwrap());
         assert_eq!(all.iter().map(|p| p.starts_with(&cache)).collect::<Vec<_>>(), [false, false, true], "{all:?}");
         let _ = (fs::remove_dir_all(&root), fs::remove_dir_all(&shm));
+    }
+
+    /// The computer goes off after any of its steps, and the next start goes on: nothing is lost, and nothing is there twice.
+    #[test]
+    fn an_upload_that_was_half_taken_over_is_taken_over_whole() {
+        for step in 0..=4 {
+            let d = Fake::new(&format!("over{step}"));
+            let (vfs, meta, own) = (d.root.join("vfs"), d.root.join("vfsMeta"), d.root.join("own"));
+            let to = (own.join("vfs"), own.join("vfsMeta"));
+            d.unsent("Docs/edit.txt", "an edit", day(20), OLD);
+            write(&vfs.join("torn.txt"), "without its record");
+            write(&vfs.join("seen.txt"), "seen");
+            write(&meta.join("seen.txt"), r#"{"Size":4,"Dirty":false}"#);
+            let rel = "Docs/edit.txt";
+            for dir in [&to.0, &to.1] {
+                fs::create_dir_all(dir.join("Docs")).unwrap();
+            }
+            match step {
+                // the cloud had it before, and the drive has a copy of that
+                4 => {
+                    write(&to.0.join(rel), "old");
+                    write(&to.1.join(rel), r#"{"Size":3,"Dirty":false}"#);
+                }
+                _ => {
+                    let steps: [&dyn Fn(); 3] = [
+                        &|| fs::hard_link(meta.join(rel), to.1.join(rel)).unwrap(),
+                        &|| fs::hard_link(vfs.join(rel), to.0.join(rel)).unwrap(),
+                        &|| fs::remove_file(meta.join(rel)).unwrap(),
+                    ];
+                    steps[..step].iter().for_each(|s| s());
+                }
+            }
+            let (stay, why) = take_over((&vfs, &meta), (&to.0, &to.1), from_ref(&d.place));
+            assert!(stay == 0 && why.is_none() && !d.place.exists(), "{step}: {why:?}");
+            assert_eq!(all_in(&to.0), ["Docs/edit.txt=an edit", "torn.txt=without its record"], "{step}");
+            assert_eq!(waiting(&to.1), [Path::new(rel)], "{step}");
+            assert_eq!((all_in(&vfs), files_in(&meta)), (vec!["seen.txt=seen".into()], vec!["seen.txt".into()]), "{step}");
+        }
+    }
+
+    /// Somebody made the one folder a link to the other: each file is in both, and has one name only.
+    #[test]
+    fn of_two_caches_that_are_one_folder_nothing_is_deleted() {
+        let d = Fake::new("over-linked");
+        let (vfs, meta, own) = (d.root.join("vfs"), d.root.join("vfsMeta"), d.root.join("own"));
+        d.unsent("edit.txt", "an edit", day(20), OLD);
+        write(&vfs.join("seen.txt"), "seen");
+        write(&meta.join("seen.txt"), r#"{"Size":4,"Dirty":false}"#);
+        std::os::unix::fs::symlink(&d.root, &own).unwrap();
+        assert_eq!(take_over((&vfs, &meta), (&own.join("vfs"), &own.join("vfsMeta")), from_ref(&d.place)).0, 0);
+        assert_eq!((all_in(&vfs), waiting_names(from_ref(&d.place)).len()), (vec!["seen.txt=seen".into()], 1));
+    }
+
+    /// The other drive was the first to start after that, and sent it. Two rclones would write into the one file then.
+    #[test]
+    fn an_upload_that_went_up_when_it_was_half_taken_over_is_not_left_in_both_caches() {
+        let d = Fake::new("over-sent");
+        let (vfs, meta, own) = (d.root.join("vfs"), d.root.join("vfsMeta"), d.root.join("own"));
+        let to = (own.join("vfs"), own.join("vfsMeta"));
+        d.unsent("edit.txt", "an edit", day(20), OLD);
+        write(&vfs.join("seen.txt"), "seen");
+        write(&meta.join("seen.txt"), r#"{"Size":4,"Dirty":false}"#);
+        for (from, to) in [(&vfs, &to.0), (&meta, &to.1)] {
+            fs::create_dir_all(to).unwrap();
+            fs::hard_link(from.join("edit.txt"), to.join("edit.txt")).unwrap();
+        }
+        // rclone writes its record into the same file
+        fs::write(meta.join("edit.txt"), r#"{"Size":7,"Dirty":false}"#).unwrap();
+        assert_eq!(take_over((&vfs, &meta), (&to.0, &to.1), from_ref(&d.place)).0, 0);
+        assert_eq!((all_in(&vfs), files_in(&meta)), (vec!["seen.txt=seen".into()], vec!["seen.txt".into()]));
+        assert_eq!((all_in(&to.0), waiting(&to.1)), (vec!["edit.txt=an edit".into()], vec![]));
+    }
+
+    #[test]
+    fn an_upload_that_finds_another_one_of_its_name_is_set_aside() {
+        let d = Fake::new("over-twice");
+        let (vfs, meta, own) = (d.root.join("vfs"), d.root.join("vfsMeta"), d.root.join("own"));
+        let to = (own.join("vfs"), own.join("vfsMeta"));
+        for name in ["both.txt", "folder", "part.bin", "missing.bin"] {
+            d.unsent(name, "the old place", day(20), OLD);
+        }
+        for name in ["part.bin", "missing.bin"] {
+            write(&meta.join(name), &format!(r#"{{"Size":13,"Rs":[{{"Pos":0,"Size":2}}],"Fingerprint":"{OLD}","Dirty":true}}"#));
+        }
+        for name in ["both.txt", "part.bin", "folder/in it"] {
+            write(&to.0.join(name), "the own one");
+            write(&to.1.join(name), r#"{"Size":11,"Rs":[{"Pos":0,"Size":11}],"Dirty":true}"#);
+        }
+        let take = |places: &[PathBuf]| take_over((&vfs, &meta), (&to.0, &to.1), places);
+        // nowhere to set them aside, as on a full disk: they stay where they are
+        let before = all_in(&vfs);
+        let (stay, why) = take(&[]);
+        assert!(stay == 3 && why.is_some());
+        assert_eq!(all_in(&vfs), before.iter().filter(|f| !f.starts_with("missing")).cloned().collect::<Vec<_>>());
+        assert_eq!(waiting(&meta).len(), 3);
+        assert_eq!(take(from_ref(&d.place)).0, 0);
+        assert!(all_in(&vfs).is_empty() && files_in(&meta).is_empty());
+        let aside: BTreeSet<PathBuf> = waiting_names(from_ref(&d.place)).into_iter().collect();
+        assert_eq!(aside, ["both.txt", "folder", "part.bin"].map(PathBuf::from).into());
+        let own = ["both.txt=the own one", "folder/in it=the own one", "missing.bin=the old place", "part.bin=the own one"];
+        assert_eq!(all_in(&to.0), own);
+        // both saves are in the cloud in the end
+        let note = |kind: &str| {
+            note(&batches(from_ref(&d.place)).iter().find(|b| b.1 == kind).unwrap().2.join(if kind == UPLOADS {
+                "both.txt"
+            } else {
+                "part.bin"
+            }))
+        };
+        assert_eq!((note(UPLOADS).unwrap().over, note(INCOMPLETE).unwrap().over), (Some(vec![OLD.into()]), Some(vec![])));
     }
 
     /// A drive that is removed leaves nothing behind that another one of its name would upload.

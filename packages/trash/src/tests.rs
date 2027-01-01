@@ -294,6 +294,30 @@ fn putting_in_the_trash_keeps_names_apart_and_never_replaces() {
     assert_eq!(numbered(n(".hidden"), 2), n(".hidden.2"));
 }
 
+/// OneDrive, Dropbox and Box have one file for both names, and rclone's folder shows them as two.
+#[test]
+fn in_a_cloud_without_regard_to_capitals_no_item_takes_the_name_of_another() {
+    let t = Tmp::new("capitals");
+    let put = |bin: &Bin, name: &str| {
+        t.file(name, 1);
+        bin.put(&t.dir(""), n(name), &t.0.join(name)).unwrap().into_string().unwrap()
+    };
+    let mut bin = Bin::make(t.dir("").make(Path::new("Trash")).unwrap()).unwrap();
+    assert_eq!(["Notes.txt", "notes.txt"].map(|name| put(&bin, name)), ["Notes.txt", "notes.txt"], "two files on any other drive");
+    bin.any_case = true;
+    // an item without a record, and a record without an item
+    t.file("Trash/files/Ärger.txt", 1);
+    t.file("Trash/info/PLAN.txt.trashinfo", 1);
+    let names = ["NOTES.txt", "Notes.TXT", "ärger.txt", "plan.txt", "new.txt"].map(|name| put(&bin, name));
+    assert_eq!(names, ["NOTES.2.txt", "Notes.3.TXT", "ärger.2.txt", "plan.2.txt", "new.txt"]);
+    for dir in ["files", "info"] {
+        let all: Vec<String> = t.dir(&format!("Trash/{dir}")).names().unwrap().iter().map(|n| n.to_string_lossy().to_lowercase()).collect();
+        let twice = all.iter().filter(|n| all.iter().filter(|o| o == n).count() > 1).count();
+        assert_eq!(twice, 2, "only the two from before: {all:?}");
+    }
+    assert!(bin.record(n("NOTES.2.txt")).unwrap().contains("/NOTES.txt\n"), "it goes back under its own name");
+}
+
 #[test]
 fn a_trash_whose_folders_are_links_is_not_used() {
     let t = Tmp::new("bin-links");
