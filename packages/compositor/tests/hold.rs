@@ -570,9 +570,9 @@ fn after_an_update_that_broke_off_it_asks_and_without_the_box_a_notice_says_it()
     std::fs::rename(&gui, w.path("no-box")).unwrap();
     w.holds(&[UPDATE]);
     let mut child = w.start("reboot");
-    w.until(10, "the notice", |w| w.read("calls").contains("notify-send"));
-    let notice = w.read("calls");
-    assert!(notice.contains("[Updates in progress] [61 of 290 are done. The computer restarts when it is done.]\n"), "{notice}");
+    // (the stand-in writes a line piece by piece)
+    let notice = "[Updates in progress] [61 of 290 are done. The computer restarts when it is done.]\n";
+    w.until(10, "the notice", |w| w.read("calls").contains(notice));
     std::fs::rename(w.path("no-box"), &gui).unwrap();
     w.until(20, "the box, tried again", |w| w.read("box").contains(BOX));
     // (the note is there before the hold goes)
