@@ -1938,10 +1938,10 @@ fn once_child() {
         return;
     }
     const BUTTON: &str = "Start once\u{2026}";
-    const CHOSEN: &str = "An older version is chosen";
+    const CHOSEN: &str = "Starting from a restore point";
     let ctx = context();
     let shows = |r: &mut Rig, name: &str| r.look().things.iter().any(|(_, t)| t.name == name);
-    let line = |r: &mut Rig| r.look().things.iter().any(|(_, t)| t.name.contains("cannot be started with a desktop"));
+    let line = |r: &mut Rig| r.look().things.iter().any(|(_, t)| t.name.starts_with("Only some restore points can be started once."));
     let mut r = Rig::new(&ctx, Page::Restore, None);
     r.size = SIZES[0];
     r.frames(3);

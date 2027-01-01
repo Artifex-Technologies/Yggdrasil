@@ -351,7 +351,7 @@ fn another_programs_hold_is_named_and_a_newer_call_takes_over() {
     let mut second = w.start("logout");
     assert_eq!(w.ends(10, &mut first), 1);
     w.until(10, "the second box", |w| {
-        w.read("box").contains("You'll be logged out when the updates are finished.\t\tIf you log out now, unfinished work could be lost.")
+        w.read("box").contains("You'll be logged out when it's finished.\t\tIf you log out now, unfinished work could be lost.")
     });
     w.waits(3, &mut second);
     // a service of the system goes on without the session: no reason to stay
@@ -410,7 +410,7 @@ fn a_logind_that_falls_silent_never_ends_the_wait_for_an_update() {
     // logind answers: the update has ended. Silent once more, it does not say that nothing new began
     w.holds(&[]);
     std::fs::remove_file(w.path("slow")).unwrap();
-    w.until(10, "the end", |w| w.read("box").contains("restarts in a few seconds"));
+    w.until(10, "the end", |w| w.read("box").contains("will restart in a few seconds"));
     w.write("slow", "");
     w.waits(14, &mut child);
     assert!(w.says("Checking if it's safe to restart\tWaiting for the system to respond."), "{}", w.read("box"));
