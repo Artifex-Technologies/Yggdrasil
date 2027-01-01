@@ -484,6 +484,7 @@ fn run_nested(
         }
         WinitEvent::Input(event) => app.on_input(event, false),
         WinitEvent::Redraw => {
+            app.clock.begin_pass();
             // the host paces this window, and a frame goes out as it is drawn: the timed commits due now are released first
             app.release_timers(&output, app.mono_now());
             let mut backend = backend.borrow_mut();
@@ -516,9 +517,7 @@ fn run_nested(
                 app.lock_frame_shown(&output, app.lock_frame());
             }
             // an animation running: the next frame
-            if app.animating() {
-                app.wake();
-            }
+            app.keep_moving();
             // the host paces this window: its surfaces get their frame callbacks after each redraw (and the ones it covers
             // about one a second, frames.rs)
             // the feedback this frame answers, with the frame clock's time and no hardware flags (the host's vblanks are not
@@ -534,7 +533,7 @@ fn run_nested(
             app.latched(&output);
             app.send_frames_on(&output, app.mono_now());
             app.refresh_space();
-            app.foreign_refresh();
+            app.foreign_refresh(None);
             app.workspaces_refresh();
             app.popups.cleanup();
             let _ = dh2.flush_clients();

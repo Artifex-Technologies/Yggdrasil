@@ -71,6 +71,7 @@ mod bar;
 mod frames;
 mod lock;
 mod present;
+mod screens;
 mod stacking;
 mod waiting;
 pub use bar::STRIP_H;
@@ -2279,7 +2280,7 @@ impl App {
         let gone = self.space.elements().find(|w| is(w)).cloned();
         if let Some(w) = gone {
             // shrinks and fades away from where it was last drawn (the backend takes its picture before the next frame)
-            let shown = w.user_data().get::<std::cell::RefCell<crate::look::WinLook>>().and_then(|l| crate::look::shown(&l.borrow()));
+            let shown = crate::look::shown(&screens::look_of(&w).borrow());
             if let (true, true, Some(rect)) = (self.look.animate, self.pictures_of_closing, shown) {
                 self.closing.push(crate::look::Closing {
                     id: smithay::backend::renderer::element::Id::new(),
@@ -3755,13 +3756,14 @@ impl App {
                 }
             }
             out.extend(lift(els, loc));
+            self.drew_overlay(output, x);
         }
         // A full screen window in front (a game, a video) covers the top bar and the dock: the Top layer then goes behind the
         // windows. The Overlay layer (the lock's own picture, alerts that must be seen) stays in front.
         // (on this screen alone, and the same rule the pointer follows: stacking.rs)
         let full_front = self.fullscreen_in_front(output);
         layer_els(renderer, if full_front { &[Layer::Overlay][..] } else { &[Layer::Overlay, Layer::Top][..] }, &mut out);
-        let now = self.clock.now();
+        let now = self.clock.pass();
         let art = crate::look::art(&mut self.art, &self.look, s);
         // closed windows shrinking away, over the windows
         self.closing.retain(|c| crate::look::closing_place(c, now).is_some());
@@ -3779,24 +3781,20 @@ impl App {
         let windows: Vec<Window> = self.space.elements().rev().cloned().collect();
         let front_full = full_front.then(|| windows.iter().find(|w| self.window_output(w) == *output).cloned()).flatten();
         for w in windows {
-            let Some(loc) = self.space.element_location(&w) else { continue };
-            let geo = window_geometry(&w);
-            if geo.size.w <= 0 || geo.size.h <= 0 {
+            let Some(goal) = self.goal(&w) else {
                 // nothing drawn yet (a window waiting for its first picture)
+                self.drew_window(output, &w, None);
                 continue;
-            }
+            };
+            let geo = window_geometry(&w);
             let full = win_has(&w, xdg_toplevel::State::Fullscreen);
-            // where it should be: its place, and the size the compositor asked for while the program has not drawn it yet
             let asked = asked_size(&w);
-            // a window that will not fit its screen is drawn shrunk to fit (fit_scale), stretched there as an animation is
-            let fit = self.fit_scale(&w);
-            let shown = if fit < 1.0 { geo.size.to_f64().upscale(fit).to_i32_round() } else { geo.size };
-            let goal = Rectangle::new(loc, asked.unwrap_or(shown));
-            let wl = w.user_data().get_or_insert(|| std::cell::RefCell::new(crate::look::WinLook::default()));
+            let wl = screens::look_of(&w);
             // the window moved or resized by hand is drawn where the hand puts it, not animated after it; a button or a finger held
             // anywhere else stops no other window's animation (YGG-144)
             let by_hand = self.by_hand.as_ref() == Some(&w);
             let (rect, alpha) = crate::look::place(&mut wl.borrow_mut(), goal, asked.is_some(), self.look.animate, by_hand, now);
+            self.drew_window(output, &w, Some(rect));
             let guest = Guest::of_window(&w);
             if let Some(g) = &guest {
                 // (every screen draws every window: only its own says whether it is in front)
@@ -3885,7 +3883,7 @@ impl App {
                 }
                 None => w.render_elements::<WaylandSurfaceRenderElement<R>>(renderer, draw_at, Scale::from(s0), alpha),
             };
-            let square = full || win_has(&w, xdg_toplevel::State::Maximized);
+            let square = screens::square(&w);
             let clip = crate::look::clip_of(rect, &cam, &self.look, square);
             // the border in front of the picture, the shadow behind it; neither in full screen nor maximized
             let around = (!square).then(|| {
@@ -4014,15 +4012,6 @@ impl App {
         on_layer.then(|| self.focus_order.iter().find(|s| self.space.elements().any(|w| is_window_of(w, s))).cloned()).flatten()
     }
 
-    /// Something is moving: frames go on being drawn until it has settled (never while the clock is stopped).
-    pub fn animating(&self) -> bool {
-        self.clock.running()
-            && (!self.closing.is_empty()
-                || self.space.elements().any(|w| {
-                    w.user_data().get::<std::cell::RefCell<crate::look::WinLook>>().is_some_and(|l| crate::look::animating(&l.borrow()))
-                }))
-    }
-
     /// The shader for opaque X11 windows, built once (the first time a full screen X11 window is drawn).
     fn opaque_shader(&mut self, renderer: &mut GlesRenderer) -> Option<smithay::backend::renderer::gles::GlesTexProgram> {
         if self.opaque_shader.is_none() {
@@ -4041,7 +4030,7 @@ impl App {
         self.ping.ping();
     }
 
-    /// A program's commit changed something that may show on any screen (a menu, a window that moved or changed size).
+    /// A program's commit changed something that may show on any screen.
     pub fn wake_all_by_commit(&self) {
         {
             let mut d = self.dirty.borrow_mut();
@@ -4538,40 +4527,6 @@ impl App {
         }
     }
 
-    /// Whether a window's commit changes only its own screens: it is not sliding or fading (an animation), and neither the
-    /// window switcher nor the workspace chooser, which show every window, is open.
-    fn stays_put(&self, w: &Window) -> bool {
-        self.switcher.is_none()
-            && self.chooser.is_none()
-            && !w.user_data().get::<std::cell::RefCell<crate::look::WinLook>>().is_some_and(|l| crate::look::animating(&l.borrow()))
-    }
-
-    /// The screens a window's commit can change (YGG-448): those it was on when last drawn (`Space::outputs_for_element`, as of
-    /// the last pass, menus included) and those its box, its menus included, reaches now or reached at `was`.
-    fn screens_of(&self, w: &Window, was: Option<Rectangle<i32, Logical>>) -> Vec<Output> {
-        let mut out = self.space.outputs_for_element(w);
-        let now = self.space.element_bbox(w);
-        let reached: Vec<Output> = self
-            .space
-            .outputs()
-            .filter(|o| !out.contains(o))
-            .filter(|o| self.space.output_geometry(o).is_some_and(|g| [now, was].into_iter().flatten().any(|r| r.overlaps(g))))
-            .cloned()
-            .collect();
-        out.extend(reached);
-        out
-    }
-
-    /// The window a menu (xdg_popup, or a menu of one) belongs to, when its commit changes only that window's screens: a
-    /// Wayland window that is placed and stays put (`stays_put`). None for any other menu (a panel's, one whose window is
-    /// gone), which draws every screen.
-    fn menu_window(&self, surface: &WlSurface) -> Option<Window> {
-        let popup = self.popups.find_popup(surface)?;
-        let top = smithay::desktop::find_popup_root_surface(&popup).ok()?;
-        let w = self.space.elements().find(|w| is_window_of(w, &top)).cloned()?;
-        (w.x11_surface().is_none() && !self.unplaced.contains(&top) && self.stays_put(&w)).then_some(w)
-    }
-
     /// Where a menu (xdg_popup) goes, in its parent's coordinates: where its program asks, turned over, moved or made smaller
     /// (whichever of them the program allows, in this order) where it would leave the screen (YGG-711). The screen is the one
     /// under the point the menu hangs on; its room is what the bar and the dock leave free, as they are drawn over the windows,
@@ -5012,9 +4967,8 @@ impl CompositorHandler for App {
     fn commit(&mut self, surface: &WlSurface) {
         on_commit_buffer_handler::<Self>(surface);
         self.timing_commit(surface);
-        // the screens this commit can change: a window's own, and when it moved or changed size the screens it was on as well; a
-        // window's menu's, its window's; a panel's, a lock picture's or the pointer picture's own. None: every screen (an X11
-        // window or menu, a window sliding or fading, a drag's icon, a panel's menu)
+        // the screens this commit can change: those a window, its menus or an X11 menu were and are on (state/screens.rs); a panel's,
+        // its menu's, a lock picture's or the pointer picture's own. None: every screen (a drag's icon, a window not placed yet)
         let mut only: Option<Vec<Output>> = None;
         if std::env::var_os("YGGDRASIL_COMPOSITOR_DEBUG").is_some() {
             if let Some(x) = self.overlays.iter().find(|x| x.wl_surface().as_ref() == Some(surface)) {
@@ -5052,15 +5006,15 @@ impl CompositorHandler for App {
                 self.frames_to_close_in(&root);
             }
             let found = self.space.elements().find(|w| is_window_of(w, &root)).cloned();
+            let mut unplaced = false;
             if let Some(w) = found {
-                let before = self.space.element_bbox(&w);
                 let size_before = window_size(&w);
                 w.on_commit();
                 if win_has(&w, xdg_toplevel::State::Fullscreen) {
                     self.count_game_commit(&w);
                 }
-                let unplaced = self.unplaced.contains(&root);
-                if unplaced {
+                if self.unplaced.contains(&root) {
+                    unplaced = true;
                     let size = window_geometry(&w).size;
                     if size.w > 0 && size.h > 0 {
                         self.place_new(&w);
@@ -5068,19 +5022,13 @@ impl CompositorHandler for App {
                 } else if size_before.h > 0 && size_before != window_size(&w) {
                     self.keep_on_screen(&w);
                 }
-                // an X11 window is left out: Smithay's Space may count it on the wrong screen (docs/COMPOSITOR.md), and its
-                // own screen would then never be drawn
-                if let Some(was) = before.filter(|_| !unplaced && self.stays_put(&w) && w.x11_surface().is_none()) {
-                    only = Some(if Some(was) == self.space.element_bbox(&w) {
-                        self.space.outputs_for_element(&w)
-                    } else {
-                        // moved or changed size (YGG-448): the screens it was on and those it is on now
-                        self.screens_of(&w, Some(was))
-                    });
+            }
+            if !unplaced {
+                only = self.screens_of(&root);
+                if only.as_ref().is_some_and(Vec::is_empty) {
+                    // (no pass follows that would tell the dock its new title)
+                    self.foreign_refresh(Some(&root));
                 }
-            } else if let Some(w) = self.menu_window(&root) {
-                // a menu (xdg_popup) of a window: the screens the window and its menus were on and are on now (YGG-448)
-                only = Some(self.screens_of(&w, None));
             }
         }
         // Panels and backgrounds: their size and place are settled on every commit, and the first commit is answered with the
@@ -5123,8 +5071,14 @@ impl CompositorHandler for App {
             only = Some(self.pointer_screens(self.pointer_location));
         }
         match only {
-            Some(outputs) if !outputs.is_empty() => self.wake_outputs(&outputs, true),
-            _ => self.wake_all_by_commit(),
+            Some(outputs) => {
+                if outputs.is_empty() {
+                    // on no screen: no frame is drawn for it that would see what it waits for
+                    self.arm_frame_fallback();
+                }
+                self.wake_outputs(&outputs, true);
+            }
+            None => self.wake_all_by_commit(),
         }
     }
 }
@@ -5694,6 +5648,10 @@ impl XdgShellHandler for App {
         let geometry = self.menu_place(&surface, positioner);
         surface.with_pending_state(|s| s.geometry = geometry);
         let _ = self.popups.track_popup(PopupKind::Xdg(surface));
+    }
+    /// A menu goes, also one whose program does not take its picture away first: no commit tells of that.
+    fn popup_destroyed(&mut self, _: PopupSurface) {
+        self.wake();
     }
     fn grab(&mut self, surface: PopupSurface, _: wl_seat::WlSeat, _: Serial) {
         self.menu_opened(surface);

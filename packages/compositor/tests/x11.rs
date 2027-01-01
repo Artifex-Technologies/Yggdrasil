@@ -6272,3 +6272,175 @@ fn a_click_at_rest_after_a_fingers_tap_lands_where_the_mouse_is() {
         }
     }
 }
+
+// ------------------------------------------------------------------ which screens an X11 program's pictures draw (YGG-465)
+
+/// A screen's place in the space and its scale.
+type On = (&'static str, i32, f64);
+
+/// 20 pictures of an X11 window of this size in X's pixels, each all of one colour: how often each screen was drawn for them.
+fn twenty(comp: &Compositor, g: &Game, (w, h): (i32, i32), screens: &[On; 2]) -> [u64; 2] {
+    settle(comp);
+    let passes = || screens.map(|(name, ..)| counts(comp, name).0);
+    let before = passes();
+    for i in 0..20 {
+        fill(g, (w, h), if i % 2 == 0 { 0xff0000 } else { 0x0000ff });
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    settle(comp);
+    let after = passes();
+    [after[0] - before[0], after[1] - before[1]]
+}
+
+fn fill(g: &Game, (w, h): (i32, i32), rgb: u32) {
+    g.conn.change_gc(g.gc, &x11rb::protocol::xproto::ChangeGCAux::new().foreground(rgb)).unwrap();
+    g.conn.poly_fill_rectangle(g.win, g.gc, &[Rectangle { x: 0, y: 0, width: w as u16, height: h as u16 }]).unwrap();
+    g.conn.flush().unwrap();
+}
+
+/// The compositor with two screens of 640x480 logical pixels side by side at these scales, and what X11 programs draw at.
+fn two_screens(one: f64, two: f64) -> (Compositor, String, [On; 2], f64) {
+    let size = |s: f64| format!("{}x{}@{s}", 640.0 * s, 480.0 * s);
+    let (comp, display) = with_xwayland_on(&["--output", &size(one), "--output", &size(two)], |_| {});
+    (comp, display, [("HEADLESS-1", 0, one), ("HEADLESS-2", 640, two)], one.max(two))
+}
+
+/// Is this colour at a place of the space?
+fn is_at(comp: &Compositor, screens: &[On; 2], (x, y): (i32, i32), rgb: (u8, u8, u8)) -> bool {
+    let (name, left, scale) = screens.iter().rev().find(|(_, left, _)| x >= *left).unwrap();
+    comp.screenshot(name).at(((x - left) as f64 * scale) as usize, (y as f64 * scale) as usize) == rgb
+}
+
+const BLUE: (u8, u8, u8) = (0, 0, 255);
+
+/// The window drawn green until the screen has that at `at`. (What a program draws before its window is shown is lost.)
+fn green_at(comp: &Compositor, screens: &[On; 2], what: &str, g: &Game, size: (i32, i32), at: (i32, i32)) {
+    comp.wait(10, what, |c| {
+        fill(g, size, 0x00ff00);
+        is_at(c, screens, at, (0, 255, 0))
+    });
+}
+
+const SCALES: [(f64, f64); 4] = [(1.0, 1.0), (1.0, 2.0), (2.0, 1.0), (1.0, 1.25)];
+
+/// An X11 window's pictures draw the screens it is on as the compositor draws it, and no other: with screens of one scale and of
+/// two, on either of them, over the edge between them, and with a shadow named (_GTK_FRAME_EXTENTS) that no window has, which
+/// Smithay's own count of its screens believes: it has the window on the wrong screen, or on none.
+#[test]
+fn an_x11_windows_pictures_draw_only_the_screens_it_is_on() {
+    if !xwayland_installed() {
+        eprintln!("skipped: XWayland is not installed");
+        return;
+    }
+    let _l = limit(180, "an X11 window's screens");
+    for (one, two) in SCALES {
+        let (comp, display, screens, x11) = two_screens(one, two);
+        let px = |n: i32| (n as f64 * x11).round() as i32;
+        let g = Game::new(&display, "Screens", (px(160) as u16, px(120) as u16));
+        g.map();
+        comp.wait(10, "the window", |c| c.window("Screens").is_some_and(|w| w.size == (160, 120)));
+        let id = client_of(&comp, "Screens");
+        let extents = g.atom("_GTK_FRAME_EXTENTS");
+        for shadow in [0, 700] {
+            // (on its left: the whole window is counted that much further left)
+            g.conn.change_property32(PropMode::REPLACE, g.win, extents, AtomEnum::CARDINAL, &[px(shadow) as u32, 0, 0, 0]).unwrap();
+            g.conn.flush().unwrap();
+            for (at, drawn) in [(100, [true, false]), (900, [false, true]), (560, [true, true]), (480, [true, false]), (640, [false, true])]
+            {
+                let what = format!("scales {one} and {two}, a shadow of {shadow}, at {at}");
+                comp.must(&format!("place {id} {at} 100 160 120"));
+                comp.wait(10, &what, |c| c.window("Screens").is_some_and(|w| w.rect() == (at, 100, 160, 120)));
+                let n = twenty(&comp, &g, (px(160), px(120)), &screens);
+                assert_eq!(n.map(|n| n > 0), drawn, "{what}: 20 pictures drew {n:?}");
+                nothing_is_old(&comp, &what);
+                assert!(is_at(&comp, &screens, (at + 20, 160), BLUE), "{what}: the last picture");
+            }
+        }
+        // sized by its program, over the edge and back: what it leaves is drawn without it
+        comp.must(&format!("place {id} 500 100 120 120"));
+        g.conn.change_property32(PropMode::REPLACE, g.win, extents, AtomEnum::CARDINAL, &[0; 4]).unwrap();
+        for w in [300, 100, 300, 120] {
+            g.conn.configure_window(g.win, &ConfigureWindowAux::new().width(px(w) as u32)).unwrap();
+            g.conn.flush().unwrap();
+            comp.wait(10, "its size", |c| c.window("Screens").is_some_and(|i| i.size == (w, 120)));
+            fill(&g, (px(w), px(120)), 0x00ff00);
+            std::thread::sleep(Duration::from_millis(50));
+            nothing_is_old(&comp, &format!("scales {one} and {two}, sized to {w}"));
+            green_at(&comp, &screens, "its picture", &g, (px(w), px(120)), (500 + w - 20, 160));
+        }
+    }
+}
+
+/// The same for a full screen X11 game, and for one that no screen shows: minimized, or on another workspace.
+#[test]
+fn a_full_screen_or_hidden_x11_games_pictures_draw_no_other_screen() {
+    if !xwayland_installed() {
+        eprintln!("skipped: XWayland is not installed");
+        return;
+    }
+    let _l = limit(120, "a full screen X11 game's screen");
+    for (one, two) in SCALES {
+        let (comp, display, screens, x11) = two_screens(one, two);
+        let px = |n: i32| (n as f64 * x11).round() as i32;
+        let g = Game::new(&display, "Full", (px(160) as u16, px(120) as u16));
+        g.map();
+        comp.wait(10, "the window", |c| c.window("Full").is_some_and(|w| w.size == (160, 120)));
+        let id = client_of(&comp, "Full");
+        for (at, drawn) in [(100, [true, false]), (900, [false, true])] {
+            let what = format!("scales {one} and {two}, full screen from {at}");
+            comp.must(&format!("place {id} {at} 100 160 120"));
+            comp.wait(10, &what, |c| c.window("Full").is_some_and(|w| w.rect() == (at, 100, 160, 120)));
+            g.full_screen(true);
+            comp.wait(10, &what, |c| c.window("Full").is_some_and(|w| w.has("fullscreen") && w.size == (640, 480)));
+            green_at(&comp, &screens, &what, &g, (px(640), px(480)), (at, 300));
+            let n = twenty(&comp, &g, (px(640), px(480)), &screens);
+            assert_eq!(n.map(|n| n > 0), drawn, "{what}: 20 pictures drew {n:?}");
+            nothing_is_old(&comp, &what);
+            for (away, back) in [(format!("minimize {id}"), format!("activate {id}")), ("workspace 2".into(), "workspace 1".into())] {
+                comp.must(&away);
+                let n = twenty(&comp, &g, (px(640), px(480)), &screens);
+                assert_eq!(n, [0, 0], "{what}, {away}: 20 pictures");
+                comp.must(&back);
+                comp.wait(10, &format!("{what}, {back}"), |c| is_at(c, &screens, (at, 300), BLUE));
+                nothing_is_old(&comp, &format!("{what}, {back}"));
+            }
+            g.full_screen(false);
+            comp.wait(10, &what, |c| c.window("Full").is_some_and(|w| !w.has("fullscreen")));
+        }
+    }
+}
+
+/// An X11 menu's and a tooltip's pictures draw the screens they are on, and no other; one over the edge both.
+#[test]
+fn an_x11_menus_pictures_draw_only_the_screens_it_is_on() {
+    if !xwayland_installed() {
+        eprintln!("skipped: XWayland is not installed");
+        return;
+    }
+    let _l = limit(120, "an X11 menu's screens");
+    for (one, two) in SCALES {
+        let (comp, display, screens, x11) = two_screens(one, two);
+        let px = |n: i32| (n as f64 * x11).round() as i32;
+        for (kind, itself) in [("POPUP_MENU", true), ("TOOLTIP", true), ("POPUP_MENU", false)] {
+            let g = Game::new(&display, "Menu", (px(160) as u16, px(80) as u16));
+            let (list, of) = (g.atom("_NET_WM_WINDOW_TYPE"), g.atom(&format!("_NET_WM_WINDOW_TYPE_{kind}")));
+            g.conn.change_property32(PropMode::REPLACE, g.win, list, AtomEnum::ATOM, &[of]).unwrap();
+            g.places_itself(itself);
+            for (at, drawn) in [(100, [true, false]), (900, [false, true]), (560, [true, true]), (480, [true, false]), (640, [false, true])]
+            {
+                let what = format!("scales {one} and {two}, {kind} ({itself}) at {at}");
+                // (moved while it is shown, but for the first)
+                g.conn.configure_window(g.win, &ConfigureWindowAux::new().x(px(at)).y(px(100))).unwrap();
+                g.map();
+                green_at(&comp, &screens, &what, &g, (px(160), px(80)), (at + 20, 140));
+                let n = twenty(&comp, &g, (px(160), px(80)), &screens);
+                assert_eq!(n.map(|n| n > 0), drawn, "{what}: 20 pictures drew {n:?}");
+                nothing_is_old(&comp, &what);
+                assert!(is_at(&comp, &screens, (at + 20, 140), BLUE), "{what}: the last picture");
+            }
+            g.conn.destroy_window(g.win).unwrap();
+            g.conn.flush().unwrap();
+            nothing_is_old(&comp, "the menu gone");
+        }
+    }
+}

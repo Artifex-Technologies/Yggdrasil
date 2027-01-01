@@ -222,11 +222,11 @@ impl App {
             }
         }
         // a window being captured (a dock preview, a window shared in a call) goes on drawing while it is covered: the first
-        // screen it is on times it
+        // screen that its pictures draw times it
         for session in &self.capture.sessions {
             if let crate::capture::Source::Window(s) = &session.source {
                 let Some(w) = self.space.elements().find(|w| super::is_window_of(w, s)) else { continue };
-                if self.space.outputs_for_element(w).first() == Some(output) {
+                if self.window_screens(w).first() == Some(output) {
                     w.send_frame(output, t, Some(Duration::ZERO), |_, _| Some(output.clone()));
                 }
             }

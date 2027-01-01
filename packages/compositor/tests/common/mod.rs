@@ -393,6 +393,40 @@ pub fn with_xwayland_env(args: &[&str], env: &[(&str, &str)], setup: impl FnOnce
     }
 }
 
+/// A screen's counts from `frames`: (passes that drew it, frames with a change, flips).
+pub fn counts(comp: &Compositor, name: &str) -> (u64, u64, u64) {
+    let lines = comp.must("frames");
+    let line = lines.iter().find(|l| l.starts_with(&format!("output {name} "))).unwrap_or_else(|| panic!("{name} in {lines:?}"));
+    let n = |key: &str| line.split(' ').find_map(|w| w.strip_prefix(key)).unwrap().parse().unwrap();
+    (n("passes="), n("drawn="), n("flips="))
+}
+
+/// Wait until nothing is drawn any more on any screen (150 ms with no pass).
+pub fn settle(comp: &Compositor) {
+    let passes = |comp: &Compositor| comp.must("frames")[1].clone();
+    let mut last = passes(comp);
+    loop {
+        std::thread::sleep(Duration::from_millis(150));
+        let now = passes(comp);
+        if now == last {
+            return;
+        }
+        last = now;
+    }
+}
+
+/// Every screen shows what there is to see now: once at rest, drawn again, none of them changes. (A screenshot draws them all.)
+pub fn nothing_is_old(comp: &Compositor, what: &str) {
+    settle(comp);
+    let drawn = || -> Vec<String> {
+        let changed = |l: String| Some(format!("{} {}", l.split(' ').nth(1)?, l.split(' ').find(|w| w.starts_with("drawn="))?));
+        comp.must("frames").into_iter().filter(|l| l.starts_with("output ")).filter_map(changed).collect()
+    };
+    let before = drawn();
+    comp.screenshot("HEADLESS-1");
+    assert_eq!(drawn(), before, "{what}: a screen showed an old picture (its changes counted before and after it was drawn again)");
+}
+
 /// A line of `windows`: app id, title, place, size, workspace (1-based), states.
 #[derive(Debug, Clone)]
 pub struct WinInfo {

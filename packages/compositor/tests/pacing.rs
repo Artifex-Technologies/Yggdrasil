@@ -1,6 +1,8 @@
 //! Frame pacing per screen (YGG-151), on the headless backend with screens of their own rates: each screen sends the frame
 //! callbacks of what it shows at its own (simulated) flips; a window takes the rate of the screen that shows the most of it,
-//! steadily when it straddles two; a commit draws only its own screen, a menu's and a resize's too; a commit right after a key press is shown at the next
+//! steadily when it straddles two; a commit draws only the screens it changes, a menu's, a resize's and a sliding window's too, and
+//! a hidden window's none (X11 windows: x11.rs); an animation draws only the screens on its way, and none that nobody sees; a commit
+//! right after a key press is shown at the next
 //! vblank, not a refresh later, and a full screen game's frame is not kept back by what was drawn over it before (YGG-445); a program that commits nothing in a loop gets at most a pass a refresh; a covered window and
 //! one on a dark screen get about one frame a second while they ask, and nothing runs once they stop; a wallpaper gets its next
 //! frame only when somebody sees it; the frame-times
@@ -11,13 +13,18 @@ mod common;
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::io::AsRawFd;
 use std::os::unix::net::UnixStream;
-use std::sync::mpsc;
+use std::sync::{mpsc, Mutex};
 use std::time::{Duration, Instant};
 
 use common::*;
 use wayland_client::protocol::wl_buffer::WlBuffer;
 use wayland_client::protocol::wl_surface::WlSurface;
+use wayland_client::{event_created_child, Connection, Dispatch, QueueHandle};
 use wayland_protocols::xdg::shell::client::xdg_positioner::{Anchor as PAnchor, Gravity, XdgPositioner};
+use wayland_protocols_wlr::foreign_toplevel::v1::client::{
+    zwlr_foreign_toplevel_handle_v1::{self, ZwlrForeignToplevelHandleV1},
+    zwlr_foreign_toplevel_manager_v1::{self, ZwlrForeignToplevelManagerV1},
+};
 
 const RED: u32 = 0xffff0000;
 const GREEN: u32 = 0xff00ff00;
@@ -115,28 +122,6 @@ fn heartbeat(c: &mut Client, output: usize, key: usize) -> Beat {
 /// A window's number in `clients`.
 fn id_of(comp: &Compositor, app: &str) -> String {
     comp.must("clients").iter().find(|l| l.split('\t').nth(1) == Some(app)).unwrap().split('\t').next().unwrap().to_string()
-}
-
-/// A screen's counts from `frames`: (passes that drew it, frames with a change, flips).
-fn counts(comp: &Compositor, name: &str) -> (u64, u64, u64) {
-    let lines = comp.must("frames");
-    let line = lines.iter().find(|l| l.starts_with(&format!("output {name} "))).unwrap_or_else(|| panic!("{name} in {lines:?}"));
-    let n = |key: &str| line.split(' ').find_map(|w| w.strip_prefix(key)).unwrap().parse().unwrap();
-    (n("passes="), n("drawn="), n("flips="))
-}
-
-/// Wait until nothing is drawn any more on any screen (150 ms with no pass).
-fn settle(comp: &Compositor) {
-    let passes = |comp: &Compositor| comp.must("frames")[1].clone();
-    let mut last = passes(comp);
-    loop {
-        std::thread::sleep(Duration::from_millis(150));
-        let now = passes(comp);
-        if now == last {
-            return;
-        }
-        last = now;
-    }
 }
 
 /// A window put at `x`,`y` (logical, in the space of all screens) at 200x200, floating, drawn at the size it was given.
@@ -381,7 +366,8 @@ fn a_menus_commits_and_a_resize_draw_only_their_own_screens() {
     // the window grows and shrinks within HEADLESS-1
     let (own, other) = (counts(&comp, "HEADLESS-1").0, counts(&comp, "HEADLESS-2").0);
     for i in 0..20 {
-        c.draw(&w, if i % 2 == 0 { (260, 240) } else { (200, 200) }, BLUE);
+        // (`Client::draw` would draw it at the size it was placed with)
+        draw(&mut c, &w.surface, if i % 2 == 0 { (260, 240) } else { (200, 200) }, BLUE);
         std::thread::sleep(Duration::from_millis(20));
     }
     settle(&comp);
@@ -396,6 +382,386 @@ fn a_menus_commits_and_a_resize_draw_only_their_own_screens() {
     draw(&mut c, &s, (300, 100), GREEN);
     settle(&comp);
     assert!(counts(&comp, "HEADLESS-1").0 > own && counts(&comp, "HEADLESS-2").0 > other, "a menu across the edge draws both screens");
+}
+
+/// A compositor with two screens side by side and the animations on, its clock stopped.
+fn with_animations(screens: usize) -> Compositor {
+    let out = ["--output", "640x480"].repeat(screens);
+    let comp = Compositor::start_with(&out, |dir| std::fs::remove_file(dir.join("home/.config/yggdrasil/panel.conf")).unwrap());
+    comp.must("clock stop");
+    comp
+}
+
+/// 20 commits of a window with new pictures: how often each screen was drawn for them.
+fn twenty(comp: &Compositor, c: &mut Client, w: &Window, screens: &[&str]) -> Vec<u64> {
+    settle(comp);
+    let passes = || screens.iter().map(|s| counts(comp, s).0).collect::<Vec<_>>();
+    let before = passes();
+    for i in 0..20 {
+        c.draw(w, (200, 200), if i % 2 == 0 { RED } else { BLUE });
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    settle(comp);
+    passes().iter().zip(before).map(|(n, b)| n - b).collect()
+}
+
+/// YGG-465: in the middle of an animation (the clock stands still) a window's commits draw the screens it is on, comes from and
+/// goes to, and those between, and no other; and no screen shows an old picture at any moment of it.
+#[test]
+fn a_moving_windows_commits_draw_only_the_screens_on_its_way() {
+    let _l = limit(90, "a moving window's screens");
+    let comp = with_animations(3);
+    let all = ["HEADLESS-1", "HEADLESS-2", "HEADLESS-3"];
+    let mut c = comp.connect();
+    let w = c.window("test.way", "Way");
+    c.draw(&w, (200, 200), BLUE);
+    comp.wait(5, "the window", |c| c.window("test.way").is_some());
+    comp.must("clock +900");
+    // from, to, how far the animation is (ms), and which screens the commits draw
+    let ways = [
+        ("opened", (100, 100), (100, 100), 0, [true, false, false]),
+        ("within HEADLESS-1", (100, 100), (300, 200), 40, [true, false, false]),
+        ("over the edge", (300, 200), (540, 200), 40, [true, true, false]),
+        ("across HEADLESS-2", (300, 200), (1400, 100), 0, [true, true, true]),
+        ("back, nearly there", (1400, 100), (100, 100), 700, [true, false, false]),
+    ];
+    for (what, from, to, at, drawn) in ways {
+        placed(&comp, &mut c, &w, "test.way", from.0, from.1);
+        comp.must("clock +900");
+        settle(&comp);
+        placed(&comp, &mut c, &w, "test.way", to.0, to.1);
+        settle(&comp);
+        comp.must(&format!("clock +{at}"));
+        let n = twenty(&comp, &mut c, &w, &all);
+        assert_eq!([n[0] > 0, n[1] > 0, n[2] > 0], drawn, "{what}: 20 commits drew {n:?}");
+        nothing_is_old(&comp, what);
+        // it goes on and settles
+        for step in [50, 100, 200, 700] {
+            comp.must(&format!("clock +{step}"));
+            c.draw(&w, (200, 200), GREEN);
+            nothing_is_old(&comp, &format!("{what}, {step} ms on"));
+        }
+    }
+}
+
+/// YGG-465: the frames of an animation itself are drawn on the screens it is on, not on the others; the last one leaves every
+/// screen as it is to be, and then nothing runs.
+#[test]
+fn an_animation_draws_only_the_screens_it_is_on() {
+    let _l = limit(90, "an animation's screens");
+    let comp = with_animations(2);
+    comp.must("clock run");
+    let mut c = comp.connect();
+    let w = c.window("test.slide", "Slide");
+    c.draw(&w, (200, 200), BLUE);
+    comp.wait(5, "the window", |c| c.window("test.slide").is_some());
+    let moved = |c: &mut Client, x: i32| {
+        settle(&comp);
+        let passes = || (counts(&comp, "HEADLESS-1").0, counts(&comp, "HEADLESS-2").0);
+        let before = passes();
+        placed(&comp, c, &w, "test.slide", x, 100);
+        std::thread::sleep(Duration::from_millis(900));
+        nothing_is_old(&comp, "after the slide");
+        let after = passes();
+        // (the screenshot of `nothing_is_old` is one of them)
+        (after.0 - before.0, after.1 - before.1)
+    };
+    moved(&mut c, 50);
+    let (one, two) = moved(&mut c, 300);
+    assert!(one >= 15 && two <= 5, "a slide within HEADLESS-1 drew it {one} times, HEADLESS-2 {two} times");
+    let (one, two) = moved(&mut c, 540);
+    assert!(one >= 15 && two >= 15, "one to the edge between them: {one} and {two}");
+    let (one, two) = moved(&mut c, 800);
+    // (HEADLESS-1 only until it has left it)
+    assert!(one > 0 && two >= 15, "one from HEADLESS-1 to HEADLESS-2: {one} and {two}");
+    let (one, two) = moved(&mut c, 1000);
+    assert!(one <= 5 && two >= 15, "one within HEADLESS-2: {one} and {two}");
+    // closed: it fades away where it was
+    settle(&comp);
+    let before = (counts(&comp, "HEADLESS-1").0, counts(&comp, "HEADLESS-2").0);
+    w.toplevel.destroy();
+    w.xdg.destroy();
+    w.surface.destroy();
+    c.roundtrip();
+    std::thread::sleep(Duration::from_millis(900));
+    settle(&comp);
+    let (one, two) = (counts(&comp, "HEADLESS-1").0 - before.0, counts(&comp, "HEADLESS-2").0 - before.1);
+    assert!(one <= 5 && two >= 15, "a window closed on HEADLESS-2: {one} and {two}");
+    nothing_is_old(&comp, "after the window closed");
+    assert_eq!(idle_for(&comp, 1000), (0, 0), "passes and wake-ups once it is over");
+}
+
+/// Nothing runs for an animation that nobody sees: its screen was switched off in the middle of it, or the session locked. Seen
+/// again, the window is where it was to go.
+#[test]
+fn an_animation_nobody_sees_keeps_nothing_running() {
+    let _l = limit(90, "an animation nobody sees");
+    let comp = with_animations(2);
+    let mut c = comp.connect();
+    let w = c.window("test.unseen", "Unseen");
+    c.draw(&w, (200, 200), BLUE);
+    comp.wait(5, "the window", |c| c.window("test.unseen").is_some());
+    comp.must("clock +900");
+    let in_the_middle = |c: &mut Client, x: i32| {
+        comp.must("clock stop");
+        placed(&comp, c, &w, "test.unseen", x, 100);
+        settle(&comp);
+        comp.must("clock +20");
+        settle(&comp);
+    };
+    in_the_middle(&mut c, 700);
+    comp.must("clock +900");
+    in_the_middle(&mut c, 1000);
+    comp.must("power HEADLESS-2 off");
+    comp.must("clock run");
+    std::thread::sleep(Duration::from_millis(1000));
+    assert_eq!(idle_for(&comp, 1000), (0, 0), "passes and wake-ups with its screen dark");
+    comp.must("power HEADLESS-2 on");
+    nothing_is_old(&comp, "its screen lit again");
+    in_the_middle(&mut c, 700);
+    let mut locker = Locker::ask(&comp);
+    locker.draw(0, GREEN);
+    locker.draw(1, GREEN);
+    locker.until_told();
+    comp.must("clock run");
+    std::thread::sleep(Duration::from_millis(1000));
+    assert_eq!(idle_for(&comp, 1000), (0, 0), "passes and wake-ups behind the lock");
+    locker.unlock(&comp);
+    nothing_is_old(&comp, "unlocked again");
+    assert_eq!(comp.screenshot("HEADLESS-2").at(160, 200), (0, 0, 255), "the window where it was to go");
+}
+
+/// A window at rest that lies so close to another screen that only its shadow reaches it does not draw that one with each
+/// picture, but it does when it grows: its shadow there moves with it.
+#[test]
+fn a_shadow_on_the_next_screen_is_drawn_when_it_moves_and_only_then() {
+    let _l = limit(60, "a shadow on the next screen");
+    let comp = Compositor::start(&["--output", "640x480", "--output", "640x480"]);
+    let mut c = comp.connect();
+    let w = c.window("test.near", "Near");
+    c.draw(&w, (200, 200), BLUE);
+    comp.wait(5, "the window", |c| c.window("test.near").is_some());
+    // its right edge at 632, eight short of HEADLESS-2; its shadow is 18 wide
+    placed(&comp, &mut c, &w, "test.near", 432, 100);
+    let n = twenty(&comp, &mut c, &w, &["HEADLESS-1", "HEADLESS-2"]);
+    assert!(n[0] > 0 && n[1] == 0, "20 commits beside the edge drew {n:?}");
+    let size = |c: &mut Client, size: (i32, i32)| {
+        let b = c.buffer(size.0, size.1, BLUE);
+        w.surface.attach(Some(&b), 0, 0);
+        w.surface.damage_buffer(0, 0, size.0, size.1);
+        w.surface.commit();
+        c.roundtrip();
+    };
+    for (what, s) in [("taller", (200, 300)), ("narrower", (150, 300)), ("wider than before", (206, 200)), ("over the edge", (260, 200))] {
+        let two = counts(&comp, "HEADLESS-2").0;
+        size(&mut c, s);
+        settle(&comp);
+        let drawn = counts(&comp, "HEADLESS-2").0 > two;
+        nothing_is_old(&comp, what);
+        assert!(drawn, "{what}: HEADLESS-2 drawn");
+    }
+    size(&mut c, (100, 100));
+    nothing_is_old(&comp, "small again");
+}
+
+/// The compositor's controls of a window narrower than they are reach past its edge: the screen that has only them is drawn when
+/// they move with the window's size.
+#[test]
+fn the_controls_of_a_narrow_window_leave_nothing_on_the_next_screen() {
+    let _l = limit(60, "a narrow window's controls");
+    let env = [("YGGDRASIL_COMPOSITOR_DECORATE", "all")];
+    let comp = Compositor::start_env(&["--output", "640x480", "--output", "640x480"], &env, |dir| {
+        std::fs::write(dir.join("home/.config/yggdrasil/panel.conf"), "reduce_motion = yes\nwindow_buttons = right\n").unwrap();
+    });
+    let mut c = comp.connect();
+    let w = c.window("test.narrow", "Narrow");
+    c.draw(&w, (40, 120), BLUE);
+    comp.wait(5, "the window", |c| c.window("test.narrow").is_some());
+    // 28 pixels from HEADLESS-1, more than its border and shadow; the controls are 96 wide and end at its right
+    comp.must(&format!("place {} 668 100 40 120", id_of(&comp, "test.narrow")));
+    // (its top strip has been looked at, and the controls are in a bar of 30 above its picture from then on)
+    c.until("its size below the bar", |s| s.wins[w.index].size == (40, 90));
+    c.draw(&w, (40, 90), BLUE);
+    let there = || {
+        let pic = comp.screenshot("HEADLESS-1");
+        32 * 28 - pic.count((608, 100, 32, 28), pic.at(600, 90))
+    };
+    comp.wait(5, "the controls begin on HEADLESS-1", |_| there() > 20);
+    for width in [60, 40, 100, 40] {
+        nothing_is_old(&comp, "before its size");
+        // (its own size, not the one it was asked for)
+        let b = c.buffer(width, 90, BLUE);
+        w.surface.attach(Some(&b), 0, 0);
+        w.surface.damage_buffer(0, 0, width, 90);
+        w.surface.commit();
+        c.roundtrip();
+        assert_eq!(comp.window("test.narrow").unwrap().size, (width, 120));
+        nothing_is_old(&comp, &format!("{width} wide"));
+    }
+    assert!(there() > 20, "the controls are there again");
+}
+
+/// A window that no screen shows (minimized, on another workspace) draws none with its commits, and gets the frame it asks for
+/// all the same, about a second later.
+#[test]
+fn a_hidden_windows_commits_draw_no_screen() {
+    let _l = limit(60, "a hidden window's commits");
+    let comp = Compositor::start(&["--output", "640x480", "--output", "640x480"]);
+    let mut c = comp.connect();
+    let w = c.window("test.hidden", "Hidden");
+    c.draw(&w, (200, 200), BLUE);
+    comp.wait(5, "the window", |c| c.window("test.hidden").is_some());
+    let id = id_of(&comp, "test.hidden");
+    let hide = [(format!("minimize {id}"), format!("activate {id}")), ("workspace 2".into(), "workspace 1".into())];
+    for (away, back) in hide {
+        comp.must(&away);
+        let n = twenty(&comp, &mut c, &w, &["HEADLESS-1", "HEADLESS-2"]);
+        assert_eq!(n, [0, 0], "{away}: 20 commits");
+        let before = c.frames(&w);
+        c.frame(&w);
+        c.until("the frame it asked for", |s| s.frames.get(&w.index).copied().unwrap_or(0) > before);
+        comp.must(&back);
+        comp.wait(5, "the window back", |c| !c.window("test.hidden").unwrap().has("minimized"));
+        nothing_is_old(&comp, &back);
+        let n = twenty(&comp, &mut c, &w, &["HEADLESS-1", "HEADLESS-2"]);
+        assert!(n[0] + n[1] > 0, "{back}: it is drawn again");
+    }
+}
+
+/// A menu that its program destroys without taking its picture away first is gone from the screen at once.
+#[test]
+fn a_destroyed_menu_leaves_nothing() {
+    let _l = limit(60, "a destroyed menu");
+    let comp = Compositor::start(&["--output", "640x480"]);
+    let mut c = comp.connect();
+    let w = c.window("test.menu", "Menu");
+    c.draw(&w, (200, 200), BLUE);
+    comp.wait(5, "the window", |c| c.window("test.menu").is_some());
+    let index = c.state.wins.len();
+    c.state.wins.push(Win::default());
+    let surface = c.compositor.create_surface(&c.qh, ());
+    let xdg = c.wm_base.get_xdg_surface(&surface, &c.qh, index);
+    let pos: XdgPositioner = c.wm_base.create_positioner(&c.qh, ());
+    pos.set_size(150, 100);
+    pos.set_anchor_rect(20, 20, 1, 1);
+    pos.set_anchor(PAnchor::TopLeft);
+    pos.set_gravity(Gravity::BottomRight);
+    let popup = xdg.get_popup(Some(&w.xdg), &pos, &c.qh, ());
+    surface.commit();
+    c.until("the menu's configure", |st| st.wins[index].configured);
+    let b = c.buffer(150, 100, RED);
+    surface.attach(Some(&b), 0, 0);
+    surface.commit();
+    c.roundtrip();
+    nothing_is_old(&comp, "the menu open");
+    popup.destroy();
+    xdg.destroy();
+    surface.destroy();
+    c.roundtrip();
+    nothing_is_old(&comp, "the menu gone");
+}
+
+/// The titles the dock's list of windows was told, in turn (one test reads it).
+static TITLES: Mutex<Vec<String>> = Mutex::new(vec![]);
+
+impl Dispatch<ZwlrForeignToplevelManagerV1, ()> for State {
+    fn event(
+        _: &mut Self,
+        _: &ZwlrForeignToplevelManagerV1,
+        _: zwlr_foreign_toplevel_manager_v1::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+    }
+    event_created_child!(State, ZwlrForeignToplevelManagerV1, [
+        zwlr_foreign_toplevel_manager_v1::EVT_TOPLEVEL_OPCODE => (ZwlrForeignToplevelHandleV1, ()),
+    ]);
+}
+
+impl Dispatch<ZwlrForeignToplevelHandleV1, ()> for State {
+    fn event(
+        _: &mut Self,
+        _: &ZwlrForeignToplevelHandleV1,
+        event: zwlr_foreign_toplevel_handle_v1::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let zwlr_foreign_toplevel_handle_v1::Event::Title { title } = event {
+            TITLES.lock().unwrap().push(title);
+        }
+    }
+}
+
+/// The dock hears the new title of a window that no screen shows with its commit, though no screen is drawn for it (a player that
+/// is minimized and goes on to the next song).
+#[test]
+fn a_hidden_windows_new_title_is_told_without_a_screen_drawn() {
+    let _l = limit(60, "a hidden window's title");
+    let comp = Compositor::start(&["--output", "640x480"]);
+    let (mut c, mut dock) = (comp.connect(), comp.connect());
+    let w = c.window("test.player", "First");
+    c.draw(&w, (200, 200), BLUE);
+    comp.wait(5, "the window", |c| c.window("test.player").is_some());
+    let _list: ZwlrForeignToplevelManagerV1 = dock.globals.bind(&dock.qh, 1..=3, ()).expect("the dock's list");
+    dock.roundtrip();
+    let id = id_of(&comp, "test.player");
+    for (n, away) in [format!("minimize {id}"), "workspace 2".into()].iter().enumerate() {
+        comp.must(away);
+        settle(&comp);
+        let passes = counts(&comp, "HEADLESS-1").0;
+        let title = format!("Song {n}");
+        w.toplevel.set_title(title.clone());
+        c.draw(&w, (200, 200), GREEN);
+        dock.until("the new title", |_| TITLES.lock().unwrap().last() == Some(&title));
+        assert_eq!(counts(&comp, "HEADLESS-1").0, passes, "{away}: no screen drawn for it");
+        comp.must(&format!("activate {id}"));
+    }
+}
+
+/// YGG-465: a panel's menu is drawn on the panel's screen alone.
+#[test]
+fn a_panels_menus_commits_draw_only_its_screen() {
+    let _l = limit(60, "a panel's menu");
+    let comp = Compositor::start(&["--output", "640x480", "--output", "640x480"]);
+    let mut c = comp.connect();
+    for (own, other) in [(0, "HEADLESS-2"), (1, "HEADLESS-1")] {
+        let name = format!("HEADLESS-{}", own + 1);
+        let bar = c.layer_with(own, Layer::Top, "test-bar", Anchor::Top | Anchor::Left, (300, 30), 0, KeyboardInteractivity::None);
+        c.draw_layer(&bar, GREEN);
+        let index = c.state.wins.len();
+        c.state.wins.push(Win::default());
+        let surface = c.compositor.create_surface(&c.qh, ());
+        let xdg = c.wm_base.get_xdg_surface(&surface, &c.qh, index);
+        let pos: XdgPositioner = c.wm_base.create_positioner(&c.qh, ());
+        pos.set_size(150, 100);
+        pos.set_anchor_rect(20, 29, 1, 1);
+        pos.set_anchor(PAnchor::BottomLeft);
+        pos.set_gravity(Gravity::BottomRight);
+        let popup = xdg.get_popup(None, &pos, &c.qh, ());
+        bar.layer.get_popup(&popup);
+        surface.commit();
+        c.until("the menu's configure", |st| st.wins[index].configured);
+        let draw = |c: &mut Client, colour: u32| {
+            let b = c.buffer(150, 100, colour);
+            surface.attach(Some(&b), 0, 0);
+            surface.damage_buffer(0, 0, 150, 100);
+            surface.commit();
+            c.roundtrip();
+        };
+        draw(&mut c, RED);
+        settle(&comp);
+        let (here, there) = (counts(&comp, &name).0, counts(&comp, other).0);
+        for i in 0..20 {
+            draw(&mut c, if i % 2 == 0 { BLUE } else { RED });
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        settle(&comp);
+        assert!(counts(&comp, &name).0 > here, "the menu's screen drawn");
+        assert_eq!(counts(&comp, other).0, there, "20 commits of a menu on {name} draw {other}");
+        nothing_is_old(&comp, "a panel's menu");
+    }
 }
 
 #[test]
