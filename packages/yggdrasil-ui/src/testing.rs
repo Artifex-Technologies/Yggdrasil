@@ -1,6 +1,8 @@
 //! A whole window drawn without a screen, for the apps' tests: keys go in, and what a screen reader would find comes out (YGG-239).
 //! Only with the feature `testing`, which the apps turn on for their tests.
 
+use std::collections::BTreeSet;
+
 use eframe::egui::accesskit::{Action, Node, NodeId, Role};
 use eframe::egui::{self, Event, Key, Modifiers, Pos2, Rect, Vec2};
 
@@ -133,5 +135,87 @@ impl<A: eframe::App> Window<A> {
         names.dedup();
         assert_eq!(names.len(), all, "{shown}");
         assert!(all > 0, "nothing was drawn");
+    }
+}
+
+// what the tests that lay out every page in many windows look at (Settings' and Agora's sizes.rs)
+
+/// What is wrong: the words or the name of a thing, and what is wrong with it.
+pub type Faults = BTreeSet<(String, String)>;
+
+/// Pixels are rounded: what is missing of a thing by less than this is not missing.
+pub const SLACK: f32 = 2.0;
+
+/// The wheel turned right and down by that many points. (Between the start and the end of a touch the page goes exactly as far as it is told,
+/// at once.)
+pub fn wheel(phase: egui::TouchPhase, by: Vec2) -> Event {
+    let (unit, source) = (egui::MouseWheelUnit::Point, egui::MouseWheelSource::Wheel);
+    Event::MouseWheel { unit, delta: -by, phase, source, modifiers: egui::Modifiers::NONE }
+}
+
+/// Whether the two have more in common than an edge.
+pub fn overlap(a: Rect, b: Rect) -> bool {
+    let both = a.intersect(b);
+    both.width() > SLACK && both.height() > SLACK
+}
+
+/// Something painted.
+pub struct Paint {
+    pub words: Option<String>,
+    /// the words end in dots before they are all said
+    pub cut_short: bool,
+    /// nothing can be seen through it
+    pub solid: bool,
+    pub rect: Rect,
+    pub clip: Rect,
+}
+
+/// What `shapes` are, in the order they are painted.
+pub fn paints(shapes: &[egui::epaint::ClippedShape]) -> Vec<Paint> {
+    fn walk(s: &egui::Shape, clip: Rect, out: &mut Vec<Paint>) {
+        let (mut words, mut cut_short, mut solid) = (None, false, false);
+        let rect = match s {
+            egui::Shape::Vec(v) => return v.iter().for_each(|s| walk(s, clip, out)),
+            egui::Shape::Noop => return,
+            // a window's shadow
+            egui::Shape::Rect(r) if r.blur_width > 0.0 => return,
+            egui::Shape::Text(t) => {
+                (words, cut_short) = (Some(t.galley.text().to_string()), t.galley.elided);
+                // the letters themselves, without the room above and below them
+                t.galley.mesh_bounds.translate(t.pos.to_vec2())
+            }
+            egui::Shape::Rect(r) => {
+                solid = r.fill.is_opaque() && r.brush.is_none();
+                r.rect
+            }
+            s => s.visual_bounding_rect(),
+        };
+        out.push(Paint { words, cut_short, solid, rect, clip });
+    }
+    let mut out = vec![];
+    shapes.iter().for_each(|s| walk(&s.shape, s.clip_rect, &mut out));
+    out
+}
+
+/// The texts among `shapes`: what they say, where, and where they are drawn at most.
+pub fn texts(shapes: &[egui::epaint::ClippedShape]) -> Vec<(String, Rect, Rect)> {
+    paints(shapes).into_iter().filter_map(|p| p.words.map(|w| (w, p.rect, p.clip))).collect()
+}
+
+/// Words in a column so narrow that one is broken in two cannot be read (a path or an address may be: it has no better place).
+pub fn broken_words(s: &egui::Shape, faults: &mut Faults) {
+    match s {
+        egui::Shape::Text(t) => {
+            for pair in t.galley.rows.windows(2) {
+                let (a, b) = (pair[0].text(), pair[1].text());
+                let end = a.rsplit(' ').next().unwrap_or_default();
+                let start = b.split(' ').next().unwrap_or_default();
+                if !pair[0].ends_with_newline && !end.is_empty() && end.chars().chain(start.chars()).all(char::is_alphabetic) {
+                    faults.insert((t.galley.text().to_string(), format!("has a word broken in two: \"{end}\" \"{start}\"")));
+                }
+            }
+        }
+        egui::Shape::Vec(v) => v.iter().for_each(|s| broken_words(s, faults)),
+        _ => {}
     }
 }

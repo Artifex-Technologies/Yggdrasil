@@ -17,21 +17,35 @@ mod names;
 mod reader_tests;
 mod recent;
 #[cfg(test)]
+mod sizes;
+#[cfg(test)]
 mod test_home;
 mod vendor;
 
 use std::collections::{HashMap, HashSet};
 use std::sync::mpsc::{channel, Receiver, Sender};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use catalog::{Catalog, Entry, Installed, Offer, Repo, Source};
 use eframe::egui::{
-    self, pos2, vec2, Align, Align2, Color32, CornerRadius, FontId, Layout, Margin, Rect, RichText, Sense, Stroke, UiBuilder,
+    self, pos2, vec2, Align, Align2, Color32, CornerRadius, FontId, Galley, Layout, Margin, Rect, RichText, Sense, Stroke, UiBuilder,
 };
 use theme::Palette;
-use yggdrasil_ui::{chrome, smallwin, sysicon, theme};
+use yggdrasil_ui::{chrome, focus, sideways, smallwin, sysicon, table, theme, winsize};
 
 const TABS: [&str; 4] = ["Create", "Work", "Play", "Develop"];
+
+const SIZES: winsize::Sizes = winsize::Sizes { usual: [1180.0, 760.0], least: [560.0, 380.0] };
+/// How wide the side bar is.
+const SIDE: f32 = 220.0;
+/// Under this width there is no side bar beside the page: the tabs stand in the top strip.
+const NARROW: f32 = 760.0;
+/// The margin of a narrow window's page, and the room for its scroll bar in it.
+const MARGIN: i8 = 14;
+const BAR: f32 = 9.0;
+/// A column of apps is no narrower than this, where there are two.
+const COLUMN: f32 = 300.0;
 
 #[derive(Clone, Debug, PartialEq)]
 enum Page {
@@ -505,6 +519,175 @@ impl App {
         }
     }
 
+    // ------------------------------------------------------------ around the page
+
+    /// The pages that one goes to from everywhere, each with what is new there: the last two stand at the foot of the side bar.
+    fn tabs(&self) -> [(&'static str, Page, Option<usize>); 10] {
+        let some = |n: usize| (n > 0).then_some(n);
+        let at_work = self.jobs.iter().filter(|j| j.lock().map(|j| j.status.active()).unwrap_or(false)).count();
+        [
+            ("Discover", Page::Discover, None),
+            ("Create", Page::Tab("Create"), None),
+            ("Work", Page::Tab("Work"), None),
+            ("Play", Page::Tab("Play"), None),
+            ("Develop", Page::Tab("Develop"), None),
+            ("Categories", Page::Categories, None),
+            ("Updates", Page::Updates, some(self.update_list.len())),
+            ("Activity", Page::Activity, some(at_work)),
+            ("History", Page::History, None),
+            ("Sources", Page::Sources, None),
+        ]
+    }
+
+    /// Whether the page that shows is `tab`, or in it.
+    fn in_tab(&self, tab: &Page) -> bool {
+        match (tab, &self.page) {
+            (Page::Tab(t), Page::Sub(c, _)) => c == t,
+            (Page::History, Page::Carry) => true,
+            (tab, page) => tab == page,
+        }
+    }
+
+    fn open_tab(&mut self, tab: Page) {
+        self.search.clear();
+        self.go(tab);
+    }
+
+    /// A narrow window's top strip: the tabs, and the window buttons.
+    fn strip(&mut self, ui: &mut egui::Ui) {
+        let pal = self.pal;
+        ui.set_min_height(30.0);
+        chrome::strip_start(ui, &pal);
+        let mut tabs = self.tabs();
+        let all = tabs.each_ref().map(|(name, _, number)| sideways::Tab { name, number: *number });
+        let chosen = tabs.iter().position(|t| self.in_tab(&t.1));
+        if let Some(i) = sideways::tabs(ui, &pal, &all, chosen).0 {
+            self.open_tab(std::mem::replace(&mut tabs[i].1, Page::Discover));
+        }
+        chrome::strip_end(ui, &pal);
+    }
+
+    /// A wide window's side bar: the search, then the pages. They scroll where the window is too low for all of them.
+    fn side_bar(&mut self, ui: &mut egui::Ui) {
+        chrome::sidebar_start(ui, &self.pal);
+        ui.add_space(2.0);
+        let field = self.search_field(ui, f32::INFINITY);
+        egui::ScrollArea::vertical().id_salt("tabs").auto_shrink([false, false]).min_scrolled_height(0.0).show(ui, |ui| {
+            self.recents(ui, &field);
+            ui.add_space(10.0);
+            for (i, (name, page, number)) in self.tabs().into_iter().enumerate() {
+                let foot = i >= 8;
+                if i == 8 {
+                    let two = 2.0 * 34.0 + ui.spacing().item_spacing.y + 4.0;
+                    ui.add_space((ui.available_height() - two).max(0.0));
+                }
+                if self.side_tab(ui, name, self.in_tab(&page), number, foot) {
+                    self.open_tab(page);
+                }
+            }
+            focus::show(ui);
+        });
+    }
+
+    /// A page's line in the side bar. Whether it was clicked.
+    fn side_tab(&self, ui: &mut egui::Ui, name: &str, chosen: bool, number: Option<usize>, foot: bool) -> bool {
+        let pal = &self.pal;
+        let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 34.0), Sense::click());
+        table::one_of(&resp, egui::Role::Tab, chosen, &number.map_or(name.to_string(), |n| format!("{name}, {n}")));
+        if chosen || resp.hovered() {
+            ui.painter().rect_filled(rect, CornerRadius::same(8), if chosen { pal.select } else { pal.hover });
+        }
+        let color = match (foot, chosen) {
+            (true, _) => pal.dim,
+            (_, true) => pal.accent,
+            _ => pal.text,
+        };
+        ui.painter().text(rect.left_center() + vec2(14.0, 0.0), Align2::LEFT_CENTER, name, FontId::proportional(14.0), color);
+        if let Some(n) = number {
+            sideways::dot(ui, pal, rect.right_center() - vec2(20.0, 0.0), 10.0, n);
+        }
+        resp.clicked()
+    }
+
+    fn back(&mut self, ui: &mut egui::Ui) {
+        let back = egui::Button::new("\u{2039}").min_size(vec2(30.0, 24.0));
+        if ui.add_enabled(!self.history.is_empty(), back).accessible_name("Back").clicked() {
+            if let Some(p) = self.history.pop() {
+                self.page = p;
+            }
+        }
+    }
+
+    fn search_field(&mut self, ui: &mut egui::Ui, width: f32) -> egui::Response {
+        let field = egui::TextEdit::singleline(&mut self.search).id(search_id()).hint_text("Search").margin(vec2(8.0, 6.0));
+        let r = ui.add(field.desired_width(width)).accessible_name("Search");
+        if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+            self.recent.remember(&self.search);
+        }
+        if r.changed() {
+            if self.search.trim().is_empty() {
+                if self.page == Page::Search {
+                    self.page = Page::Discover;
+                }
+            } else {
+                self.go(Page::Search);
+            }
+        }
+        r
+    }
+
+    /// Whether there are recent searches to show once the field is in use.
+    fn recalls(&self) -> bool {
+        self.search.trim().is_empty() && !self.recent.items.is_empty()
+    }
+
+    /// Recent searches under the empty field while it is in use; in a narrow window they are the first thing on the page.
+    fn recents(&mut self, ui: &mut egui::Ui, field: &egui::Response) {
+        let pal = self.pal;
+        if !(self.recalls() && (field.has_focus() || self.recent_hover)) {
+            self.recent_hover = false;
+            return;
+        }
+        let mut chosen: Option<String> = None;
+        let mut clear = false;
+        let block = ui
+            .vertical(|ui| {
+                ui.add_space(4.0);
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("Recent").size(11.5).color(pal.dim));
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        clear = ui
+                            .add(egui::Link::new(RichText::new("Clear").size(11.5).color(pal.accent)))
+                            .accessible_name("Clear the recent searches")
+                            .clicked();
+                    });
+                });
+                for q in self.recent.items.iter().take(5) {
+                    let words = lines(ui, q, 13.0, pal.text, ui.available_width() - 20.0);
+                    let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 26.0 + more(&words)), Sense::click());
+                    resp.widget_info(|| button(format!("Search again for {q}")));
+                    if resp.hovered() {
+                        ui.painter().rect_filled(rect, CornerRadius::same(6), pal.hover);
+                    }
+                    from_line(ui, rect.left_top() + vec2(10.0, 13.0), &words);
+                    if resp.clicked() {
+                        chosen = Some(q.clone());
+                    }
+                }
+            })
+            .response;
+        self.recent_hover = block.contains_pointer();
+        if clear {
+            self.recent.clear();
+            self.recent_hover = false;
+        }
+        if let Some(q) = chosen {
+            self.search = q;
+            self.recent_hover = false;
+            self.go(Page::Search);
+        }
+    }
+
     // ------------------------------------------------------------ pieces
 
     /// The app's icon in `rect`: the vendor's (installed, Flathub's, or the catalog's `icon_url`), else its brand logo, else the
@@ -567,13 +750,7 @@ impl App {
         if kind == "word" {
             // it takes no click: one on it is a click on the row it is in
             let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
-            ui.painter().text(
-                rect.center(),
-                Align2::CENTER_CENTER,
-                &label,
-                FontId::proportional(if big { 14.0 } else { 12.5 }),
-                self.pal.dim,
-            );
+            on_button(ui, rect, &label, if big { 14.0 } else { 12.5 }, self.pal.dim);
             return None;
         }
         let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
@@ -601,7 +778,7 @@ impl App {
             }
         }
         let col = if kind == "get" { self.pal.on_accent() } else { self.pal.accent };
-        ui.painter().text(rect.center(), Align2::CENTER_CENTER, &label, FontId::proportional(if big { 14.0 } else { 12.5 }), col);
+        on_button(ui, rect, &label, if big { 14.0 } else { 12.5 }, col);
         if resp.clicked() && kind != "busy" {
             return Some(kind);
         }
@@ -878,22 +1055,10 @@ impl App {
             let retry = (cut || stopped) && self.last_cmd.contains_key(&j.id);
             let cancel = j.status.active() && !j.cancel_requested && !j.full_update();
             let details = if self.show_log.contains(&j.id) { "Hide details" } else { "Show details" };
-            // a title that leaves these no room has lines of its own above them
-            let head = egui::WidgetText::from(RichText::new(card_head(j)).strong());
-            let width = |text: egui::WidgetText| {
-                text.into_galley(ui, Some(egui::TextWrapMode::Extend), f32::INFINITY, egui::TextStyle::Body).size().x
-            };
             let gap = 10.0 + 2.0 * ui.spacing().item_spacing.x;
             let shown = [(retry, "Retry"), (cancel, "Cancel"), (true, details)].into_iter().filter(|(shown, _)| *shown);
-            let buttons: f32 = shown.map(|(_, word)| width(RichText::new(word).size(12.5).into()) + gap).sum();
-            let beside = width(head.clone()) + buttons <= ui.available_width();
-            if !beside {
-                ui.label(head.clone());
-            }
-            ui.horizontal(|ui| {
-                if beside {
-                    ui.label(head);
-                }
+            let buttons: f32 = shown.map(|(_, word)| wide(ui, RichText::new(word).size(12.5)) + gap).sum();
+            beside(ui, RichText::new(card_head(j)).strong(), buttons, |ui| {
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     if retry {
                         if ui
@@ -1021,58 +1186,40 @@ impl App {
         ui.add_space(6.0);
         let items = self.installs.clone();
         let w = ui.available_width();
-        for it in &items {
-            // an add-on whose parent is gone is as an app no catalog lists any more: its name and date, nothing to press
-            let idx = self.apps.iter().position(|a| a.id == it.id).filter(|&i| catalog::shown(&self.apps, &self.installed, &self.apps[i]));
-            let (rect, resp) = ui.allocate_exact_size(vec2(w, 64.0), if idx.is_some() { Sense::click() } else { Sense::hover() });
-            resp.widget_info(|| {
-                let words = format!("{}, {} on {}", it.name, it.what, it.when);
-                egui::WidgetInfo::labeled(if idx.is_some() { egui::Role::Button } else { egui::Role::Label }, true, words)
-            });
-            if idx.is_some() && resp.hovered() {
-                ui.painter().rect_filled(rect, CornerRadius::same(10), self.pal.hover);
-            }
-            if let Some(i) = idx {
-                let e = self.apps[i].clone();
-                self.icon(ui, Rect::from_min_size(rect.min + vec2(6.0, 8.0), vec2(48.0, 48.0)), &e);
-            } else {
-                ui.painter().rect_filled(
-                    Rect::from_min_size(rect.min + vec2(6.0, 8.0), vec2(48.0, 48.0)),
-                    CornerRadius::same(11),
-                    tint(&it.id, 0.55, 0.78),
-                );
-            }
-            ui.painter().text(
-                pos2(rect.left() + 64.0, rect.top() + 22.0),
-                Align2::LEFT_CENTER,
-                &it.name,
-                FontId::proportional(14.5),
-                self.pal.text,
-            );
-            ui.painter().text(
-                pos2(rect.left() + 64.0, rect.top() + 42.0),
-                Align2::LEFT_CENTER,
-                format!("{} on {}", capitalized(&it.what), it.when),
-                FontId::proportional(12.0),
-                self.pal.dim,
-            );
-            // its button: Open if it is still installed, Get to install it again
-            if let Some(i) = idx {
-                let e = self.apps[i].clone();
-                let mut asked = None;
-                ui.scope_builder(
-                    UiBuilder::new().max_rect(Rect::from_min_size(pos2(rect.right() - 82.0, rect.top() + 19.0), vec2(76.0, 28.0))),
-                    |ui| {
-                        asked = self.pill(ui, &e, false);
-                    },
-                );
-                if let Some(a) = asked {
-                    self.do_pill(ctx, i, a);
-                } else if resp.clicked() {
-                    self.go(Page::Detail(i));
+        Line::close(ui, |ui| {
+            for it in &items {
+                // an add-on whose parent is gone is as an app no catalog lists any more: its name and date, nothing to press
+                let idx =
+                    self.apps.iter().position(|a| a.id == it.id).filter(|&i| catalog::shown(&self.apps, &self.installed, &self.apps[i]));
+                let when = format!("{} on {}", capitalized(&it.what), it.when);
+                let line = Line::new(ui, (&it.name, self.pal.text), (&when, self.pal.dim), w);
+                let (rect, resp) =
+                    ui.allocate_exact_size(vec2(w, line.high - Line::CLOSER), if idx.is_some() { Sense::click() } else { Sense::hover() });
+                resp.widget_info(|| {
+                    let words = format!("{}, {} on {}", it.name, it.what, it.when);
+                    egui::WidgetInfo::labeled(if idx.is_some() { egui::Role::Button } else { egui::Role::Label }, true, words)
+                });
+                if idx.is_some() && resp.hovered() {
+                    ui.painter().rect_filled(rect, CornerRadius::same(10), self.pal.hover);
+                }
+                if let Some(i) = idx {
+                    let e = self.apps[i].clone();
+                    self.icon(ui, Line::picture(rect), &e);
+                } else {
+                    ui.painter().rect_filled(Line::picture(rect), CornerRadius::same(11), tint(&it.id, 0.55, 0.78));
+                }
+                line.paint(ui, rect);
+                // its button: Open if it is still installed, Get to install it again
+                if let Some(i) = idx {
+                    let e = self.apps[i].clone();
+                    if let Some(a) = self.pill(&mut ui.new_child(UiBuilder::new().max_rect(Line::button(rect))), &e, false) {
+                        self.do_pill(ctx, i, a);
+                    } else if resp.clicked() {
+                        self.go(Page::Detail(i));
+                    }
                 }
             }
-        }
+        });
     }
 
     fn page_activity(&mut self, ui: &mut egui::Ui) {
@@ -1127,39 +1274,33 @@ impl App {
         }
     }
 
-    /// One app as a row: icon, name, subtitle, button. Clicking elsewhere opens its page.
-    fn row(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, idx: usize, width: f32) {
+    /// An app's line: its name over its subtitle.
+    fn line(&self, ui: &egui::Ui, idx: usize, width: f32) -> Line {
+        let e = &self.apps[idx];
+        // a look-alike name is drawn with its hidden characters written out, and marked where the subtitle goes
+        if self.name_flags.get(idx).is_some_and(|f| f.is_some()) {
+            let (name, sub) = (yggdrasil_ui::lookalike::visible(&e.name), format!("Look-alike name \u{b7} {}", e.subtitle));
+            return Line::new(ui, (&name, self.pal.text), (&sub, self.pal.amber), width);
+        }
+        Line::new(ui, (&e.name, self.pal.text), (&e.subtitle, self.pal.dim), width)
+    }
+
+    /// One app as a row, at least `high`: icon, name, subtitle, button. Clicking elsewhere opens its page.
+    fn row(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, idx: usize, width: f32, high: f32) {
         let e = self.apps[idx].clone();
-        let (rect, resp) = ui.allocate_exact_size(vec2(width, 64.0), Sense::click());
+        let line = self.line(ui, idx, width);
+        let (rect, resp) = ui.allocate_exact_size(vec2(width, high), Sense::click());
         if resp.hovered() {
             ui.painter().rect_filled(rect, CornerRadius::same(10), self.pal.hover);
         }
         resp.widget_info(|| button(self.row_words(idx)));
-        self.icon(ui, Rect::from_min_size(rect.min + vec2(6.0, 8.0), vec2(48.0, 48.0)), &e);
-        let tx = rect.left() + 64.0;
-        let max_w = rect.width() - 64.0 - 86.0;
-        let flagged = self.name_flags.get(idx).is_some_and(|f| f.is_some());
-        // a look-alike name is drawn with its hidden characters written out, and marked where the subtitle goes
-        let shown = if flagged { yggdrasil_ui::lookalike::visible(&e.name) } else { e.name.clone() };
-        let name = fit(ui, &shown, 14.5, max_w, true);
-        ui.painter().text(pos2(tx, rect.top() + 22.0), Align2::LEFT_CENTER, name, FontId::proportional(14.5), self.pal.text);
-        let (sub, col) = if flagged {
-            (fit(ui, &format!("Look-alike name \u{b7} {}", e.subtitle), 12.0, max_w, false), self.pal.amber)
-        } else {
-            (fit(ui, &e.subtitle, 12.0, max_w, false), self.pal.dim)
-        };
-        ui.painter().text(pos2(tx, rect.top() + 42.0), Align2::LEFT_CENTER, sub, FontId::proportional(12.0), col);
+        self.icon(ui, Line::picture(rect), &e);
+        line.paint(ui, rect);
         if !e.reviewed {
-            ui.painter().circle_filled(pos2(rect.right() - 92.0, rect.top() + 12.0), 3.0, self.pal.amber);
+            ui.painter().circle_filled(Line::button(rect).left_top() + vec2(-10.0, -7.0), 3.0, self.pal.amber);
         }
-        let mut asked = None;
-        ui.scope_builder(
-            UiBuilder::new().max_rect(Rect::from_min_size(pos2(rect.right() - 82.0, rect.top() + 19.0), vec2(76.0, 28.0))),
-            |ui| {
-                asked = self.pill(ui, &e, false);
-            },
-        );
-        if let Some(a) = asked {
+        // (a child of its own: what comes after the line begins at the line's end, not at the button's)
+        if let Some(a) = self.pill(&mut ui.new_child(UiBuilder::new().max_rect(Line::button(rect))), &e, false) {
             self.do_pill(ctx, idx, a);
         } else if resp.clicked() {
             self.go(Page::Detail(idx));
@@ -1184,22 +1325,38 @@ impl App {
         words
     }
 
-    /// Rows in two columns.
+    /// Rows in one column, close together.
+    fn close_rows(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, list: &[usize]) {
+        let w = ui.available_width().min(560.0);
+        Line::close(ui, |ui| {
+            for &i in list {
+                let high = self.line(ui, i, w).high - Line::CLOSER;
+                self.row(ui, ctx, i, w, high);
+            }
+        });
+    }
+
+    /// Rows in two columns, or in one where two have no room.
     fn grid(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, list: &[usize]) {
         let w = ui.available_width();
-        let colw = ((w - 16.0) / 2.0).floor();
-        for pair in list.chunks(2) {
+        let (columns, colw) = match ((w - 16.0) / 2.0).floor() {
+            half if half >= COLUMN => (2, half),
+            _ => (1, w),
+        };
+        for beside in list.chunks(columns) {
+            let high = beside.iter().map(|&i| self.line(ui, i, colw).high).fold(0.0, f32::max);
             ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 16.0;
-                for &i in pair {
-                    self.row(ui, ctx, i, colw);
+                // (the second column ends 12 before the page)
+                ui.spacing_mut().item_spacing.x = 4.0;
+                for &i in beside {
+                    self.row(ui, ctx, i, colw, high);
                 }
             });
         }
     }
 
-    fn card(&mut self, ui: &mut egui::Ui, id: &str, tagline: &str, kicker: &str, size: egui::Vec2, big: bool) {
-        let Some(idx) = self.apps.iter().position(|a| a.id == id) else { return };
+    fn card(&mut self, ui: &mut egui::Ui, (id, tagline, kicker): &(String, String, String), size: egui::Vec2, big: bool) {
+        let Some(idx) = self.apps.iter().position(|a| &a.id == id) else { return };
         let e = self.apps[idx].clone();
         let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
         resp.widget_info(|| button(format!("{}, {tagline}", e.name)));
@@ -1262,23 +1419,14 @@ impl App {
                 Color32::from_rgba_unmultiplied(8, 8, 16, ((0.50 - 0.48 * f) * 255.0) as u8)
             });
         }
-        let p = ui.painter();
-        p.text(rect.left_top() + vec2(22.0, 24.0), Align2::LEFT_CENTER, kicker, FontId::proportional(11.5), Color32::from_white_alpha(200));
-        p.text(
-            rect.left_top() + vec2(22.0, if big { 58.0 } else { 50.0 }),
-            Align2::LEFT_CENTER,
-            &e.name,
-            FontId::proportional(if big { 32.0 } else { 22.0 }),
-            Color32::WHITE,
-        );
-        let t = fit(ui, tagline, if big { 17.0 } else { 14.0 }, size.x - 44.0 - if big { 90.0 } else { 62.0 }, false);
         ui.painter().text(
-            rect.left_top() + vec2(22.0, if big { 92.0 } else { 78.0 }),
+            rect.left_top() + vec2(22.0, 24.0),
             Align2::LEFT_CENTER,
-            t,
-            FontId::proportional(if big { 17.0 } else { 14.0 }),
-            Color32::from_white_alpha(230),
+            kicker,
+            FontId::proportional(11.5),
+            Color32::from_white_alpha(200),
         );
+        CardWords::new(ui, &e.name, tagline, size.x, big).paint(ui, rect.left_top());
         let isz = if big { 72.0 } else { 52.0 };
         self.icon(ui, Rect::from_min_size(rect.right_bottom() - vec2(isz + 20.0, isz + 18.0), vec2(isz, isz)), &e);
         if resp.clicked() {
@@ -1286,7 +1434,14 @@ impl App {
         }
     }
 
-    /// The page's name, in the window's top strip; an app's own page begins with the app's.
+    /// How high a card is, with all its words.
+    fn card_high(&self, ui: &egui::Ui, (id, tagline, _): &(String, String, String), width: f32, big: bool) -> f32 {
+        let name = self.apps.iter().find(|a| &a.id == id).map_or("", |a| &a.name);
+        let words = CardWords::new(ui, name, tagline, width, big);
+        (words.end() + 22.0).max(if big { 230.0 } else { 150.0 })
+    }
+
+    /// The page's name, in the window's top strip or at the top of the page; an app's own page begins with the app's.
     fn title(&self) -> Option<String> {
         Some(match &self.page {
             Page::Discover => "Discover".into(),
@@ -1307,7 +1462,11 @@ impl App {
     fn section(&mut self, ui: &mut egui::Ui, text: &str, see_all: Option<Page>) {
         ui.add_space(16.0);
         ui.horizontal(|ui| {
-            ui.label(RichText::new(text).size(19.0).strong());
+            let end = if see_all.is_some() { wide(ui, RichText::new("See All").size(13.0)) + ui.spacing().item_spacing.x } else { 0.0 };
+            ui.scope(|ui| {
+                ui.set_max_width(ui.available_width() - end);
+                ui.add(egui::Label::new(RichText::new(text).size(19.0).strong()).wrap());
+            });
             if let Some(p) = see_all {
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     if ui
@@ -1335,19 +1494,31 @@ impl App {
         let mut featured: Vec<(String, String, String)> = self.catalogs.first().map(|c| c.featured.clone()).unwrap_or_default();
         featured.retain(|(id, _, _)| self.apps.iter().position(|a| &a.id == id).is_some_and(|i| listed.contains(&i)));
         let w = ui.available_width();
-        if let Some((id, tag, kick)) = featured.first() {
-            self.card(ui, id, tag, kick, vec2(w, 230.0), true);
+        if let Some(first) = featured.first() {
+            let big = w >= 420.0;
+            let high = self.card_high(ui, first, w, big);
+            self.card(ui, first, vec2(w, high), big);
         }
         ui.add_space(12.0);
-        let rest: Vec<&(String, String, String)> = featured.iter().skip(1).take(3).collect();
+        let rest: Vec<_> = featured.iter().skip(1).take(3).collect();
         if !rest.is_empty() {
-            let cw = ((w - 12.0 * (rest.len() as f32 - 1.0)) / rest.len() as f32).floor();
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 12.0;
-                for (id, tag, kick) in rest {
-                    self.card(ui, id, tag, kick, vec2(cw, 150.0), false);
-                }
-            });
+            let cw = sideways::tile_width(w, rest.len(), 240.0, 12.0).floor();
+            let high = rest.iter().map(|f| self.card_high(ui, f, cw, false)).fold(0.0, f32::max);
+            let all = (cw + 12.0) * rest.len() as f32 - 12.0;
+            let ground = self.pal.bg;
+            let cards = |ui: &mut egui::Ui| {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 12.0;
+                    for f in rest {
+                        self.card(ui, f, vec2(cw, high), false);
+                    }
+                });
+            };
+            if all <= w {
+                cards(ui);
+            } else {
+                sideways::row(ui, "featured", ground, all, false, cards);
+            }
         }
         // the featured apps' screenshots, for the cards (only once the internet was allowed)
         for (id, _, _) in featured.iter().take(4) {
@@ -1400,34 +1571,38 @@ impl App {
             self.section(ui, &cat, None);
             let w = ui.available_width();
             let subs = catalog::subcategories(&self.apps, &listed, &cat);
-            ui.horizontal_wrapped(|ui| {
-                ui.spacing_mut().item_spacing = vec2(10.0, 10.0);
-                for sub in subs {
-                    let n = catalog::in_subcategory(&self.apps, &listed, &cat, &sub).len();
-                    let (rect, resp) = ui.allocate_exact_size(vec2(((w - 30.0) / 4.0).floor().max(150.0), 56.0), Sense::click());
-                    resp.widget_info(|| button(format!("{sub}, {n} app{}", if n == 1 { "" } else { "s" })));
-                    let fill = if resp.hovered() { self.pal.hover } else { self.pal.field };
-                    ui.painter().rect_filled(rect, CornerRadius::same(10), fill);
-                    ui.painter().circle_filled(rect.left_center() + vec2(22.0, 0.0), 9.0, tint(&sub, 0.55, 0.85));
-                    ui.painter().text(
-                        rect.left_center() + vec2(42.0, -8.0),
-                        Align2::LEFT_CENTER,
-                        &sub,
-                        FontId::proportional(13.5),
-                        self.pal.text,
-                    );
-                    ui.painter().text(
-                        rect.left_center() + vec2(42.0, 10.0),
-                        Align2::LEFT_CENTER,
-                        format!("{n} app{}", if n == 1 { "" } else { "s" }),
-                        FontId::proportional(11.5),
-                        self.pal.dim,
-                    );
-                    if resp.clicked() {
-                        self.go(Page::Sub(cat.clone(), sub.clone()));
-                    }
-                }
+            let most = subs.iter().map(|sub| wide(ui, RichText::new(sub).size(13.5))).fold(0.0, f32::max);
+            // (no name makes a tile wider than the page)
+            let (four, least) = (((w - 30.0) / 4.0).floor(), (most + 56.0).min(w).max(150.0));
+            if four >= least {
+                ui.horizontal_wrapped(|ui| self.category_tiles(ui, &listed, &cat, &subs, four));
+                continue;
+            }
+            // (one that is cut off says that there is more)
+            let each = sideways::tile_width(w, subs.len(), least, 10.0).min(217.0).max(least);
+            let all = (each + 10.0) * subs.len() as f32 - 10.0;
+            sideways::row(ui, &cat, self.pal.bg, all, false, |ui| {
+                ui.horizontal(|ui| self.category_tiles(ui, &listed, &cat, &subs, each));
             });
+        }
+    }
+
+    fn category_tiles(&mut self, ui: &mut egui::Ui, listed: &[usize], cat: &str, subs: &[String], width: f32) {
+        ui.spacing_mut().item_spacing = vec2(10.0, 10.0);
+        for sub in subs {
+            let n = catalog::in_subcategory(&self.apps, listed, cat, sub).len();
+            let (rect, resp) = ui.allocate_exact_size(vec2(width, 56.0), Sense::click());
+            let count = format!("{n} app{}", if n == 1 { "" } else { "s" });
+            resp.widget_info(|| button(format!("{sub}, {count}")));
+            let fill = if resp.hovered() { self.pal.hover } else { self.pal.field };
+            let p = ui.painter();
+            p.rect_filled(rect, CornerRadius::same(10), fill);
+            p.circle_filled(rect.left_center() + vec2(22.0, 0.0), 9.0, tint(sub, 0.55, 0.85));
+            from_line(ui, rect.left_center() + vec2(42.0, -8.0), &lines_of(ui, sub, 13.5, self.pal.text, width - 50.0, 1));
+            p.text(rect.left_center() + vec2(42.0, 10.0), Align2::LEFT_CENTER, count, FontId::proportional(11.5), self.pal.dim);
+            if resp.clicked() {
+                self.go(Page::Sub(cat.to_string(), sub.clone()));
+            }
         }
     }
 
@@ -1446,7 +1621,6 @@ impl App {
     }
 
     fn page_updates(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
-        // before the line below, which may be wider than the page: what comes after it is cut off with it
         // (not while the full update runs, which may begin with what is left to repair)
         if !self.is_running("*update*") {
             // the person comes back from another window, a terminal with the repair perhaps
@@ -1460,18 +1634,21 @@ impl App {
         }
         let n = self.update_list.len();
         let held = self.held_list.len();
-        ui.horizontal(|ui| {
-            let text = if self.checking {
-                "Checking for updates...".to_string()
-            } else {
-                updates_line(n, held, self.updates_asked, self.aur_silent.as_deref())
-            };
-            ui.label(RichText::new(text).color(self.pal.dim));
-            if !self.checking && ui.add(egui::Link::new(RichText::new("Check again").size(12.5).color(self.pal.accent))).clicked() {
+        let text = if self.checking {
+            "Checking for updates...".to_string()
+        } else {
+            updates_line(n, held, self.updates_asked, self.aur_silent.as_deref())
+        };
+        let again = RichText::new("Check again").size(12.5).color(self.pal.accent);
+        let update = update_button(n, self.joined.len()).filter(|_| !self.is_running("*update*"));
+        let gap = ui.spacing().item_spacing.x;
+        let end = wide(ui, again.clone()) + gap + update.map_or(0.0, |_| 150.0 + gap);
+        beside(ui, RichText::new(text).color(self.pal.dim), end, |ui| {
+            if !self.checking && ui.add(egui::Link::new(again)).clicked() {
                 self.check_updates(ctx);
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if let Some(text) = update_button(n, self.joined.len()).filter(|_| !self.is_running("*update*")) {
+                if let Some(text) = update {
                     let button = egui::Button::new(RichText::new(text).color(self.pal.on_accent()));
                     if ui.add(button.fill(self.pal.accent).min_size(vec2(150.0, 30.0))).clicked() {
                         self.run_update_all(ctx);
@@ -1492,8 +1669,7 @@ impl App {
         if !closing.is_empty() {
             self.section(ui, "Security fixes", None);
             for u in &closing {
-                ui.horizontal(|ui| {
-                    cell(ui, [260.0, 20.0], RichText::new(&u.name).size(13.0));
+                fact(ui, RichText::new(&u.name).size(13.0), 260.0, 12.0, |ui| {
                     ui.label(RichText::new(u.change()).size(12.0).color(self.pal.dim));
                 });
                 for hole in &self.holes[&u.name] {
@@ -1509,16 +1685,12 @@ impl App {
         }
         if n > 0 {
             self.section(ui, "All updates", None);
-            let list = self.update_list.clone();
-            for u in &list {
-                ui.horizontal(|ui| {
-                    cell(ui, [260.0, 20.0], RichText::new(&u.name).size(13.0));
-                    ui.label(RichText::new(u.change()).size(12.0).color(self.pal.dim));
-                    if u.aur {
-                        ui.label(RichText::new("AUR").size(11.0).color(self.pal.amber));
-                    }
-                });
-            }
+            package_lines(ui, "updates", &self.update_list, |ui, u| {
+                ui.label(RichText::new(u.change()).size(12.0).color(self.pal.dim));
+                if u.aur {
+                    ui.label(RichText::new("AUR").size(11.0).color(self.pal.amber));
+                }
+            });
         }
         self.held_back(ui);
     }
@@ -1540,26 +1712,23 @@ impl App {
         );
         ui.add_space(4.0);
         let (mut allow, mut keep) = (None, None);
-        for u in &self.held_list {
-            ui.horizontal(|ui| {
-                cell(ui, [260.0, 20.0], RichText::new(&u.name).size(13.0));
-                ui.label(RichText::new(u.change()).size(12.0).color(self.pal.dim));
-                let link = |ui: &mut egui::Ui, text: &str, colour| {
-                    ui.add(egui::Link::new(RichText::new(text).size(12.0).color(colour)))
-                        .accessible_name(format!("{}: {text}", u.name))
-                        .on_hover_cursor(egui::CursorIcon::PointingHand)
-                        .clicked()
-                };
-                if link(ui, "Update it from the AUR from now on", self.pal.accent) {
-                    allow = Some(u.name.clone());
-                }
-                if self.kept_back.contains(&u.name) {
-                    ui.label(RichText::new("kept back, as you chose").size(12.0).color(self.pal.dim));
-                } else if link(ui, "Keep holding it back", self.pal.dim) {
-                    keep = Some(u.name.clone());
-                }
-            });
-        }
+        package_lines(ui, "held back", &self.held_list, |ui, u| {
+            ui.label(RichText::new(u.change()).size(12.0).color(self.pal.dim));
+            let link = |ui: &mut egui::Ui, text: &str, colour| {
+                ui.add(egui::Link::new(RichText::new(text).size(12.0).color(colour)))
+                    .accessible_name(format!("{}: {text}", u.name))
+                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                    .clicked()
+            };
+            if link(ui, "Update it from the AUR from now on", self.pal.accent) {
+                allow = Some(u.name.clone());
+            }
+            if self.kept_back.contains(&u.name) {
+                ui.label(RichText::new("kept back, as you chose").size(12.0).color(self.pal.dim));
+            } else if link(ui, "Keep holding it back", self.pal.dim) {
+                keep = Some(u.name.clone());
+            }
+        });
         if let Some(name) = allow {
             catalog::remember_aur(std::slice::from_ref(&name));
             let mut found = catalog::Found {
@@ -1577,100 +1746,193 @@ impl App {
         }
     }
 
-    fn page_detail(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, idx: usize) {
-        let Some(e) = self.apps.get(idx).cloned() else { return };
-        self.want_details(ctx, idx);
-        let info = self.details.get(&e.id).cloned().flatten();
+    /// What can be done with an app now, in the order of its buttons; `parent` is the app that it is an add-on of.
+    fn actions(&self, ui: &egui::Ui, idx: usize, e: &Entry, parent: Option<&str>) -> Vec<Action> {
+        let action = |does, width: f32, label: &str, name: String, hint: String| Action { does, width, label: label.into(), name, hint };
+        let mut all = vec![];
+        if catalog::offer(&self.apps, &self.installed, e) != Offer::NeedsParent {
+            all.push(action(Does::Offered(""), 92.0, "", String::new(), String::new()));
+        } else if let Some(name) = parent {
+            // an add-on whose parent is not installed cannot be had: where Get would be, its page says what it needs
+            let needs = format!("Needs {name}");
+            let hint = format!("An add-on for {name}: install {name} first");
+            all.push(action(Does::Parent, wide(ui, RichText::new(&needs).size(14.0)), &needs, needs.clone(), hint));
+        }
+        let installed = self.installed.has(e);
+        let idle = !self.is_running(&e.id) && !self.busy.contains(&e.id);
+        // reinstall: only for reviewed apps, where it can run here with progress (and never an add-on whose parent is gone:
+        // its package would bring the parent back half set up)
+        if installed
+            && idle
+            && e.reviewed
+            && catalog::shown(&self.apps, &self.installed, e)
+            && !self.must_wait(idx, false)
+            && install::command(e, install::Op::Reinstall).is_some()
+        {
+            all.push(action(Does::Reinstall, 108.0, "REINSTALL", format!("Reinstall {}", e.name), String::new()));
+        }
+        // not while the family is at work in a way a removal would cross (`must_wait`)
+        if installed && !e.preinstalled && catalog::remove_script(e).is_some() && idle && !self.must_wait(idx, true) {
+            all.push(action(Does::Remove, 92.0, "REMOVE", format!("Remove {}", e.name), String::new()));
+        }
+        // pin to (or take off) the dock: an installed app with a menu entry. The start menu's Pinned grid is the dock's list: pinned
+        // here, it is in both
+        if let Some(id) = installed.then(|| desktop_id(e)).flatten() {
+            all.push(if yggdrasil_conf::dock::pinned().contains(&id) {
+                action(Does::Pin(false), 124.0, "UNPIN", "Unpin from dock".into(), "Take it off the dock and Start's Pinned".into())
+            } else {
+                action(Does::Pin(true), 124.0, "PIN TO DOCK", "Pin to dock".into(), "Keep it on the dock and in Start's Pinned".into())
+            });
+        }
+        all
+    }
+
+    /// One of them; what it does, once it is pressed.
+    fn action(&mut self, ui: &mut egui::Ui, e: &Entry, a: &Action) -> Option<Does> {
+        let resp = match a.does {
+            Does::Offered(_) => return self.pill(ui, e, true).map(Does::Offered),
+            Does::Parent => ui
+                .add(egui::Link::new(RichText::new(&a.label).size(14.0).color(self.pal.accent)))
+                .on_hover_cursor(egui::CursorIcon::PointingHand),
+            _ => {
+                let (r, resp) = ui.allocate_exact_size(vec2(a.width, 30.0), Sense::click());
+                resp.widget_info(|| button(&a.name));
+                ui.painter().rect_filled(r, CornerRadius::same(255), if resp.hovered() { self.pal.hover } else { self.pal.field });
+                let color = if matches!(a.does, Does::Remove) { self.pal.red } else { self.pal.accent };
+                on_button(ui, r, &a.label, 14.0, color);
+                resp
+            }
+        };
+        let resp = if a.hint.is_empty() { resp } else { resp.on_hover_text(&a.hint) };
+        resp.clicked().then_some(a.does)
+    }
+
+    /// The head of an app's page: its picture, its name and who it is from, and what can be done with it. On a narrow page the picture is
+    /// smaller and the rest stands below it.
+    fn detail_head(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, idx: usize, e: &Entry, lookalike: bool) {
         ui.add_space(6.0);
-        let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 120.0), Sense::hover());
-        self.icon(ui, Rect::from_min_size(rect.min, vec2(110.0, 110.0)), &e);
-        let flag = self.name_flags.get(idx).cloned().flatten();
-        let shown = if flag.is_some() { yggdrasil_ui::lookalike::visible(&e.name) } else { e.name.clone() };
-        ui.painter().text(rect.left_top() + vec2(130.0, 24.0), Align2::LEFT_CENTER, shown, FontId::proportional(28.0), self.pal.text);
-        ui.painter().text(rect.left_top() + vec2(130.0, 54.0), Align2::LEFT_CENTER, &e.subtitle, FontId::proportional(14.0), self.pal.dim);
+        let (corner, w) = (ui.cursor().min, ui.available_width());
+        let small = w < 560.0;
+        let (picture, x, size, at, apart) = if small { (64.0, 80.0, 22.0, 20.0, 26.0) } else { (110.0, 130.0, 28.0, 24.0, 30.0) };
+        self.icon(ui, Rect::from_min_size(corner, vec2(picture, picture)), e);
+        let shown = if lookalike { yggdrasil_ui::lookalike::visible(&e.name) } else { e.name.clone() };
+        let (name, sub) = (lines(ui, &shown, size, self.pal.text, w - x), lines(ui, &e.subtitle, 14.0, self.pal.dim, w - x));
+        from_line(ui, corner + vec2(x, at), &name);
+        // (further apart than usual where the font is a large one)
+        let under = at + more(&name) + ((first(&name) + first(&sub)) / 2.0).max(apart);
+        from_line(ui, corner + vec2(x, under), &sub);
+        let (under, more) = (under + more(&sub), under - at - apart + more(&sub));
+
+        // who reviewed it, then who makes it: the maker's name is a link to everything of theirs in the catalogs; an add-on says
+        // whose it is, as a link to that app's page
         let os = catalog::os_name();
-        let (badge, bcol) =
+        let (badge, tone) =
             if e.reviewed { (format!("Reviewed by {os}"), self.pal.green) } else { (format!("Not reviewed by {os}"), self.pal.amber) };
-        ui.painter().circle_filled(rect.left_top() + vec2(136.0, 82.0), 4.0, bcol);
-        // who reviewed it, then who makes it: the maker's name is a link to everything of theirs in the catalogs
-        let said = ui.painter().text(
-            rect.left_top() + vec2(148.0, 82.0),
-            Align2::LEFT_CENTER,
-            format!("{badge}  \u{b7}  from "),
-            FontId::proportional(12.5),
-            self.pal.dim,
-        );
-        let publisher = catalog::publisher_of(&e).to_string();
-        // an add-on says whose it is, as a link to that app's page
-        let parent = catalog::parent_of(&self.apps, &e).map(|p| (p, self.apps[p].name.clone()));
-        let link =
-            Rect::from_min_size(pos2(said.right(), said.top() - 2.0), vec2((rect.right() - said.right()).max(60.0), said.height() + 4.0));
+        let publisher = catalog::publisher_of(e).to_string();
+        let parent = catalog::parent_of(&self.apps, e).map(|p| (p, self.apps[p].name.clone()));
+        let (dim, accent) = (self.pal.dim, self.pal.accent);
+        let said = |text: &str| RichText::new(text).size(12.5).color(dim);
+        let link = |ui: &mut egui::Ui, text: &str| {
+            let r = ui.add(egui::Link::new(RichText::new(text).size(12.5).color(accent)));
+            r.on_hover_cursor(egui::CursorIcon::PointingHand)
+        };
+        let (left, middle) = if small { (0.0, picture.max(under + 10.0) + 18.0) } else { (x, 82.0 + more) };
+        let whole = wide(ui, said(&format!("{badge}  \u{b7}  from {publisher}")))
+            + parent.as_ref().map_or(0.0, |(_, name)| wide(ui, said(&format!("  \u{b7}  Add-on for {name}"))));
+        let in_one = whole <= w - left - 18.0;
+        ui.painter().circle_filled(corner + vec2(left + 6.0, middle), 4.0, tone);
         let (mut to_publisher, mut to_parent) = (false, false);
-        ui.scope_builder(UiBuilder::new().max_rect(link).layout(Layout::left_to_right(Align::Center)), |ui| {
-            ui.spacing_mut().item_spacing.x = 0.0;
-            let r = ui
-                .add(egui::Link::new(RichText::new(&publisher).size(12.5).color(self.pal.accent)))
-                .on_hover_cursor(egui::CursorIcon::PointingHand)
-                .on_hover_text(format!("Everything from {publisher}"));
-            to_publisher = r.clicked();
-            if let Some((_, name)) = &parent {
-                ui.label(RichText::new("  \u{b7}  Add-on for ").size(12.5).color(self.pal.dim));
-                to_parent = ui
-                    .add(egui::Link::new(RichText::new(name).size(12.5).color(self.pal.accent)))
-                    .on_hover_cursor(egui::CursorIcon::PointingHand)
-                    .clicked();
+        let high = first(&lines(ui, &badge, 12.5, dim, w));
+        let area = Rect::from_min_max(corner + vec2(left + 18.0, middle - high / 2.0), corner + vec2(w, middle + high / 2.0));
+        let about = ui.scope_builder(UiBuilder::new().max_rect(area).layout(Layout::top_down(Align::Min)), |ui| {
+            let mut from = |ui: &mut egui::Ui, before: &str| {
+                ui.label(said(before));
+                to_publisher = link(ui, &publisher).on_hover_text(format!("Everything from {publisher}")).clicked();
+            };
+            let mut of = |ui: &mut egui::Ui, before: &str| {
+                if let Some((_, name)) = &parent {
+                    ui.label(said(before));
+                    to_parent = link(ui, name).clicked();
+                }
+            };
+            ui.spacing_mut().item_spacing = vec2(0.0, 4.0);
+            ui.spacing_mut().interact_size.y = high;
+            if in_one {
+                ui.horizontal(|ui| {
+                    from(ui, &format!("{badge}  \u{b7}  from "));
+                    of(ui, "  \u{b7}  Add-on for ");
+                });
+            } else {
+                ui.label(said(&badge));
+                // (a long name goes on under itself)
+                ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
+                ui.horizontal_top(|ui| from(ui, "From "));
+                if parent.is_some() {
+                    ui.horizontal_top(|ui| of(ui, "Add-on for "));
+                }
             }
         });
         if to_publisher {
-            let old = std::mem::replace(&mut self.page, Page::Publisher(publisher));
-            self.history.push(old);
+            self.go(Page::Publisher(publisher));
         }
-        // an add-on whose parent is not installed cannot be had: where Get would be, its page says what it needs
-        let needs = catalog::offer(&self.apps, &self.installed, &e) == Offer::NeedsParent;
-        if let Some((_, name)) = parent.as_ref().filter(|_| needs) {
-            let at = Rect::from_min_size(rect.left_top() + vec2(130.0, 92.0), vec2((rect.width() - 290.0).max(110.0), 30.0));
-            ui.scope_builder(UiBuilder::new().max_rect(at).layout(Layout::left_to_right(Align::Center)), |ui| {
-                to_parent |= ui
-                    .add(egui::Link::new(RichText::new(format!("Needs {name}")).size(14.0).color(self.pal.accent)))
-                    .on_hover_cursor(egui::CursorIcon::PointingHand)
-                    .on_hover_text(format!("An add-on for {name}: install {name} first"))
-                    .clicked();
-            });
-        } else if !needs {
-            let mut asked = None;
-            ui.scope_builder(
-                UiBuilder::new().max_rect(Rect::from_min_size(rect.left_top() + vec2(130.0, 92.0), vec2(110.0, 30.0))),
-                |ui| {
-                    asked = self.pill(ui, &e, true);
-                },
-            );
-            if let Some(a) = asked {
-                self.do_pill(ctx, idx, a);
+
+        // what can be done with it, beside the picture where there is room, else in a row below that goes sideways; the open source
+        // code at the end
+        let all = self.actions(ui, idx, e, parent.as_ref().map(|(_, name)| name.as_str()));
+        let row: f32 = all.iter().map(|a| a.width + 10.0).sum::<f32>() - 10.0;
+        let code = if e.repo.is_empty() { 0.0 } else { 160.0 };
+        let below = about.response.rect.bottom() - corner.y;
+        let fits = !small && in_one && x + row + code <= w;
+        let top = if fits { (92.0 + more).max(below) } else { below.max(picture) + 10.0 };
+        let area = Rect::from_min_size(corner + vec2(if fits { x } else { 0.0 }, top), vec2(w - if fits { x } else { 0.0 }, 30.0));
+        let mut done = None;
+        ui.scope_builder(UiBuilder::new().max_rect(area).layout(Layout::top_down(Align::Min)), |ui| {
+            let ground = self.pal.bg;
+            let mut show = |ui: &mut egui::Ui| {
+                ui.horizontal(|ui| {
+                    ui.set_min_height(30.0);
+                    ui.spacing_mut().item_spacing.x = 10.0;
+                    for a in &all {
+                        done = self.action(ui, e, a).or(done);
+                    }
+                    if !e.repo.is_empty() {
+                        if fits {
+                            ui.add_space(ui.available_width() - 150.0);
+                        }
+                        source_code(ui, &self.pal, &e.repo);
+                    }
+                });
+            };
+            if row + code <= area.width() {
+                show(ui);
+            } else {
+                sideways::row(ui, "actions", ground, row + code, false, show);
             }
+        });
+        ui.allocate_rect(Rect::from_min_size(corner, vec2(w, (top + 30.0).max(picture + 10.0))), Sense::hover());
+        match done {
+            Some(Does::Offered(what)) => self.do_pill(ctx, idx, what),
+            Some(Does::Parent) => to_parent = true,
+            Some(Does::Reinstall) => self.run_job(ctx, idx, install::Op::Reinstall),
+            Some(Does::Remove) => self.ask_remove(ctx, idx),
+            Some(Does::Pin(pin)) => {
+                if let Some(Err(e)) = desktop_id(e).map(|id| yggdrasil_conf::dock::set_pinned(&id, pin)) {
+                    eprintln!("agora: the dock's list was not saved: {e}");
+                }
+            }
+            None => {}
         }
         if let Some((p, _)) = parent.filter(|_| to_parent) {
             self.go(Page::Detail(p));
         }
-        // the open source code, one click away
-        if !e.repo.is_empty() {
-            ui.scope_builder(
-                UiBuilder::new().max_rect(Rect::from_min_size(pos2(rect.right() - 150.0, rect.top() + 92.0), vec2(150.0, 30.0))),
-                |ui| {
-                    let (r, resp) = ui.allocate_exact_size(vec2(150.0, 30.0), Sense::click());
-                    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Link, true, "Source code"));
-                    ui.painter().rect_stroke(
-                        r,
-                        CornerRadius::same(255),
-                        Stroke::new(1.0, if resp.hovered() { self.pal.accent } else { self.pal.border }),
-                        egui::StrokeKind::Inside,
-                    );
-                    ui.painter().text(r.center(), Align2::CENTER_CENTER, "SOURCE CODE", FontId::proportional(13.0), self.pal.accent);
-                    if resp.on_hover_text(&e.repo).clicked() {
-                        let _ = std::process::Command::new("xdg-open").arg(&e.repo).spawn();
-                    }
-                },
-            );
-        }
+    }
+
+    fn page_detail(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, idx: usize) {
+        let Some(e) = self.apps.get(idx).cloned() else { return };
+        self.want_details(ctx, idx);
+        let info = self.details.get(&e.id).cloned().flatten();
+        let flag = self.name_flags.get(idx).cloned().flatten();
+        self.detail_head(ui, ctx, idx, &e, flag.is_some());
         let installed = self.installed.has(&e);
         // a look-alike name: why, and what it really is
         if let Some(f) = &flag {
@@ -1686,76 +1948,6 @@ impl App {
             }
             lookalike_panel(ui, &self.pal, &f.words, &what, &yggdrasil_ui::lookalike::visible(&e.name));
             ui.add_space(8.0);
-        }
-        let can_remove = installed && !e.preinstalled && catalog::remove_script(&e).is_some();
-        let idle = !self.is_running(&e.id) && !self.busy.contains(&e.id);
-        let mut x = 232.0;
-        // reinstall: only for reviewed apps, where it can run here with progress (and never an add-on whose parent is gone:
-        // its package would bring the parent back half set up)
-        let with_parent = catalog::shown(&self.apps, &self.installed, &e);
-        if installed
-            && idle
-            && e.reviewed
-            && with_parent
-            && !self.must_wait(idx, false)
-            && install::command(&e, install::Op::Reinstall).is_some()
-        {
-            ui.scope_builder(UiBuilder::new().max_rect(Rect::from_min_size(rect.left_top() + vec2(x, 92.0), vec2(108.0, 30.0))), |ui| {
-                let (r, resp) = ui.allocate_exact_size(vec2(108.0, 30.0), Sense::click());
-                resp.widget_info(|| button(format!("Reinstall {}", e.name)));
-                ui.painter().rect_filled(r, CornerRadius::same(255), if resp.hovered() { self.pal.hover } else { self.pal.field });
-                ui.painter().text(r.center(), Align2::CENTER_CENTER, "REINSTALL", FontId::proportional(14.0), self.pal.accent);
-                if resp.clicked() {
-                    self.run_job(ctx, idx, install::Op::Reinstall);
-                }
-            });
-            x += 118.0;
-        }
-        // not while the family is at work in a way a removal would cross (`must_wait`)
-        let can_remove = can_remove && idle && !self.must_wait(idx, true);
-        if can_remove {
-            // the same pill as OPEN, beside it, with red text
-            ui.scope_builder(UiBuilder::new().max_rect(Rect::from_min_size(rect.left_top() + vec2(x, 92.0), vec2(92.0, 30.0))), |ui| {
-                let (r, resp) = ui.allocate_exact_size(vec2(92.0, 30.0), Sense::click());
-                resp.widget_info(|| button(format!("Remove {}", e.name)));
-                ui.painter().rect_filled(r, CornerRadius::same(255), if resp.hovered() { self.pal.hover } else { self.pal.field });
-                ui.painter().text(r.center(), Align2::CENTER_CENTER, "REMOVE", FontId::proportional(14.0), self.pal.red);
-                if resp.clicked() {
-                    self.ask_remove(ctx, idx);
-                }
-            });
-        }
-        if can_remove {
-            x += 102.0;
-        }
-        // pin to (or take off) the dock: an installed app with a menu entry
-        if let Some(id) = installed.then(|| desktop_id(&e)).flatten() {
-            let pinned = yggdrasil_conf::dock::pinned().contains(&id);
-            ui.scope_builder(UiBuilder::new().max_rect(Rect::from_min_size(rect.left_top() + vec2(x, 92.0), vec2(124.0, 30.0))), |ui| {
-                let (r, resp) = ui.allocate_exact_size(vec2(124.0, 30.0), Sense::click());
-                resp.widget_info(|| button(if pinned { "Unpin from dock" } else { "Pin to dock" }));
-                ui.painter().rect_filled(r, CornerRadius::same(255), if resp.hovered() { self.pal.hover } else { self.pal.field });
-                ui.painter().text(
-                    r.center(),
-                    Align2::CENTER_CENTER,
-                    if pinned { "UNPIN" } else { "PIN TO DOCK" },
-                    FontId::proportional(14.0),
-                    self.pal.accent,
-                );
-                // the start menu's Pinned grid is the dock's list: pinned here, it is in both
-                if resp
-                    .on_hover_text(if pinned {
-                        "Take it off the dock and Start's Pinned"
-                    } else {
-                        "Keep it on the dock and in Start's Pinned"
-                    })
-                    .clicked()
-                {
-                    if let Err(e) = yggdrasil_conf::dock::set_pinned(&id, !pinned) {
-                        eprintln!("agora: the dock's list was not saved: {e}");
-                    }
-                }
-            });
         }
         if let Some(j) = self.job_snapshot(&e.id) {
             ui.add_space(8.0);
@@ -1791,20 +1983,23 @@ impl App {
                             d.screenshots.iter().take(6).filter(|s| !matches!(self.images.get(&s.url), Some(None))).cloned().collect();
                         if !shots.is_empty() {
                             self.section(ui, "Screenshots", None);
+                            // (one of them is never wider than the page)
+                            let size = vec2(400.0, 250.0) * (ui.available_width() / 400.0).min(1.0);
                             egui::ScrollArea::horizontal().id_salt("shots").auto_shrink([false, true]).show(ui, |ui| {
                                 ui.horizontal(|ui| {
                                     for s in shots.iter() {
                                         ui.vertical(|ui| {
+                                            ui.set_max_width(size.x);
                                             match self.images.get(&s.url).cloned().flatten() {
                                                 Some(path) => {
                                                     ui.add(
                                                         egui::Image::new(format!("file://{}", path.display()))
-                                                            .fit_to_exact_size(vec2(400.0, 250.0))
+                                                            .fit_to_exact_size(size)
                                                             .corner_radius(10),
                                                     );
                                                 }
                                                 None => {
-                                                    let (r, _) = ui.allocate_exact_size(vec2(400.0, 250.0), Sense::hover());
+                                                    let (r, _) = ui.allocate_exact_size(size, Sense::hover());
                                                     ui.painter().rect_filled(r, CornerRadius::same(10), self.pal.field);
                                                     ui.painter().text(
                                                         r.center(),
@@ -1846,10 +2041,7 @@ impl App {
             .collect();
         if !addons.is_empty() {
             self.section(ui, "Add-ons", None);
-            let w = ui.available_width().min(560.0);
-            for i in addons {
-                self.row(ui, ctx, i, w);
-            }
+            self.close_rows(ui, ctx, &addons);
         }
         // what goes well with it (Steam: controller support), each with its own Get
         let recommended: Vec<usize> = e
@@ -1860,24 +2052,18 @@ impl App {
             .collect();
         if !recommended.is_empty() {
             self.section(ui, &format!("Recommended with {}", e.name), None);
-            let w = ui.available_width().min(560.0);
-            for i in recommended {
-                self.row(ui, ctx, i, w);
-            }
+            self.close_rows(ui, ctx, &recommended);
         }
         self.section(ui, "Information", None);
+        let text = egui::TextStyle::Body.resolve(ui.style()).size;
         if let Some(d) = &info {
             for (k, v) in [("Developer", d.developer.clone()), ("License", d.license.clone())] {
                 if !v.is_empty() {
-                    ui.horizontal(|ui| {
-                        cell(ui, [110.0, 20.0], RichText::new(k).color(self.pal.dim));
-                        ui.label(v);
-                    });
+                    fact(ui, RichText::new(k).color(self.pal.dim), 110.0, text, |ui| _ = ui.label(v));
                 }
             }
             if d.homepage.starts_with("https://") {
-                ui.horizontal(|ui| {
-                    cell(ui, [110.0, 20.0], RichText::new("Website").color(self.pal.dim));
+                fact(ui, RichText::new("Website").color(self.pal.dim), 110.0, text, |ui| {
                     if ui.add(egui::Link::new(RichText::new(&d.homepage).color(self.pal.accent))).clicked() {
                         let _ = std::process::Command::new("xdg-open").arg(&d.homepage).spawn();
                     }
@@ -1900,8 +2086,7 @@ impl App {
             if v.is_empty() {
                 continue;
             }
-            ui.horizontal(|ui| {
-                cell(ui, [110.0, 20.0], RichText::new(k).color(self.pal.dim));
+            fact(ui, RichText::new(k).color(self.pal.dim), 110.0, text, |ui| {
                 if k == "Source code" {
                     if ui.add(egui::Link::new(RichText::new(&v).color(self.pal.accent))).clicked() {
                         let _ = std::process::Command::new("xdg-open").arg(&v).spawn();
@@ -1934,12 +2119,10 @@ impl App {
             .color(self.pal.dim),
         );
         ui.add_space(6.0);
-        ui.horizontal(|ui| {
-            let mut on = self.online == Some(true);
-            if ui.checkbox(&mut on, "Show screenshots and fuller descriptions from the internet").changed() {
-                self.set_online(on);
-            }
-        });
+        let mut on = self.online == Some(true);
+        if ui.checkbox(&mut on, "Show screenshots and fuller descriptions from the internet").changed() {
+            self.set_online(on);
+        }
         ui.label(
             RichText::new(
                 "Fetched from Flathub and the app's own site when you open an app. Off, nothing leaves this computer when you browse.",
@@ -1950,7 +2133,7 @@ impl App {
         self.section(ui, "Your sources", None);
         let mut changed = false;
         let mut remove: Option<usize> = None;
-        let mut refetch = false;
+        let mut refresh: Option<usize> = None;
         let os_apps = self.catalogs.first().map(|c| c.apps.len()).unwrap_or(0);
         if os_apps > 0 {
             egui::Frame::new().fill(self.pal.field).corner_radius(CornerRadius::same(10)).inner_margin(Margin::same(12)).show(ui, |ui| {
@@ -1959,7 +2142,8 @@ impl App {
                     ui.painter().circle_filled(ui.cursor().left_center() + vec2(6.0, 0.0), 4.0, self.pal.green);
                     ui.add_space(16.0);
                     ui.label(RichText::new(catalog::os_name()).strong());
-                    ui.label(RichText::new(format!("comes with the system, reviewed, {os_apps} apps")).color(self.pal.dim));
+                    let what = RichText::new(format!("comes with the system, reviewed, {os_apps} apps")).color(self.pal.dim);
+                    ui.add(egui::Label::new(what).wrap());
                 });
             });
         }
@@ -1967,13 +2151,30 @@ impl App {
             ui.add_space(6.0);
             egui::Frame::new().fill(self.pal.field).corner_radius(CornerRadius::same(10)).inner_margin(Margin::same(12)).show(ui, |ui| {
                 ui.set_width(ui.available_width());
+                let name = self.repos[i].name.clone();
+                let gap = ui.spacing().item_spacing.x;
+                let buttons: f32 = ["Remove", "Refresh"].iter().map(|b| wide(ui, *b) + 2.0 * ui.spacing().button_padding.x + gap).sum();
+                // the buttons have a line of their own where they would leave the address no room
+                let beside = ui.available_width() - buttons >= 260.0;
+                let mut pressed = |ui: &mut egui::Ui| {
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if ui.button("Remove").accessible_name(format!("Remove {name}")).clicked() {
+                            remove = Some(i);
+                        }
+                        if ui.button("Refresh").accessible_name(format!("Refresh {name}")).clicked() {
+                            refresh = Some(i);
+                        }
+                    });
+                };
                 ui.horizontal(|ui| {
-                    let name = self.repos[i].name.clone();
                     if ui.checkbox(&mut self.repos[i].enabled, "").accessible_name(format!("Use {name}")).changed() {
                         changed = true;
                     }
                     ui.vertical(|ui| {
-                        ui.label(RichText::new(&self.repos[i].name).strong());
+                        if beside {
+                            ui.set_max_width(ui.available_width() - buttons);
+                        }
+                        ui.label(RichText::new(&name).strong());
                         ui.label(
                             RichText::new(format!(
                                 "{}  \u{b7}  {}",
@@ -1983,24 +2184,22 @@ impl App {
                             .size(11.5)
                             .color(self.pal.dim),
                         );
-                        if !self.repo_status.get(i).map(|s| s.is_empty()).unwrap_or(true) {
-                            ui.label(RichText::new(&self.repo_status[i]).size(11.5).color(self.pal.amber));
+                        if let Some(status) = self.repo_status.get(i).filter(|s| !s.is_empty()) {
+                            ui.label(RichText::new(status).size(11.5).color(self.pal.amber));
                         }
                     });
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if ui.button("Remove").accessible_name(format!("Remove {name}")).clicked() {
-                            remove = Some(i);
-                        }
-                        if ui.button("Refresh").accessible_name(format!("Refresh {name}")).clicked() {
-                            refetch = true;
-                            self.repo_status[i] = String::new();
-                            self.fetch_repo(i, ctx);
-                        }
-                    });
+                    if beside {
+                        pressed(ui);
+                    }
                 });
+                if !beside {
+                    ui.horizontal(pressed);
+                }
             });
         }
-        let _ = refetch;
+        if let Some(i) = refresh {
+            self.fetch_repo(i, ctx);
+        }
         self.section(ui, "Add a source", None);
         caution_panel(
             ui,
@@ -2009,17 +2208,19 @@ impl App {
             "Their apps can do anything your account can do. Add a source only if you trust who runs it, and look at an app before you install it. Whether something works, and whether it is safe, is up to you.",
         );
         ui.add_space(8.0);
+        let column = wide(ui, "Address").ceil().max(60.0);
         ui.horizontal(|ui| {
-            cell(ui, [60.0, 24.0], "Name");
+            cell(ui, column, 24.0, "Name");
             ui.add(egui::TextEdit::singleline(&mut self.add_name).desired_width(240.0)).accessible_name("Name");
         });
         ui.horizontal(|ui| {
-            cell(ui, [60.0, 24.0], "Address");
-            ui.add(egui::TextEdit::singleline(&mut self.add_url).hint_text("https://example.org/catalog.json").desired_width(420.0))
-                .accessible_name("Address");
+            cell(ui, column, 24.0, "Address");
+            let hint = ["https://example.org/catalog.json", "https://..."];
+            let hint = hint[usize::from(wide(ui, hint[0]) + 12.0 > ui.available_width())];
+            ui.add(egui::TextEdit::singleline(&mut self.add_url).hint_text(hint).desired_width(420.0)).accessible_name("Address");
         });
         ui.horizontal(|ui| {
-            cell(ui, [60.0, 24.0], "Type");
+            cell(ui, column, 24.0, "Type");
             egui::ComboBox::from_id_salt("addkind")
                 .selected_text(["Catalog (a JSON file)", "Omarchy plugin registry"][self.add_kind])
                 .show_ui(ui, |ui| {
@@ -2030,7 +2231,7 @@ impl App {
                 .accessible_name("Type");
         });
         ui.add_space(6.0);
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             let ok = self.add_url.trim().starts_with("https://") && !self.add_name.trim().is_empty();
             if ui.add_enabled(ok, egui::Button::new("Add source").min_size(vec2(110.0, 28.0))).clicked() {
                 self.pending_add = Some(Repo {
@@ -2202,23 +2403,180 @@ fn lookalike_panel(ui: &mut egui::Ui, pal: &Palette, why: &str, what: &str, name
         });
 }
 
-/// `text` cut with an ellipsis to fit `width` points.
-fn fit(ui: &egui::Ui, text: &str, size: f32, width: f32, _bold: bool) -> String {
-    let font = FontId::proportional(size);
-    let fits = |t: &str| ui.fonts_mut(|f| f.layout_no_wrap(t.to_string(), font.clone(), Color32::WHITE).size().x) <= width;
-    if fits(text) {
-        return text.to_string();
+/// An app's line: a picture, a name over a smaller line, and a button. Words that have no room beside the two go on, and the line is as
+/// high as they need.
+struct Line {
+    name: Arc<Galley>,
+    below: Arc<Galley>,
+    /// from the middle of the name's last line to that of the first one below
+    apart: f32,
+    high: f32,
+}
+
+impl Line {
+    fn new(ui: &egui::Ui, name: (&str, Color32), below: (&str, Color32), width: f32) -> Line {
+        let words = |(text, color): (&str, Color32), size| lines(ui, text, size, color, width - 64.0 - 96.0);
+        let (name, below) = (words(name, 14.5), words(below, 12.0));
+        // (20, unless the font is a large one)
+        let apart = ((first(&name) + first(&below)) / 2.0).max(20.0);
+        let high = 44.0 + apart + more(&name) + more(&below);
+        Line { name, below, apart, high }
     }
-    let chars: Vec<char> = text.chars().collect();
-    let mut n = chars.len();
-    while n > 1 {
-        n -= 1;
-        let t: String = chars[..n].iter().collect::<String>() + "\u{2026}";
-        if fits(&t) {
-            return t;
+
+    /// How much lower a line is in a list whose lines stand close together, without a gap.
+    const CLOSER: f32 = 13.0;
+
+    /// Such a list: its first and its last words are where they would be with lines of the usual height.
+    fn close(ui: &mut egui::Ui, list: impl FnOnce(&mut egui::Ui)) {
+        let gap = ui.spacing().item_spacing.y;
+        ui.add_space(Line::CLOSER / 2.0);
+        ui.scope(|ui| {
+            ui.spacing_mut().item_spacing.y = 0.0;
+            list(ui);
+        });
+        ui.add_space(-Line::CLOSER / 2.0 - gap);
+    }
+
+    /// Where the picture is in a line at `rect`, and where the button.
+    fn picture(rect: Rect) -> Rect {
+        Rect::from_center_size(pos2(rect.left() + 30.0, rect.center().y), vec2(48.0, 48.0))
+    }
+
+    fn button(rect: Rect) -> Rect {
+        Rect::from_min_size(pos2(rect.right() - 82.0, rect.center().y - 13.0), vec2(76.0, 28.0))
+    }
+
+    fn paint(&self, ui: &egui::Ui, rect: Rect) {
+        let top = pos2(rect.left() + 64.0, rect.center().y - self.high / 2.0);
+        from_line(ui, top + vec2(0.0, 22.0), &self.name);
+        from_line(ui, top + vec2(0.0, 22.0 + self.apart + more(&self.name)), &self.below);
+    }
+}
+
+/// The words of a featured app's card, which go on where they have no room in one line.
+struct CardWords {
+    name: Arc<Galley>,
+    tagline: Arc<Galley>,
+    /// the middle of the first line of each, from the card's top
+    at: [f32; 2],
+}
+
+impl CardWords {
+    fn new(ui: &egui::Ui, name: &str, tagline: &str, width: f32, big: bool) -> CardWords {
+        // (the name, the tagline, and where they stand; the picture is at the lower right)
+        let (size, small, at, picture) = if big { (32.0, 17.0, [58.0, 92.0], 90.0) } else { (22.0, 14.0, [50.0, 78.0], 62.0) };
+        CardWords {
+            name: lines(ui, name, size, Color32::WHITE, width - 44.0),
+            tagline: lines(ui, tagline, small, Color32::from_white_alpha(230), width - 44.0 - picture),
+            at,
         }
     }
-    "\u{2026}".into()
+
+    fn end(&self) -> f32 {
+        self.at[1] + more(&self.name) + self.tagline.size().y - first(&self.tagline) / 2.0
+    }
+
+    fn paint(&self, ui: &egui::Ui, corner: egui::Pos2) {
+        from_line(ui, corner + vec2(22.0, self.at[0]), &self.name);
+        from_line(ui, corner + vec2(22.0, self.at[1] + more(&self.name)), &self.tagline);
+    }
+}
+
+/// `text` in as many lines as it needs in `width`; no more than any real name needs, so that one of an added source cannot fill the page.
+fn lines(ui: &egui::Ui, text: &str, size: f32, color: Color32, width: f32) -> Arc<Galley> {
+    lines_of(ui, text, size, color, width, 8)
+}
+
+fn lines_of(ui: &egui::Ui, text: &str, size: f32, color: Color32, width: f32, most: usize) -> Arc<Galley> {
+    let mut words = egui::text::LayoutJob::simple(text.to_owned(), FontId::proportional(size), color, width);
+    words.wrap.max_rows = most;
+    ui.painter().layout_job(words)
+}
+
+/// How high its first line is, and how much higher all of it is.
+fn first(words: &Galley) -> f32 {
+    words.rows.first().map_or(0.0, |r| r.rect().height())
+}
+
+fn more(words: &Galley) -> f32 {
+    words.size().y - first(words)
+}
+
+/// `words` with the middle of their first line at `at`.
+fn from_line(ui: &egui::Ui, at: egui::Pos2, words: &Arc<Galley>) {
+    ui.painter().galley(at - vec2(0.0, first(words) / 2.0), words.clone(), Color32::WHITE);
+}
+
+/// A button's words in its middle: a little smaller where the font is so wide that the button has no room for them.
+fn on_button(ui: &egui::Ui, button: Rect, words: &str, size: f32, color: Color32) {
+    let laid = |size| ui.painter().layout_no_wrap(words.to_owned(), FontId::proportional(size), color);
+    let (words, room) = (laid(size), button.width() - 8.0);
+    let words = if words.size().x > room { laid((size * room / words.size().x).floor()) } else { words };
+    ui.painter().galley(button.center() - words.size() / 2.0, words, color);
+}
+
+/// How wide words are in one line.
+fn wide(ui: &egui::Ui, text: impl Into<egui::WidgetText>) -> f32 {
+    text.into().into_galley(ui, Some(egui::TextWrapMode::Extend), f32::INFINITY, egui::TextStyle::Body).size().x
+}
+
+/// Words with what is pressed after them in one line; words that leave its `end` no room have lines of their own above it.
+fn beside(ui: &mut egui::Ui, words: RichText, end: f32, rest: impl FnOnce(&mut egui::Ui)) {
+    let fits = wide(ui, words.clone()) + ui.spacing().item_spacing.x + end <= ui.available_width();
+    if !fits {
+        ui.label(words.clone());
+    }
+    ui.horizontal(|ui| {
+        if fits {
+            ui.label(words);
+        }
+        rest(ui);
+    });
+}
+
+/// What something is called, in a column of its own, and what there is to say of it (`size`: how large) beside that; on a narrow page
+/// below it.
+fn fact(ui: &mut egui::Ui, name: RichText, column: f32, size: f32, about: impl FnOnce(&mut egui::Ui)) {
+    let high = 20.0;
+    if ui.available_width() < column + 200.0 || wide(ui, name.clone()) > column {
+        ui.label(name);
+        about(ui);
+        ui.add_space(4.0);
+        return;
+    }
+    ui.horizontal_top(|ui| {
+        cell(ui, column, high, name);
+        ui.vertical(|ui| {
+            ui.set_min_height(high);
+            // (the first line level with the name)
+            ui.add_space(((high - first(&lines(ui, "", size, Color32::WHITE, f32::INFINITY))) / 2.0).max(0.0));
+            about(ui);
+        });
+    });
+}
+
+/// Packages, a line each: the names in a column of their own (a very long one goes on under itself), and `about` them in the line. Where
+/// such a line is wider than the page the column is no wider than the names, and where that does not do they all go sideways together.
+fn package_lines(ui: &mut egui::Ui, list: &str, all: &[catalog::Update], mut about: impl FnMut(&mut egui::Ui, &catalog::Update)) {
+    let name = |u: &catalog::Update| RichText::new(&u.name).size(13.0);
+    let names = all.iter().map(|u| wide(ui, name(u))).fold(0.0, f32::max).ceil();
+    let id = ui.scope_id().with(list);
+    let rest = ui.data(|d| d.get_temp(id)).unwrap_or(0.0);
+    let column = if 260.0 + rest <= ui.available_width() { 260.0 } else { names.min(260.0) };
+    let shown = egui::ScrollArea::horizontal().id_salt(list).auto_shrink([false, true]).show(ui, |ui| {
+        for u in all {
+            ui.horizontal(|ui| {
+                cell(ui, column, 20.0, name(u));
+                about(ui, u);
+            });
+        }
+        focus::beside(ui, 0.0);
+    });
+    let now = shown.content_size.x - column;
+    if (now - rest).abs() > 0.5 {
+        ui.data_mut(|d| d.insert_temp(id, now));
+        ui.ctx().request_discard("the packages' lines");
+    }
 }
 
 impl eframe::App for App {
@@ -2227,6 +2585,7 @@ impl eframe::App for App {
         theme::apply_accessibility(&ctx);
         self.receive(&ctx);
         chrome::resize_edges(&ctx);
+        SIZES.keep(&ctx);
         let dark = theme::system_dark();
         let accent = theme::system_accent();
         theme::apply(&ctx, dark, accent);
@@ -2240,227 +2599,90 @@ impl eframe::App for App {
             self.auto_check(&ctx);
         }
 
-        // sidebar: search, then the sections
-        egui::Panel::left("sections")
-            .default_size(220.0)
-            .resizable(false)
-            .frame(egui::Frame::new().fill(pal.sidebar).inner_margin(Margin::symmetric(10, 10)))
-            .show(ui, |ui| {
-                chrome::sidebar_start(ui, &pal);
-                ui.add_space(2.0);
-                let r = ui.add(
-                    egui::TextEdit::singleline(&mut self.search).hint_text("Search").desired_width(f32::INFINITY).margin(vec2(8.0, 6.0)),
-                );
-                let r = r.accessible_name("Search");
-                if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-                    self.recent.remember(&self.search);
+        let narrow = ui.available_width() < NARROW;
+        if narrow {
+            egui::Panel::top("strip")
+                .frame(egui::Frame::new().fill(pal.strip).inner_margin(Margin::symmetric(MARGIN, 5)))
+                .show(ui, |ui| ui.horizontal(|ui| self.strip(ui)));
+        } else {
+            egui::Panel::left("sections")
+                .default_size(SIDE)
+                .resizable(false)
+                .frame(egui::Frame::new().fill(pal.sidebar).inner_margin(Margin::symmetric(10, 10)))
+                .show(ui, |ui| self.side_bar(ui));
+        }
+        let margin = if narrow {
+            Margin { left: MARGIN, right: MARGIN - BAR as i8, top: 10, bottom: 6 }
+        } else {
+            Margin { left: 28, right: 12, top: 6, bottom: 18 }
+        };
+        egui::CentralPanel::default().frame(egui::Frame::new().fill(pal.bg).inner_margin(margin)).show(ui, |ui| {
+            let mut field = None;
+            let title = ui.horizontal(|ui| {
+                ui.set_min_height(if narrow { 28.0 } else { 30.0 });
+                self.back(ui);
+                if narrow {
+                    field = Some(self.search_field(ui, ui.available_width() - BAR));
+                    // (a tab says which page it is)
+                    return self.title().filter(|_| !self.tabs().iter().any(|t| t.1 == self.page));
                 }
-                // recent searches under the empty field while it is in use
-                if self.search.trim().is_empty() && !self.recent.items.is_empty() && (r.has_focus() || self.recent_hover) {
-                    let mut chosen: Option<String> = None;
-                    let mut clear = false;
-                    let block = ui
-                        .vertical(|ui| {
-                            ui.add_space(4.0);
-                            ui.horizontal(|ui| {
-                                ui.label(RichText::new("Recent").size(11.5).color(pal.dim));
-                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                    clear = ui
-                                        .add(egui::Link::new(RichText::new("Clear").size(11.5).color(pal.accent)))
-                                        .accessible_name("Clear the recent searches")
-                                        .clicked();
-                                });
-                            });
-                            for q in self.recent.items.iter().take(5) {
-                                let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 26.0), Sense::click());
-                                resp.widget_info(|| button(format!("Search again for {q}")));
-                                if resp.hovered() {
-                                    ui.painter().rect_filled(rect, CornerRadius::same(6), pal.hover);
-                                }
-                                ui.painter().text(
-                                    rect.left_center() + vec2(10.0, 0.0),
-                                    Align2::LEFT_CENTER,
-                                    q,
-                                    FontId::proportional(13.0),
-                                    pal.text,
-                                );
-                                if resp.clicked() {
-                                    chosen = Some(q.clone());
-                                }
-                            }
-                        })
-                        .response;
-                    self.recent_hover = block.contains_pointer();
-                    if clear {
-                        self.recent.clear();
-                        self.recent_hover = false;
-                    }
-                    if let Some(q) = chosen {
-                        self.search = q;
-                        self.recent_hover = false;
-                        if self.page != Page::Search {
-                            let old = std::mem::replace(&mut self.page, Page::Search);
-                            self.history.push(old);
-                        }
-                    }
-                } else {
-                    self.recent_hover = false;
-                }
-                if r.changed() {
-                    if self.search.trim().is_empty() {
-                        if self.page == Page::Search {
-                            self.page = Page::Discover;
-                        }
-                    } else if self.page != Page::Search {
-                        let old = std::mem::replace(&mut self.page, Page::Search);
-                        self.history.push(old);
-                    }
-                }
-                ui.add_space(10.0);
-                let n_up = self.update_list.len();
-                let items: Vec<(&str, Page, Option<usize>)> = vec![
-                    ("Discover", Page::Discover, None),
-                    ("Create", Page::Tab("Create"), None),
-                    ("Work", Page::Tab("Work"), None),
-                    ("Play", Page::Tab("Play"), None),
-                    ("Develop", Page::Tab("Develop"), None),
-                    ("Categories", Page::Categories, None),
-                    ("Updates", Page::Updates, if n_up > 0 { Some(n_up) } else { None }),
-                    ("Activity", Page::Activity, {
-                        let n = self.jobs.iter().filter(|j| j.lock().map(|j| j.status.active()).unwrap_or(false)).count();
-                        if n > 0 {
-                            Some(n)
-                        } else {
-                            None
-                        }
-                    }),
-                ];
-                for (label, page, badge) in items {
-                    let sel = self.page == page || (matches!(page, Page::Tab(t) if matches!(&self.page, Page::Sub(c, _) if c == t)));
-                    let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 34.0), Sense::click());
-                    side_line(&resp, sel, || badge.map_or(label.into(), |n| format!("{label}, {n}")));
-                    if sel {
-                        ui.painter().rect_filled(rect, CornerRadius::same(8), pal.select);
-                    } else if resp.hovered() {
-                        ui.painter().rect_filled(rect, CornerRadius::same(8), pal.hover);
-                    }
-                    ui.painter().text(
-                        rect.left_center() + vec2(14.0, 0.0),
-                        Align2::LEFT_CENTER,
-                        label,
-                        FontId::proportional(14.0),
-                        if sel { pal.accent } else { pal.text },
-                    );
-                    if let Some(n) = badge {
-                        let c = rect.right_center() - vec2(20.0, 0.0);
-                        ui.painter().circle_filled(c, 10.0, pal.accent.gamma_multiply(0.9));
-                        ui.painter().text(
-                            c,
-                            Align2::CENTER_CENTER,
-                            n.to_string().chars().take(3).collect::<String>(),
-                            FontId::proportional(10.5),
-                            pal.on_accent(),
-                        );
-                    }
-                    if resp.clicked() {
-                        self.search.clear();
-                        self.go(page);
-                    }
-                }
-                ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
+                // a name that is too long stands on the page, with room left here to move the window by
+                let room = ui.available_width() - chrome::end_width(ui) - 64.0;
+                let (here, below) = match self.title() {
+                    Some(t) if wide(ui, title_words(&t)) <= room => (Some(t), None),
+                    t => (None, t),
+                };
+                if let Some(title) = here {
                     ui.add_space(4.0);
-                    let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 34.0), Sense::click());
-                    side_line(&resp, self.page == Page::Sources, || "Sources".into());
-                    if self.page == Page::Sources {
-                        ui.painter().rect_filled(rect, CornerRadius::same(8), pal.select);
-                    } else if resp.hovered() {
-                        ui.painter().rect_filled(rect, CornerRadius::same(8), pal.hover);
-                    }
-                    ui.painter().text(
-                        rect.left_center() + vec2(14.0, 0.0),
-                        Align2::LEFT_CENTER,
-                        "Sources",
-                        FontId::proportional(14.0),
-                        pal.dim,
-                    );
-                    if resp.clicked() {
-                        self.go(Page::Sources);
-                    }
-                    // History sits just above it
-                    let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 34.0), Sense::click());
-                    let sel = matches!(self.page, Page::History | Page::Carry);
-                    side_line(&resp, sel, || "History".into());
-                    if sel {
-                        ui.painter().rect_filled(rect, CornerRadius::same(8), pal.select);
-                    } else if resp.hovered() {
-                        ui.painter().rect_filled(rect, CornerRadius::same(8), pal.hover);
-                    }
-                    ui.painter().text(
-                        rect.left_center() + vec2(14.0, 0.0),
-                        Align2::LEFT_CENTER,
-                        "History",
-                        FontId::proportional(14.0),
-                        pal.dim,
-                    );
-                    if resp.clicked() {
-                        self.go(Page::History);
-                    }
-                });
+                    let words = Rect::from_min_size(pos2(ui.cursor().left(), ui.max_rect().top()), vec2(room, 30.0));
+                    chrome::drag_by(ui, words, "title");
+                    ui.add(egui::Label::new(title_words(&title)).selectable(false));
+                }
+                chrome::strip_end(ui, &pal);
+                below
             });
-
-        egui::CentralPanel::default()
-            .frame(egui::Frame::new().fill(pal.bg).inner_margin(Margin { left: 28, right: 12, top: 6, bottom: 18 }))
-            .show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    ui.set_min_height(30.0);
-                    let can_back = !self.history.is_empty();
-                    let back = ui.add_enabled(can_back, egui::Button::new("\u{2039}").min_size(vec2(30.0, 24.0))).accessible_name("Back");
-                    if back.clicked() {
-                        if let Some(p) = self.history.pop() {
-                            self.page = p;
-                        }
+            if narrow {
+                ui.add_space(4.0);
+            }
+            let mut page = egui::ScrollArea::vertical().auto_shrink([false, false]).min_scrolled_height(0.0);
+            if field.as_ref().is_some_and(|f| f.gained_focus() && self.recalls()) {
+                page = page.vertical_scroll_offset(0.0);
+            }
+            page.show(ui, |ui| {
+                ui.set_max_width((ui.available_width() - if narrow { BAR } else { 20.0 }).min(1100.0));
+                if let Some(field) = field {
+                    self.recents(ui, &field);
+                }
+                if let Some(title) = title.inner {
+                    ui.label(title_words(&title));
+                    ui.add_space(4.0);
+                }
+                match self.page.clone() {
+                    Page::Discover => self.page_discover(ui, &ctx),
+                    Page::Tab(t) => self.page_tab(ui, &ctx, t),
+                    Page::Categories => self.page_categories(ui),
+                    Page::Sub(cat, sub) => {
+                        let list = catalog::in_subcategory(&self.apps, &self.listed(), &cat, &sub);
+                        self.page_list(ui, &ctx, list);
                     }
-                    if let Some(title) = self.title() {
-                        ui.add_space(4.0);
-                        // (a long search is cut off, with room left to move the window by)
-                        let room = ui.available_width() - chrome::end_width(ui) - 60.0;
-                        let words = Rect::from_min_size(pos2(ui.cursor().left(), ui.max_rect().top()), vec2(room.max(0.0), 30.0));
-                        chrome::drag_by(ui, words, "title");
-                        ui.scope(|ui| {
-                            ui.set_max_width(room);
-                            ui.add(egui::Label::new(RichText::new(title).size(20.0).strong()).selectable(false).truncate());
-                        });
+                    Page::Updates => self.page_updates(ui, &ctx),
+                    Page::Activity => self.page_activity(ui),
+                    Page::History => self.page_history(ui, &ctx),
+                    Page::Carry => self.page_carry(ui, &ctx),
+                    Page::Detail(i) => self.page_detail(ui, &ctx, i),
+                    Page::Publisher(name) => {
+                        let list = catalog::by_publisher(&self.apps, &self.listed(), &name);
+                        self.page_list(ui, &ctx, list);
                     }
-                    chrome::strip_end(ui, &pal);
-                });
-                egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-                    ui.set_max_width((ui.available_width() - 20.0).min(1100.0));
-                    match self.page.clone() {
-                        Page::Discover => self.page_discover(ui, &ctx),
-                        Page::Tab(t) => self.page_tab(ui, &ctx, t),
-                        Page::Categories => self.page_categories(ui),
-                        Page::Sub(cat, sub) => {
-                            let list = catalog::in_subcategory(&self.apps, &self.listed(), &cat, &sub);
-                            self.page_list(ui, &ctx, list);
-                        }
-                        Page::Updates => self.page_updates(ui, &ctx),
-                        Page::Activity => self.page_activity(ui),
-                        Page::History => self.page_history(ui, &ctx),
-                        Page::Carry => self.page_carry(ui, &ctx),
-                        Page::Detail(i) => self.page_detail(ui, &ctx, i),
-                        Page::Publisher(name) => {
-                            let list = catalog::by_publisher(&self.apps, &self.listed(), &name);
-                            self.page_list(ui, &ctx, list);
-                        }
-                        Page::Sources => self.page_sources(ui, &ctx),
-                        Page::Search => {
-                            let list = catalog::search(&self.apps, &self.listed(), &self.search);
-                            self.page_list(ui, &ctx, list);
-                        }
+                    Page::Sources => self.page_sources(ui, &ctx),
+                    Page::Search => {
+                        let list = catalog::search(&self.apps, &self.listed(), &self.search);
+                        self.page_list(ui, &ctx, list);
                     }
-                    yggdrasil_ui::focus::follow(ui);
-                });
+                }
+                focus::follow(ui);
             });
+        });
         self.confirm_dialog(&ctx);
         self.remove_dialog(&ctx);
         self.caution_dialog(&ctx);
@@ -2472,6 +2694,39 @@ impl eframe::App for App {
         if self.jobs.iter().any(|j| j.lock().map(|j| j.status == install::Status::Running).unwrap_or(false)) {
             ctx.request_repaint_after(std::time::Duration::from_millis(33)); // the bars glide
         }
+    }
+}
+
+/// What a button on an app's page does.
+#[derive(Clone, Copy)]
+enum Does {
+    /// What `pill` offers.
+    Offered(&'static str),
+    /// It opens the page of the app that this one is an add-on of.
+    Parent,
+    Reinstall,
+    Remove,
+    Pin(bool),
+}
+
+/// Such a button: how wide it is, what is on it, what a screen reader calls it, and its hint.
+struct Action {
+    does: Does,
+    width: f32,
+    label: String,
+    name: String,
+    hint: String,
+}
+
+/// The open source code, one click away.
+fn source_code(ui: &mut egui::Ui, pal: &Palette, repo: &str) {
+    let (r, resp) = ui.allocate_exact_size(vec2(150.0, 30.0), Sense::click());
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Link, true, "Source code"));
+    let edge = Stroke::new(1.0, if resp.hovered() { pal.accent } else { pal.border });
+    ui.painter().rect_stroke(r, CornerRadius::same(255), edge, egui::StrokeKind::Inside);
+    on_button(ui, r, "SOURCE CODE", 13.0, pal.accent);
+    if resp.on_hover_text(repo).clicked() {
+        let _ = std::process::Command::new("xdg-open").arg(repo).spawn();
     }
 }
 
@@ -2492,22 +2747,27 @@ fn kept_line(ui: &mut egui::Ui, pal: &Palette, k: &install::Kept) -> bool {
     line.inner
 }
 
+/// A page's name.
+fn title_words(title: &str) -> RichText {
+    RichText::new(title).size(20.0).strong()
+}
+
+/// The search field, in a wide window as in a narrow one.
+fn search_id() -> egui::Id {
+    egui::Id::unique("agora-search")
+}
+
 /// What a screen reader says of a button that is drawn by hand.
 fn button(name: impl Into<String>) -> egui::WidgetInfo {
     egui::WidgetInfo::labeled(egui::Role::Button, true, name.into())
 }
 
-/// The same of a page's line in the list at the left, `on` when it is the one that shows.
-fn side_line(r: &egui::Response, on: bool, name: impl Fn() -> String) {
-    r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Tab, true, name()));
-    r.ctx.accesskit_node_builder(r.id, |node| node.set_selected(on));
-}
-
 /// The first cell of a line, as wide as in the lines around it, its text at the left (`add_sized` centres it).
-fn cell(ui: &mut egui::Ui, size: [f32; 2], text: impl Into<egui::WidgetText>) {
-    ui.allocate_ui_with_layout(size.into(), egui::Layout::left_to_right(egui::Align::Center), |ui| {
-        ui.set_min_size(size.into());
-        ui.add(egui::Label::new(text).truncate());
+fn cell(ui: &mut egui::Ui, width: f32, high: f32, text: impl Into<egui::WidgetText>) {
+    let size = vec2(width, high);
+    ui.allocate_ui_with_layout(size, egui::Layout::left_to_right(egui::Align::Center), |ui| {
+        ui.set_min_size(size);
+        ui.add(egui::Label::new(text).wrap());
     });
 }
 
@@ -2611,9 +2871,8 @@ fn joined_list(ui: &mut egui::Ui, pal: &Palette, joined: &[catalog::Joined]) {
     ui.label(RichText::new(what).size(12.5).color(pal.dim));
     ui.add_space(4.0);
     for p in joined {
-        ui.horizontal(|ui| {
-            cell(ui, [260.0, 20.0], RichText::new(&p.name).size(13.0));
-            ui.add(egui::Label::new(RichText::new(&p.line).size(12.0).color(pal.dim)).truncate());
+        fact(ui, RichText::new(&p.name).size(13.0), 260.0, 12.0, |ui| {
+            ui.label(RichText::new(&p.line).size(12.0).color(pal.dim));
         });
     }
 }
@@ -2632,12 +2891,7 @@ fn notify(text: &str) {
 
 fn main() -> eframe::Result {
     let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
-            .with_inner_size([1180.0, 760.0])
-            .with_min_inner_size([760.0, 480.0])
-            .with_title("Agora")
-            .with_app_id("agora")
-            .with_decorations(false),
+        viewport: SIZES.open(egui::ViewportBuilder::default()).with_title("Agora").with_app_id("agora").with_decorations(false),
         ..Default::default()
     };
     yggdrasil_ui::drawing::run(
@@ -2805,8 +3059,8 @@ mod tests {
         texts.collect()
     }
 
-    /// YGG-353: the Updates page lists what a look for updates found to have joined the operating system, a line each, cut
-    /// where the page ends.
+    /// YGG-353: the Updates page lists what a look for updates found to have joined the operating system, a line each; one that is
+    /// longer than the page goes on below (YGG-839).
     #[test]
     fn what_joined_the_system_is_listed_a_line_each() {
         let long = "a description of many words ".repeat(20);
@@ -2816,7 +3070,7 @@ mod tests {
         let head = format!("New in {}", super::catalog::system_name());
         let group = texts.iter().position(|(t, ..)| *t == head).expect("the group's head");
         let lines: Vec<_> = texts[group + 2..].iter().map(|(t, _, cut)| (t.as_str(), *cut)).collect();
-        assert_eq!(lines, [("Notes", false), ("Text in tabs", false), ("libexample", false), (long.as_str(), true)]);
+        assert_eq!(lines, [("Notes", false), ("Text in tabs", false), ("libexample", false), (long.as_str(), false)]);
     }
 
     /// YGG-540: what the last update left to do stands above the updates, and not while an update runs, which may be the repair.
@@ -3049,6 +3303,8 @@ mod tests {
         let changes = left("1-1 -> 2-1");
         assert_eq!((changes.len(), changes.iter().all(|x| *x == changes[0])), (3, true), "{texts:?}");
         assert!(changes[0] >= all[0] + 260.0);
+        let cut = texts.iter().any(|(_, at, cut)| *cut || at.right() > 700.0);
+        assert!(!cut, "the long one goes on under itself: {texts:?}");
     }
 
     /// YGG-562: the card of a whole update says so, and not "Updating All updates".

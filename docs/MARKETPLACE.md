@@ -2,6 +2,20 @@
 
 An app store laid out like the macOS one: **Discover** (featured cards, then picks for Create, Work, Play and Develop), the four tabs, **Categories** (every sub-category with its count), **Updates**, search, and an app page with a Get / Open button, the source, review notes and what installing will run.
 
+## The window
+In a window under 760 points wide (a small one, or a larger one with large text: at 200 % a point is two pixels) there is no sidebar.
+Its pages are tabs in the top strip then, level with the window buttons, and the search is below them. What has no room goes sideways
+or on below, and nothing is cut short with dots: the tabs (the wheel, two fingers, a drag), the featured cards, the categories, an
+app's buttons and the lists of packages go sideways (two fingers, a drag, Shift and the wheel), and names and descriptions go on in a
+second line (up to eight lines, so that an app of an added source cannot fill the page). In a low window the sidebar scrolls. The
+window opens as many times larger as the text, as far as the screen has room, and is never smaller than 560 x 380 points, unless the
+screen is.
+
+`every_page_fits_every_window` (`packages/market/src/sizes.rs`) lays out every page with made-up apps in six window sizes, with text from
+100 to 250 % and in a font as wide as OpenDyslexic, and finds words or controls that overlap, are cut off or cannot be reached, by
+mouse or by keyboard. A page or a dialog that is new belongs in its list (`places`). The tabs and the rows that go sideways are
+`packages/yggdrasil-ui/src/sideways.rs`, which the Task Manager uses too.
+
 ## How installing works
 No hidden installs: an app's page says what Get runs, `sudo pacman -S --needed ...` (the package repositories; Source on the page names the one, "Labyrinth OS repository" or "Arch repositories", by the package lists on this computer), `yay -S --needed ...` (the AUR: `yay` is the AUR helper installed on this system), `flatpak install -y flathub ...`, or the operating system's component command (its own components). Where it runs depends on whose app it is:
 

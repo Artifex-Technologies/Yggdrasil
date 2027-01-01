@@ -2,6 +2,7 @@
 
 use super::*;
 use record::{clock, Bars, Busy, Kept, Moment, View, SPANS};
+use yggdrasil_ui::sideways::Tab;
 
 pub fn days(d: u32) -> String {
     if d == 1 {
@@ -77,14 +78,7 @@ impl App {
             ui.set_min_height(28.0);
             ui.spacing_mut().item_spacing.x = 4.0;
             for (which, words) in [(false, "Since they started"), (true, "What was busy")] {
-                let words_on = tab_words(ui, words, if which == busy { pal.text } else { pal.dim });
-                let (rect, resp) = ui.allocate_exact_size(vec2(words_on.size().x + 18.0, 26.0), Sense::click());
-                if which == busy || resp.hovered() {
-                    ui.painter().rect_filled(rect, CornerRadius::same(8), if which == busy { pal.select } else { pal.hover });
-                }
-                ui.painter().galley(rect.center() - words_on.size() / 2.0, words_on, pal.text);
-                table::one_of(&resp, egui::Role::Tab, which == busy, words);
-                if resp.clicked() {
+                if (Tab { name: words, number: None }).show(ui, pal, which == busy, 26.0).clicked() {
                     self.busy_shown = Some(which);
                 }
             }
