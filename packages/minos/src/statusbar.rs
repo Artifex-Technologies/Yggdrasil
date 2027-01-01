@@ -398,21 +398,20 @@ impl StatusBar {
             Kind::Drives => None,
             Kind::Results | Kind::Listing if d.file_bytes == 0 && d.folders > 0 => None,
             Kind::Results | Kind::Listing => {
-                let tip = (d.folders > 0).then_some("Folders are not counted here");
+                let tip = (d.folders > 0).then_some("Folders aren't counted here");
                 Some((listing::human_size(d.file_bytes), tip))
             }
             Kind::Stalls => Some((
                 format!("{} in files", listing::human_size(d.file_bytes)),
-                Some("This folder is on a network or cloud drive: only the files directly in it are counted, so the window never waits on the drive"),
+                Some("This folder is on a network or cloud drive, so only the files directly in it are counted"),
             )),
             Kind::Folder if d.folders == 0 => Some((listing::human_size(d.file_bytes), None)),
             Kind::Folder => match (self.total, &self.counted) {
-                (Some(t), Some(c)) if c.partial => Some((
-                    format!("{}+", listing::human_size(t)),
-                    Some("A network or cloud drive mounted inside is not counted"),
-                )),
+                (Some(t), Some(c)) if c.partial => {
+                    Some((format!("{}+", listing::human_size(t)), Some("A network or cloud drive mounted inside isn't counted")))
+                }
                 (Some(t), _) => Some((listing::human_size(t), None)),
-                _ => Some(("calculating…".into(), Some("Adding up what the folders hold"))),
+                _ => Some(("calculating…".into(), Some("Adding up the folder sizes"))),
             },
         }
     }

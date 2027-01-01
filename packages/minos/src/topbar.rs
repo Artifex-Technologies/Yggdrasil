@@ -287,7 +287,7 @@ pub(crate) fn command_bar(
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     ui.spacing_mut().item_spacing.x = 2.0;
                     if compact {
-                        let more = menu_button(ui, pal, Icon::Sort, "Sort, group, layout and preview pane", false);
+                        let more = menu_button(ui, pal, Icon::Sort, "Sort, group, layout, and preview pane", false);
                         egui::Popup::menu(&more).show(|ui| {
                             sort_menu(ui, &mut sort);
                             ui.separator();
@@ -455,7 +455,7 @@ impl PropsDlg {
             Some((b, partial)) => {
                 let mut s = bytes_line(b);
                 if partial {
-                    s.push_str("\nA network or cloud drive inside was not counted");
+                    s.push_str("\nA network or cloud drive inside isn't included");
                 }
                 s
             }
@@ -501,7 +501,7 @@ impl PropsDlg {
                     row(ui, "Name", f.name.clone());
                     row(ui, "Type", f.kind.clone());
                     let size = match (self.stalls, f.is_dir) {
-                        (true, true) => "Not counted: it is on a network or cloud drive".into(),
+                        (true, true) => "Not counted because it's on a network or cloud drive".into(),
                         (true, false) => bytes_line(f.size),
                         (false, _) => size,
                     };
@@ -513,7 +513,7 @@ impl PropsDlg {
                     row(ui, "Created", f.created.map(minos_core::fmt::local).unwrap_or_else(|| "Not recorded by this drive".into()));
                     row(ui, "Modified", f.modified.map(minos_core::fmt::local).unwrap_or_default());
                     if !f.tags.is_empty() {
-                        let why = if f.listed { "\nKept by Minos: this drive cannot hold tags" } else { "" };
+                        let why = if f.listed { "\nKept by Minos because this drive can't store tags" } else { "" };
                         row(ui, "Tags", format!("{}{why}", f.tags.join(", ")));
                     }
                     row(ui, "Permissions", format!("{}\n{}", f.mode, f.access));
@@ -521,11 +521,11 @@ impl PropsDlg {
                 }
                 None if self.paths.len() == 1 => {
                     row(ui, "Location", self.location.clone());
-                    row(ui, "", "Waiting for the drive to answer...".into());
+                    row(ui, "", "Waiting for the drive to respond...".into());
                 }
                 _ => {
                     row(ui, "Items", format!("{} selected", self.paths.len()));
-                    let size = if self.stalls { "Not counted: they are on a network or cloud drive".into() } else { size };
+                    let size = if self.stalls { "Not counted because they're on a network or cloud drive".into() } else { size };
                     row(ui, "Size", size);
                     if !self.stalls {
                         row(ui, "Contains", contains);

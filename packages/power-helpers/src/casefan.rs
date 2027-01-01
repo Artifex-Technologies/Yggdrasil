@@ -180,7 +180,7 @@ pub fn cpu_temp(ctx: &Ctx, root: &Path) -> Result<i64, Fail> {
             }
         }
     }
-    Err(Fail::Sensor("the processor's temperature cannot be read".into()))
+    Err(Fail::Sensor("couldn't read the processor's temperature".into()))
 }
 
 /// The first NVIDIA card's temperature, through libnvidia-ml (no X server needed).
@@ -190,13 +190,13 @@ impl Gpu {
     pub fn open(ctx: &Ctx) -> Result<Gpu, Fail> {
         match Card::open(ctx) {
             Ok(c) => Ok(Gpu(c)),
-            Err(OpenError::Library(e)) => Err(Fail::Sensor(format!("libnvidia-ml is not available ({e})"))),
-            Err(_) => Err(Fail::Sensor("the graphics card cannot be reached through NVML".into())),
+            Err(OpenError::Library(e)) => Err(Fail::Sensor(format!("libnvidia-ml isn't available ({e})"))),
+            Err(_) => Err(Fail::Sensor("couldn't reach the graphics card through NVML".into())),
         }
     }
 
     pub fn temp(&self) -> Result<i64, Fail> {
-        self.0.temp().map(|t| t as i64).map_err(|_| Fail::Sensor("the graphics card's temperature cannot be read".into()))
+        self.0.temp().map(|t| t as i64).map_err(|_| Fail::Sensor("couldn't read the graphics card's temperature".into()))
     }
 }
 
@@ -209,19 +209,19 @@ fn curve_json(c: &[[i64; 2]]) -> Json {
 pub fn check_curve(pts: &Json) -> Result<Curve, String> {
     let a = match pts {
         Json::Arr(a) if (2..=8).contains(&a.len()) => a,
-        _ => return Err("a curve has 2 to 8 points".into()),
+        _ => return Err("a curve must have 2 to 8 points".into()),
     };
     let mut out = Vec::new();
     for pt in a {
         let (t, p) = match pt.arr().map(|v| v.as_slice()) {
             Some([t, p]) => match (t.int(), p.int()) {
                 (Some(t), Some(p)) => (t, p),
-                _ => return Err("each point is [degrees, percent]".into()),
+                _ => return Err("each point must be [degrees, percent]".into()),
             },
-            _ => return Err("each point is [degrees, percent]".into()),
+            _ => return Err("each point must be [degrees, percent]".into()),
         };
         if !(20..=100).contains(&t) || !(0..=100).contains(&p) {
-            return Err("temperatures are 20-100 C and speeds 0-100 %".into());
+            return Err("temperatures must be 20-100 C and speeds 0-100 %".into());
         }
         out.push([t, p]);
     }
@@ -230,7 +230,7 @@ pub fn check_curve(pts: &Json) -> Result<Curve, String> {
             return Err("the temperatures must rise from point to point".into());
         }
         if w[1][1] < w[0][1] {
-            return Err("the speed may not drop as the temperature rises".into());
+            return Err("the speed can't drop as the temperature rises".into());
         }
     }
     Ok(out)

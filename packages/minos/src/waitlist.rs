@@ -95,7 +95,7 @@ impl WaitList {
         let (tx, rx) = channel();
         let (ctx, drive) = (ctx.clone(), self.drive.clone());
         std::thread::spawn(move || {
-            let _ = tx.send(CloudDrive::new(drive).ok_or_else(|| "There is no home folder.".into()).and_then(job));
+            let _ = tx.send(CloudDrive::new(drive).ok_or_else(|| "There's no home folder.".into()).and_then(job));
             ctx.request_repaint();
         });
         (self.doing, self.said) = (Some(rx), None);
@@ -106,12 +106,12 @@ impl WaitList {
             Do::Cancel => self.sure = None,
             Do::Ask(name, at) => (self.sure, self.asked) = (Some((name, at)), true),
             Do::Retry(names) => self.start(ctx, move |drive| match uploads::retry(&drive, &names)? {
-                1 => Ok("Sending it again...".into()),
-                n => Ok(format!("Sending {n} files again...")),
+                1 => Ok("Uploading it again...".into()),
+                n => Ok(format!("Uploading {n} files again...")),
             }),
             Do::Keep(upload) => {
                 self.sure = None;
-                self.start(ctx, move |drive| uploads::keep_here(&drive, &upload).map(|at| format!("It is in {} now.", held::short(&at))));
+                self.start(ctx, move |drive| uploads::keep_here(&drive, &upload).map(|at| format!("It's now in {}.", held::short(&at))));
             }
         }
     }
@@ -148,7 +148,7 @@ impl WaitList {
             };
             match &list {
                 None => {
-                    ui.label("Looking...");
+                    ui.label("Checking...");
                 }
                 Some(l) => {
                     ui.add(egui::Label::new(summary(l, &label)).wrap());
@@ -246,8 +246,8 @@ impl WaitList {
         ui.data_mut(|d| d.insert_temp(high, whole.inner));
         if let Some(to) = u.keep.as_ref().filter(|_| sure) {
             let text = format!(
-                "Stop uploading it? The file is moved to {} and stays on this computer only. What {label} has of it stays as it is. \
-                 Nothing is deleted.",
+                "Stop uploading it? The file will be moved to {} and kept only on your computer. What {label} already has of it won't \
+                 change. Nothing will be deleted.",
                 held::short(to)
             );
             ui.add_space(4.0);
@@ -255,8 +255,8 @@ impl WaitList {
             // in a line of its own: a double click on the button above hits neither
             let named = |a: smallwin::Answer<Do>, does: &str| a.on(free).named(format!("{does} {name}"));
             let cancel = smallwin::quiet("Cancel", Do::Cancel).focus(std::mem::take(&mut self.asked));
-            let stop = smallwin::main("Move it and stop", Do::Keep(Box::new(u.clone())));
-            let line = [named(cancel, "Go on uploading"), named(stop, "Move to this computer and stop uploading")];
+            let stop = smallwin::main("Move and stop", Do::Keep(Box::new(u.clone())));
+            let line = [named(cancel, "Keep uploading"), named(stop, "Move to your computer and stop uploading")];
             if let Some(pressed) = smallwin::answers(ui, pal, line) {
                 *what = Some(pressed);
             }
@@ -267,13 +267,13 @@ impl WaitList {
     fn state(&self, u: &Upload, label: &str) -> String {
         match &u.state {
             State::Failed(cause) => cause.text(label, self.keeps_drafts),
-            State::Uploading => "Uploading now".into(),
+            State::Uploading => "Uploading".into(),
             State::Waiting if self.list.as_ref().is_some_and(|l| l.on) => match u.at {
                 // the running rclone does not know of it
-                At::Cache => "Waits for the drive's next start".into(),
-                _ => "Waits for its turn".into(),
+                At::Cache => "Waiting for the drive's next start".into(),
+                _ => "Waiting for its turn".into(),
             },
-            State::Waiting => "Waits for the drive".into(),
+            State::Waiting => "Waiting for the drive".into(),
         }
     }
 
@@ -313,17 +313,17 @@ fn summary(l: &List, label: &str) -> String {
     let (n, failed) = (l.uploads.len(), l.uploads.iter().filter(|u| matches!(u.state, State::Failed(_))).count());
     let mut out = match n {
         0 if l.silent => String::new(),
-        0 => return format!("Nothing waits for {label}."),
-        1 => "1 file is so far on this computer only.".into(),
-        n => format!("{n} files are so far on this computer only."),
+        0 => return format!("Nothing is waiting for {label}."),
+        1 => "1 file is only on your computer so far.".into(),
+        n => format!("{n} files are only on your computer so far."),
     };
     if failed > 0 {
         out += &format!(" {failed} failed.");
     }
     if l.silent {
-        out += &format!(" {label} does not say what it still has to upload.");
+        out += &format!(" {label} isn't reporting what it still has to upload.");
     } else if !l.on {
-        out += &format!(" {label} is off. They go in once it is on.");
+        out += &format!(" {label} is off. {} be uploaded when it's on.", if n == 1 { "It'll" } else { "They'll" });
     }
     out.trim_start().into()
 }
@@ -421,7 +421,7 @@ mod tests {
             ],
         );
         assert_eq!(s.focus, "Close");
-        assert!(s.says("3 files are so far on this computer only. 2 failed."), "{:?}", s.parts);
+        assert!(s.says("3 files are only on your computer so far. 2 failed."), "{:?}", s.parts);
         assert!(s.says("To stop an upload without losing the file, unmount Work"), "{:?}", s.parts);
         let mut buttons = s.buttons();
         buttons.sort();
@@ -439,7 +439,7 @@ mod tests {
         let since = fmt::local(std::time::UNIX_EPOCH);
         let heard = format!("a.txt, Docs, {}, since {since}. ", listing::human_size(2_000_000));
         s.to(&heard);
-        assert!(s.focus.ends_with("There is no room left in Work."), "{}", s.focus);
+        assert!(s.focus.ends_with("There's no space left in Work."), "{}", s.focus);
         s.to("c.txt, ");
         for button in can {
             s.to(button);
@@ -450,16 +450,16 @@ mod tests {
         // it is asked first, and Escape is the way back from that
         s.to("Stop uploading b.txt");
         s.draw(Some(Key::Enter));
-        assert!(s.says("Nothing is deleted") && s.says("/nowhere/Cloud/Work (not uploaded)"), "{:?}", s.parts);
-        assert!(s.list.doing.is_none() && s.buttons().contains(&"Move to this computer and stop uploading b.txt"));
-        assert_eq!(s.focus, "Go on uploading b.txt");
+        assert!(s.says("Nothing will be deleted") && s.says("/nowhere/Cloud/Work (not uploaded)"), "{:?}", s.parts);
+        assert!(s.list.doing.is_none() && s.buttons().contains(&"Move to your computer and stop uploading b.txt"));
+        assert_eq!(s.focus, "Keep uploading b.txt");
         assert!(s.draw(Some(Key::Escape)).is_none());
-        assert!(!s.says("Nothing is deleted"));
+        assert!(!s.says("Nothing will be deleted"));
         // the made-up drive has no rclone
         s.to("Retry a.txt");
         s.draw(Some(Key::Enter));
         let t = Instant::now();
-        while !s.says("The drive's rclone does not answer.") {
+        while !s.says("The drive's rclone isn't responding.") {
             assert!(t.elapsed() < Duration::from_secs(20), "{:?}", s.parts);
             std::thread::sleep(Duration::from_millis(10));
             s.draw(None);
@@ -490,14 +490,15 @@ mod tests {
     fn what_becomes_of_the_files_is_told() {
         let waits = |n| vec![upload("a.txt", State::Waiting, At::Cache); n];
         for (on, silent, n, want) in [
-            (true, false, 0, "Nothing waits for Work."),
-            (true, true, 0, "Work does not say what it still has to upload."),
-            (true, false, 1, "1 file is so far on this computer only."),
-            (false, false, 2, "2 files are so far on this computer only. Work is off. They go in once it is on."),
+            (true, false, 0, "Nothing is waiting for Work."),
+            (true, true, 0, "Work isn't reporting what it still has to upload."),
+            (true, false, 1, "1 file is only on your computer so far."),
+            (false, false, 1, "1 file is only on your computer so far. Work is off. It'll be uploaded when it's on."),
+            (false, false, 2, "2 files are only on your computer so far. Work is off. They'll be uploaded when it's on."),
         ] {
             assert_eq!(summary(&List { on, silent, uploads: waits(n) }, "Work"), want);
         }
         let s = Shown::new(false, waits(1));
-        assert!(s.says("Waits for the drive") && !s.says("unmount Work") && !s.buttons().iter().any(|b| b.starts_with("Retry")));
+        assert!(s.says("Waiting for the drive") && !s.says("unmount Work") && !s.buttons().iter().any(|b| b.starts_with("Retry")));
     }
 }

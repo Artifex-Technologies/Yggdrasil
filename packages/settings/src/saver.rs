@@ -47,7 +47,7 @@ pub fn group(ui: &mut egui::Ui, pal: &Palette, now: Option<Kind>, on: bool) -> O
         });
         if !on {
             ui.add_space(6.0);
-            let words = "It is off. Choose a time under Screensaver after to turn it on.";
+            let words = "The screensaver is off. To turn it on, choose a time for “Screensaver after”.";
             ui.add(egui::Label::new(egui::RichText::new(words).size(12.5).color(pal.dim)).wrap());
         }
         ui.add_space(4.0);
@@ -67,7 +67,7 @@ mod tests {
             let texts = ui::headless::frame(&ctx, events, |ui| clicked = clicked.or(group(ui, &pal, now, on)));
             (clicked, texts)
         };
-        let off = |texts: &[(String, egui::Rect)]| texts.iter().any(|(t, _)| t.starts_with("It is off."));
+        let off = |texts: &[(String, egui::Rect)]| texts.iter().any(|(t, _)| t.starts_with("The screensaver is off."));
         assert!(off(&frame(vec![], None, false).1));
         let (_, texts) = frame(vec![], None, true);
         assert!(!off(&texts));

@@ -44,9 +44,9 @@ const NUMLOCK_WORDS: [&str; 3] = ["On", "Off", "Remember"];
 /// Other makers' own tools, offered when installed, for what this page does not do yet (receivers, macros, button mapping).
 /// None is a lighting app: lighting is set here, so nobody is sent to another program for it.
 const TOOLS: [(&str, &str, &str); 3] = [
-    ("solaar", "Logitech devices", "Solaar: receivers, battery and the devices' own settings"),
-    ("ckb-next", "Corsair keyboards and mice", "ckb-next: macros, keys and DPI"),
-    ("piper", "Gaming mouse buttons", "Piper: Logitech, SteelSeries, Roccat and others"),
+    ("solaar", "Logitech devices", "Solaar: receivers, battery, and the devices' own settings"),
+    ("ckb-next", "Corsair keyboards and mice", "ckb-next: macros, keys, and DPI"),
+    ("piper", "Gaming mouse buttons", "Piper: Logitech, SteelSeries, Roccat, and others"),
 ];
 const OPENRAZER: &str = "openrazer-daemon";
 /// How long a colour must stay put in the picker before it is sent (it changes on every pixel of a drag).
@@ -388,7 +388,7 @@ impl State {
                         }
                         match &bus {
                             Some(b) => razer::apply_on(b, &id, &change),
-                            None => Err("The session bus could not be reached.".into()),
+                            None => Err("Couldn't connect to the session bus.".into()),
                         }
                     };
                     if let Err(e) = r {
@@ -410,22 +410,22 @@ impl State {
         let mut go = None;
         ui::group(ui, pal, None, |ui| {
             let mouse = if razer_mice {
-                "Pointer speed, acceleration, scrolling and buttons; DPI and polling rate"
+                "Pointer speed, acceleration, scrolling, buttons, DPI, and polling rate"
             } else {
-                "Pointer speed, acceleration, scrolling and buttons"
+                "Pointer speed, acceleration, scrolling, and buttons"
             };
             if ui::nav_row(ui, pal, true, "Mouse", Some(mouse), |_| {}) {
                 go = Some(Sub::Mouse);
             }
             let keys = if razer_keys {
-                "Key repeat and layout; shortcuts, spelling and languages"
+                "Key repeat, layout, shortcuts, spelling, and languages"
             } else {
-                "Key repeat, layout, lights off while dimmed; shortcuts, spelling and languages"
+                "Key repeat, layout, lights off while dimmed, shortcuts, spelling, and languages"
             };
             if ui::nav_row(ui, pal, false, "Keyboard", Some(keys), |_| {}) {
                 go = Some(Sub::Keyboard);
             }
-            if ui::nav_row(ui, pal, false, "Lighting", Some("The color and effect of keyboard, mouse and other lights"), |_| {}) {
+            if ui::nav_row(ui, pal, false, "Lighting", Some("Color and effects for keyboard, mouse, and other lights"), |_| {}) {
                 go = Some(Sub::Lighting);
             }
         });
@@ -451,7 +451,7 @@ impl State {
         ui::group(ui, pal, Some("Device software"), |ui| {
             for (n, o) in self.offers.iter().enumerate() {
                 let what = if o.note.is_empty() { format!("Not installed: {}.", o.components.join(", ")) } else { o.note.clone() };
-                let sub = if o.never { format!("{what} You said not to ask again.") } else { what };
+                let sub = if o.never { format!("{what} You chose not to be asked again.") } else { what };
                 let free = self.offer_busy.is_none();
                 ui::row(ui, pal, n == 0, &o.name, Some(&sub), |ui| {
                     if ui
@@ -464,7 +464,10 @@ impl State {
                         act = Some(("--install", o.id.clone()));
                     }
                     if o.never
-                        && ui.add_enabled(free, egui::Button::new("Ask again")).on_hover_text("Offer it again when it is missing").clicked()
+                        && ui
+                            .add_enabled(free, egui::Button::new("Ask again"))
+                            .on_hover_text("Offer this again when it isn't installed")
+                            .clicked()
                     {
                         act = Some(("--ask-again", o.id.clone()));
                     }
@@ -477,7 +480,7 @@ impl State {
             std::thread::spawn(move || {
                 // installing asks for the password in the desktop's password box and says how it went in a notification
                 if let Err(e) = sys::act(OFFERS, &[what, &id]) {
-                    let _ = tx.send(Msg::Note(if e.is_empty() { "That did not work.".into() } else { e }, true));
+                    let _ = tx.send(Msg::Note(if e.is_empty() { "That didn't work.".into() } else { e }, true));
                 }
                 let _ = tx.send(Msg::Offers(read_offers()));
                 c.request_repaint();
@@ -506,7 +509,7 @@ impl State {
         self.note(ui, pal);
         let mut conf = self.conf.clone();
         let mut commit = false;
-        ui::group(ui, pal, Some("Every mouse"), |ui| {
+        ui::group(ui, pal, Some("All mice"), |ui| {
             let base = Pointer::default();
             commit |= pointer_rows(ui, pal, &mut conf.all, &base, true);
             if !conf.all.is_empty() {
@@ -514,7 +517,7 @@ impl State {
                     ui,
                     pal,
                     false,
-                    "Back to the defaults",
+                    "Reset to defaults",
                     Some("The speed and scrolling of the mouse itself, with acceleration"),
                     |ui| {
                         if ui::quiet(ui, pal, "Reset").clicked() {
@@ -531,17 +534,17 @@ impl State {
         names.sort();
         names.dedup();
         if !names.is_empty() {
-            ui::group(ui, pal, Some("Each mouse"), |ui| {
+            ui::group(ui, pal, Some("Individual mice"), |ui| {
                 for (i, name) in names.iter().enumerate() {
                     let connected = self.mice.as_ref().is_some_and(|m| m.contains(name));
                     let mut own = conf.devices.contains_key(name);
                     let sub = match (own, connected) {
-                        (true, true) => "Its own settings",
-                        (true, false) => "Its own settings · not connected",
-                        (false, _) => "As every mouse",
+                        (true, true) => "Custom settings",
+                        (true, false) => "Custom settings · not connected",
+                        (false, _) => "Uses the settings for all mice",
                     };
                     ui::row(ui, pal, i == 0, &input::pretty(name), Some(sub), |ui| {
-                        if ui::switch(ui, pal, &mut own).on_hover_text("Settings of its own").changed() {
+                        if ui::switch(ui, pal, &mut own).on_hover_text("Use custom settings for this mouse").changed() {
                             if own {
                                 // it starts from what every mouse does now
                                 let all = &conf.all;
@@ -571,7 +574,7 @@ impl State {
         }
         if self.comp == Comp::Other {
             ui.add_space(6.0);
-            ui.label(RichText::new("Kept, and used from your next sign-in to Yggdrasil.").size(12.0).color(pal.dim));
+            ui.label(RichText::new("Saved. Takes effect the next time you sign in to Yggdrasil.").size(12.0).color(pal.dim));
         }
         if commit {
             self.apply_input(conf, ctx);
@@ -580,8 +583,8 @@ impl State {
             let was = yggdrasil_conf::PanelConf::load();
             let mut panel = was;
             ui::group(ui, pal, Some("Touchpad"), |ui| {
-                let what = "Swipe up with three fingers to open it, down to close it. Off: the swipe goes to the app";
-                ui::row(ui, pal, true, "Three fingers open the start menu", Some(what), |ui| {
+                let what = "Swipe up with three fingers to open it, or down to close it. When off, the swipe goes to the app";
+                ui::row(ui, pal, true, "Open the start menu with three fingers", Some(what), |ui| {
                     ui::switch(ui, pal, &mut panel.start_swipe);
                 });
             });
@@ -599,7 +602,7 @@ impl State {
         // Find my mouse (the panel; ~/.config/yggdrasil/tools.conf)
         let mut tools = yggdrasil_conf::tools::ToolsConf::load();
         ui::group(ui, pal, Some("Tools"), |ui| {
-            ui::row(ui, pal, true, "Find my mouse", Some("Press Ctrl twice: a spotlight shows where the pointer is"), |ui| {
+            ui::row(ui, pal, true, "Find my mouse", Some("Press Ctrl twice to show a spotlight on the pointer"), |ui| {
                 if ui::switch(ui, pal, &mut tools.find_mouse).changed() {
                     let _ = tools.save();
                 }
@@ -616,7 +619,7 @@ impl State {
         let mut commit = false;
         ui::group(ui, pal, Some("Typing"), |ui| {
             let mut delay = conf.repeat_delay.unwrap_or(input::DEFAULT_REPEAT_DELAY) as f32;
-            ui::row(ui, pal, true, "Repeat delay", Some("How long a key is held before it repeats"), |ui| {
+            ui::row(ui, pal, true, "Repeat delay", Some("How long you hold a key before it repeats"), |ui| {
                 let r = ui::slider_range(ui, pal, &mut delay, 150.0..=1000.0, " ms");
                 if released(&r) {
                     conf.repeat_delay = Some(delay.round() as u32);
@@ -624,8 +627,8 @@ impl State {
                 }
             });
             let mut rate = conf.repeat_rate.unwrap_or(input::DEFAULT_REPEAT_RATE) as f32;
-            ui::row(ui, pal, false, "Repeat rate", Some("Characters a second while it repeats"), |ui| {
-                let r = ui::slider_range(ui, pal, &mut rate, 5.0..=60.0, " a second");
+            ui::row(ui, pal, false, "Repeat rate", Some("Characters per second while a key repeats"), |ui| {
+                let r = ui::slider_range(ui, pal, &mut rate, 5.0..=60.0, "/s");
                 if released(&r) {
                     conf.repeat_rate = Some(rate.round() as u32);
                     commit = true;
@@ -637,7 +640,7 @@ impl State {
                 pal,
                 false,
                 "Num Lock at sign-in",
-                Some("What the number pad does at the login screen and when the desktop starts"),
+                Some("Num Lock's setting at the login screen and when the desktop starts"),
                 |ui| {
                     let at = NUMLOCKS.iter().position(|n| *n == now).unwrap_or(0);
                     if let Some(i) = ui::segmented(ui, pal, &NUMLOCK_WORDS, at) {
@@ -646,11 +649,11 @@ impl State {
                     }
                 },
             );
-            ui::row(ui, pal, false, "Try it", Some("Hold a key down in the box"), |ui| {
+            ui::row(ui, pal, false, "Try it", Some("Hold down a key in the box"), |ui| {
                 ui::field(ui, pal, &mut self.try_text, "Type here", 220.0, false);
             });
             if conf.repeat_delay.is_some() || conf.repeat_rate.is_some() {
-                ui::row(ui, pal, false, "Back to the defaults", Some("600 ms, then 25 a second"), |ui| {
+                ui::row(ui, pal, false, "Reset to defaults", Some("600 ms, then 25 per second"), |ui| {
                     if ui::quiet(ui, pal, "Reset").clicked() {
                         conf.repeat_delay = None;
                         conf.repeat_rate = None;
@@ -677,7 +680,10 @@ impl State {
                 pal,
                 true,
                 "Keyboard and mouse lights off while dimmed",
-                Some("Also while the screen is off or shows the screensaver; they come back with you. Razer keyboards, mice and mouse mats (OpenRazer) and laptop keyboard backlights"),
+                Some(
+                    "Also while the screen is off or the screensaver is on. They turn back on when you return. Works with Razer keyboards, \
+                     mice, and mouse mats (OpenRazer) and laptop keyboard backlights",
+                ),
                 |ui| {
                     if ui::switch(ui, pal, &mut lights).changed() {
                         let (tx, c) = (self.tx.clone(), ctx.clone());
@@ -709,7 +715,7 @@ impl State {
                 pal,
                 true,
                 "Layout",
-                Some("For every account on this computer, and the sign-in screen; asks for your password"),
+                Some("For every account on your computer and the login screen. You'll be asked for your password"),
                 |ui| {
                     egui::ComboBox::from_id_salt("kb-layout")
                         .width(240.0_f32.min(ui.available_width()))
@@ -733,7 +739,7 @@ impl State {
                         mine.iter().find(|(c, _, _)| c == v).map(|(_, _, d)| d.clone()).unwrap_or_else(|| v.to_string())
                     }
                 };
-                ui::row(ui, pal, false, "Variant", Some("Dvorak, Colemak, international and the like"), |ui| {
+                ui::row(ui, pal, false, "Variant", Some("Such as Dvorak, Colemak, or international"), |ui| {
                     egui::ComboBox::from_id_salt("kb-variant")
                         .width(240.0_f32.min(ui.available_width()))
                         .selected_text(vname(&now.variant))
@@ -788,7 +794,7 @@ impl State {
                     pal,
                     next_first(),
                     "DPI",
-                    Some("How far the pointer goes for an inch of the mouse; Pointer speed comes on top"),
+                    Some("How far the pointer moves for each inch you move the mouse. Pointer speed is applied on top"),
                     |ui| {
                         let r = ui::slider_range(ui, pal, &mut v, 100.0..=dpi.max as f32, "");
                         if released(&r) {
@@ -807,7 +813,7 @@ impl State {
                     pal,
                     next_first(),
                     "Polling rate",
-                    Some("How often a second the mouse reports; higher is smoother and uses more battery"),
+                    Some("How many times per second the mouse reports its position. Higher is smoother but uses more battery"),
                     |ui| {
                         if let Some(i) = ui::segmented(ui, pal, &refs, sel) {
                             todo.push(Change::Poll(rates[i]));
@@ -836,14 +842,21 @@ impl State {
                 pal,
                 true,
                 "Match the desktop's color",
-                Some("The lights take the accent color chosen in Appearance. Off: a color of your own"),
+                Some("Lights use the accent color from Appearance. When off, you choose the color"),
                 |ui| {
                     ui::switch(ui, pal, &mut conf.match_accent);
                 },
             );
-            ui::row(ui, pal, false, "All devices together", Some("One choice for every light. Off: each device has its own"), |ui| {
-                ui::switch(ui, pal, &mut conf.together);
-            });
+            ui::row(
+                ui,
+                pal,
+                false,
+                "All devices together",
+                Some("Use the same settings for every light. When off, each device has its own"),
+                |ui| {
+                    ui::switch(ui, pal, &mut conf.together);
+                },
+            );
         });
         // the colours in use: the last few chosen, then what the devices show now
         let mut recent = conf.recent.clone();
@@ -862,7 +875,7 @@ impl State {
             let note = together_note(&devices, &l);
             let row = LightRow {
                 salt: "",
-                title: "Every device",
+                title: "All devices",
                 own_colour,
                 accent,
                 recent: &recent,
@@ -892,9 +905,9 @@ impl State {
                 ui,
                 pal,
                 if matches!(self.razer, Razer::Devices(_)) {
-                    "No device with lights is attached. What you choose is kept and shown when one is."
+                    "No device with lights is connected. Your choice is saved and used when you connect one."
                 } else {
-                    "No lighting driver answers (Razer devices need OpenRazer, in Agora). What you choose is kept."
+                    "No lighting driver is responding (Razer devices need OpenRazer, available in Agora). Your choice is saved."
                 },
             );
         }
@@ -941,18 +954,18 @@ impl State {
         let (title, sub, start) = match &self.razer {
             Razer::Missing | Razer::Devices(_) => return,
             Razer::Loading(at) if at.elapsed() < Duration::from_secs(6) => return,
-            Razer::Loading(_) => ("Razer devices", "OpenRazer's daemon did not answer".to_string(), false),
-            Razer::Stopped => ("Razer devices", "OpenRazer's daemon is not running".to_string(), true),
+            Razer::Loading(_) => ("Razer devices", "OpenRazer isn't responding".to_string(), false),
+            Razer::Stopped => ("Razer devices", "OpenRazer isn't running".to_string(), true),
             Razer::Failed(e) => ("Razer devices", e.clone(), false),
         };
         let mut again = false;
         let mut run = false;
         ui::group(ui, pal, None, |ui| {
             ui::row(ui, pal, true, title, Some(&sub), |ui| {
-                if start && ui::quiet(ui, pal, "Start it").clicked() {
+                if start && ui::quiet(ui, pal, "Start").clicked() {
                     run = true;
                 }
-                if ui::quiet(ui, pal, "Look again").clicked() {
+                if ui::quiet(ui, pal, "Refresh").clicked() {
                     again = true;
                 }
             });
@@ -978,7 +991,7 @@ impl State {
             ui.add_space(10.0);
             ui::beside(ui, |ui| {
                 ui.label(
-                    RichText::new("Lights, DPI and polling rate: install support for your devices from Agora > Devices.")
+                    RichText::new("To control lights, DPI, and polling rate, install support for your devices from Agora > Devices.")
                         .size(12.5)
                         .color(pal.dim),
                 );
@@ -1014,7 +1027,7 @@ fn pointer_rows(ui: &mut egui::Ui, pal: &Palette, p: &mut Pointer, base: &Pointe
     let now = p.over(base);
     let mut changed = false;
     let mut speed = (now.sensitivity.unwrap_or(0.0) * 100.0) as f32;
-    ui::row(ui, pal, first, "Pointer speed", Some("0 % is the mouse's own speed"), |ui| {
+    ui::row(ui, pal, first, "Pointer speed", Some("0 % is the mouse's normal speed"), |ui| {
         let r = ui::slider_range(ui, pal, &mut speed, -100.0..=100.0, " %");
         if released(&r) {
             p.sensitivity = Some((speed.round() / 100.0) as f64);
@@ -1027,7 +1040,10 @@ fn pointer_rows(ui: &mut egui::Ui, pal: &Palette, p: &mut Pointer, base: &Pointe
         pal,
         false,
         "Mouse acceleration",
-        Some("Faster movements take the pointer further. Off: it goes exactly as far as the mouse, as most games want"),
+        Some(
+            "The pointer moves farther when you move the mouse faster. When off, it moves exactly as far as the mouse, which is best for \
+             most games",
+        ),
         |ui| {
             if ui::switch(ui, pal, &mut accel).changed() {
                 p.accel = Some(if accel { Accel::Adaptive } else { Accel::Flat });
@@ -1036,7 +1052,7 @@ fn pointer_rows(ui: &mut egui::Ui, pal: &Palette, p: &mut Pointer, base: &Pointe
         },
     );
     let mut scroll = (now.scroll_factor.unwrap_or(1.0) * 100.0) as f32;
-    ui::row(ui, pal, false, "Scroll speed", Some("100 % is the mouse's own"), |ui| {
+    ui::row(ui, pal, false, "Scroll speed", Some("100 % is the mouse's normal speed"), |ui| {
         let r = ui::slider_range(ui, pal, &mut scroll, 10.0..=500.0, " %");
         if released(&r) {
             p.scroll_factor = Some((scroll.round() / 100.0) as f64);
@@ -1044,14 +1060,14 @@ fn pointer_rows(ui: &mut egui::Ui, pal: &Palette, p: &mut Pointer, base: &Pointe
         }
     });
     let mut natural = now.natural_scroll.unwrap_or(false);
-    ui::row(ui, pal, false, "Natural scrolling", Some("The page follows the wheel, as on a touchpad"), |ui| {
+    ui::row(ui, pal, false, "Natural scrolling", Some("Content moves in the direction you scroll, as on a touchpad"), |ui| {
         if ui::switch(ui, pal, &mut natural).changed() {
             p.natural_scroll = Some(natural);
             changed = true;
         }
     });
     let left = now.left_handed.unwrap_or(false);
-    ui::row(ui, pal, false, "Main button", Some("Right for the left hand"), |ui| {
+    ui::row(ui, pal, false, "Main button", Some("Choose Right if you use the mouse with your left hand"), |ui| {
         if let Some(i) = ui::segmented(ui, pal, &["Left", "Right"], left as usize) {
             p.left_handed = Some(i == 1);
             changed = true;
@@ -1082,7 +1098,7 @@ struct LightRow<'a> {
 
 /// Said of an effect the lighting service draws.
 fn drawn_line() -> String {
-    format!("Drawn by the lighting service, {} frames a second while it is chosen", lights::draw::FPS)
+    format!("The lighting service runs this effect at {} frames per second while it's selected", lights::draw::FPS)
 }
 
 /// What the effect row says when every device shows one choice: the devices that cannot show the effect (they show the
@@ -1094,7 +1110,7 @@ fn together_note(devices: &[razer::Device], l: &Light) -> Option<String> {
     let without = names(&|d| !lights::plan::can_show(d, l.effect));
     if !without.is_empty() && l.effect != LightEffect::Off {
         let (has, shows) = (plural(&without, "has", "have"), plural(&without, "shows", "show"));
-        lines.push(format!("{} {has} no such effect and {shows} the nearest", without.join(", ")));
+        lines.push(format!("{} {has} no such effect and {shows} the closest one", without.join(", ")));
     }
     let shown = l.shown_colours();
     let one_only = names(&|d| {
@@ -1106,7 +1122,7 @@ fn together_note(devices: &[razer::Device], l: &Light) -> Option<String> {
     let drawn = names(&|d| lights::plan::drawn_effect(d, l.effect).is_some());
     if !drawn.is_empty() {
         let fps = lights::draw::FPS;
-        lines.push(format!("drawn for {} by the lighting service, {fps} frames a second while it is chosen", drawn.join(", ")));
+        lines.push(format!("the lighting service runs this effect on {} at {fps} frames per second while it's selected", drawn.join(", ")));
     }
     let mut text = lines.join("; ");
     if let Some(first) = text.get(..1) {
@@ -1144,9 +1160,9 @@ fn light_rows(
         });
         if l.effect.has_speed() {
             let sub = if l.effect == LightEffect::Reactive {
-                "How long a key stays lit after it was pressed"
+                "How long a key stays lit after you press it"
             } else {
-                "How fast the lights come and go"
+                "How fast the lights change"
             };
             ui::row(ui, pal, false, "Speed", Some(sub), |ui| {
                 let labels: Vec<&str> = LightSpeed::ALL.iter().map(|s| s.label()).collect();
@@ -1169,9 +1185,9 @@ fn light_rows(
             let sub = match shown {
                 Colours::One => None,
                 Colours::Two => Some(match l.effect {
-                    LightEffect::Breathing => "A breath in each by turns",
-                    LightEffect::Flame => "The first in the flames' core, the second at their tips",
-                    _ => "Each light in one of them",
+                    LightEffect::Breathing => "Alternates between the two colors",
+                    LightEffect::Flame => "The first color is the core of the flames, the second the tips",
+                    _ => "Each light uses one of the two",
                 }),
                 Colours::Random => Some("A new color each time"),
             };
@@ -1185,7 +1201,7 @@ fn light_rows(
         }
         if l.effect.coloured() && shown != Colours::Random {
             let sub = if own_colour {
-                "A code works too: #7c54d6, 124,84,214, rgb(124 84 214), hsl(258 62% 59%)"
+                "You can also enter a code: #7c54d6, 124,84,214, rgb(124 84 214), or hsl(258 62% 59%)"
             } else {
                 "The desktop's accent color"
             };
@@ -1251,7 +1267,7 @@ fn read_razer(installed: bool) -> Razer {
     }
     match razer::list_on(&bus) {
         Ok(l) => Razer::Devices(l),
-        Err(e) => Razer::Failed(format!("OpenRazer's daemon did not answer: {e}")),
+        Err(e) => Razer::Failed(format!("OpenRazer isn't responding: {e}")),
     }
 }
 
@@ -1341,7 +1357,7 @@ mod tests {
                 s.mouse_page(ui, &pal, &c)
             });
             assert!(drawn.iter().any(|(t, _)| t == "Pointer speed"));
-            assert_eq!(drawn.iter().any(|(t, _)| t == "Three fingers open the start menu"), touchpad);
+            assert_eq!(drawn.iter().any(|(t, _)| t == "Open the start menu with three fingers"), touchpad);
         }
     }
 
@@ -1361,24 +1377,29 @@ mod tests {
         let fps = lights::draw::FPS;
         assert_eq!(
             note(LightEffect::Flame, Colours::One).unwrap(),
-            format!("Drawn for Razer Keyboard (example), Razer Mouse (example) by the lighting service, {fps} frames a second while it is chosen")
+            format!(
+                "The lighting service runs this effect on Razer Keyboard (example), Razer Mouse (example) at {fps} frames per second while it's selected"
+            )
         );
         assert_eq!(
             note(LightEffect::Breathing, Colours::Random).unwrap(),
-            format!("Drawn for Razer Mouse (example) by the lighting service, {fps} frames a second while it is chosen"),
+            format!("The lighting service runs this effect on Razer Mouse (example) at {fps} frames per second while it's selected"),
             "the keyboard breathes in random colours itself"
         );
-        assert_eq!(note(LightEffect::Reactive, Colours::One).unwrap(), "Razer Mouse (example) has no such effect and shows the nearest");
+        assert_eq!(
+            note(LightEffect::Reactive, Colours::One).unwrap(),
+            "Razer Mouse (example) has no such effect and shows the closest one"
+        );
         // without frames, the mouse shows one colour for a flame
         let mut devices = devices;
         devices[1].matrix = None;
         let note = together_note(&devices, &Light { effect: LightEffect::Stars, colours: Colours::Two, ..Light::of([1, 2, 3]) });
-        assert_eq!(note.unwrap(), "Razer Mouse (example) has no such effect and shows the nearest");
+        assert_eq!(note.unwrap(), "Razer Mouse (example) has no such effect and shows the closest one");
         devices[0].zones[0].two.clear();
         let note = together_note(&devices, &Light { effect: LightEffect::Stars, colours: Colours::Two, ..Light::of([1, 2, 3]) });
         assert_eq!(
             note.unwrap(),
-            "Razer Mouse (example) has no such effect and shows the nearest; Razer Keyboard (example) shows it in one color"
+            "Razer Mouse (example) has no such effect and shows the closest one; Razer Keyboard (example) shows it in one color"
         );
     }
 
@@ -1390,7 +1411,7 @@ mod tests {
         let recent = [[255, 0, 0]];
         let row = |colours: &[Colours], own_colour| LightRow {
             salt: "",
-            title: "Every device",
+            title: "All devices",
             own_colour,
             accent: [0x7c, 0x54, 0xd6],
             recent: &recent,
@@ -1401,7 +1422,7 @@ mod tests {
         let mut l = Light { effect: LightEffect::Breathing, colours: Colours::Two, colour2: [0, 0, 255], ..Light::of([0, 255, 0]) };
         let texts = rows(&row(&Colours::ALL, true), &mut l);
         let has = |t: &str| texts.iter().any(|x| x == t);
-        assert!(has("Colors") && has("Two") && has("Random") && has("A breath in each by turns"), "{texts:?}");
+        assert!(has("Colors") && has("Two") && has("Random") && has("Alternates between the two colors"), "{texts:?}");
         assert!(has("First color") && has("Second color") && !has("Color"));
         assert!(has("#00ff00") && has("#0000ff"), "each colour's code in its field: {texts:?}");
         // following the desktop: the accent first, the second still my own
@@ -1419,7 +1440,7 @@ mod tests {
         // a flame's two colours: its core and its tips
         l.effect = LightEffect::Flame;
         let texts = rows(&row(LightEffect::Flame.colours(), true), &mut l);
-        assert!(texts.iter().any(|t| t == "The first in the flames' core, the second at their tips"), "{texts:?}");
+        assert!(texts.iter().any(|t| t == "The first color is the core of the flames, the second the tips"), "{texts:?}");
         assert!(!texts.iter().any(|t| t == "Random"), "a flame has no random colours");
         // reactive has one colour: no such row
         l.effect = LightEffect::Reactive;

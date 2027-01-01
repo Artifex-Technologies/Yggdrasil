@@ -105,7 +105,7 @@ fn every_control_on_every_tab_has_a_name() {
         let name = TABS.iter().find(|t| t.0 == tab).unwrap().1;
         let within = match tab {
             Tab::Performance => Some("CPU"),
-            Tab::History => Some("Since they started"),
+            Tab::History => Some("Since apps started"),
             _ => None,
         };
         assert_eq!(on, [name].into_iter().chain(within).collect());
@@ -432,11 +432,11 @@ fn click_triangle(w: &mut Window<App>, line: &str, from_left: f32) {
     click_at(w, pos2(r.x0 as f32 + from_left, (r.y0 + r.y1) as f32 / 2.0));
 }
 
-/// "Go ahead" does what was asked about (it was only asked again), Cancel does nothing.
+/// The button that says what it does, does what was asked about (it was only asked again), Cancel does nothing.
 #[test]
 fn going_ahead_ends_the_program_and_cancel_does_not() {
     use std::os::unix::process::ExitStatusExt;
-    for (button, ends) in [("Cancel", false), ("Go ahead", true)] {
+    for (button, ends) in [("Cancel", false), ("Force quit", true)] {
         // (in a box of its own its number could be that of a made-up process)
         let sleep = || std::process::Command::new("sleep").arg("30").spawn().unwrap();
         let mut child = sleep();
@@ -457,7 +457,7 @@ fn going_ahead_ends_the_program_and_cancel_does_not() {
         for _ in 0..2 {
             w.press(Key::ArrowDown);
         }
-        assert_eq!(w.at(), "Force it to end");
+        assert_eq!(w.at(), "Force quit");
         w.press(Key::Enter);
         w.tab_to(button);
         w.press(Key::Enter);
@@ -716,10 +716,10 @@ fn a_disk_says_how_it_is() {
     }
     assert!(!says(&w, "problem") && !says(&w, "Bad sectors"));
     assert!(!says(&page(Some(fine.clone()), true), "problem"));
-    let bad = sensors::Health { wrong: vec!["It expects to fail soon."], bad_sectors: Some(8), ..fine };
+    let bad = sensors::Health { wrong: vec!["It's expected to fail soon."], bad_sectors: Some(8), ..fine };
     let w = page(Some(bad.clone()), false);
-    assert!(says(&w, "This disk reports a problem. It expects to fail soon. Back up what is on it.") && says(&w, "Bad sectors"));
-    assert!(says(&page(Some(bad), true), "This disk reports a problem: see Performance."));
+    assert!(says(&w, "This disk is reporting a problem. It's expected to fail soon. Back up what's on it.") && says(&w, "Bad sectors"));
+    assert!(says(&page(Some(bad), true), "This disk is reporting a problem. See Performance."));
 
     // what the driver said of another disk is not this one's, and this one is read at once
     let (mut d, tab) = (data(), Tab::Performance);
@@ -746,7 +746,7 @@ fn a_connection_leads_to_its_program() {
         both,
         ["Connected, 198.51.100.4, port 22 (SSH), TCP, 2.9 MB received, 2.0 KB sent", "Waiting, open to The network, port 8080, TCP"]
     );
-    let foreign = w.nodes().filter_map(|n| n.label()).filter(|l| l.starts_with("A program of")).count();
+    let foreign = w.nodes().filter_map(|n| n.label()).filter(|l| l.starts_with("An app run by")).count();
     assert_eq!(foreign, 1);
     let can = |w: &Window<App>| !w.nodes().find(|n| n.label() == Some("Go to details")).expect("the button").is_disabled();
     assert!(!can(&w), "nothing is chosen");
@@ -828,7 +828,7 @@ fn the_pane_opens_the_properties() {
 #[test]
 fn no_list_of_connections_is_said() {
     let mut w = open(Tab::Connections);
-    for (refused, words) in [(false, "Reading..."), (true, "Linux does not list the connections here.")] {
+    for (refused, words) in [(false, "Loading..."), (true, "Linux doesn't list connections on this system.")] {
         {
             let mut d = w.app.shared.data.lock().unwrap();
             (d.links, d.links_refused) = (None, refused);
@@ -862,7 +862,7 @@ fn the_record_is_gone_through_with_the_keyboard() {
     w.press(Key::Enter);
     assert_eq!(shown(&w), Some(true));
     let has = |w: &Window<App>, words: &str| w.nodes().any(|n| [n.label(), n.value()].into_iter().flatten().any(|t| t.contains(words)));
-    assert!(has(&w, "it stays on this computer") && !has(&w, "Delete the record"));
+    assert!(has(&w, "it stays on your computer") && !has(&w, "Delete the record"));
     w.all_named();
     // (the switch asks systemd in the real window; here nothing is done)
     w.app.made_up = true;
@@ -904,13 +904,13 @@ fn the_record_is_gone_through_with_the_keyboard() {
     assert_eq!(w.app.sel_busy.as_deref(), Some("Paint"));
 
     // a day has longer bars: a closer look has the minutes again, and Back the day
-    assert!(!has(&w, "Look closer") && !has(&w, "Back"));
+    assert!(!has(&w, "Zoom in") && !has(&w, "Back"));
     let day = record::View { hours: 24, end: None };
     (w.app.view, w.app.moment) = (day, None);
     set(&w, part(day));
     w.rest();
     w.all_named();
-    w.tab_to("Look closer");
+    w.tab_to("Zoom in");
     w.press(Key::Enter);
     let closer = w.app.view;
     assert_eq!((closer.hours, *w.app.shared.view.lock().unwrap(), w.app.wider.as_slice()), (1, closer, [day].as_slice()));
@@ -938,7 +938,7 @@ fn a_closer_look_at_the_made_up_day() {
     assert_eq!(secs(&app), Some((600, day)));
     let mut w = Window::open(app, vec2(1100.0, 720.0));
     w.rest();
-    w.tab_to("Look closer");
+    w.tab_to("Zoom in");
     w.press(Key::Enter);
     w.rest();
     assert_eq!(secs(&w.app), Some((60, w.app.view)));

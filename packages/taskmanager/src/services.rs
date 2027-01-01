@@ -42,7 +42,7 @@ impl Service {
     pub fn status(&self) -> &'static str {
         match (self.active.as_str(), self.sub.as_str()) {
             ("active", "running") => "Running",
-            ("active", "exited") => "Done (ran once)",
+            ("active", "exited") => "Ran once",
             ("active", _) => "Active",
             ("activating", _) => "Starting",
             ("deactivating", _) => "Stopping",
@@ -195,7 +195,12 @@ pub fn run(s: &Service, a: Action) -> Result<(), String> {
         Ok(())
     } else {
         let e = String::from_utf8_lossy(&out.stderr).trim().to_string();
-        Err(if e.is_empty() { format!("systemctl {} {} did not work", a.verb(), s.name) } else { e })
+        let what = match a {
+            Action::Enable => "turn on",
+            Action::Disable => "turn off",
+            _ => a.verb(),
+        };
+        Err(if e.is_empty() { format!("Couldn't {what} {}", s.name) } else { e })
     }
 }
 
@@ -221,7 +226,7 @@ mod tests {
         assert_eq!((v[0].status(), v[0].startup()), ("Stopped", "Manual"));
         assert_eq!(
             (v[2].status(), v[2].startup(), v[2].description.as_str()),
-            ("Done (ran once)", "When needed", ""),
+            ("Ran once", "When needed", ""),
             "a description that is only the name is dropped"
         );
         assert!(parse("not json", "[]", Scope::User).is_empty());

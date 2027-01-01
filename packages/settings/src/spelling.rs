@@ -47,13 +47,13 @@ fn global_job(tx: std::sync::mpsc::Sender<Msg>, ctx: egui::Context, word: String
             .output();
         let r = match out {
             Ok(o) if o.status.success() => {
-                Ok(format!("\"{word}\" {}", if approve { "is shared with every account" } else { "will not be shared" }))
+                Ok(format!("\"{word}\" {}", if approve { "is shared with every account" } else { "won't be shared" }))
             }
             Ok(o) if o.status.code() == Some(126) || o.status.code() == Some(127) => {
-                Err("Not done: the password was not given".to_string())
+                Err("Nothing was changed. The password wasn't entered".to_string())
             }
-            Ok(o) => Err(String::from_utf8_lossy(&o.stderr).lines().last().unwrap_or("not done").to_string()),
-            Err(_) => Err("pkexec is not available".to_string()),
+            Ok(o) => Err(String::from_utf8_lossy(&o.stderr).lines().last().unwrap_or("Couldn't make that change").to_string()),
+            Err(_) => Err("pkexec isn't available".to_string()),
         };
         // the shared words reach this account's apps too
         let _ = apps::sync_all();
@@ -77,10 +77,10 @@ fn package_job(tx: std::sync::mpsc::Sender<Msg>, ctx: egui::Context, package: &'
         let r = match out {
             Ok(o) if o.status.success() => Ok(format!("{} {}", package, if install { "installed" } else { "removed" })),
             Ok(o) if o.status.code() == Some(126) || o.status.code() == Some(127) => {
-                Err("Not done: the password was not given".to_string())
+                Err("Nothing was changed. The password wasn't entered".to_string())
             }
-            Ok(o) => Err(String::from_utf8_lossy(&o.stderr).lines().last().unwrap_or("pacman did not finish").to_string()),
-            Err(_) => Err("pkexec is not available".to_string()),
+            Ok(o) => Err(String::from_utf8_lossy(&o.stderr).lines().last().unwrap_or("pacman didn't finish").to_string()),
+            Err(_) => Err("pkexec isn't available".to_string()),
         };
         // like a phone: a downloaded language is switched on (its main dictionary, not the "more words" variants)
         if install && r.is_ok() {
@@ -119,7 +119,7 @@ impl App {
                 pal,
                 true,
                 "Check spelling",
-                Some("Mark misspelled words in apps that check spelling (GTK apps, browsers, Electron apps)"),
+                Some("Marks misspelled words in apps that check spelling (GTK apps, browsers, Electron apps)"),
                 |ui| {
                     if ui::switch(ui, pal, &mut conf.enabled).changed() {
                         conf_changed = true;
@@ -128,7 +128,7 @@ impl App {
                     }
                 },
             );
-            ui::row(ui, pal, false, "Correct as I type", Some("Fixes a word when you finish it, only when the fix is all but certain (teh, adn, thier). Backspace straight after puts your word back. Never in passwords, numbers, addresses or terminals"), |ui| {
+            ui::row(ui, pal, false, "Correct as you type", Some("Fixes a word when you finish typing it, but only when the fix is almost certain (teh, adn, thier). Press Backspace right after to get your word back. Never used in passwords, numbers, addresses, or terminals"), |ui| {
                 ui.add_enabled_ui(conf.enabled, |ui| {
                     if ui::switch(ui, pal, &mut conf.autocorrect).changed() {
                         conf_changed = true;
@@ -138,7 +138,7 @@ impl App {
             });
             if conf.autocorrect {
                 let mut electron = yggdrasil_spell::electron::is_on();
-                ui::row(ui, pal, false, "Also in Electron apps", Some("VS Code, Obsidian and other Electron apps, after they are restarted. With some versions this flag has caused doubled or lost keys there: switch it off again if typing goes wrong"), |ui| {
+                ui::row(ui, pal, false, "Also in Electron apps", Some("VS Code, Obsidian, and other Electron apps, after you restart them. In some versions, this has caused doubled or lost keys. If you have trouble typing, turn it off again"), |ui| {
                     if ui::switch(ui, pal, &mut electron).changed() {
                         if let Err(e) = yggdrasil_spell::electron::set(electron) {
                             self.spell.note = format!("Electron apps: {e}");
@@ -152,12 +152,12 @@ impl App {
         let mut more = false;
         ui::group(ui, pal, Some("Languages"), |ui| {
             if self.spell.installed.is_empty() {
-                ui::row(ui, pal, true, "No language is installed", Some("Download one: \"Download more languages\" below"), |_| {});
+                ui::row(ui, pal, true, "No languages installed", Some("To get one, choose \"Download more languages\" below"), |_| {});
             }
             let codes: Vec<String> = self.spell.installed.iter().map(|d| d.code.clone()).collect();
             for (i, d) in self.spell.installed.iter().enumerate() {
                 let mut on = active.contains(&d.code);
-                let sub = if d.code.contains("-large") { Some("Also knows rarer words") } else { None };
+                let sub = if d.code.contains("-large") { Some("Includes rarer words") } else { None };
                 ui::row(ui, pal, i == 0, &d.name(), sub, |ui| {
                     ui.add_enabled_ui(conf.enabled, |ui| {
                         if ui::switch(ui, pal, &mut on).changed() {
@@ -177,7 +177,9 @@ impl App {
             }
             more = ui::nav_row(ui, pal, false, "Download more languages…", Some("Add or remove languages"), |_| {});
         });
-        ui.label(RichText::new("Several languages can be on at once: a word that is right in any of them is not marked.").color(pal.dim));
+        ui.label(
+            RichText::new("You can turn on several languages at once. A word that's correct in any of them isn't marked.").color(pal.dim),
+        );
         if more {
             self.key_sub = crate::KeySub::SpellDownload;
         }
@@ -206,7 +208,7 @@ impl App {
                     });
                 }
             });
-            ui.label(RichText::new("Pack words are known everywhere while the pack is on, and leave the apps' lists again when it is switched off. They are not added to your words.").color(pal.dim));
+            ui.label(RichText::new("Words in a pack are recognized everywhere while the pack is on, and they're removed from your apps' lists when you turn it off. They aren't added to your words.").color(pal.dim));
         }
 
         ui.add_space(8.0);
@@ -214,7 +216,7 @@ impl App {
         let mut remove: Option<String> = None;
         let words = self.spell.words.clone().unwrap_or_default();
         ui::group(ui, pal, Some(&format!("Your words ({})", words.len())), |ui| {
-            ui::row(ui, pal, true, "Add a word", Some("Known to every app from then on"), |ui| {
+            ui::row(ui, pal, true, "Add a word", Some("Every app will recognize it"), |ui| {
                 // the row lays its controls out from the right: the button first, so it ends up right of the box
                 let clicked = ui::action(ui, pal, "Add").clicked();
                 let enter = ui
@@ -236,28 +238,28 @@ impl App {
             for (w, from) in words.entries().filter(|(w, _)| q.is_empty() || w.to_lowercase().contains(&q)).take(200) {
                 let sub = if from.is_empty() { "Added here".to_string() } else { format!("From {}", from.join(", ")) };
                 ui::row(ui, pal, false, w, Some(&sub), |ui| {
-                    if ui::quiet(ui, pal, "Remove").on_hover_text("Takes the word out of every app's list too").clicked() {
+                    if ui::quiet(ui, pal, "Remove").on_hover_text("Also removes the word from every app's list").clicked() {
                         remove = Some(w.to_string());
                     }
                 });
             }
         });
-        ui.label(RichText::new("Words you add in any app (\"Add to dictionary\") come here, and every app gets them. A browser reads its list when it starts.").color(pal.dim));
+        ui.label(RichText::new("Words you add in any app (\"Add to dictionary\") appear here, and every app gets them. Browsers read their list when they start.").color(pal.dim));
         ui.add_space(8.0);
         let mut choice: Option<(String, bool)> = None;
-        ui::group(ui, pal, Some("Shared with this computer"), |ui| {
-            ui::row(ui, pal, true, "Offer my words", Some("A word you add goes to every account on this computer once a second account adds it too, or an administrator approves it. Only plain words: never anything with digits, links or addresses"), |ui| {
+        ui::group(ui, pal, Some("Shared on your computer"), |ui| {
+            ui::row(ui, pal, true, "Offer your words", Some("A word you add is shared with every account on your computer after a second account adds it too or an administrator approves it. Only plain words are offered, never anything with numbers, links, or addresses"), |ui| {
                 if ui::switch(ui, pal, &mut conf.share).changed() {
                     conf_changed = true;
                     resync = true;
                 }
             });
-            ui::row(ui, pal, false, "Shared words", Some("Every account on this computer gets these"), |ui| {
+            ui::row(ui, pal, false, "Shared words", Some("Every account on your computer gets these"), |ui| {
                 ui.label(self.spell.shared.to_string());
             });
             // administrators (the wheel group) can read the words waiting; nobody else sees which words another account offered
             if let Some(waiting) = self.spell.pending.clone().filter(|p| !p.is_empty()) {
-                ui::row(ui, pal, false, &format!("Waiting for you ({})", waiting.len()), Some("Offered by one account. Share gives it to every account; Don't share keeps it out for good. Both ask for your password"), |_| {});
+                ui::row(ui, pal, false, &format!("Waiting for your approval ({})", waiting.len()), Some("Offered by one account. Share gives a word to every account. Don't share keeps it out permanently. Both ask for your password"), |_| {});
                 for w in waiting.iter().take(100) {
                     ui::row(ui, pal, false, w, None, |ui| {
                         let idle = self.spell.busy.is_none();
@@ -278,7 +280,7 @@ impl App {
         }
         if let Some(w) = add.as_deref() {
             if !yggdrasil_spell::words::valid(w) {
-                self.spell.note = format!("\"{w}\" is not kept: a word has no spaces and is not a link, an address or a code");
+                self.spell.note = format!("Couldn't add \"{w}\". A word can't have spaces or be a link, an address, or a code");
             } else {
                 let _ = apps::edit_words(|l| {
                     l.add(w, "");
@@ -345,7 +347,7 @@ impl App {
             });
             ui.add_space(8.0);
         }
-        ui.label(RichText::new("Each language is a signed package from the system's repositories; downloading or removing one asks for your password. A downloaded language is switched on in Spelling and languages.").color(pal.dim));
+        ui.label(RichText::new("Each language is a signed package from the system's repositories. You'll be asked for your password when you download or remove one. New languages are turned on automatically.").color(pal.dim));
         if let Some((pkg, install)) = job {
             self.spell.busy = Some(pkg.to_string());
             self.spell.note.clear();

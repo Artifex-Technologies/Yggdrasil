@@ -65,19 +65,23 @@ fn parse_codes(line: &str) -> Result<Vec<Entry>, String> {
 /// What an error code means for the person at the window, and what to do.
 fn explain(code: &str) -> &'static str {
     match code {
-        "VAULT_NOT_FOUND" => "Proton Authenticator has no codes on this computer yet. Open it and skip the import screen (that is for moving codes from another app). To bring the codes you already have in Proton, turn on sync in its settings and sign in with your Proton account; codes you add on this computer show up here too.",
-        "KEYRING_LOCKED" => "The keyring is locked. Unlock it when asked (Try again asks for it).",
-        "KEYRING_UNAVAILABLE" => "No keyring answers (gnome-keyring). Sign out and in again, or start it.",
-        "KEY_NOT_FOUND" => "Proton Authenticator's key is not in the keyring. Open Proton Authenticator once so it stores it.",
-        "APP_LOCKED" => "Proton Authenticator is locked with its own PIN or biometrics; unlock it there first.",
-        "UNSAFE_KEY_STORAGE" => "Proton Authenticator keeps its key outside the keyring; the helper refuses to read it that way.",
-        "VAULT_BUSY" => "Proton Authenticator is writing its vault right now. Try again in a moment.",
-        "VAULT_FORMAT_CHANGED" => "Proton Authenticator's vault format changed (an app update). The helper needs an update too.",
-        "DECRYPT_FAILED" => "The vault could not be opened with the stored key.",
-        "DEPENDENCY_MISSING" => "A program the helper needs is missing (wl-clipboard, libsecret or glib2).",
-        "MEMLOCK_FAILED" => "The locked-memory limit (ulimit -l) is too low for the helper; it needs 8 MB, systemd's default.",
+        "VAULT_NOT_FOUND" => {
+            "Proton Authenticator doesn't have any codes on your computer yet. Open it and skip the import screen, \
+             which is for moving codes from another app. To get the codes you already have in Proton, turn on sync in \
+             its settings and sign in with your Proton account. Codes you add on your computer show up here too."
+        }
+        "KEYRING_LOCKED" => "The keyring is locked. Choose Try again, and unlock it when you're asked.",
+        "KEYRING_UNAVAILABLE" => "The keyring (gnome-keyring) isn't responding. Log out and back in, or start it.",
+        "KEY_NOT_FOUND" => "Proton Authenticator's key isn't in the keyring. Open Proton Authenticator once to store it there.",
+        "APP_LOCKED" => "Proton Authenticator is locked with its own PIN or biometrics. Unlock it there first.",
+        "UNSAFE_KEY_STORAGE" => "Proton Authenticator keeps its key outside the keyring, so the helper won't read it.",
+        "VAULT_BUSY" => "Proton Authenticator is saving its vault right now. Try again in a moment.",
+        "VAULT_FORMAT_CHANGED" => "An update changed Proton Authenticator's vault format. The helper needs an update too.",
+        "DECRYPT_FAILED" => "Couldn't open the vault with the stored key.",
+        "DEPENDENCY_MISSING" => "Something the helper needs is missing (wl-clipboard, libsecret, or glib2).",
+        "MEMLOCK_FAILED" => "The locked-memory limit (ulimit -l) is too low for the helper. It needs 8 MB, which is systemd's default.",
         "TIMEOUT" => "The helper took too long. Try again.",
-        _ => "The helper could not read the codes.",
+        _ => "The helper couldn't read your codes.",
     }
 }
 
@@ -185,7 +189,10 @@ impl App {
         if ok {
             self.copied = Some((
                 Instant::now(),
-                format!("{} copied; the clipboard clears in {CLEAR_AFTER} s", if e.issuer.is_empty() { &e.account } else { &e.issuer }),
+                format!(
+                    "{} copied. The clipboard is cleared after {CLEAR_AFTER} seconds.",
+                    if e.issuer.is_empty() { &e.account } else { &e.issuer }
+                ),
             ));
         } else {
             let code = serde_json::from_str::<Value>(&line)
@@ -208,7 +215,7 @@ impl App {
                 }
                 Err(code) if code == "KEYRING_LOCKED" && matches!(self.state, State::Loading) => self.fetch(true),
                 Err(code) if code == "HELPER_MISSING" => {
-                    self.state = State::Failed("The helper (pa-helper) is not installed; reinstall the plugin from Agora.".into(), false)
+                    self.state = State::Failed("The helper (pa-helper) isn't installed. Reinstall the plugin from Agora.".into(), false)
                 }
                 Err(code) => self.state = State::Failed(explain(&code).into(), needs_the_app(&code)),
             }
@@ -296,7 +303,7 @@ impl eframe::App for App {
                 match &self.state {
                     State::Loading => {
                         ui.add_space(30.0);
-                        ui.vertical_centered(|ui| ui.label(RichText::new("Reading your codes…").color(pal.dim)));
+                        ui.vertical_centered(|ui| ui.label(RichText::new("Loading your codes…").color(pal.dim)));
                     }
                     State::Failed(why, open_app) => {
                         let open_app = *open_app;
@@ -352,7 +359,7 @@ impl eframe::App for App {
                                             RichText::new(if self.entries.is_empty() {
                                                 "No accounts in Proton Authenticator yet."
                                             } else {
-                                                "No account matches."
+                                                "No matching accounts."
                                             })
                                             .color(pal.dim),
                                         )
@@ -380,7 +387,7 @@ impl eframe::App for App {
                             let text = match &self.copied {
                                 Some((_, msg)) => RichText::new(msg.as_str()).color(pal.green),
                                 None if !self.note.is_empty() => RichText::new(self.note.as_str()).color(pal.amber),
-                                None => RichText::new("Enter copies the selected code · Esc closes").color(pal.dim).size(11.5),
+                                None => RichText::new("Enter to copy the selected code · Esc to close").color(pal.dim).size(11.5),
                             };
                             ui.label(text);
                         });

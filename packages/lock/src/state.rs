@@ -90,7 +90,7 @@ impl Lock {
         if self.failures >= 4 {
             let secs = (2u64 << (self.failures - 4).min(5)).min(60);
             self.wait_until = Some(now + Duration::from_secs(secs));
-            self.message = format!("Wrong password: wait {secs} s");
+            self.message = format!("Wrong password. Wait {secs} s");
         }
     }
 }

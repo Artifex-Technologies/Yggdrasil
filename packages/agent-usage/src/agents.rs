@@ -318,7 +318,7 @@ pub fn record(mut agents: Vec<Agent>, usage: &Value, app: Option<bool>, sarina: 
                 card.push(json!({"buttons": [{"id": OPEN_APP, "label": "Open Claude", "close": true}]}));
             }
         } else if mine.is_empty() {
-            card.push(json!({"text": format!("{service} is not running."), "dim": true}));
+            card.push(json!({"text": format!("{service} isn't running."), "dim": true}));
         }
         (lines, card)
     };
@@ -391,7 +391,7 @@ fn fleet_status() -> Result<Value, String> {
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .spawn()
-        .map_err(|_| "Sarina could not be asked.".to_string())?;
+        .map_err(|_| "Couldn't reach Sarina.".to_string())?;
     let mut out = child.stdout.take().ok_or_else(String::new)?;
     let reader = std::thread::spawn(move || {
         let mut buf = Vec::new();
@@ -412,9 +412,11 @@ fn fleet_status() -> Result<Value, String> {
     };
     let buf = reader.join().unwrap_or_default();
     match status {
-        Some(s) if s.success() => serde_json::from_slice(&buf).map_err(|_| "Sarina's answer could not be read.".to_string()),
-        Some(_) => Err("This Sarina's fleet-status has no --json yet (update Sarina for her row and the other agents').".into()),
-        None => Err("Sarina did not answer in time.".into()),
+        Some(s) if s.success() => serde_json::from_slice(&buf).map_err(|_| "Couldn't read Sarina's answer.".to_string()),
+        Some(_) => {
+            Err("This version of Sarina doesn't support fleet-status --json. Update Sarina to see it and the other agents here.".into())
+        }
+        None => Err("Sarina didn't respond in time.".into()),
     }
 }
 
@@ -806,7 +808,7 @@ mod tests {
         let tabs = rec["tabs"].as_array().unwrap();
         assert_eq!(tabs.len(), 2);
         assert_eq!((&tabs[1]["label"], &tabs[1]["lines"]), (&json!("Sarina"), &json!([])));
-        assert_eq!(tabs[1]["card"], json!([{"text": "Sarina is not running.", "dim": true}]));
+        assert_eq!(tabs[1]["card"], json!([{"text": "Sarina isn't running.", "dim": true}]));
 
         // one service alone needs no tabs: its lines are the card
         let rec = record(vec![agent(CLAUDE, "Claude Code · a", State::Working)], &usage(now), None, false, now);

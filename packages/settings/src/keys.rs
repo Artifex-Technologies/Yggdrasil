@@ -271,7 +271,7 @@ mod tests {
         Window::open(Join(r, crate::sys::Network { private_wifi: true, ..Default::default() }, None), vec2(700.0, 500.0))
     }
 
-    const REAL: &str = "Use this computer's real address (for networks that reserve or allow addresses)";
+    const REAL: &str = "Use your computer's real address (for networks that reserve or allow specific addresses)";
 
     #[test]
     fn the_window_for_a_networks_password_can_be_used_and_left_with_the_keyboard() {

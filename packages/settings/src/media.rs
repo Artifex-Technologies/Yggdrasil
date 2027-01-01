@@ -194,13 +194,7 @@ impl Preview {
             None => {
                 let (r, _) = ui.allocate_exact_size(size, Sense::hover());
                 ui.painter().rect_filled(r, CornerRadius::same(10), pal.bg);
-                ui.painter().text(
-                    r.center(),
-                    egui::Align2::CENTER_CENTER,
-                    "Starting the camera…",
-                    egui::FontId::proportional(13.0),
-                    pal.dim,
-                );
+                ui.painter().text(r.center(), egui::Align2::CENTER_CENTER, "Starting camera…", egui::FontId::proportional(13.0), pal.dim);
             }
         }
     }
@@ -280,8 +274,8 @@ impl App {
         ui::group(ui, pal, Some("Camera and microphone"), |ui| {
             for (i, r) in rows.iter().enumerate() {
                 let (title, sub) = match r {
-                    Sub::Camera => ("Camera", "The cameras, the default one and a preview"),
-                    Sub::Microphone => ("Microphone", "The input device, its level and volume"),
+                    Sub::Camera => ("Camera", "Choose the default camera and see a preview"),
+                    Sub::Microphone => ("Microphone", "Input device, level, and volume"),
                 };
                 if ui::nav_row(ui, pal, i == 0, title, Some(sub), |_| {}) {
                     open = Some(*r);
@@ -319,7 +313,7 @@ impl App {
                 let src = info.source_of(c);
                 let sub = match src {
                     Some((_, true)) => "Default · apps use this one",
-                    Some(_) => "Click to make it the default",
+                    Some(_) => "Select to make it the default",
                     None => "Not listed by PipeWire",
                 };
                 ui::row(ui, pal, i == 0, &c.name, Some(sub), |ui| {
@@ -345,7 +339,7 @@ impl App {
                 p.show(ui, pal);
                 ui.add_space(8.0);
             });
-            ui::footnote(ui, pal, "The camera is on only while this page is open; leaving it turns the preview off.");
+            ui::footnote(ui, pal, "The camera is only on while this page is open.");
         }
         if let Some((dev, id)) = pick {
             self.cam_pick = Some(dev);
@@ -405,7 +399,7 @@ impl App {
                 }
             });
         });
-        ui::footnote(ui, pal, "The microphone is listened to only for the level, and only while this page is open; nothing is kept.");
+        ui::footnote(ui, pal, "The microphone is only used to show the level, and only while this page is open. Nothing is saved.");
         ui.add_space(8.0);
         self.private_mic_group(ui, pal, ctx, false);
         if !cmds.is_empty() {

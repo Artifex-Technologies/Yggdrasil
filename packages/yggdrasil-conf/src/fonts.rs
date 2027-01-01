@@ -45,14 +45,15 @@ pub const SANS: &[Choice] = &[
         id: "atkinson-hyperlegible",
         family: "Atkinson Hyperlegible",
         name: "Atkinson Hyperlegible",
-        note: "The default. Designed by the Braille Institute for low vision readers: letters that are hard to mix up, like I, l and 1",
+        note:
+            "The default. Designed by the Braille Institute for low-vision readers, with letters that are hard to mix up, like I, l, and 1",
         file: "/usr/share/fonts/TTF/AtkinsonHyperlegible-Regular.ttf",
     },
     Choice {
         id: "atkinson-hyperlegible-next",
         family: "Atkinson Hyperlegible Next",
         name: "Atkinson Hyperlegible Next",
-        note: "The newer Atkinson Hyperlegible (2024), with more weights and languages, for low vision readers",
+        note: "The newer Atkinson Hyperlegible (2024), with more weights and languages, for low-vision readers",
         file: "/usr/share/fonts/TTF/AtkinsonHyperlegibleNext-VF.ttf",
     },
     Choice {
@@ -66,7 +67,7 @@ pub const SANS: &[Choice] = &[
         id: "opendyslexic",
         family: "OpenDyslexic",
         name: "OpenDyslexic",
-        note: "Designed to make reading easier with dyslexia: heavier letter bottoms. Some find it helps, some do not",
+        note: "Designed to make reading easier with dyslexia: heavier letter bottoms. Some people find it helps, others don't",
         file: "/usr/share/fonts/OTF/OpenDyslexic-Regular.otf",
     },
     Choice {
@@ -84,7 +85,7 @@ pub const MONO: &[Choice] = &[
         id: "atkinson-hyperlegible-mono",
         family: "Atkinson Hyperlegible Mono",
         name: "Atkinson Hyperlegible Mono",
-        note: "The default, matching Atkinson Hyperlegible: the Braille Institute's monospaced font for low vision readers",
+        note: "The default, matching Atkinson Hyperlegible: the Braille Institute's monospaced font for low-vision readers",
         file: "/usr/share/fonts/TTF/AtkinsonHyperlegibleMono-VF.ttf",
     },
     Choice {

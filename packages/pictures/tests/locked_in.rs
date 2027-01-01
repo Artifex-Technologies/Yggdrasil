@@ -85,13 +85,13 @@ fn what_cannot_be_read_says_why() {
         std::fs::write(d.join(name), data).unwrap();
         read(&d.join(name)).err().unwrap_or_else(|| panic!("{name}"))
     };
-    assert_eq!(at("a.png", b"hello"), "this kind of picture is not known here");
-    assert_eq!(at("empty.png", b""), "this kind of picture is not known here");
+    assert_eq!(at("a.png", b"hello"), "this picture format isn't supported");
+    assert_eq!(at("empty.png", b""), "this picture format isn't supported");
     let mut png = vec![];
     image::DynamicImage::new_rgb8(300, 300).write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png).unwrap();
     assert!(!at("half.png", &png[..png.len() / 2]).is_empty());
-    assert_eq!(read(&d.join("none.png")).err().unwrap(), "it is not there any more");
-    assert_eq!(read(&d).err().unwrap(), "it is no file");
+    assert_eq!(read(&d.join("none.png")).err().unwrap(), "it's no longer there");
+    assert_eq!(read(&d).err().unwrap(), "it isn't a file");
     let stopped = reader::read(Path::new(EXE), &d.join("half.png"), &AtomicBool::new(true));
     assert!(stopped.is_err());
     std::fs::remove_dir_all(&d).unwrap();
@@ -137,7 +137,7 @@ fn heic_and_avif_are_read_locked_in() {
         for cut in [20, whole.len() / 3, whole.len() / 2, whole.len() - 9] {
             std::fs::write(d.join(name), &whole[..cut]).unwrap();
             if let Err(why) = read(&d.join(name)) {
-                assert!(why.starts_with("it "), "{name} at {cut}: {why}");
+                assert!(why.starts_with("it"), "{name} at {cut}: {why}");
             }
         }
         for i in (12..whole.len()).step_by(whole.len() / 40 + 1) {
@@ -145,7 +145,7 @@ fn heic_and_avif_are_read_locked_in() {
             wrong[i] ^= 0xff;
             std::fs::write(d.join(name), &wrong).unwrap();
             if let Err(why) = read(&d.join(name)) {
-                assert!(why.starts_with("it "), "{name} with a wrong byte at {i}: {why}");
+                assert!(why.starts_with("it"), "{name} with a wrong byte at {i}: {why}");
             }
         }
     }

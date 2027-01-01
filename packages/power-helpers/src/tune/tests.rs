@@ -237,7 +237,7 @@ fn test_a_clean_shutdown_keeps_the_values_and_a_freeze_does_not() {
     b.boot("boot-3");
     assert!(b.start());
     assert_eq!(b.ratios(), STOCK, "after a freeze the defaults stay");
-    assert!(b.t().status().at("cpu_off").str().unwrap().contains("did not shut down cleanly"));
+    assert!(b.t().status().at("cpu_off").str().unwrap().contains("didn't shut down cleanly"));
     assert_eq!(b.t().conf().cpu, Some(vec![52; 8]), "the kept values are not lost");
     b.boot("boot-4");
     assert!(!b.start(), "the marker was cleared");

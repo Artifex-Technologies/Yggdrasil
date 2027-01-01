@@ -78,7 +78,7 @@ impl Nvml {
     pub fn open(ctx: &Ctx) -> Result<Nvml, NvmlError> {
         match nvml::Card::open(ctx) {
             Ok(c) => Ok(Nvml(c)),
-            Err(OpenError::Library(e)) => Err(NvmlError(format!("libnvidia-ml is not available ({e})"))),
+            Err(OpenError::Library(e)) => Err(NvmlError(format!("libnvidia-ml isn't available ({e})"))),
             Err(OpenError::Init(c)) => Err(failed("nvmlInit_v2", c)),
             Err(OpenError::Handle(c)) => Err(failed("nvmlDeviceGetHandleByIndex_v2", c)),
         }
@@ -116,7 +116,7 @@ pub fn parse_curve(text: &str) -> Result<Curve, String> {
         let s = py::strip(part);
         let (t, p) = match s.split_once(':') {
             Some((t, p)) if py::isdigit(py::strip(t)) && py::isdigit(py::strip(p)) => (t, p),
-            _ => return Err(format!("{} is not TEMPERATURE:PERCENT", py::repr(part))),
+            _ => return Err(format!("{} isn't TEMPERATURE:PERCENT", py::repr(part))),
         };
         pts.push(Json::Arr(vec![Json::Int(py::int(t)?), Json::Int(py::int(p)?)]));
     }

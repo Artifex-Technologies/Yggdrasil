@@ -28,7 +28,7 @@ pub struct LsItem {
 }
 
 pub fn parse_lsjson(text: &str) -> Result<Vec<LsItem>, String> {
-    serde_json::from_str(text).map_err(|e| format!("cannot parse rclone listing: {e}"))
+    serde_json::from_str(text).map_err(|e| format!("couldn't read rclone's file list: {e}"))
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -63,17 +63,23 @@ impl Report {
     pub fn summary(&self) -> String {
         if self.problems.is_empty() {
             if self.size_only == 0 && self.files_compared > 0 {
-                format!("Verified: {} files match by hash", self.files_compared)
+                format!("Verified: the contents of {} file{} match", self.files_compared, if self.files_compared == 1 { "" } else { "s" })
             } else if self.files_compared == 0 {
                 "Nothing to compare".into()
             } else {
                 format!(
-                    "No differences, but only {} of {} files could be hash-checked (rest by size)",
+                    "No differences found, but only {} of {} files had their contents checked (the rest by size)",
                     self.verified_by_hash, self.files_compared
                 )
             }
         } else {
-            format!("{} problem(s) in {} files", self.problems.len(), self.files_compared)
+            let n = self.problems.len();
+            format!(
+                "{n} problem{} in {} file{}",
+                if n == 1 { "" } else { "s" },
+                self.files_compared,
+                if self.files_compared == 1 { "" } else { "s" }
+            )
         }
     }
 }
@@ -141,7 +147,7 @@ fn rclone_list(target: &str) -> Result<Vec<LsItem>, String> {
     let out = Command::new("rclone")
         .args(["lsjson", "-R", "--hash", "--no-mimetype", "--no-modtime", target])
         .output()
-        .map_err(|e| format!("cannot run rclone (is it installed?): {e}"))?;
+        .map_err(|e| format!("couldn't run rclone (is it installed?): {e}"))?;
     if !out.status.success() {
         return Err(format!("rclone failed on {target}: {}", String::from_utf8_lossy(&out.stderr).trim()));
     }
@@ -308,7 +314,7 @@ pub fn rc_at(socket: &Path, cmd: &str, with: &[(&str, &OsStr)], limit: std::time
         return Ok(body.to_string());
     }
     let said = serde_json::from_str::<serde_json::Value>(body).ok().and_then(|v| Some(v.get("error")?.as_str()?.to_string()));
-    Err(said.unwrap_or_else(|| "rclone does not say why".into()))
+    Err(said.unwrap_or_else(|| "rclone didn't say why".into()))
 }
 
 /// How long the window waits for rclone's answer.
@@ -366,11 +372,11 @@ pub fn retry_sync(drive_root: &Path, path: &Path) -> Result<usize, String> {
     let rel = path.strip_prefix(drive_root).map_err(|_| "not inside Proton Drive".to_string())?;
     let drive = CloudDrive::proton().ok_or("no home folder")?;
     let q = upload_queue_at(&drive.socket)
-        .ok_or("the Proton Drive mount has no control socket: restart it (systemctl --user restart proton-drive)")?;
+        .ok_or("Minos can't reach Proton Drive's service. Restart it with systemctl --user restart proton-drive")?;
     let failed = q.iter().filter(|i| Path::new(&i.name).starts_with(rel) && queue_state(i) == Avail::Failed);
     let names: Vec<PathBuf> = failed.map(|i| PathBuf::from(&i.name)).collect();
     if names.is_empty() {
-        return Err("nothing is waiting to upload there any more".into());
+        return Err("nothing there is waiting to upload anymore".into());
     }
     uploads::retry(&drive, &names)
 }
@@ -723,14 +729,14 @@ fn obscure(secret: &str) -> Result<String, String> {
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
-        .map_err(|e| format!("cannot run rclone (is it installed?): {e}"))?;
+        .map_err(|e| format!("couldn't run rclone (is it installed?): {e}"))?;
     // the pipe closes when the handle is dropped at the end of this statement, so rclone sees the end of its input
     child.stdin.take().ok_or("no stdin")?.write_all(secret.as_bytes()).map_err(|e| e.to_string())?;
     let out = child.wait_with_output().map_err(|e| e.to_string())?;
     let scrambled = String::from_utf8_lossy(&out.stdout).trim().to_string();
     // rclone answers in base64 (the URL alphabet): nothing, or anything else, means it failed, and that must not be saved as the password
     if !out.status.success() || scrambled.is_empty() || !scrambled.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_') {
-        return Err(format!("rclone could not scramble the password: {}", String::from_utf8_lossy(&out.stderr).trim()));
+        return Err(format!("rclone couldn't scramble the password: {}", String::from_utf8_lossy(&out.stderr).trim()));
     }
     Ok(scrambled)
 }
@@ -741,12 +747,12 @@ fn rclone_config_path() -> Result<PathBuf, String> {
         .args(["config", "file"])
         .stdin(std::process::Stdio::null())
         .output()
-        .map_err(|e| format!("cannot run rclone (is it installed?): {e}"))?;
+        .map_err(|e| format!("couldn't run rclone (is it installed?): {e}"))?;
     // "Configuration file is stored at:" (or "...doesn't exist, but rclone will use this path:"), then the path on its own line
     let text = String::from_utf8_lossy(&out.stdout);
     match text.lines().map(str::trim).rfind(|l| !l.is_empty()).map(PathBuf::from) {
         Some(p) if out.status.success() && p.is_absolute() => Ok(p),
-        _ => Err(format!("rclone did not say where its config is: {}", String::from_utf8_lossy(&out.stderr).trim())),
+        _ => Err(format!("rclone didn't say where its config is: {}", String::from_utf8_lossy(&out.stderr).trim())),
     }
 }
 
@@ -882,20 +888,21 @@ pub fn write_private(path: &Path, text: &str) -> std::io::Result<()> {
 pub fn save_proton_signin(user: &str, password: &str, mailbox: &str, twofa: &str) -> Result<(), String> {
     let (user, twofa) = (user.trim(), twofa.trim());
     if !conf_value_ok(user) {
-        return Err("That user name has characters rclone's config cannot hold (letters, digits and @ . _ + - only)".into());
+        return Err("That user name has characters that rclone's config can't store. Use only letters, digits, and @ . _ + -".into());
     }
     if !twofa.chars().all(|c| c.is_ascii_alphanumeric()) {
-        return Err("The two-factor code is the digits your authenticator app shows".into());
+        return Err("The two-factor code is the number in your authenticator app".into());
     }
     let path = rclone_config_path()?;
     let conf = match std::fs::read_to_string(&path) {
         Ok(t) => t,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
-        Err(e) => return Err(format!("cannot read rclone's config: {e}")),
+        Err(e) => return Err(format!("couldn't read rclone's config: {e}")),
     };
     if conf_encrypted(&conf) {
         return Err(
-            "rclone's config is encrypted, so Minos cannot add the sign-in to it: connect with `rclone config` in a terminal".into()
+            "rclone's config is encrypted, so Minos can't add your sign-in to it. Connect with `rclone config` in a terminal instead"
+                .into(),
         );
     }
     // a lapsed sign-in is renewed in place; a first one is created
@@ -924,7 +931,8 @@ pub fn save_proton_signin(user: &str, password: &str, mailbox: &str, twofa: &str
     if renew {
         drop.extend(SESSION_KEYS);
     }
-    write_private(&path, &edit_remote(&conf, "proton", &set, &drop)).map_err(|e| format!("cannot save the sign-in in rclone's config: {e}"))
+    write_private(&path, &edit_remote(&conf, "proton", &set, &drop))
+        .map_err(|e| format!("couldn't save your sign-in in rclone's config: {e}"))
 }
 
 /// rclone's `protondrive` setting that lets an upload replace the draft an earlier, cut-off upload of the same file left on Proton.
@@ -963,12 +971,13 @@ pub fn ensure_replace_draft_at(path: &Path) -> Result<bool, String> {
     let conf = match std::fs::read_to_string(path) {
         Ok(t) => t,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
-        Err(e) => return Err(format!("cannot read rclone's config: {e}")),
+        Err(e) => return Err(format!("couldn't read rclone's config: {e}")),
     };
     if conf_encrypted(&conf) || !conf_has_remote(&conf, "proton") || conf_remote_value(&conf, "proton", REPLACE_DRAFT.0).is_some() {
         return Ok(false);
     }
-    write_private(path, &edit_remote(&conf, "proton", &[REPLACE_DRAFT], &[])).map_err(|e| format!("cannot update rclone's config: {e}"))?;
+    write_private(path, &edit_remote(&conf, "proton", &[REPLACE_DRAFT], &[]))
+        .map_err(|e| format!("couldn't update rclone's config: {e}"))?;
     Ok(true)
 }
 
@@ -985,7 +994,7 @@ pub fn connect_proton(user: &str, password: &str, mailbox: &str, twofa: &str) ->
     forget_twofa();
     mounted.map_err(|why| {
         why.unwrap_or_else(|| {
-            "Proton did not accept that sign-in (check the password and the two-factor code, which lasts about 30 seconds)".into()
+            "Proton didn't accept that sign-in. Check the password and the two-factor code, which is valid for about 30 seconds".into()
         })
     })
 }
@@ -993,9 +1002,8 @@ pub fn connect_proton(user: &str, password: &str, mailbox: &str, twofa: &str) ->
 /// Starts the mount with the sign-in that is saved. The error is why it is not there, with [`SIGN_IN_AGAIN`] in front when that is the
 /// sign-in as far as one can tell.
 pub fn reconnect_proton() -> Result<(), String> {
-    bring_up_proton(15).map_err(|why| {
-        why.unwrap_or_else(|| format!("{SIGN_IN_AGAIN}Proton Drive did not start with the saved sign-in. Please sign in again."))
-    })
+    bring_up_proton(15)
+        .map_err(|why| why.unwrap_or_else(|| format!("{SIGN_IN_AGAIN}Couldn't start Proton Drive with your saved sign-in. Sign in again.")))
 }
 
 /// Starts the mount and waits so many seconds for the folder. The error is what kept the drive off, and None when that is not known to be
@@ -1019,7 +1027,7 @@ fn bring_up_proton(seconds: u64) -> Result<(), Option<String>> {
     let why = yggdrasil_clouddrives::why(&paths, &yggdrasil_clouddrives::proton_drive(&paths.home));
     Err(why.or_else(|| {
         (no_connection(&said) || no_connection(&log))
-            .then(|| "Proton Drive did not start: Proton could not be reached. Try again once this computer is online.".into())
+            .then(|| "Couldn't start Proton Drive because Proton couldn't be reached. Try again when your computer is online.".into())
     }))
 }
 
@@ -1035,7 +1043,7 @@ fn no_connection(said: &str) -> bool {
         "i/o timeout",
         "TLS handshake timeout",
         "context deadline exceeded",
-        "the cloud does not answer",
+        "the cloud isn't responding",
         "a timeout was exceeded",
     ];
     WORDS.iter().any(|w| said.contains(w))
@@ -1099,18 +1107,18 @@ fn start_proton_mount() -> Result<(), NotStarted> {
     let home = dirs::home_dir().ok_or_else(|| here("no home folder"))?;
     let own = home.join(".config/systemd/user/proton-drive.service");
     if !own.is_file() && !std::path::Path::new("/usr/lib/systemd/user/proton-drive.service").is_file() {
-        return Err(here("The Proton Drive mount service is not installed (it comes with Minos)"));
+        return Err(here("The Proton Drive service isn't installed (it comes with Minos)"));
     }
     // a mount that kept failing (a lapsed sign-in) may have hit its retry limit: clear that, so this start is a fresh one
     let _ = Command::new("systemctl").args(["--user", "reset-failed", "proton-drive"]).status();
     let st = Command::new("systemctl").args(["--user", "enable", "--now", "proton-drive"]).output();
-    let st = st.map_err(|e| here(&format!("could not start the mount: {e}")))?;
+    let st = st.map_err(|e| here(&format!("couldn't start Proton Drive's service: {e}")))?;
     if st.status.success() {
         return Ok(());
     }
     let said = String::from_utf8_lossy(&st.stderr).trim().to_string();
     // "Job for proton-drive.service failed because ...": else it was not even tried
-    Err(if said.contains("Job for") { NotStarted::Failed(said) } else { here(&format!("could not start the mount: {said}")) })
+    Err(if said.contains("Job for") { NotStarted::Failed(said) } else { here(&format!("couldn't start Proton Drive's service: {said}")) })
 }
 
 #[cfg(test)]
@@ -1289,7 +1297,7 @@ mod tests {
         // a name with a line break, the signs of a form, and a byte that is no text
         let with = [("remote", OsStr::from_bytes(b"a&b=c\n\xff")), ("fs", OsStr::new("proton:"))];
         let said = [(); 3].map(|()| rc_at(&at, "operations/list", &with, RC_LIMIT).unwrap_err());
-        assert_eq!(said, ["directory not found", "rclone does not say why", "no answer from rclone"]);
+        assert_eq!(said, ["directory not found", "rclone didn't say why", "no answer from rclone"]);
         let asked = thread.join().unwrap();
         assert!(asked[0].ends_with("\r\n\r\nremote=%61%26%62%3D%63%0A%FF&fs=%70%72%6F%74%6F%6E%3A"), "{}", asked[0]);
         let _ = std::fs::remove_file(&at);

@@ -39,11 +39,11 @@ impl Why {
     /// The rest of "could not install X: ".
     pub fn sentence(self, program: &str) -> String {
         match self {
-            Why::DiskFull => "there is not enough free space on the disk".into(),
-            Why::NotWritten => "it could not be written to the disk".into(),
+            Why::DiskFull => "there isn't enough free space on the disk".into(),
+            Why::NotWritten => "it couldn't be written to the disk".into(),
             Why::Signature => "the signature check failed".into(),
             Why::Conflict => "some packages conflict with each other".into(),
-            Why::FileConflict => "a package's files conflict with files already there or another package's".into(),
+            Why::FileConflict => "a package's files conflict with existing files or another package's files".into(),
             Why::NotReached(mut servers) => {
                 let more = servers.len().saturating_sub(SERVERS);
                 if more > 0 {
@@ -52,9 +52,10 @@ impl Why {
                 }
                 match servers.split_last() {
                     Some((last, others)) if !others.is_empty() => {
-                        format!("the download servers {} and {last} could not be reached", others.join(", "))
+                        let comma = if others.len() > 1 { "," } else { "" };
+                        format!("couldn't reach the download servers {}{comma} and {last}", others.join(", "))
                     }
-                    _ => format!("the download server {} could not be reached", servers.concat()),
+                    _ => format!("couldn't reach the download server {}", servers.concat()),
                 }
             }
             Why::Download => "the download failed".into(),
@@ -383,11 +384,11 @@ mod tests {
     #[test]
     fn the_servers_that_were_not_reached_are_named() {
         let one_down = "error: failed retrieving file 'other.db' from gone.invalid : Could not resolve host: gone.invalid\nwarning: fatal error from gone.invalid, skipping for the remainder of this transaction\nerror: failed to synchronize all databases (invalid url for server)\n";
-        assert_eq!(pacman(one_down).sentence("pacman"), "the download server gone.invalid could not be reached");
+        assert_eq!(pacman(one_down).sentence("pacman"), "couldn't reach the download server gone.invalid");
         for (servers, named) in [
-            (&["a", "b"][..], "the download servers a and b could not be reached"),
-            (&["a", "b", "c"], "the download servers a, b and c could not be reached"),
-            (&["a", "b", "c", "d", "e"], "the download servers a, b, c and 2 more could not be reached"),
+            (&["a", "b"][..], "couldn't reach the download servers a and b"),
+            (&["a", "b", "c"], "couldn't reach the download servers a, b, and c"),
+            (&["a", "b", "c", "d", "e"], "couldn't reach the download servers a, b, c, and 2 more"),
         ] {
             assert_eq!(unreached(servers).sentence("pacman"), named);
         }

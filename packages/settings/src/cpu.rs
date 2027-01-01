@@ -245,7 +245,7 @@ impl Panel {
                     self.busy = false;
                     self.status = match r {
                         Ok(()) => String::new(),
-                        Err(e) if e.is_empty() => "That did not work.".into(),
+                        Err(e) if e.is_empty() => "That didn't work.".into(),
                         Err(e) => e,
                     };
                     self.edit = None;
@@ -272,7 +272,7 @@ impl Panel {
     fn readout(&mut self, ui: &mut egui::Ui, pal: &Palette) {
         let Some(now) = self.history.back().copied() else {
             ui::group(ui, pal, Some("Now"), |ui| {
-                ui::row(ui, pal, true, "Reading the processor…", Some("Once a second"), |_| {});
+                ui::row(ui, pal, true, "Reading processor data…", Some("Updates every second"), |_| {});
             });
             return;
         };
@@ -337,14 +337,14 @@ impl Panel {
                     pal,
                     true,
                     &format!("Speed cap · {name} mode"),
-                    "The most it may clock in this mode, as a share of its top speed",
+                    "The highest speed in this mode, as a percentage of the top speed",
                     |ui| {
                         let r = ui::slider_range(ui, pal, &mut c, 20.0..=100.0, " %");
                         if !busy && (r.drag_stopped() || (r.changed() && !r.dragged())) {
                             cap = Some(if c as i64 >= 100 { None } else { Some(c as i64) });
                         }
                         if mine.is_some()
-                            && ui::icon_button(ui, pal, crate::icons::Icon::Restart, "Back to the default", !busy, false).clicked()
+                            && ui::icon_button(ui, pal, crate::icons::Icon::Restart, "Reset to default", !busy, false).clicked()
                         {
                             cap = Some(None);
                         }
@@ -355,29 +355,36 @@ impl Panel {
             let Some(t) = &t else { return };
             if let Some(mut on) = t.turbo {
                 let base = t.base.map(|b| format!(" (above {:.1} GHz)", b as f32 / 10.0)).unwrap_or_default();
-                ui::row(ui, pal, first, "Turbo", Some(&format!("Faster than the base clock{base} when there is room")), |ui| {
-                    if ui::switch(ui, pal, &mut on).changed() && !busy {
-                        turbo = Some(on);
-                    }
-                });
+                ui::row(
+                    ui,
+                    pal,
+                    first,
+                    "Turbo",
+                    Some(&format!("Runs faster than the base clock{base} when power and temperature allow")),
+                    |ui| {
+                        if ui::switch(ui, pal, &mut on).changed() && !busy {
+                            turbo = Some(on);
+                        }
+                    },
+                );
                 first = false;
             }
             for (i, key, title, what) in [
-                (0, "pl1", "Long-term power", "What it may draw for as long as it likes"),
-                (1, "pl2", "Short-term power", "What it may draw in bursts"),
+                (0, "pl1", "Long-term power", "The most power it can use continuously"),
+                (1, "pl2", "Short-term power", "The most power it can use in short bursts"),
             ] {
                 let now = if i == 0 { t.pl.0 } else { t.pl.1 };
                 let stock = if i == 0 { t.stock_pl.0 } else { t.stock_pl.1 };
                 let Some(w0) = now else { continue };
                 let mut w = w0 as f32;
-                let bios = stock.map(|s| format!(" (the BIOS's: {s} W)")).unwrap_or_default();
+                let bios = stock.map(|s| format!(" (BIOS value: {s} W)")).unwrap_or_default();
                 readout::slider_row(ui, pal, first, title, &format!("{what}{bios}"), |ui| {
                     let r = ui::slider_range(ui, pal, &mut w, t.power_range.0 as f32..=t.power_range.1 as f32, " W");
                     if !busy && (r.drag_stopped() || (r.changed() && !r.dragged())) && w as i64 != w0 {
                         power = Some(format!("{key}={}", w as i64));
                     }
                     if stock.is_some_and(|s| s != w0)
-                        && ui::icon_button(ui, pal, crate::icons::Icon::Restart, "Back to the BIOS's value", !busy, false).clicked()
+                        && ui::icon_button(ui, pal, crate::icons::Icon::Restart, "Reset to the BIOS value", !busy, false).clicked()
                     {
                         power = Some(format!("{key}=default"));
                     }
@@ -403,10 +410,10 @@ impl Panel {
                     ui,
                     pal,
                     true,
-                    "The tuning service is not running",
-                    Some("It applies the multipliers and guards against a freeze (yggdrasil-tune)"),
+                    "The tuning service isn't running",
+                    Some("It applies the multipliers and protects against freezes (yggdrasil-tune)"),
                     |ui| {
-                        if ui.add_enabled(!self.busy, egui::Button::new("Start it")).clicked() {
+                        if ui.add_enabled(!self.busy, egui::Button::new("Start")).clicked() {
                             self.busy = true;
                             let (tx, c) = (self.tx.clone(), ctx.clone());
                             std::thread::spawn(move || {
@@ -438,13 +445,13 @@ impl Panel {
                     }
                 },
             );
-            ui::row(ui, pal, false, "By how many cores are busy", Some("Turbo goes higher when fewer cores are busy"), |ui| {
+            ui::row(ui, pal, false, "By number of active cores", Some("Turbo runs faster when fewer cores are active"), |ui| {
                 ui::switch(ui, pal, &mut self.by_cores);
             });
             if self.by_cores {
                 for i in 0..8 {
                     let mut v = edit[i] as f32;
-                    let label = if i == 0 { "1 core busy".to_string() } else { format!("{} cores busy", i + 1) };
+                    let label = if i == 0 { "1 core active".to_string() } else { format!("{} cores active", i + 1) };
                     readout::slider_row(ui, pal, false, &label, &ghz(edit[i]), |ui| {
                         if ui::slider_range(ui, pal, &mut v, lo as f32..=hi as f32, "×").changed() {
                             tune::set_ratio(edit, i, v as i64);
@@ -459,9 +466,16 @@ impl Panel {
         let own = t
             .stock_ratios
             .as_ref()
-            .map(|s| format!("The processor's own: {} with 1-2 cores, {} with all.", ghz(s[0]), ghz(s[7])))
+            .map(|s| format!("Processor default: {} with 1-2 cores, {} with all.", ghz(s[0]), ghz(s[7])))
             .unwrap_or_default();
-        ui.label(RichText::new(format!("{own} Higher needs more voltage than the BIOS may give: go up in small steps. Multipliers above its own can freeze the computer; the crash guard then starts it with your previous values.")).size(11.5).color(pal.dim));
+        ui.label(
+            RichText::new(format!(
+                "{own} Higher values need more voltage than the BIOS may provide, so go up in small steps. Multipliers above the default \
+                 can freeze your computer. If that happens, the crash guard starts it with your previous values."
+            ))
+            .size(11.5)
+            .color(pal.dim),
+        );
         if let Some(a) = act {
             let mut args = a.args("cpu");
             if a == Act::Try {

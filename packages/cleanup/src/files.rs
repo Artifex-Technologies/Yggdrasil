@@ -33,7 +33,7 @@ const LEAST: u64 = if cfg!(test) { 10_000 } else { 1 << 20 };
 /// How much of a file is read to tell it from others of the same length before it is compared as a whole.
 const HEAD: u64 = 64 << 10;
 
-const DISC: &str = "A disc image";
+const DISC: &str = "A disk image";
 const MACHINE: &str = "A virtual machine's disk";
 
 /// Where the usual programs for virtual machines keep their disks, below the folder for apps' data.

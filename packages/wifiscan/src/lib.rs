@@ -185,7 +185,7 @@ impl SecKind {
             SecKind::Wpa2Wpa3Enterprise => "WPA2/WPA3-Enterprise (802.1X, transition mode)",
             SecKind::Wpa3Enterprise => "WPA3-Enterprise (802.1X)",
             SecKind::Wpa3Enterprise192 => "WPA3-Enterprise 192-bit (802.1X)",
-            SecKind::Other => "Encrypted (a kind not known here)",
+            SecKind::Other => "Encrypted (unknown type)",
         }
     }
     pub fn short(self) -> &'static str {
@@ -266,7 +266,7 @@ pub fn akm_name(s: &ie::Suite) -> String {
 
 pub fn cipher_name(s: &ie::Suite) -> &'static str {
     if s[..3] != ie::OUI_IEEE && s[..3] != ie::OUI_MICROSOFT {
-        return "a vendor's own";
+        return "vendor-specific";
     }
     match s[3] {
         0 => "none",

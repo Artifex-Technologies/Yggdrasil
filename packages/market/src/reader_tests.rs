@@ -137,7 +137,7 @@ fn an_app_is_read_out_as_its_row_shows_it() {
     ] {
         assert!(is(role, name).is_some(), "no {name:?} in {names:?}");
     }
-    assert!(is(Role::Button, "Notes: at work").is_some_and(|n| n.is_disabled()), "{names:?}");
+    assert!(is(Role::Button, "Notes: in progress").is_some_and(|n| n.is_disabled()), "{names:?}");
     assert!(is(Role::Button, "Chat: Waiting").is_some_and(|n| n.is_disabled()), "{names:?}");
 
     app.page = Page::History;
@@ -281,7 +281,7 @@ fn the_name_of_the_page_stands_in_the_top_strip() {
     let pages = [
         (Page::Discover, "Discover"),
         (Page::Updates, "Updates"),
-        (Page::Carry, "Take your apps along"),
+        (Page::Carry, "Take your apps with you"),
         (Page::Publisher("Somebody".into()), "From Somebody"),
         (Page::Search, "Results for \u{201c}paint\u{201d}"),
     ];

@@ -1,7 +1,7 @@
 title = Himeji
 place = Himeji, Hyogo Prefecture
 figure = Osakabe, the lady of the castle
-about = The great white keep of Himeji Castle above its moat, with the cherry trees in blossom. Osakabe, a princess of the old tales, is said to live at the very top, where a window is lit.
+about = The great white keep of Himeji Castle above its moat, with the cherry trees in bloom. Osakabe, a princess of the old tales, is said to live at the very top, where a window is lit.
 maker = Artifex Technologies
 license = MPL-2.0
 source = https://www.mlit.go.jp/tagengo-db/en/R1-00679.html

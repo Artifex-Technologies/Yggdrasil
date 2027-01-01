@@ -139,7 +139,7 @@ mod tests {
     }
 
     fn pill(choice: Choice, r: Reading) -> Value {
-        let mut v = json!({"text": "72\u{00B0}", "lines": [{"title": "Now"}, {"title": "Place"}]});
+        let mut v = json!({"text": "72\u{00B0}", "lines": [{"title": "Now"}, {"title": "Location"}]});
         add(&mut v, choice, r, -7 * 3600);
         v
     }
@@ -173,7 +173,7 @@ mod tests {
         let below = pill(choice(Show::From, 6), r);
         assert_eq!(below["text"], "72\u{00B0}");
         assert_eq!(below["lines"][1]["title"], "Kp index", "the card has it all the same: {below}");
-        assert_eq!(below["lines"][2]["title"], "Place");
+        assert_eq!(below["lines"][2]["title"], "Location");
         let off = pill(choice(Show::Off, 1), r);
         assert_eq!((off["text"].as_str(), off["lines"].as_array().unwrap().len()), (Some("72\u{00B0}"), 2));
     }

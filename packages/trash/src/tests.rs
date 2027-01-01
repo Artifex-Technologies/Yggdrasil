@@ -201,7 +201,7 @@ fn locked_folders_of_this_user_are_opened_up_and_what_stays_is_named() {
     let mut s = Sweep::new(&mut go);
     assert!(!s.remove(&t.dir("cache"), n("x")));
     assert_eq!(s.left_count, 1, "{:?}", s.left);
-    assert_eq!((s.left[0].path.as_path(), s.left[0].why.as_str()), (Path::new("x/busy"), "something new was put in it meanwhile"));
+    assert_eq!((s.left[0].path.as_path(), s.left[0].why.as_str()), (Path::new("x/busy"), "something new was added to it in the meantime"));
 }
 
 #[test]
@@ -547,7 +547,7 @@ fn folders_nested_too_deep_stay_and_are_named() {
         assert_eq!(bin.remove(n(item), &mut s), item == "fits");
         assert_eq!(
             s.left.iter().map(|l| l.why.as_str()).collect::<Vec<_>>(),
-            if item == "fits" { vec![] } else { vec!["its folders are nested too deep"] }
+            if item == "fits" { vec![] } else { vec!["its folders are nested too deeply"] }
         );
     }
     let mut c = Tally::default();
@@ -591,24 +591,24 @@ fn a_drives_trash_that_is_a_link_or_open_to_others_is_left_alone() {
     let outside = on_a_drive(&t, "outside");
     fs::create_dir(t.0.join("stick")).unwrap();
     symlink(&outside, t.0.join("stick").join(own())).unwrap();
-    left_alone(&t.0.join("stick").join(own()), "it is a link to somewhere else");
+    left_alone(&t.0.join("stick").join(own()), "it's a link to somewhere else");
     // open to others, though the drive is not
     let open = on_a_drive(&t, &format!("disk/{}", own()));
     mode(&open, 0o777);
-    left_alone(&open, "others may change what is in it");
+    left_alone(&open, "other users can change what's in it");
     mode(&open, 0o720);
-    left_alone(&open, "others may change what is in it");
+    left_alone(&open, "other users can change what's in it");
     mode(&open, 0o755);
     assert_eq!(trash_items(&open).len(), 1);
     // the one for everybody: only as a real folder where nobody can take another's folder away
     let mine = on_a_drive(&t, &format!("shared/.Trash/{}", uid()));
     mode(&t.0.join("shared/.Trash"), 0o777);
-    left_alone(&mine, "the .Trash folder it is in has no sticky bit");
+    left_alone(&mine, "the .Trash folder it's in has no sticky bit");
     mode(&t.0.join("shared/.Trash"), 0o1777);
     assert_eq!(trash_items(&mine).len(), 1);
     fs::create_dir(t.0.join("other")).unwrap();
     symlink(t.0.join("shared/.Trash"), t.0.join("other/.Trash")).unwrap();
-    left_alone(&t.0.join("other/.Trash").join(uid().to_string()), "it is a link to somewhere else");
+    left_alone(&t.0.join("other/.Trash").join(uid().to_string()), "it's a link to somewhere else");
     // the checked ones are emptied as any other
     assert_eq!(empty_trash(&open, &trash_items(&open)), Emptied { removed: 1, failed: vec![] });
     assert!(!open.join("info/a.txt.trashinfo").exists());
@@ -626,7 +626,7 @@ fn a_drives_trash_that_is_someone_elses_is_left_alone() {
     let before = fs::metadata(&theirs).unwrap().mode();
     let e = Dir::root(&theirs).unwrap().own().unwrap_err();
     assert_eq!(e.kind(), std::io::ErrorKind::PermissionDenied, "{e}");
-    assert!(e.to_string().starts_with("owned by ") && e.to_string().ends_with(", not by you, so it cannot be changed"), "{e}");
+    assert!(e.to_string().starts_with("owned by ") && e.to_string().ends_with(", not by you, so it can't be changed"), "{e}");
     assert_eq!(fs::metadata(&theirs).unwrap().mode(), before);
 }
 
@@ -652,7 +652,7 @@ fn a_trash_that_is_not_used_says_why() {
     t.file("elsewhere/a.txt", 1);
     symlink(t.0.join("elsewhere"), root.join("files")).unwrap();
     assert!(trash_items(&root).is_empty());
-    assert_eq!(refused(&root), ["The trash's \"files\" folder is left alone: it is a link to somewhere else"]);
+    assert_eq!(refused(&root), ["The trash's \"files\" folder was skipped: it's a link to somewhere else"]);
     fs::remove_file(root.join("files")).unwrap();
     assert_eq!(refused(&root), Vec::<String>::new());
 }
@@ -725,7 +725,7 @@ fn what_is_trashed_on_a_drive_stays_on_it_and_is_recorded_from_its_top() {
     // not to be used: nothing is made, and the reason is said
     fs::create_dir(t.0.join("bad")).unwrap();
     symlink(t.0.join("shared"), t.0.join("bad").join(own())).unwrap();
-    assert_eq!(dir::why(&Bin::on_drive(&t.0.join("bad")).unwrap_err()), "it is a link to somewhere else");
+    assert_eq!(dir::why(&Bin::on_drive(&t.0.join("bad")).unwrap_err()), "it's a link to somewhere else");
     fs::create_dir(t.0.join("locked")).unwrap();
     mode(&t.0.join("locked"), 0o555);
     if uid() != 0 {
@@ -819,7 +819,7 @@ fn what_is_being_restored_is_not_deleted() {
     }
     let restores = ["a.txt", "dir"].map(|i| fs::File::create(t.file(&format!("Trash/info/{i}.trashinfo"), 1)).unwrap());
     restores.iter().for_each(|r| r.try_lock().unwrap());
-    let stays = |i: &str| format!("{i}: it is being restored just now, in this window or another, so it stays");
+    let stays = |i: &str| format!("{i}: it's being restored right now, in this window or another, so it was kept");
     let r = empty_trash(&root, &trash_items(&root));
     assert_eq!((r.removed, r.failed.iter().collect::<HashSet<_>>()), (1, [stays("a.txt"), stays("dir")].iter().collect()));
     let r = delete_from_trash(&root, &["a.txt", "dir/f"].map(|i| Asked::about(root.join("files").join(i))));
@@ -832,10 +832,10 @@ fn what_is_being_restored_is_not_deleted() {
     // two that delete are not in each other's way, and a restore waits for neither of them
     restores.iter().for_each(|r| r.unlock().and_then(|()| r.lock_shared()).unwrap());
     let why = |r: io::Result<Claim>| r.map(drop).map_err(|e| dir::why(&e));
-    let busy = "it is being restored, moved or deleted just now, in this window or another, so nothing was done with it";
+    let busy = "it's being restored, moved, or deleted right now, in this window or another, so nothing was done with it";
     assert_eq!(why(bin.restores(n("dir"))), Err(busy.into()));
     assert_eq!(empty_trash(&root, &trash_items(&root)), Emptied { removed: 2, failed: vec![] });
-    assert_eq!(why(bin.restores(n("dir"))), Err("it is not there any more".into()));
+    assert_eq!(why(bin.restores(n("dir"))), Err("it's no longer there".into()));
 }
 
 /// Whoever opened a record right before the other one was done with it had the lock on one that is gone, which keeps nobody away.
@@ -881,7 +881,7 @@ fn without_a_birth_time_a_small_file_is_told_by_what_is_in_it() {
         // it is still the folder that was asked about
         t.file("folder/b", 1);
         let r = delete_for_good(&asked);
-        assert_eq!((r.removed, r.failed), (2, vec!["small: it is another one by now, so it stays".to_string()]), "{len} bytes");
+        assert_eq!((r.removed, r.failed), (2, vec!["small: it's now a different item, so it was kept".to_string()]), "{len} bytes");
         assert_eq!(fs::read(t.0.join("small")).unwrap(), vec![b'4'; len]);
     }
     dir::UNBORN.set(false);
@@ -900,7 +900,7 @@ fn a_folder_is_not_told_by_a_number_made_from_its_path() {
     std::thread::sleep(Duration::from_millis(20));
     t.file("docs/thesis", 1);
     let r = delete_for_good(&asked);
-    assert_eq!((r.removed, r.failed), (1, vec!["docs: it is another one by now, so it stays".to_string()]));
+    assert_eq!((r.removed, r.failed), (1, vec!["docs: it's now a different item, so it was kept".to_string()]));
     assert!(t.0.join("docs/thesis").exists() && !t.0.join("same").exists());
     dir::BY_PATH.set(false);
     dir::UNBORN.set(false);
@@ -921,7 +921,7 @@ fn contents_are_read_for_a_second_and_the_rest_told_by_length_and_time() {
     let [same, longer] = files.map(|p| Asked::one_of(p, &mut reads));
     t.file("longer", 4);
     let r = delete_for_good(&[same, longer]);
-    assert_eq!((r.removed, r.failed), (1, vec!["longer: it is another one by now, so it stays".to_string()]));
+    assert_eq!((r.removed, r.failed), (1, vec!["longer: it's now a different item, so it was kept".to_string()]));
     dir::UNBORN.set(false);
 }
 
@@ -945,7 +945,7 @@ fn only_what_was_asked_about_is_deleted_for_good() {
         }
         fill(2);
         let r = delete(&root, &asked);
-        let stays = |n: &str| format!("{n}: it is another one by now, so it stays");
+        let stays = |n: &str| format!("{n}: it's now a different item, so it was kept");
         assert_eq!((r.removed, r.failed), (1, ["a.txt", "dir", "b.txt"].map(stays).to_vec()), "round {round}");
         assert!(["a.txt", "dir/f", "in/b.txt"].iter().all(|f| fs::read(root.join("files").join(f)).unwrap().len() == 2));
         // as it is now they go
@@ -1006,7 +1006,7 @@ fn what_no_trash_takes_goes_where_it_lies() {
     let stick = |name: &str| t.0.join("stick").join(name);
     let r = delete_for_good(&[stick("a.txt"), stick("dir"), stick("gone"), "/".into()].map(Asked::about));
     assert_eq!(r.removed, 2);
-    assert_eq!(r.failed, ["gone: it is not there any more", "/: not a file or folder"]);
+    assert_eq!(r.failed, ["gone: it's no longer there", "/: not a file or folder"]);
     assert!(t.0.join("outside/keep").exists(), "a link goes as a link");
     assert_eq!(fs::read_dir(t.0.join("stick")).unwrap().map(|e| e.unwrap().file_name()).collect::<Vec<_>>(), ["stays.txt"]);
 }

@@ -193,7 +193,7 @@ pub fn describe(a: &Action) -> String {
         Action::Calendar => "Calendar".into(),
         Action::Fylgja(n) => format!("Fylgja, section {n}"),
         Action::Close => "Close the window".into(),
-        Action::Maximize => "Maximize (again: restore)".into(),
+        Action::Maximize => "Maximize or restore".into(),
         Action::Restore => "Restore, or minimize".into(),
         Action::Fullscreen => "Full screen".into(),
         Action::Minimize => "Minimize".into(),
@@ -201,9 +201,9 @@ pub fn describe(a: &Action) -> String {
         Action::SnapLeft => "Left half".into(),
         Action::SnapRight => "Right half".into(),
         Action::NextWindow => "Switch windows".into(),
-        Action::PrevWindow => "Switch windows, backwards".into(),
+        Action::PrevWindow => "Switch windows in reverse".into(),
         Action::CommitSwitcher | Action::CancelSwitcher => "Window switcher".into(),
-        Action::TaskView => "Task view of the windows (not available yet)".into(),
+        Action::TaskView => "Task view (not available yet)".into(),
         Action::ToggleFloat => "Float or tile the window".into(),
         Action::Workspace(n) => format!("Desktop {}", n + 1),
         Action::MoveToWorkspace(n) => format!("Move the window to desktop {}", n + 1),
@@ -211,13 +211,13 @@ pub fn describe(a: &Action) -> String {
         Action::WorkspacePrev => "Previous desktop".into(),
         Action::Lock => "Lock the screen".into(),
         Action::Osk => OSK.into(),
-        Action::Quit => "End the session".into(),
+        Action::Quit => "Log out immediately".into(),
         Action::Exec(cmd) => format!("Run {cmd}"),
     }
 }
 
 /// The on-screen keyboard's words (Win+Ctrl+O on Windows too).
-const OSK: &str = "On-screen keyboard (again: hides it)";
+const OSK: &str = "Show or hide the on-screen keyboard";
 
 fn b(combo: &str, action: Action, desc: &str) -> Binding {
     let (mods, sym) = parse_combo(combo).expect("built-in shortcut");
@@ -231,7 +231,7 @@ fn exec(cmd: &str) -> Action {
 /// The built-in table: the desktop's shortcuts, in the order the lists show them. docs/SHORTCUTS.md is made from it.
 pub fn defaults() -> Vec<Binding> {
     const ASK: &str = "Talk to the assistant (tap to talk hands-free, tap again to end)";
-    const CLOSE: &str = "Close the window (programs that keep running: hide it)";
+    const CLOSE: &str = "Close the window (or hide it, for apps that keep running)";
     const SHOT: &str = "Screenshot (area, window or screen)";
     const FIND: &str = "Find my mouse (press Ctrl twice)";
     let mut v = vec![
@@ -243,16 +243,16 @@ pub fn defaults() -> Vec<Binding> {
         b("Super+C", Action::Calendar, "Calendar"),
         b("Super+N", exec("yggdrasil-panelctl notifications"), "Notifications"),
         b("Super+A", exec("yggdrasil-panelctl quick-settings"), "Quick settings (Fylgja's Controls in the macOS-style layout)"),
-        b("Super+B", exec("yggdrasil-panelctl keyboard"), "Keyboard to the notification, the dock and the bar (again: to the next)"),
+        b("Super+B", exec("yggdrasil-panelctl keyboard"), "Move keyboard focus between the notification, dock, and bar"),
         b("Super+E", exec("minos"), "Files (Minos)"),
         b("Super+I", exec("yggdrasil-settings"), "Settings"),
         b("Super+Return", exec("ghostty"), "Terminal"),
         b("Super+L", Action::Lock, "Lock the screen"),
-        b("Ctrl+Shift+Escape", exec("yggdrasil-taskmanager"), "Task Manager (again: brings it to the front)"),
+        b("Ctrl+Shift+Escape", exec("yggdrasil-taskmanager"), "Task Manager (again to bring it to the front)"),
         b("Alt+F4", Action::Close, CLOSE),
         b("Super+Q", Action::Close, CLOSE),
         b("Super+F", Action::Fullscreen, "Full screen"),
-        b("Super+Up", Action::Maximize, "Maximize (again: restore), or focus up on a tiling screen"),
+        b("Super+Up", Action::Maximize, "Maximize or restore, or focus up on a tiling screen"),
         b("Super+Down", Action::Minimize, "Minimize, or focus down on a tiling screen"),
         b("Super+W", Action::Close, "Close the window (as in Omarchy)"),
         b("Super+Shift+M", Action::ShowMinimized, "Show minimized windows"),
@@ -261,7 +261,7 @@ pub fn defaults() -> Vec<Binding> {
         b("Super+T", Action::ToggleFloat, "Tile or float the window"),
         b("Alt+Tab", Action::NextWindow, "Next window"),
         b("Alt+Shift+Tab", Action::PrevWindow, "Previous window"),
-        b("Super+Tab", Action::TaskView, "Task view of the windows (not available yet)"),
+        b("Super+Tab", Action::TaskView, "Task view (not available yet)"),
         b("Super+Ctrl+Left", Action::WorkspacePrev, "Previous desktop"),
         b("Super+Ctrl+Right", Action::WorkspaceNext, "Next desktop"),
     ];
@@ -279,11 +279,11 @@ pub fn defaults() -> Vec<Binding> {
         Binding { repeat: true, ..b("Super+Alt+equal", exec("yggdrasil-zoom in"), "Magnifier: zoom in around the pointer") },
         Binding { repeat: true, ..b("Super+Alt+minus", exec("yggdrasil-zoom out"), "Magnifier: zoom out") },
         b("Super+Alt+0", exec("yggdrasil-zoom off"), "Magnifier off"),
-        b("Super+Alt+S", exec("yggdrasil-screen-reader"), "Screen reader (Orca) on or off"),
+        b("Super+Alt+S", exec("yggdrasil-screen-reader"), "Turn the screen reader (Orca) on or off"),
         b("Super+Ctrl+O", Action::Osk, OSK),
         b("Ctrl+Control_L", exec("yggdrasil-panelctl cursor-tap"), FIND),
         b("Ctrl+Control_R", exec("yggdrasil-panelctl cursor-tap"), FIND),
-        b("Super+Shift+Z", exec("yggdrasil-panelctl zones"), "Window zones for the window in front"),
+        b("Super+Shift+Z", exec("yggdrasil-panelctl zones"), "Window zones for the active window"),
     ]);
     // the multimedia keys (yggdrasil-mediakey: PipeWire volume, the running music player, brightness), also on the lock screen;
     // no words of their own (the lists name them after their key), volume and brightness repeat

@@ -21,7 +21,7 @@ use crate::dir::uid;
 /// How long to wait for the others: a cloud folder can take many seconds for one step.
 pub const PATIENCE: Duration = Duration::from_secs(60);
 
-const BUSY: &str = "another job keeps the drive busy, in this window or another, try again";
+const BUSY: &str = "the drive is busy with another task, in this window or another. Try again";
 
 thread_local! {
     /// Whether this thread has a turn.
@@ -96,7 +96,7 @@ fn lock(path: &Path, wait: &mut dyn FnMut() -> io::Result<()>) -> io::Result<Fil
 }
 
 fn no_lock(path: &Path, e: &io::Error) -> io::Error {
-    io::Error::other(format!("{} cannot be locked: {e}", path.display()))
+    io::Error::other(format!("{} can't be locked: {e}", path.display()))
 }
 
 /// The folder of the locks, which only this user may use. All of this user's programs have to find the same one: where there is no
@@ -128,7 +128,7 @@ fn own_folder(path: PathBuf) -> io::Result<PathBuf> {
     }
     let m = std::fs::symlink_metadata(&path)?;
     if !m.is_dir() || m.uid() != uid() || m.mode() & 0o077 != 0 {
-        return Err(no_lock(&path, &io::Error::other("others may use it")));
+        return Err(no_lock(&path, &io::Error::other("other users can use it")));
     }
     Ok(path)
 }

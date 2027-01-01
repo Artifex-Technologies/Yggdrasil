@@ -209,7 +209,7 @@ fn authenticate(
                 break;
             }
             if attempt < 2 {
-                ui.message("Wrong password, try again.", true);
+                ui.message("Wrong password. Try again.", true);
             }
         }
         ui.close();

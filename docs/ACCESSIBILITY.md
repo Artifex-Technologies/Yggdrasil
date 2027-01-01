@@ -269,7 +269,7 @@ fails otherwise.
    every program and on the lock screen:
    - *Sticky keys:* Shift, Ctrl, Alt, AltGr or Super pressed and let go by itself counts for the next key or click. Pressed
      twice it stays until it is pressed again; Super pressed twice opens the start menu instead. Held with another key a modifier is an
-     ordinary one. Which are held is said in the bottom left corner of every screen for as long as they are ("Shift", "Ctrl stays"),
+     ordinary one. Which are held is said in the bottom left corner of every screen for as long as they are ("Shift", "Ctrl stays on"),
      over the lock screen too.
    - *Slow keys:* a key counts after it was held for the time set (300 ms, 100 to 1000). *Bounce keys:* the same key is not heard
      again within the time set after it was let go.
@@ -297,7 +297,7 @@ fails otherwise.
    run `yggdrasil-osk` (packages/laptop): on a 2-in-1 it tells the tablet watcher, which starts and ends wvkbd as it does in
    tablet mode (an on-demand choice holds until the laptop is folded or opened again); on a computer without tablet mode
    `yggdrasil-osk` keeps wvkbd itself, with the watcher's own code, until the next press. Without wvkbd a notification says
-   "No on-screen keyboard: install "On-screen keyboard" from Agora". The password box (polkit, an egui window) has a
+   "No on-screen keyboard is installed. Install "On-screen keyboard" from Agora". The password box (polkit, an egui window) has a
    **Keyboard** button while wvkbd is installed: wvkbd types into its field through the compositor's virtual keyboard. Proof:
    in packages/laptop the watcher's toggle over tablet mode
    (`the_keyboard_on_demand_toggles_over_what_tablet_mode_says_until_it_changes`) and the holder

@@ -23,9 +23,9 @@ pub const SAVED_LIMIT: &str = "/etc/yggdrasil/charge-limit";
 /// The choices the drop-down and Settings offer.
 pub const LIMITS: [u32; 4] = [60, 80, 90, 100];
 pub const PROFILES: [(&str, &str, &str); 3] = [
-    ("power-saver", "Power saver", "Longest battery, quieter"),
-    ("balanced", "Balanced", "The everyday choice"),
-    ("performance", "Performance", "Fastest; uses more power"),
+    ("power-saver", "Power saver", "Longest battery life, quieter"),
+    ("balanced", "Balanced", "Good for everyday use"),
+    ("performance", "Performance", "Fastest, but uses more power"),
 ];
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -118,20 +118,20 @@ impl Bat {
         let m = (hours * 60.0).round();
         (m > 0.0 && m < 60.0 * 48.0).then_some(m as u32)
     }
-    /// "2 h 10 min left", "Full in 45 min", "Plugged in, held at 80 %".
+    /// "2 h 10 min left", "Full in 45 min", "Plugged in, charge limited to 80 %".
     pub fn note(&self) -> String {
         let left = self.minutes_left().map(duration);
         match (self.status.as_str(), left) {
             ("Discharging", Some(t)) => format!("{t} left"),
             ("Discharging", None) => "On battery".into(),
             ("Charging", Some(t)) => match self.limit.filter(|&l| l < 100) {
-                Some(l) => format!("Charging: {l} % in {t}"),
-                None => format!("Charging: full in {t}"),
+                Some(l) => format!("Charging, {l} % in {t}"),
+                None => format!("Charging, full in {t}"),
             },
             ("Charging", None) => "Charging".into(),
             ("Full", _) => "Plugged in, fully charged".into(),
             _ => match self.limit.filter(|&l| l < 100) {
-                Some(l) => format!("Plugged in, held at {l} %"),
+                Some(l) => format!("Plugged in, charge limited to {l} %"),
                 None => "Plugged in, not charging".into(),
             },
         }
@@ -202,8 +202,8 @@ pub fn view(b: Option<&Bat>, profile: &str, profiles: &[String]) -> serde_json::
         card.push(serde_json::json!({"buttons": buttons, "columns": LIMITS.len()}));
         let note = match limit {
             60 => "Plugged in most of the time",
-            80 => "Best for the battery's life",
-            90 => "A little more for the road",
+            80 => "Best for the battery's lifespan",
+            90 => "A little more for when you're out",
             100 => "A full charge",
             _ => "",
         };
@@ -448,7 +448,7 @@ fn set_limit(arg: Option<&String>) -> i32 {
         return 2;
     };
     let Some(b) = system_battery().filter(|b| b.limit.is_some()) else {
-        eprintln!("battery: this computer's battery has no charge limit");
+        eprintln!("battery: this battery doesn't support a charge limit");
         return 1;
     };
     if let Err(e) = apply_limit(&b, limit) {
@@ -585,7 +585,7 @@ mod tests {
         bat(&root.join("BAT0"), &[("status", "Charging"), ("charge_control_end_threshold", "80")]);
         let b = find(&root).unwrap();
         // to 80 % of 49.29 Wh from 36.7 Wh at 20.17 W
-        assert_eq!(b.note(), "Charging: 80 % in 8 min");
+        assert_eq!(b.note(), "Charging, 80 % in 8 min");
         assert_eq!(b.icon(), "battery-level-90-charging-symbolic");
         std::fs::remove_dir_all(&root).unwrap();
     }
@@ -611,12 +611,12 @@ mod tests {
         assert_eq!((modes.len(), card[1]["columns"].as_u64()), (2, Some(2)));
         assert_eq!((modes[1]["id"].as_str(), modes[1]["accent"].as_bool()), (Some("profile:balanced"), Some(true)));
         assert_eq!(modes[0]["accent"].as_bool(), Some(false));
-        assert_eq!(card[2]["text"], "The everyday choice");
+        assert_eq!(card[2]["text"], "Good for everyday use");
         let limits = card[4]["buttons"].as_array().unwrap();
         assert_eq!((limits.len(), card[4]["columns"].as_u64()), (4, Some(4)));
         assert!(limits.iter().any(|r| r["id"] == "limit:80" && r["label"] == "80%" && r["accent"] == true));
         assert_eq!(limits.iter().filter(|r| r["accent"] == true).count(), 1);
-        assert_eq!(card[5]["text"], "Best for the battery's life");
+        assert_eq!(card[5]["text"], "Best for the battery's lifespan");
         assert_eq!(view(None, "", &[])["state"], "off");
     }
 

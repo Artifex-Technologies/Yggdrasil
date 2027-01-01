@@ -1,4 +1,4 @@
-//! The page "Take your apps along" (carry.rs): saves the list of this computer, or opens one, shows what it means here, and installs
+//! The page "Take your apps with you" (carry.rs): saves the list of this computer, or opens one, shows what it means here, and installs
 //! what is ticked the way Agora installs anything: the system's reviewed apps here with progress, the rest in one terminal window
 //! where its questions and recipes can be read.
 
@@ -76,7 +76,7 @@ impl App {
     }
 
     fn save_list(&mut self, ctx: &egui::Context) {
-        self.carry.busy = Some("Looking at what is installed...");
+        self.carry.busy = Some("Checking what's installed...");
         self.carry.said = None;
         let (own, tx, ctx) = (self.own_apps().to_vec(), self.tx.clone(), ctx.clone());
         std::thread::spawn(move || {
@@ -85,10 +85,10 @@ impl App {
                 let day = std::process::Command::new("date").arg("+%F").output().map_err(|e| e.to_string())?;
                 list.saved = String::from_utf8_lossy(&day.stdout).trim().to_string();
                 if list.apps.is_empty() && list.others.is_empty() {
-                    return Err("Nothing was installed here beside what comes with the system.".to_string());
+                    return Err("You haven't installed anything besides what comes with the system.".to_string());
                 }
-                let Some(path) = carry::choose("Save the list of your apps", Some("my-apps.json"))? else { return Ok(None) };
-                std::fs::write(&path, carry::write(&list)).map_err(|e| format!("The list could not be saved: {e}"))?;
+                let Some(path) = carry::choose("Save your app list", Some("my-apps.json"))? else { return Ok(None) };
+                std::fs::write(&path, carry::write(&list)).map_err(|e| format!("Couldn't save the list: {e}"))?;
                 let others = match list.others.len() {
                     0 => String::new(),
                     n => format!(" and {}", count(n, "other package", "other packages")),
@@ -102,12 +102,12 @@ impl App {
 
     /// Opens a list: the file given, else the one chosen in the desktop's file window.
     pub fn open_list(&mut self, ctx: &egui::Context, file: Option<PathBuf>) {
-        self.carry.busy = Some("Looking up what is in the list...");
+        self.carry.busy = Some("Checking what's in the list...");
         self.carry.said = None;
         let (tx, ctx) = (self.tx.clone(), ctx.clone());
         std::thread::spawn(move || {
             let open = || {
-                let Some(path) = file.map_or_else(|| carry::choose("Open a list of apps", None), |f| Ok(Some(f)))? else {
+                let Some(path) = file.map_or_else(|| carry::choose("Open an app list", None), |f| Ok(Some(f)))? else {
                     return Ok(None);
                 };
                 let list = carry::open(&path)?;
@@ -212,8 +212,8 @@ impl App {
         let dim = self.pal.dim;
         ui.label(
             RichText::new(
-                "Agora saves a small file with the names of the apps you installed. On another computer, open it here and choose what to \
-                 install. It holds no settings and none of your files, and what comes with the system is left out.",
+                "Save a list of the apps you installed, then open it in Agora on another computer and choose what to install. The list \
+                 doesn't include your settings, your files, or anything that comes with the system.",
             )
             .color(dim),
         );
@@ -247,7 +247,7 @@ impl App {
     fn opened_list(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         let Some(o) = &self.carry.opened else { return };
         let (rows, saved) = (o.rows.clone(), long_day(&o.list.saved));
-        self.section(ui, &if saved.is_empty() { "The list".to_string() } else { format!("The list of {saved}") }, None);
+        self.section(ui, &if saved.is_empty() { "App list".to_string() } else { format!("App list from {saved}") }, None);
         let ticked = self.ticked();
         self.ask_size(ctx, &ticked);
         ui.horizontal(|ui| {
@@ -267,7 +267,7 @@ impl App {
             let os = catalog::os_name();
             ui.label(
                 RichText::new(format!(
-                    "What {os} has not reviewed is installed in a terminal window, where you can read what it does and say yes or no."
+                    "Anything {os} hasn't reviewed is installed in a terminal window, where you can see what it does and answer yes or no."
                 ))
                 .size(12.0)
                 .color(self.pal.dim),
@@ -282,7 +282,8 @@ impl App {
             if !app {
                 ui.label(
                     RichText::new(
-                        "Tools, drivers and parts without a menu entry. Some belong to the computer they were on: tick what you know.",
+                        "Tools, drivers, and parts that aren't in the app menu. Some only make sense on the computer they came from, so \
+                         select the ones you know.",
                     )
                     .size(12.0)
                     .color(self.pal.dim),
@@ -296,7 +297,7 @@ impl App {
         let names = |state: fn(&State) -> bool| rows.iter().filter(|r| state(&r.state)).map(|r| r.name.clone()).collect::<Vec<_>>();
         let here = names(|s| *s == State::Here);
         if !here.is_empty() {
-            self.section(ui, &format!("Already here ({})", here.len()), None);
+            self.section(ui, &format!("Already installed ({})", here.len()), None);
             ui.label(RichText::new(here.join(", ")).color(self.pal.dim));
         }
         if rows.iter().any(|r| matches!(r.state, State::Gone(_))) {
@@ -334,7 +335,7 @@ impl App {
             ui.add_enabled(can, egui::Checkbox::new(&mut on, r.name.as_str()));
             let parent = r.entry.filter(|_| !can).and_then(|i| catalog::parent_of(&self.apps, &self.apps[i]));
             let words = match parent {
-                Some(p) => format!("goes with {}", self.apps[p].name),
+                Some(p) => format!("needs {}", self.apps[p].name),
                 None => r.whence.to_string(),
             };
             ui.label(RichText::new(words).size(12.0).color(self.pal.dim));
@@ -385,25 +386,25 @@ impl App {
         });
     }
 
-    /// "About 1.2 GB to download, without what is built from the AUR", as far as it is known.
+    /// "About 1.2 GB to download, not including what's built from the AUR", as far as it is known.
     fn size_line(&self, ticked: &[Row]) -> String {
         let Some(o) = self.carry.opened.as_ref().filter(|_| !ticked.is_empty()) else { return String::new() };
         let packages = self.repository_packages(ticked);
         let own = match &o.size {
             _ if packages.is_empty() => Some(0),
             Some((asked, Some(bytes))) if *asked == packages => *bytes,
-            Some((_, None)) => return "Working out the size...".into(),
+            Some((_, None)) => return "Calculating the size...".into(),
             _ => None,
         };
         let flatpaks = ticked.iter().filter_map(|r| if let Source::Flatpak(id) = &r.source { Some(id) } else { None });
         let sizes: Option<u64> = flatpaks.map(|id| carry::bytes(o.known.flathub.as_ref()?.get(id)?)).sum();
         let aur = ticked.iter().any(|r| matches!(r.source, Source::Aur(_)));
         match own.zip(sizes).map(|(a, b)| a + b) {
-            None => "How much there is to download is not known.".into(),
-            Some(0) if aur => "Built here from the AUR; the size is not known before.".into(),
+            None => "The download size isn't known.".into(),
+            Some(0) if aur => "Built on your computer from the AUR. The size isn't known in advance.".into(),
             Some(0) => "Nothing to download.".into(),
             Some(n) => {
-                format!("About {} to download{}", carry::size_words(n), if aur { ", without what is built from the AUR" } else { "" })
+                format!("About {} to download{}", carry::size_words(n), if aur { ", not including what's built from the AUR" } else { "" })
             }
         }
     }

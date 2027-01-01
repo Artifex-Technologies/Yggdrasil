@@ -175,7 +175,8 @@ impl App {
         ui::footnote(
             ui,
             pal,
-            "Keyboards, mice, headphones, phones and game controllers. Devices nearby are looked for only while this page is open.",
+            "For keyboards, mice, headphones, phones, and game controllers. Your computer only looks for nearby devices while this page is \
+             open.",
         );
         if toggled {
             let arg = if on { "on" } else { "off" };
@@ -187,10 +188,10 @@ impl App {
         // My Devices: a tap connects one that is not connected (or opens one that is); the (i) opens its page
         let mut act: Option<(String, &'static str)> = None;
         let mut open: Option<String> = None;
-        ui::group(ui, pal, Some("My Devices"), |ui| {
+        ui::group(ui, pal, Some("My devices"), |ui| {
             if b.devices.is_empty() {
                 let none = if b.paired_pads.is_empty() { "No devices yet" } else { "No devices other than controllers" };
-                ui::row(ui, pal, true, none, Some("Put one in pairing mode: it shows up under Other Devices"), |_| {});
+                ui::row(ui, pal, true, none, Some("Put a device in pairing mode and it will appear under Other devices"), |_| {});
             }
             for (i, d) in b.devices.iter().enumerate() {
                 let status = if self.bt_pairing.as_deref() == Some(d.mac.as_str()) {
@@ -198,7 +199,7 @@ impl App {
                 } else if d.connected {
                     "Connected"
                 } else {
-                    "Not Connected"
+                    "Not connected"
                 };
                 let sub = d.battery.map(|p| format!("{} · Battery {p}%", kind_name(&d.kind)));
                 match ui::status_row(ui, pal, i == 0, &d.name, sub.as_deref(), status, true) {
@@ -227,7 +228,7 @@ impl App {
         let found = self.bt_scan.as_ref().map(Scanner::found).unwrap_or_default();
         ui.add_space(14.0);
         ui.horizontal(|ui| {
-            ui.label(RichText::new("Other Devices").strong().color(pal.dim));
+            ui.label(RichText::new("Other devices").strong().color(pal.dim));
             if self.bt_scan.is_some() {
                 searching(ui, pal);
             }
@@ -253,7 +254,7 @@ impl App {
                     }
                 }
             });
-        ui::footnote(ui, pal, "A tap pairs a device. If it shows a code, a box asks you to compare it or type it.");
+        ui::footnote(ui, pal, "Select a device to pair it. If it uses a code, you'll be asked to compare it or type it.");
         if let Some(mac) = pair {
             self.bt_pairing = Some(mac.clone());
             let busy = self.bt_pairing_done.clone();
@@ -280,7 +281,7 @@ impl App {
             ui::row(ui, pal, true, "Name", None, |ui| {
                 ui.label(RichText::new(&d.name).color(pal.dim));
             });
-            ui::row(ui, pal, false, "Kind", None, |ui| {
+            ui::row(ui, pal, false, "Type", None, |ui| {
                 ui.label(RichText::new(kind_name(&d.kind)).color(pal.dim));
             });
             if let Some(p) = d.battery {
@@ -288,7 +289,7 @@ impl App {
                     ui.label(RichText::new(format!("{p}%")).color(pal.dim));
                 });
             }
-            ui::row(ui, pal, false, "Maker", None, |ui| {
+            ui::row(ui, pal, false, "Manufacturer", None, |ui| {
                 ui.label(RichText::new(maker_text(heimdall_macvendor::global(), &d.mac, d.random)).color(pal.dim));
             });
             ui::row(ui, pal, false, "Address", None, |ui| {
@@ -297,7 +298,7 @@ impl App {
         });
         ui::group(ui, pal, None, |ui| {
             let (title, verb) = if d.connected { ("Disconnect", "disconnect") } else { ("Connect", "connect") };
-            ui::row(ui, pal, true, if d.connected { "Connected" } else { "Not Connected" }, None, |ui| {
+            ui::row(ui, pal, true, if d.connected { "Connected" } else { "Not connected" }, None, |ui| {
                 if ui::quiet(ui, pal, title).clicked() {
                     act = Some(verb);
                 }
@@ -305,13 +306,13 @@ impl App {
         });
         ui::group(ui, pal, None, |ui| {
             if !self.bt_forget {
-                ui::row(ui, pal, true, "Forget This Device", Some("It has to be paired again to connect"), |ui| {
+                ui::row(ui, pal, true, "Forget this device", Some("You'll need to pair it again to use it"), |ui| {
                     if ui::quiet(ui, pal, "Forget").clicked() {
                         self.bt_forget = true;
                     }
                 });
             } else {
-                ui::row(ui, pal, true, &format!("Forget “{}”?", d.name), Some("It has to be paired again to connect"), |ui| {
+                ui::row(ui, pal, true, &format!("Forget “{}”?", d.name), Some("You'll need to pair it again to use it"), |ui| {
                     if ui::quiet(ui, pal, "Cancel").clicked() {
                         self.bt_forget = false;
                     }
@@ -426,14 +427,14 @@ impl App {
                     // an 8BitDo: the mode it was switched into decides which driver takes it
                     let note = match mode {
                         "Xbox mode" => "Recommended. Over Bluetooth it works best with Xbox controller support from Agora",
-                        "Switch mode" => "Driven like a Switch Pro Controller",
-                        _ => "Basic buttons only; Xbox mode (Start + X when pairing) works best",
+                        "Switch mode" => "Works like a Switch Pro Controller",
+                        _ => "Basic buttons only. Xbox mode works best (Start + X when pairing)",
                     };
                     ui::row(ui, pal, false, &format!("Mode: {mode}"), Some(note), |_| {});
                     let fw_note = if p.model == gamepads::Model::XboxCompatible {
-                        "If it is an 8BitDo: use a Chromium-based browser such as Vivaldi; connect the controller by USB"
+                        "If this is an 8BitDo controller, connect it by USB and use a Chromium-based browser such as Vivaldi"
                     } else {
-                        "Use a Chromium-based browser such as Vivaldi; connect the controller by USB"
+                        "Connect the controller by USB and use a Chromium-based browser such as Vivaldi"
                     };
                     ui::row(ui, pal, false, "Firmware updates", Some(fw_note), |ui| {
                         if ui::quiet(ui, pal, "Open 8BitDo's updater").clicked() {
@@ -444,7 +445,7 @@ impl App {
                         }
                     });
                 }
-                ui::row(ui, pal, false, "Rumble", Some("A short buzz, to check it works"), |ui| {
+                ui::row(ui, pal, false, "Rumble", Some("Vibrates briefly so you can check that it works"), |ui| {
                     ui.add_enabled_ui(p.event.is_some(), |ui| {
                         if ui::quiet(ui, pal, "Test").clicked() {
                             todo = Some(Do::Rumble(p.clone()));
@@ -464,7 +465,7 @@ impl App {
                 }
             }
             for (i, d) in off.iter().enumerate() {
-                ui::row(ui, pal, i == 0 && b.pads.is_empty(), &d.name, Some("Not connected · press its PS, Xbox or Home button"), |ui| {
+                ui::row(ui, pal, i == 0 && b.pads.is_empty(), &d.name, Some("Not connected · press its PS, Xbox, or Home button"), |ui| {
                     if ui::quiet(ui, pal, "Forget").clicked() {
                         todo = Some(Do::Bt(d.mac.clone(), "remove"));
                     }
@@ -479,7 +480,7 @@ impl App {
                     pal,
                     false,
                     "Controller support",
-                    Some("Battery in the top bar, and your lights kept between connections"),
+                    Some("Shows the battery in the top bar and keeps your light settings when you reconnect"),
                     |ui| {
                         if ui::quiet(ui, pal, "Get it in Agora").clicked() {
                             sys::spawn("agora", &[]);
@@ -562,7 +563,7 @@ impl App {
             }
             Some(Some(m)) => {
                 ui::group(ui, pal, Some("Pairing mode"), |ui| {
-                    ui::row(ui, pal, true, m.pairing_hint(), Some("Then tap it under Other Devices when it turns up"), |_| {});
+                    ui::row(ui, pal, true, m.pairing_hint(), Some("Then select it under Other devices when it appears"), |_| {});
                     if m == Model::Xbox || m == Model::EightBitDo {
                         ui::row(
                             ui,
@@ -587,11 +588,11 @@ impl App {
 /// pages). A random address (Bluetooth LE privacy) is made up by the device and changes, so it names no maker.
 fn maker_text(table: &heimdall_macvendor::Table, mac: &str, random: bool) -> String {
     if random {
-        return "Private address (it changes; it names no maker)".into();
+        return "Private address (it changes, so the manufacturer isn't known)".into();
     }
     match table.lookup_str(mac) {
         heimdall_macvendor::Answer::Vendor(v) => v.short.to_string(),
-        _ => "Maker not in the list".into(),
+        _ => "Unknown manufacturer".into(),
     }
 }
 
@@ -635,13 +636,13 @@ mod tests {
             .collect();
         let of = |n: &str| makers.iter().find(|(name, _)| name == n).map(|(_, m)| m.as_str()).unwrap();
         // the fixture's addresses are made up (no maker's block); the keyboard's is a random one
-        assert_eq!(of("Example Headphones"), "Maker not in the list");
+        assert_eq!(of("Example Headphones"), "Unknown manufacturer");
         assert!(of("Example Keyboard").starts_with("Private address"), "{makers:?}");
         // a public address in a maker's block, in any spelling bluetoothctl or a person uses
         assert_eq!(maker_text(&table, "00:1B:66:12:34:56", false), "Example Audio");
         assert_eq!(maker_text(&table, "00-1b-66-12-34-56", false), "Example Audio");
         assert!(maker_text(&table, "00:1B:66:12:34:56", true).starts_with("Private address"));
-        assert_eq!(maker_text(&table, "not an address", false), "Maker not in the list");
+        assert_eq!(maker_text(&table, "not an address", false), "Unknown manufacturer");
     }
 
     /// A controller's options: its light bar and player light only where they can be set (Controller support's rule

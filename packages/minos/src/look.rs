@@ -233,7 +233,7 @@ fn draw(ui: &mut egui::Ui, pal: &Palette, ps: &PreviewState) {
             ui_in.centered_and_justified(|ui| ui.label(RichText::new(m).size(15.0).color(pal.dim)));
         }
         _ => {
-            ui_in.centered_and_justified(|ui| ui.label(RichText::new("This kind of file cannot be shown here").size(15.0).color(pal.dim)));
+            ui_in.centered_and_justified(|ui| ui.label(RichText::new("This type of file can't be previewed").size(15.0).color(pal.dim)));
         }
     }
     ui.add_space(6.0);

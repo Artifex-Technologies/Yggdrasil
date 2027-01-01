@@ -639,7 +639,7 @@ fn read(a: &Addon) -> View {
         Feed::Command { cmd, .. } => run(cmd).map(|o| parse(&a.id, &a.name, &o)).unwrap_or_else(|| View {
             id: a.id.clone(),
             name: a.name.clone(),
-            help: "The add-on did not answer.".into(),
+            help: "The add-on isn't responding.".into(),
             ..Default::default()
         }),
         Feed::File(p) => {

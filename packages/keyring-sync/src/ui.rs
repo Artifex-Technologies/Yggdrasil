@@ -65,21 +65,21 @@ impl App {
                 let pam = auth::Pam { service: "login".into() };
                 use auth::Authenticator;
                 if !pam.check(&App::user(), &cur)? {
-                    return Err("That is not your current login password.".into());
+                    return Err("That isn't your current login password.".into());
                 }
                 if fresh {
                     let moved = secret::start_fresh(&cur)?;
                     return Ok(format!("A new, empty keyring is ready. The old one was kept as {moved}."));
                 }
-                let kr = secret::Keyring::open().map_err(|_| "The keyring service is not running.".to_string())?;
+                let kr = secret::Keyring::open().map_err(|_| "The keyring service isn't running.".to_string())?;
                 kr.change_password(&prev, &cur).map_err(|e| {
                     if e.contains("previous") {
-                        "That is not the previous password the keyring uses.".to_string()
+                        "That isn't the previous password your keyring uses.".to_string()
                     } else {
                         e
                     }
                 })?;
-                Ok("Done. Your keyring now uses your current login password.".into())
+                Ok("Your keyring now uses your current login password.".into())
             })();
             prev.zeroize();
             cur.zeroize();
@@ -123,7 +123,10 @@ impl eframe::App for App {
             Screen::ConfirmFresh => {
                 ui.label(RichText::new("Start a new keyring?").size(18.0).strong());
                 ui.add_space(8.0);
-                ui.label("Passwords and keys saved in the old keyring (browser sign-ins, saved Wi-Fi passwords, app tokens) will not be available any more. The old keyring file is kept, not deleted, so it can be opened later if you remember the password.");
+                ui.label(
+                    "Passwords and keys saved in the old keyring (browser sign-ins, Wi-Fi passwords, app tokens) won't be available \
+                     anymore. The old keyring file is kept, so you can open it later if you remember the password.",
+                );
                 ui.add_space(8.0);
                 ui.label(RichText::new("Your current login password").color(pal.dim));
                 yggdrasil_ui::widgets::password(ui, TextEdit::singleline(&mut self.current).desired_width(f32::INFINITY));
@@ -138,9 +141,12 @@ impl eframe::App for App {
                 });
             }
             Screen::Form => {
-                ui.label(RichText::new("Your keyring needs one thing").size(18.0).strong());
+                ui.label(RichText::new("Update your keyring password").size(18.0).strong());
                 ui.add_space(8.0);
-                ui.label("The keyring that holds saved passwords and keys for your apps is still locked with your previous login password. Enter it once, together with your current password, and it will follow your current password from now on.");
+                ui.label(
+                    "The keyring that stores your apps' passwords and keys is still locked with your previous login password. Enter \
+                     both passwords once, and the keyring will use your current one from now on.",
+                );
                 ui.add_space(10.0);
                 ui.label(RichText::new("Previous password").color(pal.dim));
                 yggdrasil_ui::widgets::password(ui, TextEdit::singleline(&mut self.previous).desired_width(f32::INFINITY));

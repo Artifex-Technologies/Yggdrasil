@@ -102,16 +102,16 @@ impl System {
     /// starts at the same time: it is given a minute).
     pub fn tell_left(&self, r: &Record) -> bool {
         let text = format!(
-            "On {} {} still, and nothing shows that it came back before the session ended: the graphics driver did not answer. If it \
-             happens again after an update, Safe Mode on the login screen (F2) starts the desktop that last worked.",
-            at(r.since, c"%-d %b %Y at %H:%M"),
-            screens(&r.screens, "stood", "stood").replacen("The", "the", 1)
+            "{} on {}, with no sign of recovery before the session ended. The graphics driver wasn't responding. If this \
+             happens again after an update, choose Safe Mode on the login screen (F2) to start the desktop that last worked.",
+            screens(&r.screens, "froze", "froze"),
+            at(r.since, c"%b %-d, %Y at %H:%M")
         );
         (0..12).any(|n| {
             if n > 0 {
                 std::thread::sleep(Duration::from_secs(5));
             }
-            let words = ["-a", "Desktop", "-u", "critical", "-i", "dialog-warning", "The screen stood still", &text];
+            let words = ["-a", "Desktop", "-u", "critical", "-i", "dialog-warning", "Your screen froze", &text];
             asked("notify-send", &words).is_some()
         })
     }
@@ -178,10 +178,10 @@ impl World for System {
     }
 
     fn offer(&mut self, what: &str) {
-        let text = format!("{what} still: the graphics driver does not answer. Save your work, then restart the computer.");
+        let text = format!("{what} frozen because the graphics driver isn't responding. Save your work, then restart your computer.");
         let mut c = Command::new("notify-send");
         c.args(["-t", "0", "-a", "Desktop", "-u", "critical", "-i", "dialog-warning"]);
-        c.args(["-A", "restart=Restart...", "-A", "later=Not now", "A screen stands still", &text]);
+        c.args(["-A", "restart=Restart...", "-A", "later=Not now", "A screen is frozen", &text]);
         let Ok(mut child) = c.stdin(Stdio::null()).stdout(Stdio::piped()).spawn() else { return };
         let answer = child.stdout.take();
         // (its own for each notice, so an older one's end takes nothing from this one)
@@ -289,7 +289,7 @@ pub fn status(run: &Path, record: Option<&Path>) -> String {
     let note = read_note(run).filter(|(n, _)| compositor_runs(n.pid));
     let late: Vec<(&String, Duration)> = note.iter().flat_map(|(n, age)| n.screens.iter().map(move |(s, d)| (s, *d + *age))).collect();
     for (name, d) in &late {
-        out += &format!("{name}: its last frame has not come for {} s\n", d.as_secs());
+        out += &format!("{name}: no new frame for {} s\n", d.as_secs());
     }
     let (mut listed, mut again) = (0, None);
     for ctl in &ctls {
@@ -300,42 +300,42 @@ pub fn status(run: &Path, record: Option<&Path>) -> String {
                     let name = words.next().unwrap_or_default();
                     listed += 1;
                     if !late.iter().any(|(n, _)| *n == name) {
-                        out += &format!("{name}: no fault known\n");
+                        out += &format!("{name}: no known problems\n");
                     } else if again.is_none() {
                         // (one that shows a copy goes dark with the screen it copies, not by itself)
                         again = Some(words.find_map(|w| w.strip_prefix("copies=")).unwrap_or(name).to_string());
                     }
                 }
             }
-            Err(_) => out += "The desktop does not answer: what its screens do is not known.\n",
+            Err(_) => out += "The desktop isn't responding, so the state of its screens isn't known.\n",
         }
     }
     if ctls.is_empty() {
-        out += "No desktop runs here.\n";
-    } else if listed == 0 && late.is_empty() && !out.contains("does not answer") {
-        out += "It names no screen.\n";
+        out += "No desktop is running.\n";
+    } else if listed == 0 && late.is_empty() && !out.contains("isn't responding") {
+        out += "It doesn't list any screens.\n";
     }
     if let Some(name) = again {
         out += &format!(
-            "`yggdrasil-compositor ctl power {name} off`, and a minute later the same with `on`, sets the screen up again and ends no \
-             program. Everything on the desktop may stand still for half a minute meanwhile.\n"
+            "To set the screen up again without closing any apps, run `yggdrasil-compositor ctl power {name} off`, and a minute later \
+             the same with `on`. Everything on the desktop might freeze for half a minute in the meantime.\n"
         );
     }
     if !late.is_empty() {
-        out += "A screen that stands still may go on showing what was on it, also while the session is locked: switch the monitor off.\n\
-                `systemctl reboot` restarts the computer. What is not saved is lost then.\n";
+        out += "A frozen screen might keep showing what was on it, even while the session is locked. Turn the monitor off.\n\
+                `systemctl reboot` restarts your computer. Anything you haven't saved will be lost.\n";
     }
     if let Some(r) = record.and_then(Record::load) {
         let how = match r.end {
-            End::Open if r.told => "it was not seen coming back",
-            End::Open => "it was not seen coming back so far",
-            End::Back => "it came back",
-            End::Unknown => "how it ended is not known",
+            End::Open if r.told => "it wasn't seen recovering",
+            End::Open => "it hasn't been seen recovering so far",
+            End::Back => "it recovered",
+            End::Unknown => "it isn't known how it ended",
         };
         let day = c"%Y-%m-%d %H:%M:%S";
         out += &format!(
-            "Last time: {} still from {}, seen so until {}; {how}.\n",
-            screens(&r.screens, "stood", "stood"),
+            "Last time: {} at {}, last seen frozen at {}; {how}.\n",
+            screens(&r.screens, "froze", "froze"),
             at(r.since, day),
             at(r.last, day)
         );

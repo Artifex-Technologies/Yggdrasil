@@ -90,16 +90,16 @@ fn call(cmd: &'static str, req: Value) -> Receiver<(String, Value)> {
         use std::io::Write;
         let out = (|| -> Result<Value, String> {
             let mut child = std::process::Command::new("pkexec")
-                .arg(helper().ok_or("the distress helper is not installed")?)
+                .arg(helper().ok_or("The distress helper isn't installed")?)
                 .arg(cmd)
                 .stdin(std::process::Stdio::piped())
                 .stdout(std::process::Stdio::piped())
                 .stderr(std::process::Stdio::null())
                 .spawn()
-                .map_err(|_| "pkexec is not available".to_string())?;
+                .map_err(|_| "pkexec isn't available".to_string())?;
             child.stdin.take().ok_or("no input")?.write_all(req.to_string().as_bytes()).map_err(|e| e.to_string())?;
             let o = child.wait_with_output().map_err(|e| e.to_string())?;
-            serde_json::from_slice(&o.stdout).map_err(|_| "The distress password helper is not installed or did not answer".to_string())
+            serde_json::from_slice(&o.stdout).map_err(|_| "The distress password helper isn't installed or isn't responding".to_string())
         })()
         .unwrap_or_else(|e| json!({"ok": false, "error": e}));
         let _ = tx.send((cmd.to_string(), out));
@@ -162,7 +162,7 @@ impl State {
                 self.busy = false;
                 let ok = v["ok"].as_bool().unwrap_or(false);
                 if !ok {
-                    self.message = v["error"].as_str().unwrap_or("That did not work").to_string();
+                    self.message = v["error"].as_str().unwrap_or("That didn't work").to_string();
                     if cmd == "open" {
                         wipe(&mut self.gate);
                     }
@@ -227,27 +227,44 @@ impl State {
             && !(self.commands_text.is_empty() && self.saved.commands.is_empty());
 
         ui::group(ui, pal, None, |ui| {
-            ui::row(ui, pal, true, "Use a distress password", Some("A second password. Typed where your real one is asked for, it does something else instead. Nothing here is saved until you press Save"), |ui| {
-                let mut on = self.cfg.enabled;
-                if ui::switch(ui, pal, &mut on).changed() {
-                    if on {
-                        self.confirming_enable = true;
-                    } else {
-                        self.cfg.enabled = false;
+            ui::row(
+                ui,
+                pal,
+                true,
+                "Use a distress password",
+                Some(
+                    "A second password that does something else when it's typed in place of your real one. Nothing here is saved until you \
+                     select Save",
+                ),
+                |ui| {
+                    let mut on = self.cfg.enabled;
+                    if ui::switch(ui, pal, &mut on).changed() {
+                        if on {
+                            self.confirming_enable = true;
+                        } else {
+                            self.cfg.enabled = false;
+                        }
                     }
-                }
-            });
+                },
+            );
         });
         if self.confirming_enable {
             ui.add_space(8.0);
             ui::group(ui, pal, Some("Turn on the distress password?"), |ui| {
                 ui.add_space(6.0);
-                ui.label(RichText::new("When someone types the distress password, this computer does what you choose below, and it does not tell them. Make sure you can remember both passwords and that you choose what it does carefully. Type your account password to continue.").size(12.5).color(pal.dim));
+                ui.label(
+                    RichText::new(
+                        "When someone types the distress password, your computer does what you choose below without telling them. Make \
+                         sure you can remember both passwords, and choose carefully what it does. Enter your account password to continue.",
+                    )
+                    .size(12.5)
+                    .color(pal.dim),
+                );
                 ui.add_space(6.0);
                 ui::field(ui, pal, &mut self.enable_pw, "Your account password", 260.0, true).accessible_name("Your account password");
                 ui.add_space(6.0);
                 ui.horizontal(|ui| {
-                    if ui::action(ui, pal, "Yes, turn it on").clicked() {
+                    if ui::action(ui, pal, "Turn on").clicked() {
                         // Checked for real by the helper at Save; here it must at least match the password that opened the page.
                         if Some(&self.enable_pw) == self.unlocked.as_ref() {
                             self.cfg.enabled = true;
@@ -255,7 +272,7 @@ impl State {
                             wipe(&mut self.enable_pw);
                             self.message.clear();
                         } else {
-                            self.message = "That is not your password".into();
+                            self.message = "Incorrect password".into();
                         }
                     }
                     if ui::quiet(ui, pal, "Cancel").clicked() {
@@ -280,7 +297,7 @@ impl State {
                 ui.add_space(6.0);
                 ui.label(RichText::new(self.warning()).size(13.0).color(pal.red));
                 ui.add_space(6.0);
-                ui::field(ui, pal, &mut self.second_pw, "Your account password, once more", 260.0, true)
+                ui::field(ui, pal, &mut self.second_pw, "Your account password again", 260.0, true)
                     .accessible_name("Your account password");
                 ui.add_space(6.0);
                 ui.horizontal(|ui| {
@@ -311,7 +328,7 @@ impl State {
                     .clicked()
                 {
                     if has_extra && self.cfg.extra == FACTORY_RESET {
-                        self.message = "Choose something else in Section 2 first: Factory reset is no longer offered".into();
+                        self.message = "Choose something else in Section 2 first. Factory reset is no longer available".into();
                     } else if has_extra {
                         self.confirming_save = true;
                     } else {
@@ -336,9 +353,15 @@ impl State {
 
     fn warning(&self) -> String {
         match self.cfg.extra.as_str() {
-            "commands" => "When the distress password is used, the commands you wrote run as the administrator, with nobody asking. A mistake in one can break this computer.".into(),
-            "wipe_keys" => "When the distress password is used, the keys that open your encrypted disk are erased. If you chose this, the data on that disk can NEVER be opened again, by anyone, including you.".into(),
-            _ => "When the distress password is used, every internal disk is wiped and the computer shuts down. There will be no operating system left and nothing can be recovered.".into(),
+            "commands" => "When the distress password is used, the commands you wrote run as administrator without asking anyone. A \
+                           mistake in one can break your computer."
+                .into(),
+            "wipe_keys" => "When the distress password is used, the keys that unlock your encrypted disk are erased. After that, the data \
+                            on that disk can NEVER be unlocked again, by anyone, including you."
+                .into(),
+            _ => "When the distress password is used, every internal disk is wiped and your computer shuts down. There will be no \
+                  operating system left, and nothing can be recovered."
+                .into(),
         }
     }
 
@@ -346,7 +369,7 @@ impl State {
         let mut cfg = self.cfg.clone();
         cfg.commands = self.commands_text.lines().map(|l| l.trim().to_string()).filter(|l| !l.is_empty()).collect();
         if self.new_pw != self.new_pw2 {
-            self.message = "The two distress passwords are not the same".into();
+            self.message = "The distress passwords don't match".into();
             return;
         }
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0);
@@ -364,7 +387,7 @@ impl State {
     fn gate_page(&mut self, ui: &mut egui::Ui, pal: &Palette) {
         ui::group(ui, pal, None, |ui| {
             ui.add_space(6.0);
-            ui.label(RichText::new("Type your account password to open this page.").size(13.0));
+            ui.label(RichText::new("Enter your account password to open this page.").size(13.0));
             ui.add_space(6.0);
             let r = ui::field(ui, pal, &mut self.gate, "Your account password", 260.0, true).accessible_name("Your account password");
             let go = ui
@@ -391,22 +414,29 @@ impl State {
     fn body(&mut self, ui: &mut egui::Ui, pal: &Palette) {
         ui.add_space(8.0);
         ui::group(ui, pal, Some("The distress password"), |ui| {
-            let sub = if self.saved.hash.is_empty() { "None set yet" } else { "One is set. Type a new one below to replace it" };
+            let sub = if self.saved.hash.is_empty() { "Not set" } else { "A distress password is set. Enter a new one to replace it" };
             ui::row(ui, pal, true, "New distress password", Some(sub), |ui| {
                 ui::field(ui, pal, &mut self.new_pw, "New password", 200.0, true);
             });
-            ui::row(ui, pal, false, "Type it again", Some("At least 6 characters, and different from your real password"), |ui| {
-                ui::field(ui, pal, &mut self.new_pw2, "Again", 200.0, true);
-            });
+            ui::row(
+                ui,
+                pal,
+                false,
+                "Confirm distress password",
+                Some("At least 6 characters, and different from your real password"),
+                |ui| {
+                    ui::field(ui, pal, &mut self.new_pw2, "Confirm password", 200.0, true);
+                },
+            );
         });
         ui.add_space(8.0);
-        ui::group(ui, pal, Some("When it counts"), |ui| {
+        ui::group(ui, pal, Some("When it takes effect"), |ui| {
             ui::row(
                 ui,
                 pal,
                 true,
-                "How many times",
-                Some("Typed once, or several times within a time. Fewer than that looks exactly like a wrong password"),
+                "How many times it's typed",
+                Some("Once, or several times within a set time. Fewer than that looks exactly like a wrong password"),
                 |ui| {
                     let mut multi = self.cfg.count > 1;
                     if ui::segmented(ui, pal, &["Once", "Several times"], multi as usize).is_some() {
@@ -431,17 +461,19 @@ impl State {
             }
             let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0);
             let cur = if self.saved.expires == 0 {
-                "Now: forever".to_string()
+                "Currently: forever".to_string()
+            } else if self.saved.expires > now && self.saved.expires - now < 60 {
+                "Currently: less than a minute left".to_string()
             } else if self.saved.expires > now {
-                format!("Now: another {}", crate::security::ago(now - (self.saved.expires - now), now).replace(" ago", ""))
+                format!("Currently: {} left", crate::security::ago(now - (self.saved.expires - now), now).replace(" ago", ""))
             } else {
-                "Now: it has expired".to_string()
+                "Currently: expired".to_string()
             };
-            ui::row(ui, pal, false, "How long it works", Some(&cur), |ui| {
+            ui::row(ui, pal, false, "How long it stays active", Some(&cur), |ui| {
                 egui::ComboBox::from_id_salt("distress-valid")
-                    .selected_text(["Keep as it is", "Forever", "One day", "One week", "One month"][self.valid])
+                    .selected_text(["Don't change", "Forever", "One day", "One week", "One month"][self.valid])
                     .show_ui(ui, |ui| {
-                        for (i, t) in ["Keep as it is", "Forever", "One day", "One week", "One month"].iter().enumerate() {
+                        for (i, t) in ["Don't change", "Forever", "One day", "One week", "One month"].iter().enumerate() {
                             ui.selectable_value(&mut self.valid, i, *t);
                         }
                     });
@@ -456,17 +488,37 @@ impl State {
             } else {
                 0
             };
-            ui::row(ui, pal, true, "What it does", Some("Silent login: you are let in as normal while a hidden alert is raised. Decoy session: your real account is locked and a decoy one opens"), |ui| {
-                if let Some(i) = ui::segmented(ui, pal, &["Nothing", "Silent login", "Decoy session"], pick) {
-                    pick = i;
-                }
-            });
+            ui::row(
+                ui,
+                pal,
+                true,
+                "What it does",
+                Some(
+                    "Silent login: you're signed in as usual while a hidden alert is raised. Decoy session: your real account is locked \
+                     and a decoy one opens",
+                ),
+                |ui| {
+                    if let Some(i) = ui::segmented(ui, pal, &["Nothing", "Silent login", "Decoy session"], pick) {
+                        pick = i;
+                    }
+                },
+            );
             self.cfg.silent_login = pick == 1;
             self.cfg.decoy = pick == 2;
             if self.cfg.decoy {
-                ui::row(ui, pal, false, "About the decoy session", Some("Not available yet: it needs the desktop's own session manager. Until then choosing it changes nothing (your account is never locked)"), |_| {});
+                ui::row(
+                    ui,
+                    pal,
+                    false,
+                    "About the decoy session",
+                    Some(
+                        "Not available yet because it needs the desktop's own session manager. Until then, choosing it does nothing (your \
+                         account is never locked)",
+                    ),
+                    |_| {},
+                );
             }
-            ui::row(ui, pal, false, "Also in terminals and other password prompts", Some("sudo, the login screen, su and administrator questions. Needs the system's password module. Only a silent login lets you in; the other choices act, and the prompt still says the password was wrong"), |ui| {
+            ui::row(ui, pal, false, "Also use in terminals and other password prompts", Some("Works in sudo, su, the login screen, and administrator prompts. Needs the system's password module. Only a silent login lets you in. The other choices still run, but the prompt says the password was wrong"), |ui| {
                 ui::switch(ui, pal, &mut self.cfg.in_prompts);
             });
         });
@@ -479,7 +531,7 @@ impl State {
                 pal,
                 true,
                 "Also do this",
-                Some("Works with Section 1, or on its own. With Nothing chosen above, this is all it does"),
+                Some("Works with Section 1 or on its own. If you chose Nothing above, this is all it does"),
                 |ui| {
                     egui::ComboBox::from_id_salt("distress-extra").selected_text(shown).show_ui(ui, |ui| {
                         for (i, (k, l)) in EXTRAS.iter().enumerate() {
@@ -493,7 +545,7 @@ impl State {
             );
             match self.cfg.extra.as_str() {
                 "commands" => {
-                    ui::row(ui, pal, false, "Commands", Some("One per line, run in order as the administrator"), |_| {});
+                    ui::row(ui, pal, false, "Commands", Some("One per line, run in order as administrator"), |_| {});
                     ui.add(egui::TextEdit::multiline(&mut self.commands_text).desired_rows(4).desired_width(f32::INFINITY).code_editor())
                         .accessible_name("Commands");
                     ui.add_space(6.0);
@@ -504,7 +556,7 @@ impl State {
                         pal,
                         false,
                         "Wipe the keys",
-                        Some("Erase the disk encryption keys and your SSH, GPG and keyring files"),
+                        Some("Erase the disk encryption keys and your SSH, GPG, and keyring files"),
                         |ui| {
                             ui::switch(ui, pal, &mut self.cfg.wipe_keys);
                         },
@@ -519,17 +571,30 @@ impl State {
                         pal,
                         false,
                         "Factory reset",
-                        Some("No longer offered. Every account and its files are removed, and afterwards there is none to sign in with: the computer has to be installed again. It stays like this until you choose something else"),
+                        Some(
+                            "No longer available. It removes every account and its files, which leaves no account to sign in with, so the \
+                             system has to be reinstalled. It stays set until you choose something else",
+                        ),
                         |_| {},
                     );
                 }
                 "wipe_system" => {
-                    ui::row(ui, pal, false, "Wipe the whole system", Some("The partition tables and encryption keys of every internal disk are destroyed and the computer powers off. No operating system is left"), |_| {});
+                    ui::row(
+                        ui,
+                        pal,
+                        false,
+                        "Wipe the whole system",
+                        Some(
+                            "The partition tables and encryption keys of every internal disk are destroyed, and your computer shuts down. \
+                             No operating system is left",
+                        ),
+                        |_| {},
+                    );
                 }
                 _ => {}
             }
             if self.cfg.extra != "none" {
-                ui::row(ui, pal, false, "See exactly what it would do on this computer", None, |ui| {
+                ui::row(ui, pal, false, "See exactly what it would do on your computer", None, |ui| {
                     if ui::quiet(ui, pal, "Show").clicked() {
                         let mut c = self.cfg.clone();
                         c.commands = self.commands_text.lines().map(str::to_string).collect();
@@ -552,9 +617,9 @@ impl State {
     fn log_group(&self, ui: &mut egui::Ui, pal: &Palette) {
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0);
         ui.add_space(8.0);
-        ui::group(ui, pal, Some("What it has done"), |ui| {
+        ui::group(ui, pal, Some("History"), |ui| {
             if self.events.is_empty() {
-                ui::row(ui, pal, true, "Nothing yet", Some("Changes and every time it was used are listed here"), |_| {});
+                ui::row(ui, pal, true, "Nothing yet", Some("Changes and each time it's used are listed here"), |_| {});
             }
             for (i, e) in self.events.iter().take(30).enumerate() {
                 let d = e["detail"].as_str().unwrap_or("");
@@ -601,8 +666,8 @@ mod tests {
         };
         let texts = save(&mut st);
         assert_eq!(texts.iter().filter(|(t, _)| t == "Factory reset").count(), 2, "the choice and its row: {texts:?}");
-        assert!(texts.iter().any(|(t, _)| t.starts_with("No longer offered.") && t.contains("installed again")));
-        assert!(!st.confirming_save && st.message.contains("no longer offered"), "{}", st.message);
+        assert!(texts.iter().any(|(t, _)| t.starts_with("No longer available.") && t.contains("reinstalled")));
+        assert!(!st.confirming_save && st.message.contains("no longer available"), "{}", st.message);
         st.cfg.enabled = false;
         save(&mut st);
         assert!(st.message.contains("nothing is sent or saved"), "the preview's own answer to a save: {}", st.message);

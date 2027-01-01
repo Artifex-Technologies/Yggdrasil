@@ -31,9 +31,9 @@ pub fn filter_words(f: ColorFilter) -> (&'static str, &'static str) {
     match f {
         ColorFilter::None => ("Off", "For color blindness, or to see the screen in gray"),
         ColorFilter::Greyscale => ("Grayscale", "Shades of gray only"),
-        ColorFilter::Protanopia => ("Red-green (protanopia)", "Reds made easier to tell from greens"),
-        ColorFilter::Deuteranopia => ("Green-red (deuteranopia)", "Greens made easier to tell from reds"),
-        ColorFilter::Tritanopia => ("Blue-yellow (tritanopia)", "Blues made easier to tell from yellows"),
+        ColorFilter::Protanopia => ("Red-green (protanopia)", "Makes reds easier to tell from greens"),
+        ColorFilter::Deuteranopia => ("Green-red (deuteranopia)", "Makes greens easier to tell from reds"),
+        ColorFilter::Tritanopia => ("Blue-yellow (tritanopia)", "Makes blues easier to tell from yellows"),
     }
 }
 
@@ -47,7 +47,7 @@ pub fn set_zoom(z: f32) -> Result<(), String> {
             d.set_zoom(z);
             Ok(())
         }
-        None => Err("No compositor to zoom with.".into()),
+        None => Err("Zoom isn't available right now.".into()),
     }
 }
 
@@ -175,7 +175,7 @@ impl App {
                 pal,
                 true,
                 "Text and control size",
-                Some("Everything in the desktop's own apps (Settings, Minos, Calculator, the password box), the bar and its menus (up to 175 %), and the lock screen"),
+                Some("Applies to the desktop's own apps (Settings, Minos, Calculator, the password box), the bar and its menus (up to 175%), and the lock screen"),
                 |ui| {
                     if let Some(i) = ui::segmented(ui, pal, &sizes, cur) {
                         conf.text_scale = [100, 125, 150, 200][i];
@@ -189,7 +189,7 @@ impl App {
                 pal,
                 false,
                 "High contrast",
-                Some("Black and white with strong lines in the desktop's own apps, the bar and its menus, and the lock screen; the accent is made bright or dark enough to read"),
+                Some("Black and white with strong lines in the desktop's own apps, the bar and its menus, and the lock screen. The accent color is adjusted so it's easy to read"),
                 |ui| {
                     if ui::switch(ui, pal, &mut conf.high_contrast).changed() {
                         conf_changed = true;
@@ -227,7 +227,9 @@ impl App {
                     pal,
                     false,
                     "Zoom",
-                    Some("Magnifies around the pointer. Super+Alt+= zooms in, Super+Alt+- out, Super+Alt+0 off"),
+                    Some(
+                        "Magnifies the area around the pointer. Super+Alt+= zooms in, Super+Alt+- zooms out, and Super+Alt+0 turns it off",
+                    ),
                     |ui| {
                         let mut z = self.zoom_drag.unwrap_or(st.zoom);
                         // half steps, shown as they are (2.5×), as Super+Alt+= and - step
@@ -256,7 +258,7 @@ impl App {
                 pal,
                 true,
                 "Reduce motion",
-                Some("No fades or slides in the desktop's own apps and the bar's menus, and no window animations"),
+                Some("Turns off window animations, and fades and slides in the desktop's own apps and the bar's menus"),
                 |ui| {
                     if ui::switch(ui, pal, &mut conf.reduce_motion).changed() {
                         conf_changed = true;
@@ -266,9 +268,9 @@ impl App {
             );
             let mut calm = conf.calm != yggdrasil_conf::Calm::Off;
             let why = if conf.calm == yggdrasil_conf::Calm::Saver {
-                "On with the power saver. Decorations stand still: music bars, growing icons, moving screensavers"
+                "On because you're using Power saver. Stops decorative motion: music bars, growing icons, and moving screensavers"
             } else {
-                "Decorations stand still: music bars, growing icons, moving screensavers. Also in quick settings"
+                "Stops decorative motion: music bars, growing icons, and moving screensavers. Also in quick settings"
             };
             ui::row(ui, pal, false, "Calm mode", Some(why), |ui| {
                 if ui::switch(ui, pal, &mut calm).changed() {
@@ -281,8 +283,8 @@ impl App {
                 ui,
                 pal,
                 false,
-                "Calm mode with the power saver",
-                Some("Comes on by itself while the power saver is in use, and goes again with it"),
+                "Calm mode with Power saver",
+                Some("Turns on automatically with Power saver, and turns off again with it"),
                 |ui| {
                     if ui::switch(ui, pal, &mut conf.calm_with_saver).changed() {
                         conf_changed = true;
@@ -297,7 +299,7 @@ impl App {
                 pal,
                 true,
                 "Use these at the login screen too",
-                Some("Your text size, high contrast, and sticky, slow and bounce keys for everyone at the login screen; the latest one to turn this on wins"),
+                Some("Uses your text size, high contrast, and sticky, slow, and bounce keys for everyone at the login screen. If more than one person turns this on, the latest one applies"),
                 |ui| {
                     if ui::switch(ui, pal, &mut on).changed() {
                         login_screen = Some(on);
@@ -308,7 +310,7 @@ impl App {
         if let Some(was) = st.mono {
             ui::group(ui, pal, Some("Hearing"), |ui| {
                 let mut on = was;
-                let about = "Left and right together in both ears, for hearing with one ear or a single earbud";
+                let about = "Plays left and right together in both ears, for hearing with one ear or using a single earbud";
                 ui::row(ui, pal, true, "Mono audio", Some(about), |ui| {
                     if ui::switch(ui, pal, &mut on).changed() {
                         mono = Some(on);
@@ -318,21 +320,21 @@ impl App {
         }
         let mut open: Option<Page> = None;
         ui::group(ui, pal, Some("Keyboard"), |ui| {
-            let about = "Shift, Ctrl, Alt or Super pressed by itself counts for the next key or click; pressed twice, Shift, Ctrl and \
-                         Alt stay until they are pressed again, and Super opens the start menu";
+            let about = "Press Shift, Ctrl, Alt, or Super once to use it with the next key or click. Press Shift, Ctrl, or Alt twice to \
+                         keep it on until you press it again. Pressing Super twice opens the start menu";
             ui::row(ui, pal, true, "Sticky keys", Some(about), |ui| {
                 keys_changed |= ui::switch(ui, pal, &mut keys.sticky).changed();
             });
-            let about = "A key counts only once it was held for a moment, so one brushed by mistake does nothing";
+            let about = "A key only works after you hold it for a moment, so brushing one by mistake does nothing";
             keys_changed |= wait_row(ui, pal, "Slow keys", about, &mut keys.slow);
-            let about = "The same key pressed again right after it was let go is not heard, for hands that tremble";
+            let about = "Ignores a key that's pressed again right after you let it go, for hands that tremble";
             keys_changed |= wait_row(ui, pal, "Bounce keys", about, &mut keys.bounce);
-            let about = "While Num Lock is off, the number pad moves the pointer. 5 clicks, + clicks twice, 0 holds the button and \
-                         the point lets it go; / * and - choose the left, middle or right button";
+            let about = "When Num Lock is off, the number pad moves the pointer. 5 clicks, + double-clicks, 0 holds the button down, and \
+                         the decimal point releases it. /, *, and - choose the left, middle, or right button";
             ui::row(ui, pal, false, "Mouse keys", Some(about), |ui| {
                 keys_changed |= ui::switch(ui, pal, &mut keys.mouse).changed();
             });
-            if ui::nav_row(ui, pal, false, "Key repeat", Some("How soon and how fast a held key repeats: under Keyboard"), |_| {}) {
+            if ui::nav_row(ui, pal, false, "Key repeat", Some("How soon and how fast a held key repeats, in Keyboard"), |_| {}) {
                 open = Some(Page::Peripherals);
             }
             if st.osk
@@ -341,7 +343,7 @@ impl App {
                     pal,
                     false,
                     "On-screen keyboard",
-                    Some("Shows in tablet mode while no keyboard is plugged in: under Displays"),
+                    Some("Appears in tablet mode when no keyboard is plugged in. Set this in Displays"),
                     |_| {},
                 )
             {
@@ -349,13 +351,12 @@ impl App {
             }
         });
         // the screen reader's key is said only where Orca is installed
-        let reader = if crate::tools_ui::installed("orca") { " Super+Alt+S starts or stops the screen reader (Orca)." } else { "" };
+        let reader = if crate::tools_ui::installed("orca") { " Super+Alt+S turns the screen reader (Orca) on or off." } else { "" };
         ui::footnote(
             ui,
             pal,
             &format!(
-                "Color filters need the graphics card's drawing: in Safe Mode, or wherever the desktop draws in software, they \
-                 are not shown.{reader}"
+                "Color filters need the graphics card, so they don't work in Safe Mode or when the desktop is drawn in software.{reader}"
             ),
         );
         // while the login screen uses this account's choice, it follows each change

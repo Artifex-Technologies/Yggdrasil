@@ -20,9 +20,9 @@ fn main() {
     if !installed {
         // one line, naming what to install where (as yggdrasil-screen-reader does for Orca); notify-send's own failure is
         // only that: the line is on stderr too
-        eprintln!("yggdrasil-osk: {} is not installed (Agora: On-screen keyboard)", tablet::OSK);
+        eprintln!("yggdrasil-osk: {} isn't installed. Install \"On-screen keyboard\" from Agora", tablet::OSK);
         let _ = std::process::Command::new("notify-send")
-            .args(["-a", "Accessibility", "No on-screen keyboard: install \"On-screen keyboard\" from Agora"])
+            .args(["-a", "Accessibility", "No on-screen keyboard is installed. Install \"On-screen keyboard\" from Agora"])
             .status();
         std::process::exit(1);
     }

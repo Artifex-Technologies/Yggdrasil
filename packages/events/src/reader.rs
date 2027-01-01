@@ -51,8 +51,8 @@ pub struct Page {
 }
 
 /// What the person is told when the system journal cannot be read.
-pub const NO_SYSTEM_ACCESS: &str = "Only your own entries are shown: reading the system's log needs the systemd-journal group \
-     (or wheel). An administrator adds it with: usermod -aG systemd-journal <account>";
+pub const NO_SYSTEM_ACCESS: &str = "Only your own entries are shown. To see the system's log, you need to be in the systemd-journal \
+     (or wheel) group. An administrator can add you with: usermod -aG systemd-journal <account>";
 
 /// Whether journalctl's error output says it could not read the system's journal.
 pub fn permission_note(stderr: &str) -> Option<&'static str> {
@@ -67,7 +67,7 @@ pub fn permission_note(stderr: &str) -> Option<&'static str> {
 /// Runs journalctl and hands over each entry as it is read, until `each` says false or `stop` is set (then journalctl is ended).
 /// What it wrote to its error output, and whether it ended well.
 fn stream(program: &str, args: &[String], stop: &AtomicBool, mut each: impl FnMut(Entry) -> bool) -> Result<(String, bool), String> {
-    let failed = |e: std::io::Error| format!("journalctl could not be started: {e}");
+    let failed = |e: std::io::Error| format!("Couldn't start journalctl: {e}");
     let mut child =
         Command::new(program).args(args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().map_err(failed)?;
     let mut err = child.stderr.take();
@@ -181,7 +181,7 @@ pub fn load(q: &Query, file_offset: Option<u64>, demo: Option<&Demo>, tz: &TimeZ
                 (d.pacman[start..end].iter().rev().cloned().collect(), start as u64)
             }
             None => pacman::read_tail(std::path::Path::new(pacman::PATH), file_offset, q.limit)
-                .map_err(|e| format!("{} could not be read: {e}", pacman::PATH))?,
+                .map_err(|e| format!("Couldn't read {}: {e}", pacman::PATH))?,
         };
         let parsed: Vec<Entry> = lines.iter().filter_map(|l| pacman::parse_line(l, tz)).collect();
         // the made-up log counts back from its own newest line, as the made-up journal does
@@ -203,11 +203,8 @@ pub fn load(q: &Query, file_offset: Option<u64>, demo: Option<&Demo>, tz: &TimeZ
     if !q.log.has_choices() {
         return problem_page("journalctl", q, stop);
     }
-    let out = Command::new("journalctl")
-        .args(q.args())
-        .stdin(Stdio::null())
-        .output()
-        .map_err(|e| format!("journalctl could not be started: {e}"))?;
+    let out =
+        Command::new("journalctl").args(q.args()).stdin(Stdio::null()).output().map_err(|e| format!("Couldn't start journalctl: {e}"))?;
     let stderr = String::from_utf8_lossy(&out.stderr);
     let mut entries: Vec<Entry> =
         String::from_utf8_lossy(&out.stdout).lines().filter_map(parse_journal_line).filter(|e| q.level_ok(e)).collect();
@@ -659,7 +656,7 @@ mod tests {
         assert!(problems_from(&program, &packages, NOW, &TimeZone::UTC, &AtomicBool::new(true)).unwrap().is_none());
         let broken = stand_in(&dir, "broken", "echo 'Failed to open the journal' >&2; exit 1");
         assert_eq!(problems_from(&broken, &packages, NOW, &TimeZone::UTC, &go).unwrap_err(), "journalctl: Failed to open the journal");
-        assert!(problems_from("/no/such/journalctl", &packages, NOW, &TimeZone::UTC, &go).unwrap_err().contains("could not be started"));
+        assert!(problems_from("/no/such/journalctl", &packages, NOW, &TimeZone::UTC, &go).unwrap_err().starts_with("Couldn't start"));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

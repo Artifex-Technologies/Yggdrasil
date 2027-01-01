@@ -52,7 +52,7 @@ pub(super) fn change_within(p: &Path, wait: Duration, edit: impl Fn(&[u8]) -> Ve
             return Ok(());
         }
     }
-    Err(Error::new(ErrorKind::ResourceBusy, "another program keeps writing the file"))
+    Err(Error::new(ErrorKind::ResourceBusy, "another app keeps changing the file"))
 }
 
 /// The lock on `dir`, held until it is dropped; None when it was not free within `wait`, or the file system has no locks.

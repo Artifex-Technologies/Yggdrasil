@@ -20,9 +20,9 @@ use crate::keyboard::{entered, steady, Keyboard, Stop};
 use crate::watching::Watching;
 
 /// What the page (and the summary) says while the computer is offline.
-pub const OFFLINE_NOTE: &str = "Without a network the system may not get everything it needs: drivers and software for the devices \
-     found here (Razer, Corsair, mice and keyboards), browsers that are not on this medium, and the latest updates. You can connect \
-     later in Settings > Wi-Fi & Network; they come then.";
+pub const OFFLINE_NOTE: &str = "Without a network, the system may not get everything it needs: drivers and software for your devices \
+                                (Razer, Corsair, mice, and keyboards), browsers that aren't included with this installer, and the \
+                                latest updates. You can connect later in Settings > Wi-Fi & Network to get them.";
 
 /// Added on the summary when the computer is offline and has no Wi-Fi adapter.
 pub const PLUG_IN: &str = "To connect now, plug in a network cable or a USB Wi-Fi adapter.";
@@ -161,7 +161,7 @@ fn system_rescan() {
     std::thread::sleep(Duration::from_secs(3));
 }
 fn system_radio_on() -> Result<(), String> {
-    nmcli(&["radio", "wifi", "on"]).map(|_| ()).ok_or_else(|| "Wi-Fi could not be switched on.".into())
+    nmcli(&["radio", "wifi", "on"]).map(|_| ()).ok_or_else(|| "Couldn't turn on Wi-Fi.".into())
 }
 
 /// NetworkManager on this computer.
@@ -226,11 +226,11 @@ fn demo_rescan() {
     std::thread::sleep(Duration::from_millis(600));
 }
 fn demo_radio_on() -> Result<(), String> {
-    Err("This is a demo: nothing is changed.".into())
+    Err("This is a demo, so nothing is changed.".into())
 }
 fn demo_join(_: &Request) -> Result<(), String> {
     std::thread::sleep(Duration::from_millis(800));
-    Err("This is a demo: nothing is joined.".into())
+    Err("This is a demo, so no network is joined.".into())
 }
 pub const DEMO: Backend =
     Backend { read: demo_snapshot, adapters: demo_snapshot, rescan: demo_rescan, radio_on: demo_radio_on, join: demo_join };
@@ -511,7 +511,7 @@ impl Net {
                         self.form = None;
                         self.joined = true;
                         self.then = Some(Stop::Next);
-                        (true, format!("Connected to “{}”. The installed system keeps this network.", asked.ssid))
+                        (true, format!("Connected to “{}”. This network is saved for the installed system.", asked.ssid))
                     }
                     Err(e) => {
                         // a password too short or too long never left the page: it stays to be put right
@@ -721,7 +721,7 @@ fn form(ui: &mut egui::Ui, pal: &Palette, net: &mut Net, snap: &Snapshot) -> For
                 fields.name.look(&r);
                 // (only spaces are no name either)
                 if f.ssid.trim().is_empty() && (fields.name.left || !f.ssid.is_empty()) {
-                    crate::mark_field(ui, pal, &r, "Type the network's name");
+                    crate::mark_field(ui, pal, &r, "Enter the network's name");
                 }
                 name = Some(r);
             });
@@ -769,14 +769,14 @@ fn form(ui: &mut egui::Ui, pal: &Palette, net: &mut Net, snap: &Snapshot) -> For
                 if let Some(wrong) = &fields.wrong {
                     crate::mark_field(ui, pal, &r, wrong);
                 } else if fields.password.left && f.password.is_empty() {
-                    crate::mark_field(ui, pal, &r, "Type the network's password");
+                    crate::mark_field(ui, pal, &r, "Enter the network's password");
                 }
                 last = Some(r);
             });
             ui.add_space(4.0);
         }
         if snap.private_wifi {
-            ui.checkbox(&mut f.real_address, "Use this computer's real address (for networks that reserve or allow addresses)");
+            ui.checkbox(&mut f.real_address, "Use your computer's real address (for networks that reserve or allow specific addresses)");
         }
         let seen = mac::seen_by_network(&snap.addresses, snap.private_wifi, f.real_address);
         let many = seen.len() > 1;
@@ -785,14 +785,14 @@ fn form(ui: &mut egui::Ui, pal: &Palette, net: &mut Net, snap: &Snapshot) -> For
                 Some(m) => address_line(
                     ui,
                     pal,
-                    &if many { format!("{label}: address (MAC)") } else { "This computer's Wi-Fi address (MAC):".into() },
+                    &if many { format!("{label}: address (MAC)") } else { "Your computer's Wi-Fi address (MAC):".into() },
                     &m,
                 ),
                 None => {
                     let what = if many {
-                        format!("{label}: a private address of its own for this network")
+                        format!("{label}: a private address just for this network")
                     } else {
-                        "A private address of its own for this network (made as it joins).".into()
+                        "A private address just for this network (created when you join).".into()
                     };
                     ui.label(RichText::new(what).color(pal.dim));
                 }
@@ -825,7 +825,7 @@ fn form(ui: &mut egui::Ui, pal: &Palette, net: &mut Net, snap: &Snapshot) -> For
 
 /// What is said of a join that did not work.
 fn not_joined(why: &str) -> String {
-    format!("{why} Nothing was saved; check it and try again.")
+    format!("{why} Nothing was saved. Check it and try again.")
 }
 
 /// The page itself. Opened while the computer is offline, its first network has the keyboard; online, Next.
@@ -847,20 +847,20 @@ pub fn page(ui: &mut egui::Ui, pal: &Palette, net: &mut Net, keyboard: &mut Keyb
             if let Some(m) = wired.and_then(|d| address_of(&d.device)) {
                 address_line(ui, pal, "Wired address (MAC):", &m);
             }
-            ui.label(RichText::new("You are online. Press Next to go on.").color(pal.dim));
+            ui.label(RichText::new("You're online. Press Next to continue.").color(pal.dim));
         }
         State::Wifi(n) => {
             ui.label(RichText::new(format!("✔  Connected to “{n}”")).strong().color(pal.green));
-            ui.label(RichText::new("You are online. Press Next to go on.").color(pal.dim));
+            ui.label(RichText::new("You're online. Press Next to continue.").color(pal.dim));
         }
         State::NoHardware => {
-            ui.label(RichText::new("No network hardware was found on this computer.").color(pal.dim));
+            ui.label(RichText::new("No network hardware was found.").color(pal.dim));
         }
         State::Offline => {}
     }
     if !snap.wired_up() && snap.cable() {
         ui.add_space(4.0);
-        ui.label(RichText::new("A network cable is plugged in; waiting for it to connect…").color(pal.dim));
+        ui.label(RichText::new("A network cable is plugged in. Waiting for it to connect…").color(pal.dim));
         if let Some(m) = snap
             .devices
             .iter()
@@ -877,7 +877,8 @@ pub fn page(ui: &mut egui::Ui, pal: &Palette, net: &mut Net, keyboard: &mut Keyb
         if adapters > 1 {
             ui.label(
                 RichText::new(format!(
-                    "{adapters} Wi-Fi adapters: the networks either one hears; a network is joined on the one that hears it best."
+                    "{adapters} Wi-Fi adapters. Networks found by any of them are listed, and the adapter with the best signal is used \
+                     to join."
                 ))
                 .color(pal.dim),
             );
@@ -889,14 +890,14 @@ pub fn page(ui: &mut egui::Ui, pal: &Palette, net: &mut Net, keyboard: &mut Keyb
         if snap.private_wifi && !snap.addresses.is_empty() {
             ui.label(
                 RichText::new(
-                    "Networks see a private address of their own unless “Use this computer's real address” is ticked when joining.",
+                    "Each network sees its own private address unless you select “Use your computer's real address” when you join.",
                 )
                 .color(pal.dim),
             );
         }
         ui.add_space(4.0);
         if !snap.wifi_on {
-            ui.label("Wi-Fi is switched off.");
+            ui.label("Wi-Fi is off.");
             ui.horizontal(|ui| {
                 let on = steady(ui, "radio", |ui| ui.add(egui::Button::new("Turn on Wi-Fi").min_size(vec2(140.0, 30.0))));
                 if !net.online() {
@@ -1170,7 +1171,7 @@ mod tests {
         if pw == "right" {
             Ok(())
         } else {
-            Err("The password was not accepted.".into())
+            Err("The password wasn't accepted.".into())
         }
     }
     const FAKE: Backend = Backend { read: fake_read, adapters: fake_read, rescan: || {}, radio_on: || Ok(()), join: fake_join };
@@ -1230,7 +1231,7 @@ mod tests {
         assert_eq!(net.joining.as_deref(), Some("Example-5G"));
         wait(&mut net);
         assert_eq!(net.joining, None);
-        assert_eq!(net.message, Some((false, "The password was not accepted.".into())));
+        assert_eq!(net.message, Some((false, "The password wasn't accepted.".into())));
         assert_eq!(net.form.as_ref().map(|f| f.ssid.as_str()), Some("Example-5G"), "the form stays open to try again");
         assert!(!net.joined);
         net.form.as_mut().unwrap().password = "right".into();

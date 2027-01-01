@@ -80,11 +80,11 @@ fn no_network_no_room_or_nothing_to_get() {
     let mut f = live.fake();
     f.mirror.offline = true;
     assert_eq!(live.prefetch(&mut f, CHOICES, &|| false), 3);
-    assert_eq!(f.out.last().unwrap(), "WARN the package mirrors could not be reached; the install downloads as usual");
+    assert_eq!(f.out.last().unwrap(), "WARN couldn't reach the package servers");
     let mut f = live.fake();
     f.mirror.avail = GB / 4;
     assert_eq!(live.prefetch(&mut f, CHOICES, &|| false), 3);
-    assert!(f.out.last().unwrap().starts_with("WARN not enough room"));
+    assert!(f.out.last().unwrap().starts_with("WARN there isn't enough free memory"));
     assert!(!pacman_calls(&f).iter().any(|a| a.contains(&"-Swdd".to_string())), "nothing fetched without room");
     // what the medium has needs nothing
     let mut f = live.fake();
@@ -169,7 +169,7 @@ fn the_install_takes_what_was_fetched() {
     let mut f = live.fake();
     let p = plan_with(&[("browsers", r#"["firefox"]"#), ("default_browser", "\"firefox\"")]);
     assert_eq!(live.run(&mut f, &[], &p), 0, "{:?}", f.out);
-    assert!(f.out.contains(&"INFO 1 package was fetched beforehand".to_string()), "{:?}", f.out);
+    assert!(f.out.contains(&"INFO 1 package was downloaded ahead of time".to_string()), "{:?}", f.out);
     let cache = |n: &str| std::path::Path::new(&format!("{}/var/cache/pacman/pkg/{n}", live.target())).exists();
     assert!(cache("librewolf-1-1-x86_64.pkg.tar.zst") && cache("librewolf-1-1-x86_64.pkg.tar.zst.sig"));
     assert!(!cache("half-1-1-x86_64.pkg.tar.zst.part"), "a download that did not finish is left");
@@ -178,5 +178,5 @@ fn the_install_takes_what_was_fetched() {
     let live = Live::new();
     let mut f = live.fake();
     assert_eq!(live.run(&mut f, &[], &p), 0);
-    assert!(!f.out.iter().any(|l| l.contains("beforehand")));
+    assert!(!f.out.iter().any(|l| l.contains("ahead of time")));
 }

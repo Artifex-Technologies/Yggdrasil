@@ -87,9 +87,9 @@ fn an_os_that_asks_gets_keys_signed_files_and_a_grub_built_for_secure_boot() {
     let said: Vec<&String> = out.iter().filter(|l| l.starts_with("INFO Secure Boot")).collect();
     assert_eq!(said.len(), 3, "the state line (step 1), the decision (step 7), the result (step 10): {said:?}");
     assert!(said[0].starts_with("INFO Secure Boot is in setup mode"), "{said:?}");
-    assert!(said[1].starts_with("INFO Secure Boot will be set up: "), "{said:?}");
+    assert!(said[1].starts_with("INFO Secure Boot will be set up with "), "{said:?}");
     assert!(said[2].starts_with("INFO Secure Boot: keys made and 3 boot files signed"), "{said:?}");
-    let step7 = out.iter().position(|l| l == "STEP 7 10 Making the start-up image").unwrap();
+    let step7 = out.iter().position(|l| l == "STEP 7 10 Creating the startup image").unwrap();
     let step8 = out.iter().position(|l| l.starts_with("STEP 8")).unwrap();
     let decision = out.iter().position(|l| l == said[1]).unwrap();
     assert!(step7 < decision && decision < step8, "decided at the start of step 7");
@@ -162,24 +162,28 @@ fn an_efi_partition_kept_beside_windows_is_signed_without_the_fallback_copy() {
 fn every_reason_not_to_set_it_up_says_so_once_and_changes_nothing() {
     type Change = Box<dyn Fn(&Live, &mut fake::Fake)>;
     let cases: Vec<(&str, &str, Change)> = vec![
-        ("on", "the firmware is not in setup mode (secure boot is on)", Box::new(|l, _| firmware(l, Some(1), Some(0)))),
-        ("off", "the firmware is not in setup mode (secure boot is off)", Box::new(|l, _| firmware(l, Some(0), Some(0)))),
-        ("absent", "this computer's firmware has no Secure Boot", Box::new(|l, _| firmware(l, None, None))),
-        ("unreadable", "Secure Boot's state could not be read", Box::new(|l, _| firmware(l, Some(2), Some(0)))),
+        ("on", "the firmware isn't in setup mode (secure boot is on)", Box::new(|l, _| firmware(l, Some(1), Some(0)))),
+        ("off", "the firmware isn't in setup mode (secure boot is off)", Box::new(|l, _| firmware(l, Some(0), Some(0)))),
+        ("absent", "your computer doesn't support it", Box::new(|l, _| firmware(l, None, None))),
+        ("unreadable", "couldn't read the state of Secure Boot", Box::new(|l, _| firmware(l, Some(2), Some(0)))),
         (
             "no tpm",
-            "this computer has no TPM 2.0, which GRUB needs under Secure Boot",
+            "your computer doesn't have TPM 2.0, which GRUB needs for Secure Boot",
             Box::new(|l, _| std::fs::remove_dir_all(l.dir.path("tpm")).unwrap()),
         ),
         (
             "tpm 1.2",
-            "this computer has no TPM 2.0, which GRUB needs under Secure Boot",
+            "your computer doesn't have TPM 2.0, which GRUB needs for Secure Boot",
             Box::new(|l, _| l.dir.write("tpm/tpm0/tpm_version_major", "1\n")),
         ),
-        ("no sbctl", "the system has no sbctl to make and use the keys", Box::new(|_, f| f.medium.retain(|(p, _)| p != "usr/bin/sbctl"))),
+        (
+            "no sbctl",
+            "the system doesn't have sbctl, which creates and uses the keys",
+            Box::new(|_, f| f.medium.retain(|(p, _)| p != "usr/bin/sbctl")),
+        ),
         (
             "another system's loader",
-            "another system's boot loader is on the EFI partition (Fedora) and may stop starting unless Microsoft signed it",
+            "another system's boot loader is on the EFI partition (Fedora), and it may stop working unless Microsoft signed it",
             Box::new(|_, f| f.medium.push(("boot/efi/EFI/Fedora/shimx64.efi".into(), "MZ".into()))),
         ),
     ];
@@ -187,10 +191,10 @@ fn every_reason_not_to_set_it_up_says_so_once_and_changes_nothing() {
         let (live, mut f) = set_up();
         change(&live, &mut f);
         assert_eq!(live.run(&mut f, &[], &plan().dumps()), 0, "{name}: {:?}", f.out);
-        let reasons: Vec<&String> = f.out.iter().filter(|l| l.starts_with("INFO Secure Boot is not set up")).collect();
+        let reasons: Vec<&String> = f.out.iter().filter(|l| l.starts_with("INFO Secure Boot isn't set up")).collect();
         assert_eq!(reasons.len(), 1, "{name}: {:?}", f.out);
         assert!(
-            reasons[0].to_lowercase().starts_with(&format!("info secure boot is not set up: {why}").to_lowercase()),
+            reasons[0].to_lowercase().starts_with(&format!("info secure boot isn't set up: {why}").to_lowercase()),
             "{name}: {reasons:?}"
         );
         assert_eq!(grub_installs(&f), PLAIN_GRUB, "{name}: GRUB as before");
@@ -208,7 +212,7 @@ fn keys_that_came_with_the_image_are_refused_with_a_warning() {
         f.medium.push((key.into(), "a key".into()));
         assert_eq!(live.run(&mut f, &[], &plan().dumps()), 0, "{key}: {:?}", f.out);
         let warns: Vec<&String> = f.out.iter().filter(|l| l.starts_with("WARN Secure Boot")).collect();
-        assert_eq!(warns, ["WARN Secure Boot is not set up: Secure Boot keys came with the system image: they are never reused"], "{key}");
+        assert_eq!(warns, ["WARN Secure Boot isn't set up: the system image came with Secure Boot keys, which are never reused"], "{key}");
         assert_eq!(grub_installs(&f), PLAIN_GRUB, "{key}");
         assert!(!inside(&f).iter().any(|c| c.contains("sbctl")), "{key}");
     }
@@ -223,7 +227,7 @@ fn an_image_that_configures_sbctl_itself_is_refused_with_a_warning() {
         f.medium.push((file.into(), "keydir: /elsewhere\n".into()));
         assert_eq!(live.run(&mut f, &[], &plan().dumps()), 0, "{file}: {:?}", f.out);
         let warns: Vec<&String> = f.out.iter().filter(|l| l.starts_with("WARN Secure Boot")).collect();
-        assert_eq!(warns, ["WARN Secure Boot is not set up: the system image configures sbctl itself"], "{file}");
+        assert_eq!(warns, ["WARN Secure Boot isn't set up: the system image configures sbctl itself"], "{file}");
         assert_eq!(grub_installs(&f), PLAIN_GRUB, "{file}");
         assert!(!inside(&f).iter().any(|c| c.contains("sbctl")), "{file}");
     }
@@ -238,10 +242,10 @@ fn a_marker_that_cannot_be_written_is_one_warning_and_nothing_armed() {
     assert_eq!(live.run(&mut f, &[], &plan().dumps()), 0, "{:?}", f.out);
     let warns: Vec<&String> = f.out.iter().filter(|l| l.starts_with("WARN")).collect();
     assert_eq!(warns.len(), 2, "{:?}", f.out);
-    assert!(warns[0].starts_with("WARN The certificate the boot files are signed with could not be left for Settings: "), "{warns:?}");
+    assert!(warns[0].starts_with("WARN couldn't save the certificate the boot files are signed with for Settings: "), "{warns:?}");
     assert!(
-        warns[1].starts_with("WARN Secure Boot is not set up: the marker could not be written: ")
-            && warns[1].ends_with("; the system starts as before, with Secure Boot left off in the firmware"),
+        warns[1].starts_with("WARN Secure Boot isn't set up: couldn't write the marker: ")
+            && warns[1].ends_with(". The system starts as before, with Secure Boot left off in the firmware"),
         "{warns:?}"
     );
     assert!(!inside(&f).iter().any(|c| c.contains(secure_boot::UNIT)), "no unit enabled");
@@ -269,10 +273,10 @@ fn an_os_that_does_not_ask_is_installed_as_before() {
 fn a_failure_of_the_set_up_is_one_warning_and_the_install_still_finishes() {
     type Change = Box<dyn Fn(&mut fake::Fake)>;
     let cases: Vec<(&str, &str, Change)> = vec![
-        ("keys", "sbctl could not make the keys: failed (made up)", Box::new(|f| f.fail.push(vec!["sbctl".into(), "create-keys".into()]))),
+        ("keys", "sbctl couldn't create the keys: failed (made up)", Box::new(|f| f.fail.push(vec!["sbctl".into(), "create-keys".into()]))),
         (
             "sign",
-            "sbctl could not sign /boot/vmlinuz-linux: failed (made up)",
+            "sbctl couldn't sign /boot/vmlinuz-linux: failed (made up)",
             Box::new(|f| f.fail.push(["sbctl", "sign", "-s", "/boot/vmlinuz-linux"].map(String::from).to_vec())),
         ),
         (
@@ -285,7 +289,7 @@ fn a_failure_of_the_set_up_is_one_warning_and_the_install_still_finishes() {
         ),
         (
             "no json",
-            "sbctl verify did not print JSON: File is not a PE binary",
+            "sbctl verify didn't return JSON: File is not a PE binary",
             Box::new(|f| {
                 f.answers.clear();
                 f.answers.push((verify_prefix(), "File is not a PE binary\n".into()));
@@ -293,7 +297,7 @@ fn a_failure_of_the_set_up_is_one_warning_and_the_install_still_finishes() {
         ),
         (
             "no check",
-            "one of these is not an EFI program: /boot/efi/EFI/Example/grubx64.efi, /boot/efi/EFI/BOOT/BOOTX64.EFI, /boot/vmlinuz-linux",
+            "one of these isn't an EFI program: /boot/efi/EFI/Example/grubx64.efi, /boot/efi/EFI/BOOT/BOOTX64.EFI, /boot/vmlinuz-linux",
             Box::new(|f| f.answers = vec![(verify_prefix(), String::new())]),
         ),
         (
@@ -313,7 +317,7 @@ fn a_failure_of_the_set_up_is_one_warning_and_the_install_still_finishes() {
         assert_eq!(warns.len(), 1, "{name}: {:?}", f.out);
         assert_eq!(
             warns[0],
-            &format!("WARN Secure Boot is not set up: {why}; the system starts as before, with Secure Boot left off in the firmware"),
+            &format!("WARN Secure Boot isn't set up: {why}. The system starts as before, with Secure Boot left off in the firmware"),
             "{name}"
         );
         assert!(!std::path::Path::new(&format!("{}{}", live.target(), secure_boot::MARKER)).exists(), "{name}: no enrollment to try");
@@ -359,8 +363,8 @@ fn a_certificate_that_cannot_be_left_is_one_warning_and_the_set_up_goes_on() {
     }));
     assert_eq!(live.run(&mut f, &[], &plan().dumps()), 0, "{:?}", f.out);
     let warns: Vec<&String> = f.out.iter().filter(|l| l.starts_with("WARN")).collect();
-    let why = "/var/lib/sbctl/keys/db/db.pem holds no certificate";
-    assert_eq!(warns, [&format!("WARN The certificate the boot files are signed with could not be left for Settings: {why}")]);
+    let why = "/var/lib/sbctl/keys/db/db.pem doesn't contain a certificate";
+    assert_eq!(warns, [&format!("WARN couldn't save the certificate the boot files are signed with for Settings: {why}")]);
     assert_eq!(signed_with(&live), None);
     assert!(std::path::Path::new(&format!("{}{}", live.target(), secure_boot::MARKER)).exists(), "still enrolled at the first start");
 }
@@ -372,7 +376,9 @@ fn a_unit_that_cannot_be_enabled_leaves_no_marker() {
     f.fail.push(["systemctl", "enable", secure_boot::UNIT].map(String::from).to_vec());
     assert_eq!(live.run(&mut f, &[], &plan().dumps()), 0, "{:?}", f.out);
     assert!(
-        f.out.iter().any(|l| l.starts_with("WARN Secure Boot is not set up: ") && l.contains("could not be enabled: failed (made up)")),
+        f.out.iter().any(|l| l.starts_with("WARN Secure Boot isn't set up: ")
+            && l.contains("couldn't turn on ")
+            && l.ends_with(": failed (made up). The system starts as before, with Secure Boot left off in the firmware")),
         "{:?}",
         f.out
     );
@@ -521,7 +527,8 @@ fn on_systemd_boot_the_program_is_signed_from_the_system_and_the_os_signs_the_im
     assert_eq!(
         said[1..],
         [
-            "INFO Secure Boot will be set up: its own keys and Microsoft's, systemd-boot, its unified kernel images and the other boot files signed, and the keys enrolled when the new system first starts",
+            "INFO Secure Boot will be set up with its own keys and Microsoft's, signed systemd-boot, unified kernel images, and other \
+             boot files. The keys are enrolled when the new system first starts",
             "INFO Secure Boot: keys made and 6 boot files signed; the keys are enrolled when the new system first starts",
         ],
         "{said:?}"
@@ -592,7 +599,7 @@ fn on_systemd_boot_the_os_s_one_line_decides_it() {
             .map(|p| std::path::Path::new(&format!("{}/{p}", live.target())).exists());
         (said, ran, signed, there)
     };
-    let state = "INFO Secure Boot is in setup mode (no keys enrolled, so nothing is checked at start-up)";
+    let state = "INFO Secure Boot is in setup mode (no keys are enrolled, so nothing is checked at startup)";
     let of_it = |ran: &[String]| ran.iter().filter(|c| c.contains("sbctl") || c.contains(secure_boot::UNIT)).count();
 
     let (said, ran, signed, there) = install("secure_boot = yes\n");
@@ -636,7 +643,7 @@ fn a_part_whose_needs_are_not_met_is_left_out() {
         let out = plain(&f.out);
         // the person chose it: the last page says why it is not there
         let said: Vec<&String> = out.iter().filter(|l| l.contains("Fingerprint reader")).collect();
-        let warning = format!("WARN Fingerprint reader was not installed: it needs {missing}");
+        let warning = format!("WARN Fingerprint reader wasn't installed. It needs {missing}");
         // neither is on the medium: what is to be installed is on the first login's list
         let list = live.read("var/lib/example/first-login.json");
         let reader = list == r#"{"user": "ada", "components": ["reader", "razer"]}"#;
@@ -652,13 +659,13 @@ fn a_part_whose_needs_are_not_met_is_left_out() {
     };
     let both = r#"["secure-boot", "encryption"]"#;
     let (yes, no) = ("secure_boot = yes\n", "secure_boot = no\n");
-    let no_secure_boot = "Secure Boot, which this install does not set up";
+    let no_secure_boot = "Secure Boot, which isn't being set up";
     install(both, yes, true, "");
     install(both, yes, false, "an encrypted disk");
     install(both, no, true, no_secure_boot);
     install(r#"["encryption"]"#, no, true, "");
     for odd in [r#"["encryption", "tpm"]"#, r#""encryption""#, "null"] {
-        install(odd, yes, true, "something this installer does not know");
+        install(odd, yes, true, "something this installer doesn't recognize");
     }
     // beside Windows Secure Boot is set up; with yet another system's boot loader there it is not, which the window cannot see
     for (other, missing) in [(None, ""), (Some("EFI/ubuntu/grubx64.efi"), no_secure_boot)] {
@@ -714,10 +721,13 @@ fn on_systemd_boot_a_boot_loader_of_before_on_a_kept_efi_partition_leaves_it_uns
         f.disks[0] = fake::Disk::windows("/dev/vdz");
         f.disks[0].parts[0].files.push((file.into(), before.clone()));
         assert_eq!(live.run(&mut f, &[], &sd_beside_windows()), 0, "{file}: {:?}", f.out);
-        let reasons: Vec<&String> = f.out.iter().filter(|l| l.starts_with("INFO Secure Boot is not set up")).collect();
+        let reasons: Vec<&String> = f.out.iter().filter(|l| l.starts_with("INFO Secure Boot isn't set up")).collect();
         assert_eq!(
             reasons,
-            [&format!("INFO Secure Boot is not set up: another system's boot loader is on the EFI partition ({name}) and may stop starting unless Microsoft signed it")],
+            [&format!(
+                "INFO Secure Boot isn't set up: another system's boot loader is on the EFI partition ({name}), and it may stop \
+                       working unless Microsoft signed it"
+            )],
             "{file}"
         );
         assert!(!inside(&f).iter().any(|c| c.contains("sbctl") || c.contains(secure_boot::UNIT)), "{file}: {:?}", inside(&f));
@@ -747,7 +757,7 @@ fn on_systemd_boot_nothing_of_the_set_up_happens_before_the_install_click() {
     let early: Vec<String> = f.calls[..click].iter().map(|(a, _)| a.join(" ")).collect();
     assert!(!early.iter().any(|c| c.contains("sbctl") || c.contains("efibootmgr") || c.contains("enroll")), "{early:?}");
     assert!(early.iter().any(|c| c.contains("bootctl install") && c.contains("--variables=no")), "{early:?}");
-    assert!(f.out.iter().any(|l| l.starts_with("INFO Secure Boot will be set up: ")), "decided before the click: {:?}", f.out);
+    assert!(f.out.iter().any(|l| l.starts_with("INFO Secure Boot will be set up with ")), "decided before the click: {:?}", f.out);
     let late: Vec<String> = f.calls[click..].iter().map(|(a, _)| a.join(" ")).collect();
     assert!(late.iter().any(|c| c.contains("sbctl create-keys")) && late.iter().any(|c| c.contains("sbctl sign -s -o")), "{late:?}");
 }
@@ -763,11 +773,11 @@ fn on_systemd_boot_whatever_is_not_signed_is_one_warning_and_nothing_armed() {
     }
     let cases: Vec<(String, Change)> = vec![
         (
-            format!("sbctl could not sign {SD_PROGRAM}: failed (made up)"),
+            format!("sbctl couldn't sign {SD_PROGRAM}: failed (made up)"),
             Box::new(|f| f.fail.push(["sbctl", "sign", "-s", "-o"].map(String::from).to_vec())),
         ),
         (
-            "the signed systemd-boot could not be put on the EFI partition: ".into(),
+            "couldn't copy the signed systemd-boot to the EFI partition: ".into(),
             Box::new(|f| {
                 f.during.push((["sbctl", "sign"].map(String::from).to_vec(), |target| {
                     let program = format!("{target}/boot/EFI/systemd/systemd-bootx64.efi");
@@ -777,22 +787,22 @@ fn on_systemd_boot_whatever_is_not_signed_is_one_warning_and_nothing_armed() {
             }),
         ),
         (
-            "not signed: /boot/EFI/Linux/example-linux.efi;".into(),
+            "not signed: /boot/EFI/Linux/example-linux.efi.".into(),
             unsigned(|target| std::fs::write(format!("{target}/boot/EFI/Linux/example-linux.efi"), "MZ built after it\n").unwrap()),
         ),
         (
-            "not signed: /boot/snapshots/1/linux.efi;".into(),
+            "not signed: /boot/snapshots/1/linux.efi.".into(),
             unsigned(|target| {
                 std::fs::create_dir_all(format!("{target}/boot/snapshots/1")).unwrap();
                 std::fs::write(format!("{target}/boot/snapshots/1/linux.efi"), "MZ\n").unwrap();
             }),
         ),
         (
-            format!("not signed: {SD_MEMTEST};"),
+            format!("not signed: {SD_MEMTEST}."),
             unsigned(|target| std::fs::write(format!("{target}{SD_MEMTEST}"), "MZ memtest86+\n").unwrap()),
         ),
         (
-            "not signed: /boot/EFI/systemd/systemd-bootx64.efi, /boot/EFI/BOOT/BOOTX64.EFI;".into(),
+            "not signed: /boot/EFI/systemd/systemd-bootx64.efi, /boot/EFI/BOOT/BOOTX64.EFI.".into(),
             unsigned(|target| {
                 for file in ["systemd/systemd-bootx64.efi", "BOOT/BOOTX64.EFI"] {
                     std::fs::write(format!("{target}/boot/EFI/{file}"), fake::SYSTEMD_BOOT_TEXT).unwrap();
@@ -800,11 +810,11 @@ fn on_systemd_boot_whatever_is_not_signed_is_one_warning_and_nothing_armed() {
             }),
         ),
         (
-            format!("not signed: {SD_SIGNED_COPY};"),
+            format!("not signed: {SD_SIGNED_COPY}."),
             unsigned(|target| std::fs::write(format!("{target}{SD_SIGNED_COPY}"), fake::SYSTEMD_BOOT_TEXT).unwrap()),
         ),
         (
-            "one of these is not an EFI program: /boot/EFI/systemd/systemd-bootx64.efi, /boot/EFI/BOOT/BOOTX64.EFI, ".into(),
+            "one of these isn't an EFI program: /boot/EFI/systemd/systemd-bootx64.efi, /boot/EFI/BOOT/BOOTX64.EFI, ".into(),
             unsigned(|target| std::fs::write(format!("{target}{SD_MEMTEST}"), "").unwrap()),
         ),
     ];
@@ -814,8 +824,8 @@ fn on_systemd_boot_whatever_is_not_signed_is_one_warning_and_nothing_armed() {
         assert_eq!(live.run(&mut f, &[], &plan().dumps()), 0, "{why}: {:?}", f.out);
         let warns: Vec<&String> = f.out.iter().filter(|l| l.starts_with("WARN")).collect();
         assert_eq!(warns.len(), 1, "{why}: {warns:?}");
-        assert!(warns[0].starts_with(&format!("WARN Secure Boot is not set up: {why}")), "{why}: {warns:?}");
-        assert!(warns[0].ends_with("; the system starts as before, with Secure Boot left off in the firmware"), "{why}: {warns:?}");
+        assert!(warns[0].starts_with(&format!("WARN Secure Boot isn't set up: {why}")), "{why}: {warns:?}");
+        assert!(warns[0].ends_with(". The system starts as before, with Secure Boot left off in the firmware"), "{why}: {warns:?}");
         assert!(!std::path::Path::new(&format!("{}{}", live.target(), secure_boot::MARKER)).exists(), "{why}");
         assert!(!inside(&f).iter().any(|c| c.contains(secure_boot::UNIT)), "{why}");
         assert_eq!(signed_with(&live), None, "{why}: nobody is told to switch Secure Boot on");
@@ -829,15 +839,15 @@ fn on_systemd_boot_a_system_that_cannot_start_any_more_stops_the_install() {
     let no_image = |target: &str| std::fs::remove_dir_all(format!("{target}/boot/EFI/Linux")).unwrap();
     let no_program = |target: &str| std::fs::remove_file(format!("{target}/efi/EFI/systemd/systemd-bootx64.efi")).unwrap();
     for (why, change) in [
-        ("no unified kernel image is in /boot/EFI/Linux", no_image as fn(&str)),
-        ("systemd-boot is not on the EFI partition: /efi/EFI/systemd/systemd-bootx64.efi is not there", no_program),
+        ("there's no unified kernel image in /boot/EFI/Linux", no_image as fn(&str)),
+        ("systemd-boot isn't on the EFI partition (/efi/EFI/systemd/systemd-bootx64.efi is missing)", no_program),
     ] {
         let (live, mut f) = sd_set_up();
         f.disks[0] = fake::Disk::windows("/dev/vdz");
         f.during.push((vec![FINISH.into()], change));
         assert_eq!(live.run(&mut f, &[], &sd_beside_windows()), 1, "{why}: {:?}", f.out);
         let said: Vec<&String> = f.out.iter().filter(|l| l.starts_with("ERROR") || l.starts_with("WARN")).collect();
-        assert!(said.len() == 1 && said[0].contains(&format!("the new system cannot start after its last checks: {why}")), "{said:?}");
+        assert!(said.len() == 1 && said[0].contains(&format!("the new system can't start after its last checks: {why}")), "{said:?}");
         assert!(!inside(&f).iter().any(|c| c.contains("verify") || c.contains(secure_boot::UNIT)), "{why}");
         assert!(!f.out.iter().any(|l| l == "DONE"), "{why}");
     }
@@ -854,7 +864,7 @@ fn on_systemd_boot_an_os_without_last_checks_is_one_warning() {
     std::fs::write(&conf, without.join("\n") + "\n").unwrap();
     assert_eq!(live.run(&mut f, &[], &plan().dumps()), 0, "{:?}", f.out);
     let warns: Vec<&String> = f.out.iter().filter(|l| l.starts_with("WARN")).collect();
-    let why = format!("WARN Secure Boot is not set up: not signed: {}, {SD_MEMTEST};", SD_IMAGES.join(", "));
+    let why = format!("WARN Secure Boot isn't set up: not signed: {}, {SD_MEMTEST}.", SD_IMAGES.join(", "));
     assert!(warns.len() == 1 && warns[0].starts_with(&why), "{warns:?}");
     assert!(!inside(&f).iter().any(|c| c.contains(secure_boot::UNIT)));
 }
@@ -876,7 +886,7 @@ fn on_grub_memtest_is_signed_and_a_kernel_of_the_last_checks_is_seen() {
         assert!(fake::is_signed(&live.read(&SD_MEMTEST[1..])), "{:?}", inside(&f));
         let calls = inside(&f);
         assert!(calls[at(&calls, "ESP_PATH=")].ends_with(SD_MEMTEST), "{calls:?}");
-        let warned = f.out.iter().any(|l| l.starts_with("WARN Secure Boot is not set up: not signed: /boot/vmlinuz-linux-zen;"));
+        let warned = f.out.iter().any(|l| l.starts_with("WARN Secure Boot isn't set up: not signed: /boot/vmlinuz-linux-zen."));
         assert_eq!(warned, added, "{:?}", f.out);
     }
 }
@@ -989,7 +999,7 @@ mod first_start {
         let (live, mut f, root) = enrolling();
         f.answers.clear();
         assert_eq!(secure_boot::enroll_main(&root, &live.host, &mut f), 1);
-        assert!(enrolled(&f).is_empty() && f.out[0].contains("one of these is not an EFI program: /boot/efi/"), "{:?}", f.out);
+        assert!(enrolled(&f).is_empty() && f.out[0].contains("one of these isn't an EFI program: /boot/efi/"), "{:?}", f.out);
         // sbctl's list of signed files is missing
         let (live, mut f, root) = enrolling();
         std::fs::remove_file(format!("{root}{}", secure_boot::FILES_DB)).unwrap();
@@ -1257,7 +1267,7 @@ mod first_start_on_systemd_boot {
             signed(&["/efi/EFI/systemd/systemd-bootx64.efi", SD_SIGNED_COPY]),
         ));
         assert_eq!(secure_boot::enroll_main(&root, &live.host, &mut f), 1, "{:?}", f.out);
-        assert_eq!(f.out, ["WARN Secure Boot keys not enrolled: no unified kernel image is in /boot/EFI/Linux"]);
+        assert_eq!(f.out, ["WARN Secure Boot keys not enrolled: there's no unified kernel image in /boot/EFI/Linux"]);
         assert!(f.calls.is_empty() && !marker(&root), "{:?}", f.calls);
     }
 }

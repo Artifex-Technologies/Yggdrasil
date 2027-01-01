@@ -273,8 +273,8 @@ pub fn is_extended(n: i128, size: i128) -> bool {
 /// changes GPT and MBR tables; an Apple partition map, say, it does not know.
 pub fn table_problem(table: &str, changes: bool, boot: bool) -> Option<String> {
     ((changes || boot) && !["", "gpt", "dos"].contains(&table)).then(|| {
-        let does = if changes { "the installer cannot change" } else { "the computer cannot start from" };
-        format!("it has a partition table of a kind that {does} ({table}): start with a new table")
+        let does = if changes { "the installer can't change" } else { "your computer can't start from" };
+        format!("it has a type of partition table that {does} ({table}). Create a new partition table")
     })
 }
 
@@ -299,7 +299,8 @@ pub fn mbr_problem(parts: &[(i128, i128, i128)], deleted: &[i128], new: &[(i128,
     const OLD: &str = "it has an old (MBR) partition table";
     if boot {
         return Some(format!(
-            "{OLD}, where systemd-boot cannot be installed: put the EFI partition (and /boot) on a disk with a GPT table, or start with a new table"
+            "{OLD}, where systemd-boot can't be installed. Put the EFI partition (and /boot) on a disk with a GPT table, or create a \
+             new partition table"
         ));
     }
     let kept: Vec<_> = parts.iter().copied().filter(|(n, ..)| !deleted.contains(n)).collect();
@@ -307,7 +308,8 @@ pub fn mbr_problem(parts: &[(i128, i128, i128)], deleted: &[i128], new: &[(i128,
     let moves = |n: i128| extended_goes || deleted.iter().any(|d| (5..n).contains(d));
     if kept.iter().any(|(n, ..)| *n >= 5 && moves(*n)) {
         return Some(format!(
-            "{OLD}, where deleting this partition would remove or renumber others that are kept: delete all of its logical partitions, or start with a new table"
+            "{OLD}, where deleting this partition would remove or renumber others you're keeping. Delete all of its logical partitions, \
+             or create a new partition table"
         ));
     }
     let extended = kept.iter().find(|(n, _, size)| is_extended(*n, *size)).map(|(_, start, _)| *start);
@@ -318,10 +320,10 @@ pub fn mbr_problem(parts: &[(i128, i128, i128)], deleted: &[i128], new: &[(i128,
     for &(start, end) in new {
         // a partition's start and size are numbers of 32 bits, in sectors
         if let Some(limit) = real.map(|r| (1 << 32) * r.sector).filter(|limit| end >= *limit) {
-            let reaches = format!("{OLD}, which reaches only {} into the disk", about(limit));
+            let reaches = format!("{OLD}, which only covers the first {} of the disk", about(limit));
             return Some(match limit - MIB - start {
-                fits if fits >= 16 * MIB => format!("{reaches}: make the new partition no larger than {}", about(fits)),
-                _ => format!("{reaches}: the space behind cannot be used unless you start with a new table"),
+                fits if fits >= 16 * MIB => format!("{reaches}. Make the new partition no larger than {}", about(fits)),
+                _ => format!("{reaches}. To use the space after that, create a new partition table"),
             });
         }
         room &= logical.iter().all(|(s, _)| start >= *s || end + MIB <= *s);
@@ -330,7 +332,8 @@ pub fn mbr_problem(parts: &[(i128, i128, i128)], deleted: &[i128], new: &[(i128,
                 room &= start >= first + MIB && logical.iter().all(|(s, e)| start < *s || start >= e + MIB);
                 if let Some(last) = extended_end.filter(|last| room && end > *last) {
                     return Some(format!(
-                        "{OLD}, whose extended partition ends {} after the start of a new partition: make that one no larger (the space behind can have another)",
+                        "{OLD}, and its extended partition ends {} after the start of a new partition. Make the new partition no larger \
+                         than that (you can create another one in the space after it)",
                         about(last - start)
                     ));
                 }
@@ -340,12 +343,12 @@ pub fn mbr_problem(parts: &[(i128, i128, i128)], deleted: &[i128], new: &[(i128,
         }
     }
     (!new.is_empty() && (primary > 4 || !room))
-        .then(|| format!("{OLD}, which cannot take these new partitions: use the partitions it has, or start with a new table"))
+        .then(|| format!("{OLD}, which can't hold these new partitions. Use the existing partitions, or create a new partition table"))
 }
 
 /// Why the existing partition `dev` cannot be used at all, or None: an extended partition only holds others.
 pub fn extended_problem(dev: &str, n: i128, size: i128) -> Option<String> {
-    is_extended(n, size).then(|| format!("{dev} is an extended partition, which only holds others: choose another partition"))
+    is_extended(n, size).then(|| format!("{dev} is an extended partition, which only contains other partitions. Choose another partition"))
 }
 
 /// Why a partition of `size` bytes cannot be formatted as `format` for `mount`, or None: mkfs.xfs makes none below 300 MiB, mkfs.btrfs none
@@ -358,32 +361,32 @@ pub fn small_problem(mount: &str, format: &str, size: i128, encrypted: bool) -> 
     } + if encrypted { 16 } else { 0 };
     (size < least * MIB).then(|| {
         let what = if encrypted { "encrypted and formatted" } else { "formatted" };
-        format!("the partition for {mount} is too small to be {what} as {format}: it needs at least {least} MB")
+        format!("the partition for {mount} is too small to be {what} as {format}. It needs at least {least} MB")
     })
 }
 
 /// Why the existing partition `dev`, which holds `fstype`, cannot be used as `mount` without formatting it, or None. (The EFI partition
 /// has rules of its own: esp.rs.)
 pub fn kept_problem(dev: &str, fstype: &str, mount: &str) -> Option<String> {
-    let otherwise = "format it or choose another partition";
+    let otherwise = "Format it, or choose another partition";
     if mount == "swap" {
-        return (fstype != "swap").then(|| format!("{dev} is no swap partition: {otherwise}"));
+        return (fstype != "swap").then(|| format!("{dev} isn't a swap partition. {otherwise}"));
     }
     // (no advice to format it: its files would be gone)
     if fstype == "crypto_LUKS" {
-        return Some(format!("{dev} is encrypted: type its password to keep it as {mount}"));
+        return Some(format!("{dev} is encrypted. Enter its password to keep it as {mount}"));
     }
     if fstype.is_empty() {
-        return Some(format!("{dev} has no file system to keep: format it"));
+        return Some(format!("{dev} doesn't have a file system to keep. Format it"));
     }
     // what the new system's kernel mounts and what takes the owners of the files that the install puts there (FAT and exFAT refuse them)
     let linux = ["btrfs", "ext2", "ext3", "ext4", "xfs", "f2fs", "jfs"].contains(&fstype);
     if !linux && fstype != "ntfs" {
-        return Some(format!("{dev} holds no file system that can be used as {mount} ({fstype}): {otherwise}"));
+        return Some(format!("{dev} has a file system that can't be used as {mount} ({fstype}). {otherwise}"));
     }
     // an account's files need an owner and permissions, which Windows' file systems do not keep
     (["/home", "/var"].contains(&mount) && !linux)
-        .then(|| format!("{dev} has {fstype}, and {mount} needs a Linux file system: {otherwise}"))
+        .then(|| format!("{dev} has {fstype}, but {mount} needs a Linux file system. {otherwise}"))
 }
 
 impl Ctx<'_> {
@@ -609,9 +612,9 @@ mod tests {
         assert!(fits(&parts, &[], &[(4 * gib + 2 * MIB, 5 * gib)]), "between 5 and 6");
         assert!(!fits(&parts, &[], &[new(20, 41)]));
         let said = mbr_problem(&parts, &[], &[new(20, 41)], false, real).unwrap();
-        assert!(said.contains("whose extended partition ends 20 GB after the start"), "{said}");
+        assert!(said.contains("and its extended partition ends 20 GB after the start"), "{said}");
         let said = mbr_problem(&parts, &[], &[new(39, 41)], false, real).unwrap();
-        assert!(said.contains("whose extended partition ends 1024 MB after the start"), "{said}");
+        assert!(said.contains("and its extended partition ends 1024 MB after the start"), "{said}");
         // Windows XP's layout: 5 begins 63 sectors into the extended one, and sfdisk keeps the 1 MiB before it free
         let xp = [(1, 63 * 512, 64_259_937 * 512), (2, 64_260_000 * 512, 1024), (5, 64_260_063 * 512, gib)];
         let from_1_mib = |sectors: i128| [(MIB, MIB + sectors * 512)];
@@ -630,8 +633,9 @@ mod tests {
         assert!(mbr_problem(&four[..1], &[], &[], true, real).is_some());
         // and it says what would fit
         let said = |new| mbr_problem(&four[..1], &[], &[new], false, real).unwrap();
-        assert!(said(new(1 << 10, 3 << 10)).contains("reaches only 2048 GB into the disk: make the new partition no larger than 1023 GB"));
-        assert!(said(new(2 << 10, 3 << 10)).contains("the space behind cannot be used"));
+        assert!(said(new(1 << 10, 3 << 10))
+            .contains("only covers the first 2048 GB of the disk. Make the new partition no larger than 1023 GB"));
+        assert!(said(new(2 << 10, 3 << 10)).contains("To use the space after that, create a new partition table"));
         assert!(fits(&four[..1], &[], &[new(1 << 10, (1 << 10) + 1023)]));
     }
 
@@ -640,8 +644,8 @@ mod tests {
         for table in ["", "gpt", "dos"] {
             assert_eq!(table_problem(table, true, true), None);
         }
-        assert!(table_problem("mac", true, false).unwrap().contains("cannot change (mac)"));
-        assert!(table_problem("mac", false, true).unwrap().contains("cannot start from (mac)"));
+        assert!(table_problem("mac", true, false).unwrap().contains("can't change (mac)"));
+        assert!(table_problem("mac", false, true).unwrap().contains("can't start from (mac)"));
         assert_eq!(table_problem("mac", false, false), None, "a partition of it that is only used");
     }
 

@@ -289,7 +289,7 @@ pub fn top_level_names(entries: &[ArcEntry]) -> BTreeSet<String> {
 }
 
 fn command(args: Vec<std::ffi::OsString>, cwd: Option<&Path>) -> Result<Command, String> {
-    let exe = find_7z().ok_or("7-Zip is not installed (Arch: pacman -S 7zip)")?;
+    let exe = find_7z().ok_or("7-Zip isn't installed (to install it: sudo pacman -S 7zip)")?;
     let mut c = Command::new(exe);
     c.args(args);
     if let Some(d) = cwd {
@@ -298,7 +298,7 @@ fn command(args: Vec<std::ffi::OsString>, cwd: Option<&Path>) -> Result<Command,
     Ok(c)
 }
 
-const NEEDS_PASSWORD: &str = "This archive needs a password (not supported yet)";
+const NEEDS_PASSWORD: &str = "This archive needs a password, which isn't supported yet";
 
 /// What to tell the user when 7-Zip failed, from what it printed.
 fn failure(text: &str, err: &str) -> String {
@@ -351,7 +351,7 @@ fn run_watched(mut args: Vec<std::ffi::OsString>, cwd: Option<&Path>, on: &mut d
     c.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped());
     // 7-Zip then takes away the archive it has not finished
     die_with_parent(&mut c, libc::SIGTERM);
-    let mut child = c.spawn().map_err(|e| format!("cannot run 7-Zip: {e}"))?;
+    let mut child = c.spawn().map_err(|e| format!("couldn't run 7-Zip: {e}"))?;
     let (mut out, mut err) = (child.stdout.take().expect("piped"), child.stderr.take().expect("piped"));
     // its errors are read beside its output, so a full pipe never stalls it
     let errs = std::thread::spawn(move || {
@@ -367,7 +367,7 @@ fn run_watched(mut args: Vec<std::ffi::OsString>, cwd: Option<&Path>, on: &mut d
         text.extend_from_slice(&buf[..n]);
         percent.feed(&buf[..n], on);
     }
-    let status = child.wait().map_err(|e| format!("cannot run 7-Zip: {e}"))?;
+    let status = child.wait().map_err(|e| format!("couldn't run 7-Zip: {e}"))?;
     let err = errs.join().unwrap_or_default();
     if !status.success() {
         return Err(failure(&String::from_utf8_lossy(&text), &err));
@@ -581,7 +581,7 @@ fn run_fed(feeder: Option<Command>, c: Command, what: &str, watched: Option<&Pat
         #[cfg(unix)]
         std::os::unix::process::CommandExt::process_group(&mut c, 0);
         die_with_parent(&mut c, libc::SIGKILL);
-        c.spawn().map_err(|e| format!("cannot run {what}: {e}"))
+        c.spawn().map_err(|e| format!("couldn't run {what}: {e}"))
     };
     // both pipes are read beside the wait, so a full pipe never stalls it
     let read = |mut r: Box<dyn Read + Send>| {
@@ -615,7 +615,7 @@ fn run_fed(feeder: Option<Command>, c: Command, what: &str, watched: Option<&Pat
         match child.try_wait() {
             Ok(Some(s)) => break s,
             Ok(None) => {}
-            Err(e) => return Err(format!("cannot run {what}: {e}")),
+            Err(e) => return Err(format!("couldn't run {what}: {e}")),
         }
         if let Some(watched) = watched.filter(|_| Instant::now() >= next) {
             let took = Instant::now();
@@ -707,17 +707,17 @@ impl Refusal {
         let max = human_size(self.max);
         match (self.kind.as_str(), self.limit.as_deref()) {
             ("bomb", Some("size")) => match self.listed.filter(|&t| t > self.max) {
-                Some(t) => format!("This archive unpacks to {}, over the {max} limit", human_size(t)),
+                Some(t) => format!("This archive extracts to {}, which is over the {max} limit", human_size(t)),
                 None => format!("This archive is over the {max} limit"),
             },
             ("bomb", Some("file-size")) => format!("One file in this archive is over the {max} limit"),
-            ("bomb", Some("ratio")) => format!("This archive unpacks to more than {} times its own size", self.max),
-            ("bomb", Some("entries")) => format!("This archive holds more than the {} files and folders allowed", self.max),
+            ("bomb", Some("ratio")) => format!("This archive extracts to more than {} times its own size", self.max),
+            ("bomb", Some("entries")) => format!("This archive has more than the {} files and folders allowed", self.max),
             ("bomb", _) => format!("This archive looks like a decompression bomb: {why}"),
-            ("escape", _) => format!("This archive has a name that would unpack outside its folder: {why}"),
-            ("trick", _) => format!("This archive is built to confuse unpacking tools: {why}"),
-            ("scan", _) => format!("A file inside this archive was refused by Heimdall's checks: {why}"),
-            _ => format!("Heimdall would not unpack this archive: {why}"),
+            ("escape", _) => format!("This archive has a file that would be extracted outside its folder: {why}"),
+            ("trick", _) => format!("This archive is designed to confuse extraction tools: {why}"),
+            ("scan", _) => format!("Heimdall's checks blocked a file in this archive: {why}"),
+            _ => format!("Heimdall blocked this archive: {why}"),
         }
     }
 }
@@ -737,7 +737,7 @@ const OLDER_GUARD_FAILURES: &[&str] = &[
 ];
 
 /// What to do when the disk has no room for what is unpacked.
-const MAKE_ROOM: &str = "Free some space on that disk, or unpack it on one with more room";
+const MAKE_ROOM: &str = "Free up some space on that disk, or extract it to one with more room";
 
 /// Why the guard could not do the work, in plain words, from its reason `why`: without the system's error number, without the
 /// name of the hidden folder `fresh`, and with what to do when it was for want of room.
@@ -750,21 +750,21 @@ fn could_not_unpack(why: &str, fresh: &Path) -> String {
     let hidden = |s: &str| fresh.file_name().is_some_and(|n| s.contains(&*n.to_string_lossy()));
     let full = match errno {
         Some(libc::ENOSPC) => Some("the disk is full"),
-        Some(libc::EDQUOT) => Some("your quota on that disk is used up"),
+        Some(libc::EDQUOT) => Some("you've used up your quota on that disk"),
         // the guard's own count of the free space, before and while it writes (HEI-100)
         _ if cause.contains(" and there is room for ") || cause.starts_with("the disk is nearly full") => Some(cause),
         _ => None,
     };
     if let Some(full) = full {
-        return format!("Heimdall's file guard could not unpack it: {full}. {MAKE_ROOM}");
+        return format!("Heimdall's file guard couldn't extract it: {full}. {MAKE_ROOM}");
     }
     if hidden(cause) {
-        return "Heimdall's file guard could not make its working folder there".into();
+        return "Heimdall's file guard couldn't create its working folder there".into();
     }
     if hidden(text) {
-        return format!("Heimdall's file guard could not make its working folder there: {cause}");
+        return format!("Heimdall's file guard couldn't create its working folder there: {cause}");
     }
-    format!("Heimdall's file guard could not unpack it: {text}")
+    format!("Heimdall's file guard couldn't extract it: {text}")
 }
 
 /// What the guard unpacked, by the paths in the hidden folder.
@@ -813,7 +813,7 @@ fn left_out(said: &serde_json::Value) -> Vec<(String, String)> {
 
 /// The error of a guard from before HEI-118 that was asked for one file: it does not know `--file`, says how it is used and ends
 /// with 2, without a document and without having made the folder.
-const NO_FILE_OPTION: &str = "Heimdall's file guard cannot take out one file by itself";
+const NO_FILE_OPTION: &str = "Heimdall's file guard can't extract just one file";
 
 /// Unpacks `archive` through the file guard into `fresh`, a folder it makes (it must not exist): all of it, or only `file`, by
 /// its path in the archive. A refusal (a bomb, a name climbing out, a file a check refused) leaves nothing and comes back as the
@@ -854,7 +854,7 @@ fn guard_extract(
             if let (Some(r), Ok(mut slot)) = (Refusal::from_json(&said, listed), prog.refused.lock()) {
                 *slot = Some(r);
             }
-            return Err(format!("Heimdall refused it: {why}"));
+            return Err(format!("Heimdall blocked it: {why}"));
         }
         return Err(could_not_unpack(why, fresh));
     }
@@ -931,7 +931,7 @@ fn why(e: &std::io::Error) -> String {
 fn fits(need: u64, free: Option<u64>, dest: &Path) -> Result<(), String> {
     match free {
         Some(free) if need > free => Err(format!(
-            "Not enough free space: it unpacks to {}, and {} has {} free. {MAKE_ROOM}",
+            "Not enough free space: it extracts to {}, and {} has {} free. {MAKE_ROOM}",
             human_size(need),
             dest.display(),
             human_size(free)
@@ -1051,7 +1051,7 @@ pub(crate) fn take_out(guard: Option<&Path>, x: &ExtractSpec, prog: &Progress) -
     let (archive, dest) = (x.archive.as_path(), x.dest.as_path());
     let inner: Vec<&str> = x.inner.iter().map(|i| i.trim_end_matches(['/', '\\'])).collect();
     if let Some(bad) = inner.iter().find(|i| !safe_inner(i)) {
-        return Err(format!("refusing unsafe name inside archive: {bad}"));
+        return Err(format!("this archive has an unsafe file name: {bad}"));
     }
     prog.scanning.store(true, Relaxed);
     let by_name = guarded_format(archive);
@@ -1166,7 +1166,7 @@ fn put_down(
         let to = match std::fs::symlink_metadata(stage.join(&from)) {
             Ok(_) if x.put == Put::Paste => from.file_name().unwrap_or_default().into(),
             Ok(_) => from.clone(),
-            Err(_) => return Err(format!("{inner} is not in the archive")),
+            Err(_) => return Err(format!("{inner} isn't in the archive")),
         };
         moves.push((from, to));
     }
@@ -1258,13 +1258,13 @@ pub fn make(
 /// archive are relative to that parent, so no absolute paths leak into it. `on` hears the percentage done as it rises.
 pub fn create(dest_archive: &Path, sources: &[PathBuf], format: Format, on: &mut dyn FnMut(u8)) -> Result<(), String> {
     let first = sources.first().ok_or("nothing to compress")?;
-    let parent = first.parent().ok_or("cannot compress a drive root")?;
+    let parent = first.parent().ok_or("a whole drive can't be compressed")?;
     let mut args = vec![os("a"), os(&format!("-t{}", format.ext())), os("-y"), os("--"), dest_archive.into()];
     for s in sources {
         if s.parent() != Some(parent) {
-            return Err("selected items are in different folders".into());
+            return Err("the selected items are in different folders".into());
         }
-        args.push(s.file_name().ok_or("bad name")?.into());
+        args.push(s.file_name().ok_or("invalid name")?.into());
     }
     run_watched(args, Some(parent), on)
 }
@@ -1434,7 +1434,7 @@ pub(crate) mod tests {
         // refused: the reason comes back and nothing is left
         let bombed = t.join("bombed");
         let e = extract_job(Some(&guard), &t.join("bomb.zip"), "", &bombed, &Progress::default(), false).unwrap_err();
-        assert!(e.contains("Heimdall refused it: too large when unpacked"), "{e}");
+        assert!(e.contains("Heimdall blocked it: too large when unpacked"), "{e}");
         assert!(!bombed.exists(), "the folder it made is gone again");
         // 7z is not the guard's: 7-Zip still unpacks it (the guard is not called)
         let before = std::fs::read_to_string(t.join("calls")).unwrap().lines().count();
@@ -1464,7 +1464,7 @@ pub(crate) mod tests {
         let prog = Progress::default();
         // refused: the reason comes back structured, nothing is left (no staging folder, the folder it made stays empty)
         let e = extract_job(Some(&guard), &t.join("bomb.zip"), "", &dest, &prog, false).unwrap_err();
-        assert!(e.starts_with("Heimdall refused it: it unpacks to more than 512 MiB"), "{e}");
+        assert!(e.starts_with("Heimdall blocked it: it unpacks to more than 512 MiB"), "{e}");
         let r = prog.refused.lock().unwrap().take().expect("the refusal");
         assert!(r.can_allow());
         assert_eq!((r.kind.as_str(), r.limit.as_deref(), r.value, r.max), ("bomb", Some("size"), 7_730_941_133, 536_870_912));
@@ -1507,21 +1507,21 @@ pub(crate) mod tests {
         let s = Scratch::new("guard-fails");
         let t = s.0.as_path();
         let full =
-            "Heimdall's file guard could not unpack it: the disk is full. Free some space on that disk, or unpack it on one with more room";
+            "Heimdall's file guard couldn't extract it: the disk is full. Free up some space on that disk, or extract it to one with more room";
         let both = [
             ("full", full),
-            ("sandbox", "Heimdall's file guard could not unpack it: the sandboxed check could not start: Resource temporarily unavailable"),
-            ("xz", "Heimdall's file guard could not unpack it: xz is not installed, so this archive cannot be opened"),
-            ("folder", "Heimdall's file guard could not make its working folder there: Read-only file system"),
+            ("sandbox", "Heimdall's file guard couldn't extract it: the sandboxed check could not start: Resource temporarily unavailable"),
+            ("xz", "Heimdall's file guard couldn't extract it: xz is not installed, so this archive cannot be opened"),
+            ("folder", "Heimdall's file guard couldn't create its working folder there: Read-only file system"),
         ];
         let newer = [
             (
                 "room",
-                "Heimdall's file guard could not unpack it: it unpacks to 4 MiB and there is room for 1 MiB on that disk. Free some space on that disk, or unpack it on one with more room",
+                "Heimdall's file guard couldn't extract it: it unpacks to 4 MiB and there is room for 1 MiB on that disk. Free up some space on that disk, or extract it to one with more room",
             ),
             (
                 "nearly-full",
-                "Heimdall's file guard could not unpack it: the disk is nearly full (102 KiB are always left free). Free some space on that disk, or unpack it on one with more room",
+                "Heimdall's file guard couldn't extract it: the disk is nearly full (102 KiB are always left free). Free up some space on that disk, or extract it to one with more room",
             ),
         ];
         let cases = both.iter().flat_map(|c| [("older", c), ("newer", c)]).chain(newer.iter().map(|c| ("newer", c)));
@@ -1534,17 +1534,17 @@ pub(crate) mod tests {
         }
         // no cause in its text: neither the hidden folder's name nor words meant for the command line are shown
         let taken = could_not_unpack("/d/.minos-tmp-1-0 already exists; give a new folder", Path::new("/d/.minos-tmp-1-0"));
-        assert_eq!(taken, "Heimdall's file guard could not make its working folder there");
+        assert_eq!(taken, "Heimdall's file guard couldn't create its working folder there");
         // the same want of room in other words, and in the folder's own making
         let fresh = Path::new("/d/.minos-tmp-1-0");
         assert_eq!(could_not_unpack("/d/.minos-tmp-1-0 could not be made: No space left on device (os error 28)", fresh), full);
         let quota = could_not_unpack("the files could not be written: Disk quota exceeded (os error 122)", fresh);
-        assert_eq!(quota, full.replace("the disk is full", "your quota on that disk is used up"));
+        assert_eq!(quota, full.replace("the disk is full", "you've used up your quota on that disk"));
         // a damaged archive is Heimdall's verdict: the pop-up explains it
         for heimdall in ["older", "newer"] {
             let (guard, prog) = (recorded(t, heimdall, "damaged"), Progress::default());
             let e = extract_job(Some(&guard), &t.join("a.zip"), "", &t.join("out"), &prog, false).unwrap_err();
-            assert_eq!(e, "Heimdall refused it: not a readable ZIP file: no end record");
+            assert_eq!(e, "Heimdall blocked it: not a readable ZIP file: no end record");
             assert_eq!(prog.refused.lock().unwrap().take().map(|r| r.kind), Some("other".into()));
             assert!(!t.join("out").exists());
         }
@@ -1555,13 +1555,13 @@ pub(crate) mod tests {
     fn a_zip_of_too_many_files_is_a_limit_and_allow_follows_the_guard() {
         let s = Scratch::new("guard-entries");
         let t = s.0.as_path();
-        let too_many = "This archive holds more than the 10000 files and folders allowed";
+        let too_many = "This archive has more than the 10000 files and folders allowed";
         for (heimdall, case, want, allow) in [
             ("older", "many", too_many, true),
             ("newer", "many", too_many, true),
             ("newer", "very-many", too_many, false),
             // an older one took it for a damaged ZIP
-            ("older", "very-many", "Heimdall would not unpack this archive: not a readable ZIP file: too many entries", false),
+            ("older", "very-many", "Heimdall blocked this archive: not a readable ZIP file: too many entries", false),
         ] {
             let (guard, prog) = (recorded(t, heimdall, case), Progress::default());
             extract_job(Some(&guard), &t.join("a.zip"), "", &t.join("out"), &prog, false).unwrap_err();
@@ -1637,20 +1637,23 @@ pub(crate) mod tests {
             listed,
         };
         assert_eq!(r("size", 537_001_984, 512 << 20, None).plain(), "This archive is over the 512 MB limit");
-        assert_eq!(r("size", 537_001_984, 512 << 20, Some(7_730_941_133)).plain(), "This archive unpacks to 7.2 GB, over the 512 MB limit");
+        assert_eq!(
+            r("size", 537_001_984, 512 << 20, Some(7_730_941_133)).plain(),
+            "This archive extracts to 7.2 GB, which is over the 512 MB limit"
+        );
         // a listing that says less than the limit (a header that lies) is not shown
         assert_eq!(r("size", 537_001_984, 512 << 20, Some(1 << 20)).plain(), "This archive is over the 512 MB limit");
         assert_eq!(r("file-size", 300 << 20, 256 << 20, None).plain(), "One file in this archive is over the 256 MB limit");
         assert!(r("file-size", 300 << 20, 256 << 20, None).can_allow());
-        assert_eq!(r("ratio", 101, 100, None).plain(), "This archive unpacks to more than 100 times its own size");
-        assert_eq!(r("entries", 10_001, 10_000, None).plain(), "This archive holds more than the 10000 files and folders allowed");
+        assert_eq!(r("ratio", 101, 100, None).plain(), "This archive extracts to more than 100 times its own size");
+        assert_eq!(r("entries", 10_001, 10_000, None).plain(), "This archive has more than the 10000 files and folders allowed");
     }
 
     #[test]
     fn an_allowed_run_that_does_not_fit_is_refused_before_it_starts() {
         let d = Path::new("/x");
         let e = fits(10 << 30, Some(5 << 30), d).unwrap_err();
-        assert!(e.contains("it unpacks to 10.0 GB, and /x has 5.0 GB free. Free some space on that disk"), "{e}");
+        assert!(e.contains("it extracts to 10.0 GB, and /x has 5.0 GB free. Free up some space on that disk"), "{e}");
         assert!(fits(5 << 30, Some(5 << 30), d).is_ok());
         assert!(fits(0, Some(0), d).is_ok(), "an unknown total goes ahead");
         assert!(fits(1, None, d).is_ok(), "so does an unreadable filesystem");
@@ -1825,7 +1828,7 @@ pub(crate) mod tests {
         let Some(zip) = made_up(&s.0) else { return eprintln!("SKIPPED: 7-Zip not installed") };
         let (prog, dest) = (Arc::new(Progress::default()), s.0.join("out"));
         let (seen, r) = watched(Some(slow_guard(&s.0)), &zip, "pack", &dest, &prog);
-        assert_eq!(r, Err("pack is not in the archive".into()), "the stand-in unpacked flat");
+        assert_eq!(r, Err("pack isn't in the archive".into()), "the stand-in unpacked flat");
         assert_eq!((prog.total_bytes.load(Relaxed), prog.total_files.load(Relaxed)), (1_600_000, 8));
         assert!(seen.iter().all(|s| s.0 <= 1_600_000 && s.1 <= 1_600_000), "never more done than there is: {seen:?}");
     }
@@ -1881,7 +1884,7 @@ pub(crate) mod tests {
         std::fs::write(dest.join("mine.txt"), "mine").unwrap();
         let prog = Progress::default();
         let e = extract_job(Some(&guard), &s.0.join("bomb.zip"), "", &dest, &prog, false).unwrap_err();
-        assert!(e.contains("Heimdall refused it: too large when unpacked"), "{e}");
+        assert!(e.contains("Heimdall blocked it: too large when unpacked"), "{e}");
         assert_ne!(e, STOPPED);
         assert_eq!(std::fs::read_dir(&dest).unwrap().count(), 1, "only the user's own file");
         assert!(dest.exists(), "a refusal keeps a folder that was there before");
@@ -2035,7 +2038,7 @@ pub(crate) mod tests {
             for inner in [&[][..], &["note.txt"]] {
                 let prog = Progress::default();
                 let r = take_out(Some(&guard), &spec(&a, inner, Put::Paste, &s.0.join("to")), &prog);
-                assert_eq!(r, Err("Heimdall refused it: Heimdall does not open 7z archives".into()), "{ending}");
+                assert_eq!(r, Err("Heimdall blocked it: Heimdall does not open 7z archives".into()), "{ending}");
                 assert!(prog.refused.lock().unwrap().is_some() && !s.0.join("to").exists(), "{ending}: the pop-up says it");
             }
         }
@@ -2127,7 +2130,7 @@ pub(crate) mod tests {
         };
         assert_eq!(run(&zip, "docs/note.txt"), (Ok(to.join("note.txt")), 2, false), "all of it is counted");
         assert_eq!(std::fs::read_dir(&to).unwrap().count(), 1, "only the one that was asked for");
-        assert_eq!(run(&bad, "top.txt"), (Err("Heimdall refused it: a name leaves the folder (zip slip)".into()), 2, true));
+        assert_eq!(run(&bad, "top.txt"), (Err("Heimdall blocked it: a name leaves the folder (zip slip)".into()), 2, true));
         assert_eq!(std::fs::read_to_string(s.0.join("calls")).unwrap().lines().count(), 4);
         // of a compressed tar it gives what is in it, and so does the list; a file that is compressed by itself comes out too
         for (made, gz, name, want) in [
@@ -2341,7 +2344,7 @@ pub(crate) mod tests {
         }
         sevenzip_extract(&a, &["a*b.txt"], &s.0.join("star"), &Progress::default()).unwrap();
         assert_eq!(tree_size(&s.0.join("star")).1, 1, "nothing else is unpacked for it");
-        assert_eq!(out(&a, "gone"), (Err("gone is not in the archive".into()), 0));
+        assert_eq!(out(&a, "gone"), (Err("gone isn't in the archive".into()), 0));
         // a tar made of "./docs" and a file compressed by itself, of which 7-Zip does not say the name
         std::fs::create_dir_all(s.0.join("docs")).unwrap();
         std::fs::write(s.0.join("docs/note.txt"), "n").unwrap();
@@ -2537,7 +2540,7 @@ pub(crate) mod tests {
         assert!(!safe_inner("C:\\x"));
         assert!(!safe_inner(""));
         let e = take_out(None, &spec(Path::new("/x.zip"), &["a", "../evil"], Put::Here, Path::new("/nowhere")), &Progress::default());
-        assert_eq!(e, Err("refusing unsafe name inside archive: ../evil".into()));
+        assert_eq!(e, Err("this archive has an unsafe file name: ../evil".into()));
     }
 
     #[test]

@@ -227,7 +227,7 @@ impl Model {
         let id = self.next_id;
         let line = req.line(id);
         if line.len() > proto::MAX_REQUEST {
-            self.notice = Some("That is too long to send to Sarina: a message may be at most 1 MB.".into());
+            self.notice = Some("That's too long to send to Sarina. A message can be up to 1 MB.".into());
             return false;
         }
         self.next_id += 1;
@@ -388,7 +388,7 @@ impl Model {
         }
         let Some((path, version, text)) = self.vault.save() else { return };
         if text.len() > proto::MAX_NOTE || !self.ask(Req::NoteSave { path: path.clone(), version, text }, Pending::NoteSave(path.clone())) {
-            let message = "it is too long: a note may be at most 512 KB".into();
+            let message = "it's too long. A note can be up to 512 KB.".into();
             self.vault.saved(&path, Err(WireError { code: "too_large".into(), message }));
         }
     }
@@ -500,7 +500,7 @@ impl Model {
                     self.chosen = None;
                     "That conversation is no longer saved. Send again to continue the open one.".into()
                 } else {
-                    format!("Sarina did not start: {}", e.message)
+                    format!("Sarina didn't start: {}", e.message)
                 });
             }
             Pending::Approve(id) => {
@@ -512,30 +512,28 @@ impl Model {
                     }
                 }
                 if !e.not_found() {
-                    self.notice = Some(format!("The answer did not reach Sarina: {}", e.message));
+                    self.notice = Some(format!("Your answer didn't reach Sarina: {}", e.message));
                 }
             }
-            Pending::Session if e.not_found() => self.notice = Some("That conversation is gone.".into()),
-            Pending::Session if e.too_large() => {
-                self.notice = Some("That conversation is too long for Sarina to send to this window.".into())
-            }
+            Pending::Session if e.not_found() => self.notice = Some("That conversation no longer exists.".into()),
+            Pending::Session if e.too_large() => self.notice = Some("That conversation is too long to open in this window.".into()),
             Pending::MemoryReview(_) => {
-                self.notice = Some(format!("Sarina did not take that: {}", e.message));
+                self.notice = Some(format!("Sarina didn't accept that: {}", e.message));
                 self.ask_memory();
             }
             Pending::Delete(_) if e.busy() => {
                 // a run whose conversation is not named yet holds every one of them
                 self.notice = Some(
-                    "Nothing was deleted: Sarina is working and may be using that conversation. Stop the run, or wait for it to finish."
+                    "Nothing was deleted. Sarina is working and might be using that conversation. Stop the task, or wait for it to finish."
                         .into(),
                 )
             }
             Pending::Delete(id) if e.code == "not_found" => {
-                self.notice = Some("That conversation was already gone.".into());
+                self.notice = Some("That conversation was already deleted.".into());
                 self.deleted(&id, false);
             }
             Pending::Delete(_) => {
-                self.notice = Some(format!("The conversation could not be deleted: {}.", e.message.trim_end_matches('.')));
+                self.notice = Some(format!("Couldn't delete the conversation: {}.", e.message.trim_end_matches('.')));
                 self.ask_sessions();
             }
             Pending::Notes => self.vault.failed(e.message),
@@ -589,7 +587,7 @@ impl Model {
     /// Shows a saved conversation; the next message continues it.
     pub fn continue_session(&mut self, id: &str) {
         if self.run.is_some() {
-            self.notice = Some("Wait for Sarina to finish, or stop the run, before switching conversations.".into());
+            self.notice = Some("Before you switch conversations, wait for Sarina to finish or stop the task.".into());
             return;
         }
         self.chosen = Some(id.to_owned());
@@ -871,9 +869,9 @@ impl Model {
             Event::ExfilRemoved { blocks } => self.note(
                 NoteKind::Caution,
                 if blocks == 1 {
-                    "1 part that would have sent data off this computer was removed.".to_owned()
+                    "1 part that would have sent data off your computer was removed.".to_owned()
                 } else {
-                    format!("{blocks} parts that would have sent data off this computer were removed.")
+                    format!("{blocks} parts that would have sent data off your computer were removed.")
                 },
             ),
             Event::SecurityCaution { what } => self.note(NoteKind::Caution, what),
@@ -915,10 +913,10 @@ impl Model {
 
 /// The notice after an event too long for the window was skipped.
 pub const OVERLONG: &str =
-    "Sarina sent something too long for this window (over 16 MB), so it was skipped and the conversation read again.";
+    "Sarina sent something too long for this window (over 16 MB), so it was skipped and the conversation was reloaded.";
 
 /// The note after a gap in the events.
-const MISSED: &str = "Part of the run was missed while the window was away; the conversation was read again.";
+const MISSED: &str = "This window missed part of the task while it was disconnected, so the conversation was reloaded.";
 
 /// What a tool call was asked, in a line: the command, the path, or the arguments.
 pub fn what_of(args: &serde_json::Value) -> String {

@@ -155,7 +155,7 @@ pub(crate) enum Pick {
 pub(crate) fn pick(title: &str, what: Pick) -> Result<Option<PathBuf>, String> {
     use std::collections::HashMap;
     use zbus::zvariant::{OwnedValue, Value};
-    let unreachable = |_| "The desktop's file chooser could not be reached.".to_string();
+    let unreachable = |_| "Couldn't open the file chooser.".to_string();
     let conn = zbus::blocking::Connection::session().map_err(unreachable)?;
     let token = format!("settings_pick_{}_{}", if what == Pick::Folder { "folder" } else { "picture" }, std::process::id());
     let sender = conn.unique_name().ok_or("No name on the session bus.")?.trim_start_matches(':').replace('.', "_");
@@ -218,7 +218,7 @@ impl App {
         ui::group(ui, pal, Some("Wallpaper"), |ui| {
             ui.add_space(6.0);
             if a.wallpapers.is_empty() {
-                ui.label(egui::RichText::new("No wallpapers found: add a folder of your own below.").color(pal.dim));
+                ui.label(egui::RichText::new("No wallpapers found. Add a folder of your own below.").color(pal.dim));
             }
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing = vec2(12.0, 12.0);
@@ -231,7 +231,7 @@ impl App {
                     }
                     let current = a.wall_current.as_deref() == Some(p.as_path());
                     resp.widget_info(|| {
-                        let name = if *lives { format!("{name}, goes through the day") } else { name.clone() };
+                        let name = if *lives { format!("{name}, changes with the time of day") } else { name.clone() };
                         egui::WidgetInfo::selected(
                             egui::Role::Button,
                             true,
@@ -257,7 +257,7 @@ impl App {
             // with the slideshow on, a switch on each folder: whether the slideshow takes its pictures
             let in_show = |ui: &mut egui::Ui, conf: &mut yggdrasil_conf::wallpapers::Settings, f: Option<&std::path::Path>| {
                 let mut inside = conf.in_slideshow(f);
-                let changed = ui::switch(ui, pal, &mut inside).on_hover_text("Whether the slideshow shows its pictures").changed();
+                let changed = ui::switch(ui, pal, &mut inside).on_hover_text("Show these pictures in the slideshow").changed();
                 ui.label(egui::RichText::new("In the slideshow").color(pal.dim));
                 if changed {
                     conf.set_in_slideshow(f, inside);
@@ -282,15 +282,18 @@ impl App {
                     }
                 });
             }
-            ui::row(ui, pal, false, "Add a folder", Some("Its pictures are offered with the built-in ones"), |ui| {
+            ui::row(ui, pal, false, "Add a folder", Some("Its pictures appear with the built-in ones"), |ui| {
                 if ui::quiet(ui, pal, "Add a folder…").clicked() {
                     add = true;
                 }
             });
         });
         ui::group(ui, pal, Some("Slideshow"), |ui| {
-            let sub =
-                if on { "Changes the picture by itself, from the folders switched on above" } else { "Changes the picture by itself" };
+            let sub = if on {
+                "Changes the picture automatically, using the folders turned on above"
+            } else {
+                "Changes the picture automatically"
+            };
             ui::row(ui, pal, true, "Slideshow", Some(sub), |ui| {
                 if ui::switch(ui, pal, &mut conf.slideshow).changed() {
                     changed = true;
@@ -321,7 +324,7 @@ impl App {
                 if c.add_folder(&dir) {
                     c.save(&was)
                 } else {
-                    Err(format!("{} is already listed, or is not a folder.", dir.display()))
+                    Err(format!("Couldn't add {}. It's already listed, or it isn't a folder.", dir.display()))
                 }
             });
         }
@@ -383,7 +386,7 @@ impl App {
                     }
                     ui.add_space(4.0);
                     ui.allocate_ui(vec2(w, 18.0), |ui| {
-                        ui.centered_and_justified(|ui| ui.label(egui::RichText::new("Lock Screen").size(12.5).color(pal.dim)));
+                        ui.centered_and_justified(|ui| ui.label(egui::RichText::new("Lock screen").size(12.5).color(pal.dim)));
                     });
                 });
                 ui.add_space(gap);
@@ -450,7 +453,8 @@ impl App {
         ui::footnote(
             ui,
             pal,
-            "Drawn in your wallpaper, style, accent color, icons and lock screen design; made again when one of them changes.",
+            "These previews use your wallpaper, style, accent color, icons, and lock screen design. They update when you change one of \
+             them.",
         );
     }
 }
@@ -573,7 +577,7 @@ mod tests {
         let labels: Vec<String> =
             out.platform_output.accesskit_update.iter().flat_map(|u| &u.nodes).filter_map(|(_, n)| n.label().map(str::to_owned)).collect();
         out.drop_without_applying_deltas();
-        for name in ["Himeji Castle, goes through the day, current", "sea"] {
+        for name in ["Himeji Castle, changes with the time of day, current", "sea"] {
             assert!(labels.contains(&name.into()), "{labels:?}");
         }
     }

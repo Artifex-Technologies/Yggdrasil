@@ -58,7 +58,7 @@ impl Pacman {
         }
         if let Some(name) = line.strip_suffix(" downloading...") {
             if self.packages == 0 {
-                return Some((0.0, KNOWN, format!("fetching the package list {name}")));
+                return Some((0.0, KNOWN, format!("downloading the package list {name}")));
             }
             self.downloads += 1;
             let done = self.downloads.saturating_sub(SIDE_BY_SIDE) as f64 / self.packages.max(self.downloads) as f64;
@@ -73,7 +73,7 @@ impl Pacman {
         }
         if line == ":: Running post-transaction hooks..." {
             self.hooks_after = true;
-            return Some((CHANGED, 1.0, "finishing the packages".into()));
+            return Some((CHANGED, 1.0, "finishing up the packages".into()));
         }
         // a hook, "( 3/12) Updating the desktop file MIME type cache..."
         if let Some((count, what)) = line.strip_prefix('(').and_then(|l| l.split_once(") ")).filter(|_| self.hooks_after) {
@@ -324,8 +324,8 @@ installing firefox...
         assert_eq!(
             texts(&said),
             [
-                "fetching the package list core",
-                "fetching the package list extra",
+                "downloading the package list core",
+                "downloading the package list extra",
                 "3 packages",
                 "downloading firefox-1-1-any (download 1, 3 packages in all)",
                 "downloading nss-2-1-any (download 2, 3 packages in all)",
@@ -333,7 +333,7 @@ installing firefox...
                 "upgrading nss (1 of 3)",
                 "reinstalling lib1 (2 of 3)",
                 "installing firefox (3 of 3)",
-                "finishing the packages",
+                "finishing up the packages",
                 "Arming ConditionNeedsUpdate (1 of 2)",
                 "Updating the desktop file MIME type cache (2 of 2)",
             ]
@@ -387,7 +387,7 @@ installing firefox...
     #[test]
     fn a_run_of_removals_shares_the_stretch() {
         let mut p = Progress::new(8, 0);
-        p.stretch(1.0, "removing what was not chosen", 0);
+        p.stretch(1.0, "removing what you didn't choose", 0);
         p.shared(8);
         let mut at = vec![p.done];
         for i in 0..8 {

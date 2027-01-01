@@ -214,7 +214,7 @@ impl App {
         let Some(g) = &mut self.game else { return };
         if let Some((i, o)) = g.hint(Some(sel)) {
             self.sel = i;
-            self.say("Hint used: this game's time will not count as a best");
+            self.say("Hint used. This game's time won't count as a best time");
             self.after(o);
         }
     }
@@ -320,7 +320,7 @@ fn cell_said(g: &Game, i: usize) -> String {
             let notes: Vec<String> = (1..=9).filter(|d| g.notes[i] & (1 << d) != 0).map(|d: u8| d.to_string()).collect();
             format!("notes {}", notes.join(" "))
         }
-        v if g.conflict(i) => format!("{v}, clashes with another"),
+        v if g.conflict(i) => format!("{v}, conflicts with another"),
         v if g.given(i) => format!("{v}, given"),
         v => v.to_string(),
     };
@@ -384,7 +384,7 @@ impl App {
             if button(ui, "Redo", false, live && can_redo).on_hover_text("Ctrl+Y or Ctrl+Shift+Z").clicked() {
                 self.redo();
             }
-            if button(ui, "Erase", false, live).on_hover_text("Backspace, Delete or 0; or right-click a cell").clicked() {
+            if button(ui, "Erase", false, live).on_hover_text("Backspace, Delete, or 0. You can also right-click a cell.").clicked() {
                 self.erase(self.sel);
             }
             if button(ui, if self.notes_mode { "Notes: on" } else { "Notes: off" }, self.notes_mode, live).on_hover_text("N").clicked() {
@@ -413,7 +413,7 @@ impl App {
         let resp = ui.interact(rect, board_id(), Sense::click());
         resp.widget_info(|| match &self.game {
             Some(g) if !self.paused => egui::WidgetInfo::labeled(egui::Role::GridCell, true, cell_said(g, self.sel)),
-            _ => egui::WidgetInfo::labeled(egui::Role::Button, true, "Paused, go on"),
+            _ => egui::WidgetInfo::labeled(egui::Role::Button, true, "Paused. Resume"),
         });
         let p = ui.painter_at(rect.expand(2.0));
         p.rect_filled(rect, CornerRadius::same(8), pal.field);
@@ -425,7 +425,7 @@ impl App {
             p.text(
                 rect.center() + vec2(0.0, 30.0),
                 Align2::CENTER_CENTER,
-                "P, Space or a click to go on",
+                "Press P or Space, or click, to resume",
                 FontId::proportional(13.0),
                 pal.dim,
             );
@@ -544,7 +544,10 @@ impl App {
                         if on { pal.on_accent() } else { pal.dim },
                     );
                 }
-                let resp = resp.on_hover_text("Click: put it in the selected cell. Right-click: brush (every cell you click gets it)");
+                let resp = resp.on_hover_text(
+                    "Click to put it in the selected cell. Right-click to use it as a brush: every cell you \
+                     click gets this number.",
+                );
                 if !self.playing() || self.paused {
                     continue;
                 }
@@ -568,16 +571,16 @@ impl App {
             End::Solved { best } => (
                 format!("Solved in {}", clock(g.elapsed_ms)),
                 if best {
-                    "A new best time for this difficulty".to_string()
+                    "New best time for this difficulty".to_string()
                 } else if g.hints > 0 {
-                    format!("With {} hint(s)", g.hints)
+                    format!("With {} {}", g.hints, if g.hints == 1 { "hint" } else { "hints" })
                 } else {
                     String::new()
                 },
             ),
             End::Cleared => ("Board cleared".to_string(), format!("+{} lives · next: {}", game::BONUS_LIVES, g.difficulty.next().label())),
             End::OutOfLives { best } => {
-                ("Out of lives".to_string(), format!("Boards cleared: {}{}", g.cleared, if best { " · a new best" } else { "" }))
+                ("Out of lives".to_string(), format!("Boards cleared: {}{}", g.cleared, if best { " · new best" } else { "" }))
             }
         };
         let card = Rect::from_center_size(over.center(), vec2(over.width().min(320.0), 150.0));
@@ -640,7 +643,7 @@ impl App {
             let best = if self.stats.survival_best > 0 {
                 format!("best: {} boards", self.stats.survival_best)
             } else {
-                "3 lives, Easy up to Extreme".into()
+                "3 lives, from Easy to Extreme".into()
             };
             if ui
                 .add(egui::Button::new(RichText::new(format!("Survival challenge   ·   {best}")).size(14.0)).min_size(vec2(260.0, 36.0)))
@@ -650,7 +653,7 @@ impl App {
             }
             ui.add_space(8.0);
             ui.label(
-                RichText::new("A wrong digit costs a life; a cleared board gives two more and the next difficulty.")
+                RichText::new("A wrong digit costs a life. Clearing a board gives you two more and moves you up in difficulty.")
                     .size(12.0)
                     .color(pal.dim),
             );
@@ -659,7 +662,7 @@ impl App {
             ui.label(RichText::new(format!("{} started · {} solved", self.stats.started, solved)).size(12.0).color(pal.dim));
             ui.add_space(10.0);
             ui.label(
-                RichText::new("Keys: arrows or hjkl move · 1-9 place · 0 or Backspace erase · N notes · U undo · Shift+H hint · P pause")
+                RichText::new("Keys: arrows or HJKL move · 1-9 place · 0 or Backspace erase · N notes · U undo · Shift+H hint · P pause")
                     .size(11.0)
                     .color(pal.dim),
             );
@@ -709,7 +712,7 @@ impl eframe::App for App {
                     ui.vertical_centered(|ui| {
                         ui.add(egui::Spinner::new().size(28.0));
                         ui.add_space(10.0);
-                        ui.label(RichText::new(format!("Making a {} puzzle…", m.difficulty.label())).color(pal.dim));
+                        ui.label(RichText::new(format!("Creating a new puzzle: {}…", m.difficulty.label())).color(pal.dim));
                     });
                     ctx.request_repaint_after(Duration::from_millis(100));
                     return;
@@ -736,7 +739,7 @@ impl eframe::App for App {
                         ui.add_space(6.0);
                         let note = match (&self.flash, self.brush) {
                             (Some((s, _)), _) => s.clone(),
-                            (None, Some(d)) => format!("Brush: {d} (right-click it again or Escape to stop)"),
+                            (None, Some(d)) => format!("Brush: {d} (right-click it again or press Escape to stop)"),
                             _ => String::new(),
                         };
                         ui.label(RichText::new(note).size(12.0).color(pal.dim));
@@ -816,7 +819,7 @@ mod reader_tests {
         w.press(Key::Space);
         w.tab_to("Row 1, column 1: empty");
         w.press(Key::Space);
-        assert_eq!((w.app.paused, w.at().as_str()), (true, "Paused, go on"));
+        assert_eq!((w.app.paused, w.at().as_str()), (true, "Paused. Resume"));
         w.press(Key::Enter);
         assert!(!w.app.paused);
         w.tab_to("Pause");

@@ -76,7 +76,7 @@ fn title_of(o: &Output, n: u32) -> String {
 pub fn page(ui: &mut egui::Ui, pal: &Palette, d: &Displays, st: &mut State) -> Option<Act> {
     let outs = &d.outputs;
     if outs.is_empty() {
-        ui::group(ui, pal, None, |ui| ui::row(ui, pal, true, "No displays reported", None, |_| {}));
+        ui::group(ui, pal, None, |ui| ui::row(ui, pal, true, "No displays found", None, |_| {}));
         return None;
     }
     if st.selected.as_ref().is_none_or(|s| !outs.iter().any(|o| o.name == *s)) {
@@ -92,13 +92,13 @@ pub fn page(ui: &mut egui::Ui, pal: &Palette, d: &Displays, st: &mut State) -> O
             }
             ui.add_space(6.0);
             ui::beside(ui, |ui| {
-                if ui::quiet(ui, pal, "Identify").on_hover_text("Shows each display's number on it").clicked() {
+                if ui::quiet(ui, pal, "Identify").on_hover_text("Show each display's number on its screen").clicked() {
                     let on: Vec<(String, u32)> =
                         displays::numbers(outs).into_iter().filter(|(n, _)| outs.iter().any(|o| o.name == *n && o.enabled)).collect();
                     act = Some(Act::Identify(on));
                 }
                 ui.label(RichText::new("Drag the displays to arrange them. Click one to change its settings.").color(pal.dim))
-                    .on_hover_text("With the keyboard: Shift and an arrow key put the display at that end of the others");
+                    .on_hover_text("To use the keyboard, press Shift and an arrow key to move a display to that end of the others");
             });
             ui.add_space(6.0);
         });
@@ -119,8 +119,8 @@ pub fn page(ui: &mut egui::Ui, pal: &Palette, d: &Displays, st: &mut State) -> O
 fn drawing(ui: &mut egui::Ui, pal: &Palette, d: &Displays) -> Option<bool> {
     let mut on = d.software;
     let sub =
-        "For when the windows of Yggdrasil's apps stay empty or flicker. Counts for apps opened from now on; games and other programs \
-               are not changed";
+        "Turn this on if windows of Yggdrasil's apps stay blank or flicker. It applies to apps you open from now on. Games and other apps \
+         aren't affected";
     let mut changed = false;
     ui::group(ui, pal, Some("Drawing"), |ui| {
         ui::row(ui, pal, true, "Draw without the graphics card", Some(sub), |ui| changed = ui::switch(ui, pal, &mut on).changed());
@@ -134,13 +134,13 @@ fn older(ui: &mut egui::Ui, pal: &Palette, d: &Displays) -> Option<bool> {
     // (a copy of another display has that one's picture: its own scale means nothing)
     d.outputs.iter().find(|o| displays::placed(o) && o.scale > 1.0)?;
     let sub = if sharp {
-        "At the display's own resolution. If one looks too small, reopen it before you turn this off"
+        "They use the display's full resolution. If one looks too small, reopen it before you turn this off"
     } else {
-        "Their usual size, but soft, and games are not offered the full resolution. Reopen one that looks wrong"
+        "They keep their usual size but look blurry, and games aren't offered the full resolution. Reopen any app that looks wrong"
     };
     let mut changed = false;
-    ui::group(ui, pal, Some("Older programs (X11)"), |ui| {
-        ui::row(ui, pal, true, "Draw them sharply", Some(sub), |ui| changed = ui::switch(ui, pal, &mut sharp).changed());
+    ui::group(ui, pal, Some("Older apps (X11)"), |ui| {
+        ui::row(ui, pal, true, "Show older apps sharply", Some(sub), |ui| changed = ui::switch(ui, pal, &mut sharp).changed());
     });
     changed.then_some(!sharp)
 }
@@ -169,8 +169,10 @@ fn settings(ui: &mut egui::Ui, pal: &Palette, d: &Displays, o: &Output, several:
         let sub = match &mode {
             ScreenMode::Disconnect => "Off. Choose Extend or Duplicate to use it again",
             ScreenMode::Duplicate(_) => "Shows the same picture as the other display",
-            ScreenMode::Extend if !displays::can_disconnect(outs, &o.name) => "The last display showing the desktop stays connected",
-            ScreenMode::Extend => "A part of the desktop of its own",
+            ScreenMode::Extend if !displays::can_disconnect(outs, &o.name) => {
+                "You can't disconnect the last display that shows the desktop"
+            }
+            ScreenMode::Extend => "Adds more desktop space",
         };
         ui::row(ui, pal, next(), "Display mode", Some(sub), |ui| {
             egui::ComboBox::from_id_salt(format!("mode-{}", o.name))
@@ -185,7 +187,7 @@ fn settings(ui: &mut egui::Ui, pal: &Palette, d: &Displays, o: &Output, several:
                 });
         });
         if !o.enabled {
-            ui::row(ui, pal, false, "Connect", Some("As a part of the desktop, to the right of the others"), |ui| {
+            ui::row(ui, pal, false, "Connect", Some("Extends the desktop to the right of the other displays"), |ui| {
                 if ui::action(ui, pal, "Connect").clicked() {
                     act = Some(Act::Change(Change::Mode(o.name.clone(), ScreenMode::Extend)));
                 }
@@ -243,23 +245,30 @@ fn settings(ui: &mut egui::Ui, pal: &Palette, d: &Displays, o: &Output, several:
     }
     if d.caps.vrr && o.varies {
         const VRR: [(Option<u8>, &str); 4] =
-            [(None, "As the desktop sets it"), (Some(2), "Full-screen games"), (Some(1), "Always"), (Some(0), "Off")];
+            [(None, "Desktop default"), (Some(2), "Full-screen games"), (Some(1), "Always"), (Some(0), "Off")];
         let now = VRR.iter().find(|(v, _)| *v == o.vrr).map(|(_, l)| *l).unwrap_or(VRR[0].1);
-        ui::row(ui, pal, false, "Variable refresh rate", Some("Smoother games on a display made for it (FreeSync, G-Sync)"), |ui| {
-            egui::ComboBox::from_id_salt(format!("vrr-{}", o.name)).selected_text(now).show_ui(ui, |ui| {
-                for (v, l) in VRR {
-                    if ui.selectable_label(v == o.vrr, l).clicked() && v != o.vrr {
-                        act = Some(Act::Change(Change::Vrr(o.name.clone(), v)));
+        ui::row(
+            ui,
+            pal,
+            false,
+            "Variable refresh rate",
+            Some("Makes games smoother on displays that support it (FreeSync, G-Sync)"),
+            |ui| {
+                egui::ComboBox::from_id_salt(format!("vrr-{}", o.name)).selected_text(now).show_ui(ui, |ui| {
+                    for (v, l) in VRR {
+                        if ui.selectable_label(v == o.vrr, l).clicked() && v != o.vrr {
+                            act = Some(Act::Change(Change::Vrr(o.name.clone(), v)));
+                        }
                     }
-                }
-            });
-        });
+                });
+            },
+        );
     }
     if several {
         let sub = if o.primary {
-            "The dock, notifications and the start menu are here"
+            "The dock, notifications, and the start menu are here"
         } else {
-            "The dock, notifications and the start menu move here"
+            "The dock, notifications, and the start menu will move here"
         };
         ui::row(ui, pal, false, "Main display", Some(sub), |ui| {
             if o.primary {
@@ -270,7 +279,7 @@ fn settings(ui: &mut egui::Ui, pal: &Palette, d: &Displays, o: &Output, several:
         });
     }
     let mut tiling = d.tiling.split(',').any(|t| t.trim() == o.name);
-    ui::row(ui, pal, false, "Tiling screen", Some("Windows tile automatically, Omarchy-style, with their own workspaces"), |ui| {
+    ui::row(ui, pal, false, "Tiling screen", Some("Windows are tiled automatically and have their own workspaces"), |ui| {
         if ui::switch(ui, pal, &mut tiling).changed() {
             act = Some(Act::Tiling(o.name.clone(), tiling));
         }
@@ -413,7 +422,7 @@ fn arrangement(ui: &mut egui::Ui, pal: &Palette, outs: &[Output], st: &mut State
         let tw = (th * w.max(1) as f32 / h.max(1) as f32).clamp(th * 0.6, th * 2.4);
         let r = egui::Rect::from_min_size(pos2(x - tw, rect.min.y + BOX_H + 4.0), vec2(tw, th));
         x -= tw + 10.0;
-        if tile(ui, o, r, true).on_hover_text(format!("{} is disconnected", o.name)).clicked() {
+        if tile(ui, o, r, true).on_hover_text(format!("{} (disconnected)", o.name)).clicked() {
             pick = Some(o.name.clone());
         }
     }
@@ -451,7 +460,7 @@ pub fn prompt(ctx: &egui::Context, pal: &Palette, st: &mut State) {
     let left = p.keep.left(Instant::now());
     let mut answer = None;
     let escaped = ui::dialog("Keep these display settings?").show(ctx, |ui| {
-        ui.label(format!("The previous display settings come back in {left} s."));
+        ui.label(format!("Your previous display settings will return in {left} second{}.", if left == 1 { "" } else { "s" }));
         answer = smallwin::answers(ui, pal, [smallwin::quiet("Revert", PUT_BACK), smallwin::main("Keep changes", KEPT)]);
     });
     if let Some(a) = answer.or(escaped.then_some(PUT_BACK)) {
@@ -517,7 +526,7 @@ mod tests {
             let d = Displays { outputs: vec![screen("DP-2", (1920, 1080), (1920, 0)), o], stretch, ..Default::default() };
             Window::open(Page(d, State::default(), None), vec2(700.0, 900.0))
         };
-        let there = |w: &Window<Page>| w.nodes().any(|n| n.label() == Some("Draw them sharply"));
+        let there = |w: &Window<Page>| w.nodes().any(|n| n.label() == Some("Show older apps sharply"));
         assert!(!there(&open(1.0, true, Some(false))), "nothing is scaled");
         assert!(!there(&open(1.25, false, Some(false))), "the scaled one is off");
         assert!(!there(&open(1.25, true, None)), "another desktop");
@@ -526,7 +535,7 @@ mod tests {
         copy.rest();
         assert!(!there(&copy), "the scaled one is a copy of the other");
         let mut w = open(1.25, true, Some(false));
-        w.tab_to("Draw them sharply");
+        w.tab_to("Show older apps sharply");
         for on in [true, false] {
             w.press(Key::Space);
             assert_eq!((w.app.0.stretch, w.app.2.take()), (Some(on), Some(on)));

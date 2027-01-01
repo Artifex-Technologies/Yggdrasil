@@ -14,7 +14,7 @@ from Settings). Ctrl+Shift+Esc opens it; pressing it again brings the open one t
 
 | Tab | What it shows and does |
 |:--|:--|
-| Processes | On top a tile each for the processor, memory, disk, network and every graphics card, with the last minute in it; a click opens its page. Beside a card, integrated graphics are called iGPU. Below, apps (a window's process with all its helpers), background processes and the system's, with CPU, memory, disk, network and graphics (GPU, GPU engine, GPU memory) shaded by how busy they are, and what each section uses together. At the right (in a window from about 920 points wide) this computer's parts, or the chosen program with its shares and what can be done with it. In a narrower window the tiles and the tabs go sideways (the wheel, two fingers, a drag), and that pane slides over the programs when one is clicked; its X and Escape put it away. End task, force it to end, suspend and resume, Efficiency mode, bring to front, close its windows, properties, search online |
+| Processes | On top a tile each for the processor, memory, disk, network and every graphics card, with the last minute in it; a click opens its page. Beside a card, integrated graphics are called iGPU. Below, apps (a window's process with all its helpers), background processes and the system's, with CPU, memory, disk, network and graphics (GPU, GPU engine, GPU memory) shaded by how busy they are, and what each section uses together. At the right (in a window from about 920 points wide) this computer's parts, or the chosen program with its shares and what can be done with it. In a narrower window the tiles and the tabs go sideways (the wheel, two fingers, a drag), and that pane slides over the programs when one is clicked; its X and Escape put it away. End task, force quit, suspend and resume, Efficiency mode, bring to front, close its windows, properties, search online |
 | Performance | Live graphs over a minute: CPU (overall or each logical processor, and its temperature), memory, each disk (with its temperature, its health, how much of its rated life is used and how long it has run), each network adapter, each graphics card (its engines, memory, sensors and link; the AI models Ollama has loaded) |
 | Connections | What every program is connected to (address, port, protocol, status, and what went over it), and below it the open ports: which program waits at which port, and whether only this computer or the network can reach it. A double click, or Go to details, leads to the process |
 | App history | Processor time and disk read and written for each app since it started; and, with the record switched on, [what was busy](#what-was-busy) earlier, up to 90 days back |
@@ -45,7 +45,7 @@ program.
 App history > What was busy > Keep a record (off until you switch it on) writes down at every full minute how busy the computer was and which
 programs used the most, so that you can see later what was busy an hour ago or last night. A click on a bar, or Left and Right, choose the
 time. A bar is one minute in the last hour, 2 minutes in 6 hours, 10 in a day, an hour in a week, 4 hours in 30 days and 12 in 90, with
-the averages of its minutes; "Look closer" shows its time in shorter bars, down to single minutes. "Since they started", beside it, has what the programs open now have used so far, and
+the averages of its minutes; "Zoom in" shows its time in shorter bars, down to single minutes. "Since apps started", beside it, has what the programs open now have used so far, and
 their GPU and GPU memory now.
 
 ![What was busy](../../assets/screenshots/taskmanager-history.png)
@@ -77,7 +77,7 @@ stands behind it. The Port column says what a connection is for: the other end's
 other end connected to. A port that a program opened for IPv4 and for IPv6 is one line.
 
 - "The network" says that the program takes connections from outside; a firewall may still keep them out.
-- Linux tells which program holds a socket only for your own programs. Another account's reads "A program of root", without a PID, and so does one of yours that hides its files, with
+- Linux tells which program holds a socket only for your own programs. Another account's reads "An app run by root", without a PID, and so does one of yours that hides its files, with
   your name.
 - Not seen: what a program does in a network namespace of its own (some sandboxes, containers and Limbo's guests), and how much
   went over UDP.

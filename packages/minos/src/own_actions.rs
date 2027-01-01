@@ -60,7 +60,7 @@ impl OwnAction {
         }
         match words.first() {
             Some(first) if first != FILES => Ok(argv),
-            _ => Err("no program is named".into()),
+            _ => Err("there's no command".into()),
         }
     }
 
@@ -77,7 +77,7 @@ impl OwnAction {
             Some(p) if !p.contains('/') => crate::preview::tool_exists(p),
             _ => std::path::Path::new(&program).is_file(),
         };
-        (!there).then(|| format!("there is no program {}", program.to_string_lossy()))
+        (!there).then(|| format!("the command {} can't be found", program.to_string_lossy()))
     }
 }
 
@@ -109,7 +109,7 @@ fn words(line: &str) -> Result<Vec<String>, String> {
         }
     }
     if quote.is_some() {
-        return Err("a quotation mark is not closed".into());
+        return Err("a quotation mark isn't closed".into());
     }
     all.extend(word);
     Ok(all)
@@ -149,7 +149,7 @@ mod tests {
     #[test]
     fn a_program_that_is_missing_is_told() {
         assert_eq!(action("sh -c", "").trouble(), None);
-        assert_eq!(action("/no/such -x", "").trouble().unwrap(), "there is no program /no/such");
+        assert_eq!(action("/no/such -x", "").trouble().unwrap(), "the command /no/such can't be found");
         assert!(action("no-such-program-here", "").trouble().is_some());
     }
 }

@@ -175,7 +175,7 @@ fn notices_on_a_private_bus() {
     assert_eq!(v.len(), 5, "{v:#?}");
     let (looking, answer) = (&v[3], &v[4]);
     assert_eq!(looking.summary, "Sarina is looking at the game.x86_64 crash");
-    assert_eq!(looking.body, "Sarina's answer shows here in a moment.");
+    assert_eq!(looking.body, "Sarina's answer will appear here in a moment.");
     assert_eq!((looking.icon.as_str(), looking.replaces), ("dialog-information", 0));
     assert_eq!(answer.replaces, looking.id, "the answer takes the place of the looking notice");
     assert_eq!(answer.summary, "About the game.x86_64 crash");

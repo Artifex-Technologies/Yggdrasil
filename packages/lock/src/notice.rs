@@ -383,7 +383,7 @@ mod tests {
 
     /// The login screen while Restart asks, or while it only has the keyboard.
     fn power(asking: bool) -> [PowerButton<'static>; 3] {
-        [("Suspend", "Suspend now?"), ("Restart", "Restart now?"), ("Shut down", "Shut down now?")].map(|(label, question)| PowerButton {
+        [("Sleep", "Sleep now?"), ("Restart", "Restart now?"), ("Shut down", "Shut down now?")].map(|(label, question)| PowerButton {
             label,
             question,
             focused: label == "Restart",

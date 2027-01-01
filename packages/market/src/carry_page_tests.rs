@@ -87,9 +87,9 @@ fn a_click_ticks_and_an_add_on_follows_its_app() {
     click(&ctx, &mut app, "Companion");
     assert_eq!(names(&app.ticked()), ["Painter", "vlc", "unknown-bin", "dkms"], "Cards is an add-on of Companion");
     let texts = page(&ctx, &mut app, vec![]);
-    assert!(texts.iter().any(|t| t.0 == "goes with Companion"), "{texts:?}");
+    assert!(texts.iter().any(|t| t.0 == "needs Companion"), "{texts:?}");
     assert!(texts.iter().any(|t| t.0 == "Install 4"), "{texts:?}");
-    assert!(texts.iter().any(|t| t.0 == "The list of December 30, 2026"), "{texts:?}");
+    assert!(texts.iter().any(|t| t.0 == "App list from December 30, 2026"), "{texts:?}");
 }
 
 /// The reviewed apps are jobs of Agora's, the add-on waits for its app, and the terminal opens when nothing else is at work.
@@ -165,7 +165,7 @@ fn what_was_installed_meanwhile_is_said_to_be_here() {
     app.receive(&ctx);
     assert!(!names(&app.ticked()).contains(&"vlc"));
     let texts = page(&ctx, &mut app, vec![]);
-    assert!(texts.iter().any(|t| t.0 == "Already here (1)"), "{texts:?}");
+    assert!(texts.iter().any(|t| t.0 == "Already installed (1)"), "{texts:?}");
 }
 
 #[test]
@@ -174,7 +174,7 @@ fn a_file_that_is_no_list_is_said_and_the_one_before_stays() {
     let mut app = opened(a_list(), Installed::default());
     app.carry_news(News::Opened(crate::carry::read("{}").map(|l| Some((l, Known::default())))));
     let texts = page(&ctx, &mut app, vec![]);
-    assert!(texts.iter().any(|t| t.0.contains("not a list of apps")), "{texts:?}");
+    assert!(texts.iter().any(|t| t.0.contains("isn't an app list")), "{texts:?}");
     assert_eq!(app.ticked().len(), 5);
 }
 

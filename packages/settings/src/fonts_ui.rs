@@ -213,7 +213,7 @@ fn remove_family(shared: Arc<Mutex<Import>>, family: Family, ctx: egui::Context)
         let mut st = lock(&shared);
         st.note = Some(match r {
             Ok(()) => format!("Removed {}.", family.name),
-            Err(e) => format!("{} was not removed: {e}", family.name),
+            Err(e) => format!("Couldn't remove {}: {e}", family.name),
         });
         st.changed = true;
         ctx.request_repaint();
@@ -429,7 +429,7 @@ fn card(ui: &mut egui::Ui, pal: &Palette, lib: &mut Library, f: &Family, size: e
                     }
                 } else {
                     ui.add_enabled(false, egui::Button::new("Remove"))
-                        .on_disabled_hover_text("Comes with the system: removed with its package, not here");
+                        .on_disabled_hover_text("This font comes with the system. It can only be removed with its package, not here");
                 }
             });
         });
@@ -465,8 +465,8 @@ impl Kind {
     /// What it is used for (the line at the top of its page).
     pub fn what(self) -> &'static str {
         match self {
-            Kind::Text => "The font of menus, windows, documents and web pages, here and on the login screen.",
-            Kind::Code => "The font of terminals and code editors, where every letter is as wide as the next.",
+            Kind::Text => "The font for menus, windows, documents, and web pages, here and on the login screen.",
+            Kind::Code => "The font for terminals and code editors, where every letter has the same width.",
         }
     }
 
@@ -545,9 +545,9 @@ pub fn give_to_gtk(theme: &[String]) -> Result<(), String> {
     match fontlib::command(theme).arg("fonts").stdin(std::process::Stdio::null()).output() {
         Ok(o) if o.status.success() => Ok(()),
         // its answer to a command it does not know (its help): an ygg-theme from before `fonts`
-        Ok(o) if o.status.code() == Some(2) => Err("GTK's font was not set: yggdrasil-theme is older than Settings.".into()),
-        Ok(o) => Err(format!("GTK's font could not be set: {}", String::from_utf8_lossy(&o.stderr).trim())),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Err("GTK's font was not set: yggdrasil-theme is not installed.".into()),
+        Ok(o) if o.status.code() == Some(2) => Err("Couldn't set the GTK font: yggdrasil-theme is older than Settings.".into()),
+        Ok(o) => Err(format!("Couldn't set the GTK font: {}", String::from_utf8_lossy(&o.stderr).trim())),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Err("Couldn't set the GTK font: yggdrasil-theme isn't installed.".into()),
         Err(e) => Err(format!("{}: {e}", theme.join(" "))),
     }
 }
@@ -566,9 +566,10 @@ pub fn gtk_note(kept: &[String]) -> Option<String> {
     let names = match kept {
         [] => return None,
         [one] => one.clone(),
-        [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
+        [one, other] => format!("{one} and {other}"),
+        [rest @ .., last] => format!("{}, and {last}", rest.join(", ")),
     };
-    Some(format!("GTK programs keep {names} until the font is set again."))
+    Some(format!("GTK apps use {names} until you set the font again."))
 }
 
 /// Setting the font on the login screen, on a thread of its own (the password box waits for an answer).
@@ -664,7 +665,7 @@ pub fn login_note(now: &Now) -> Option<String> {
     if now.computer.mono_choice() != eff.mono_choice() {
         kept.push(now.computer.mono_choice().name);
     }
-    (!kept.is_empty()).then(|| format!("The login screen keeps {} until the font is set again.", kept.join(" and ")))
+    (!kept.is_empty()).then(|| format!("The login screen uses {} until you set the font again.", kept.join(" and ")))
 }
 
 /// How the computer's half went.
@@ -689,7 +690,7 @@ pub fn set_login(pkexec: &[String], args: [&str; 2]) -> LoginResult {
         Ok(o) if matches!(o.status.code(), Some(126) | Some(127)) => LoginResult::Cancelled,
         Ok(o) => {
             let e = String::from_utf8_lossy(&o.stderr).trim().to_string();
-            LoginResult::Failed(if e.is_empty() { "The login screen's font could not be set.".into() } else { e })
+            LoginResult::Failed(if e.is_empty() { "Couldn't set the login screen's font.".into() } else { e })
         }
         Err(e) => LoginResult::Failed(format!("{}: {e}", pkexec.join(" "))),
     }
@@ -713,8 +714,8 @@ pub const GHOSTTY_USE: &str = "Use in Ghostty";
 pub fn ghostty_note(named: Option<&str>, code: &Choice) -> String {
     match named {
         Some(f) if f == code.family => format!("Uses {}, the code font.", code.name),
-        Some(f) => format!("Uses {f}, named in its own settings."),
-        None => "Uses its own built-in font: its settings name none.".to_string(),
+        Some(f) => format!("Uses {f}, set in its own settings."),
+        None => "Uses its built-in font, because no font is set in its settings.".to_string(),
     }
 }
 
@@ -741,7 +742,7 @@ fn ghostty_row(ui: &mut egui::Ui, pal: &Palette, dir: &std::path::Path, code: &C
             },
         );
     });
-    ui::footnote(ui, pal, "Ghostty reads its settings when it starts; Ctrl+Shift+, reloads them in a Ghostty that is open.");
+    ui::footnote(ui, pal, "Changes apply when you open Ghostty. If it's already open, press Ctrl+Shift+, to reload its settings.");
     click
 }
 
@@ -873,7 +874,7 @@ impl App {
                 if let Some(dir) = &tools.ghostty {
                     self.status = match crate::ghostty::set_font(dir, eff.mono_choice().family) {
                         Ok(_) => String::new(),
-                        Err(e) => format!("Ghostty's font could not be set: {e}"),
+                        Err(e) => format!("Couldn't set Ghostty's font: {e}"),
                     };
                 }
             }
@@ -890,8 +891,8 @@ impl App {
         ui::footnote(
             ui,
             pal,
-            "The font you choose is the system font: Yggdrasil's apps and the top bar change at once, other programs when they \
-             start again, the login screen too (it asks for an administrator's password).",
+            "The font you choose becomes the system font. Yggdrasil's apps and the top bar change right away, and other apps change when \
+             you reopen them. The login screen changes too (this asks for an administrator's password).",
         );
         let mut click = None;
         if busy {
@@ -979,7 +980,7 @@ impl App {
             }
         });
         if let Err(e) = saved {
-            self.status = format!("The font could not be saved: {e}");
+            self.status = format!("Couldn't save the font: {e}");
             return;
         }
         self.status.clear();
@@ -1084,13 +1085,13 @@ impl App {
             });
         });
         match state {
-            Letters::Busy => ui::footnote(ui, pal, "This can take a few minutes; you can leave this page."),
+            Letters::Busy => ui::footnote(ui, pal, "This can take a few minutes. You can leave this page."),
             Letters::Failed => {
-                let text = format!("That did not work. What happened is in {}.", os.log.display());
+                let text = format!("Couldn't make that change. For details, see {}.", os.log.display());
                 ui.add(egui::Label::new(RichText::new(text).size(12.5).color(pal.amber)).wrap());
             }
             _ if self.font_lib.changed_now && c.installed => {
-                ui::footnote(ui, pal, "Yggdrasil's programs show these letters now, others when they start again.");
+                ui::footnote(ui, pal, "Yggdrasil's apps show these letters now. Other apps show them when you reopen them.");
             }
             _ => {}
         }
@@ -1132,7 +1133,7 @@ impl App {
                     ui.label(RichText::new("Drag and drop to install").size(17.0));
                     ui.label(
                         RichText::new(
-                            "TrueType, OpenType, collections and WOFF2 fonts, or a .zip of them. Heimdall's file guard checks each file first.",
+                            "TrueType, OpenType, collections, and WOFF2 fonts, or a .zip of them. Heimdall's file guard checks each file first.",
                         )
                         .size(12.0)
                         .color(pal.dim),
@@ -1144,7 +1145,7 @@ impl App {
                         }
                     });
                 } else {
-                    let why = "Installing new fonts needs a newer Heimdall privacy package (its file guard cannot check fonts yet).";
+                    let why = "To install new fonts, you need a newer Heimdall privacy package (its file guard can't check fonts yet).";
                     ui.add_space(24.0);
                     ui.add(egui::Label::new(RichText::new(why).color(pal.amber)).wrap());
                 }
@@ -1168,7 +1169,7 @@ impl App {
                 for (i, inc) in items.iter().enumerate() {
                     let (what, color) = match (&inc.problem, &inc.verdict) {
                         (Some(p), _) => (format!("Not installed: {p}"), pal.red),
-                        (None, Some(v)) => (format!("Heimdall warns: {}", v.words()), pal.amber),
+                        (None, Some(v)) => (format!("Warning from Heimdall: {}", v.words()), pal.amber),
                         _ => (String::new(), pal.dim),
                     };
                     let title = match &inc.family {
@@ -1252,7 +1253,7 @@ impl App {
             ui.add_space(4.0);
         }
         if shown.is_empty() {
-            ui.label(RichText::new("No font by that name.").color(pal.dim));
+            ui.label(RichText::new("No fonts found").color(pal.dim));
         }
         if let Some(f) = remove {
             remove_family(lib.import.clone(), f, ctx.clone());
@@ -1325,11 +1326,11 @@ mod tests {
         let same = Now { mine: Prefs { sans: Some("lexend"), mono: None }, computer: Prefs { sans: Some("lexend"), mono: None } };
         assert_eq!(login_note(&same), None);
         let text = Now { mine: Prefs { sans: Some("lexend"), mono: None }, computer: Prefs::default() };
-        assert_eq!(login_note(&text).as_deref(), Some("The login screen keeps Atkinson Hyperlegible until the font is set again."));
+        assert_eq!(login_note(&text).as_deref(), Some("The login screen uses Atkinson Hyperlegible until you set the font again."));
         let both = Now { mine: Prefs { sans: Some("lexend"), mono: Some("opendyslexic-mono") }, computer: Prefs::default() };
         assert_eq!(
             login_note(&both).as_deref(),
-            Some("The login screen keeps Atkinson Hyperlegible and Atkinson Hyperlegible Mono until the font is set again.")
+            Some("The login screen uses Atkinson Hyperlegible and Atkinson Hyperlegible Mono until you set the font again.")
         );
     }
 
@@ -1368,12 +1369,12 @@ mod tests {
         let sh = |script: &str| vec!["/bin/sh".to_string(), "-c".into(), script.into(), "ygg-theme".into()];
         assert_eq!(gtk_kept(&sh("printf 'Noto Sans\\n\\nHack\\n'")), Some(vec!["Noto Sans".to_string(), "Hack".to_string()]));
         assert_eq!(gtk_kept(&sh("echo help >&2; exit 2")), None, "an older ygg-theme cannot tell");
-        assert_eq!(give_to_gtk(&sh("echo 'no home' >&2; exit 1")).unwrap_err(), "GTK's font could not be set: no home");
+        assert_eq!(give_to_gtk(&sh("echo 'no home' >&2; exit 1")).unwrap_err(), "Couldn't set the GTK font: no home");
         let older = give_to_gtk(&sh("echo 'ygg-theme: the help' >&2; exit 2"));
-        assert_eq!(older.unwrap_err(), "GTK's font was not set: yggdrasil-theme is older than Settings.");
+        assert_eq!(older.unwrap_err(), "Couldn't set the GTK font: yggdrasil-theme is older than Settings.");
         assert_eq!(
             give_to_gtk(&["/nonexistent/ygg-theme".into()]).unwrap_err(),
-            "GTK's font was not set: yggdrasil-theme is not installed."
+            "Couldn't set the GTK font: yggdrasil-theme isn't installed."
         );
         std::fs::remove_dir_all(&dir).unwrap();
     }
@@ -1397,10 +1398,10 @@ mod tests {
     fn the_gtk_note_names_what_is_kept() {
         assert_eq!(gtk_note(&[]), None);
         let names = |n: &[&str]| n.iter().map(|s| s.to_string()).collect::<Vec<_>>();
-        assert_eq!(gtk_note(&names(&["Hack"])).as_deref(), Some("GTK programs keep Hack until the font is set again."));
+        assert_eq!(gtk_note(&names(&["Hack"])).as_deref(), Some("GTK apps use Hack until you set the font again."));
         assert_eq!(
             gtk_note(&names(&["Noto Sans", "Cantarell", "Hack"])).as_deref(),
-            Some("GTK programs keep Noto Sans, Cantarell and Hack until the font is set again.")
+            Some("GTK apps use Noto Sans, Cantarell, and Hack until you set the font again.")
         );
     }
 
@@ -1553,7 +1554,7 @@ mod tests {
             p.click("Install", 0);
             wait_for_letters(&p);
             let failed =
-                |texts: &[(String, egui::Rect)]| texts.iter().any(|(t, _)| t.starts_with("That did not work. What happened is in "));
+                |texts: &[(String, egui::Rect)]| texts.iter().any(|(t, _)| t.starts_with("Couldn't make that change. For details, see "));
             assert_eq!(failed(&p.frame(vec![])), code != 0);
             assert_eq!(p.app.font_lib.changed_now, code == 0, "the lists were read again");
             // as the package manager has it afterwards
@@ -1586,7 +1587,7 @@ mod tests {
         p.app.font_lib.guard = Some(Err(fontlib::GuardMissing::TooOld));
         let texts = p.frame(vec![]);
         assert!(texts.iter().any(|(t, _)| t == "Add fonts"));
-        assert!(texts.iter().any(|(t, _)| t.starts_with("Installing new fonts needs a newer Heimdall")), "{texts:?}");
+        assert!(texts.iter().any(|(t, _)| t.starts_with("To install new fonts, you need a newer Heimdall")), "{texts:?}");
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -1683,7 +1684,7 @@ mod tests {
         assert_eq!(std::fs::read_to_string(dir.join("pkexec.log")).unwrap(), format!("{HELPER} set lexend -\n"));
         assert_eq!(fonts::load_from(&t.computer), Prefs { sans: Some("lexend"), mono: None }, "and the computer's");
         let texts = p.frame(vec![]);
-        assert!(!texts.iter().any(|(t, _)| t.starts_with("The login screen keeps")));
+        assert!(!texts.iter().any(|(t, _)| t.starts_with("The login screen uses")));
         assert_eq!(texts.iter().filter(|(t, _)| t == "In use").count(), 1);
         order(&texts, &["Lexend", "In use", "OpenDyslexic"]);
         // a code font (the Use buttons: OpenDyslexic Mono, Noto Sans Mono): the login screen gets both, the text font as it was
@@ -1715,7 +1716,7 @@ mod tests {
         // the page looks once (nothing written), then says so, here and on each kind's page
         p.frame(vec![]);
         p.wait_for_gtk();
-        let note = "GTK programs keep Noto Sans and Hack until the font is set again.";
+        let note = "GTK apps use Noto Sans and Hack until you set the font again.";
         let texts = p.frame(vec![]);
         assert!(texts.iter().any(|(t, _)| t == note), "{texts:?}");
         assert_eq!(std::fs::read_to_string(&log).unwrap(), "fonts --check\n");
@@ -1734,8 +1735,8 @@ mod tests {
 
     #[test]
     fn the_ghostty_row_writes_its_font_only_when_chosen() {
-        assert_eq!(ghostty_note(None, &fonts::MONO[0]), "Uses its own built-in font: its settings name none.");
-        assert_eq!(ghostty_note(Some("Hack"), &fonts::MONO[0]), "Uses Hack, named in its own settings.");
+        assert_eq!(ghostty_note(None, &fonts::MONO[0]), "Uses its built-in font, because no font is set in its settings.");
+        assert_eq!(ghostty_note(Some("Hack"), &fonts::MONO[0]), "Uses Hack, set in its own settings.");
         assert_eq!(ghostty_note(Some("Atkinson Hyperlegible Mono"), &fonts::MONO[0]), "Uses Atkinson Hyperlegible Mono, the code font.");
         let (dir, mut t) = scratch("ghostty", 0);
         let g = dir.join("ghostty");
@@ -1751,7 +1752,7 @@ mod tests {
         let texts = p.frame(vec![]);
         order(&texts, &["Atkinson Hyperlegible Mono", "Noto Sans Mono", "Terminals", "Ghostty"]);
         assert!(texts.iter().any(|(t, _)| t == GHOSTTY_USE));
-        assert!(texts.iter().any(|(t, _)| t == "Uses its own built-in font: its settings name none."));
+        assert!(texts.iter().any(|(t, _)| t == "Uses its built-in font, because no font is set in its settings."));
         assert_eq!(std::fs::read_to_string(g.join("config.ghostty")).unwrap(), "theme = Yggdrasil\n");
         // chosen: the code font in use, one line added
         p.click(GHOSTTY_USE, 0);
@@ -1775,7 +1776,7 @@ mod tests {
             "theme = Yggdrasil\nfont-family = Atkinson Hyperlegible Mono\n"
         );
         let texts = p.frame(vec![]);
-        assert!(texts.iter().any(|(t, _)| t == "Uses Atkinson Hyperlegible Mono, named in its own settings."));
+        assert!(texts.iter().any(|(t, _)| t == "Uses Atkinson Hyperlegible Mono, set in its own settings."));
         p.click(GHOSTTY_USE, 0);
         assert_eq!(std::fs::read_to_string(g.join("config.ghostty")).unwrap(), "theme = Yggdrasil\nfont-family = OpenDyslexicMono\n");
         p.wait_for_login();
@@ -1792,7 +1793,7 @@ mod tests {
         p.wait_for_login();
         assert_eq!(fonts::load_from(&t.mine), Prefs { sans: Some("atkinson-hyperlegible-next"), mono: None });
         assert!(!t.computer.exists(), "the computer's file is not written");
-        let note = "The login screen keeps Atkinson Hyperlegible until the font is set again.";
+        let note = "The login screen uses Atkinson Hyperlegible until you set the font again.";
         let texts = p.frame(vec![]);
         assert!(texts.iter().any(|(t, _)| t == note), "{texts:?}");
         assert!(p.app.status.is_empty(), "a cancelled password is no error");

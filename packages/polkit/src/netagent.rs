@@ -67,7 +67,7 @@ pub fn plan(c: &Settings, setting: &str, hints: &[String], flags: u32) -> Option
     let again = flags & REQUEST_NEW != 0;
     let summary = |what: &str| {
         if again {
-            format!("The password for “{name}” was not accepted. Enter it again to connect.")
+            format!("The password for “{name}” wasn't accepted. Enter it again to connect.")
         } else {
             format!("Enter the {what} for “{name}”.")
         }
@@ -248,7 +248,7 @@ mod tests {
         let a = plan(&c, "802-11-wireless-security", &[], ALLOW_INTERACTION).unwrap();
         assert_eq!(a.fields, vec![("psk".to_string(), "Password".to_string(), false)]);
         assert!(a.summary.contains("“Cafe”"), "{}", a.summary);
-        assert!(plan(&c, "802-11-wireless-security", &[], ALLOW_INTERACTION | REQUEST_NEW).unwrap().summary.contains("not accepted"));
+        assert!(plan(&c, "802-11-wireless-security", &[], ALLOW_INTERACTION | REQUEST_NEW).unwrap().summary.contains("wasn't accepted"));
         let r = reply("802-11-wireless-security", &a, &["hunter22".into()]);
         assert_eq!(<&str>::try_from(&r["802-11-wireless-security"]["psk"]).unwrap(), "hunter22");
     }

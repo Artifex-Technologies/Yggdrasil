@@ -211,7 +211,7 @@ impl Ctx<'_> {
         if first.code == 0 {
             let list = listed(&first.stdout);
             if !self.room_for(dir, list.iter().map(|x| x.1).sum())? {
-                self.say("WARN", "not enough room on the live system to get the packages ready; the install downloads them")?;
+                self.say("WARN", "there isn't enough free memory for the packages")?;
                 return Ok(3);
             }
             got = self.get_each(dir, &list, stop)?;
@@ -221,7 +221,7 @@ impl Ctx<'_> {
             if stop() {
                 got = Got::Stopped;
             } else if self.sys.run(&self.pacman(dir, &["-Sy"]), None)?.code != 0 {
-                self.say("WARN", "the package mirrors could not be reached; the install downloads as usual")?;
+                self.say("WARN", "couldn't reach the package servers")?;
                 return Ok(3);
             } else {
                 let mut args = vec!["-Sup", "--print-format", "%r/%n %s"];
@@ -229,11 +229,11 @@ impl Ctx<'_> {
                 let r = self.sys.run(&self.pacman(dir, &args), None)?;
                 let list = listed(&r.stdout);
                 if r.code != 0 {
-                    self.say("WARN", "the packages could not be worked out; the install downloads as usual")?;
+                    self.say("WARN", "couldn't work out which packages are needed")?;
                     return Ok(3);
                 }
                 if !self.room_for(dir, list.iter().map(|x| x.1).sum())? {
-                    self.say("WARN", "not enough room on the live system to get the packages ready; the install downloads them")?;
+                    self.say("WARN", "there isn't enough free memory for the packages")?;
                     return Ok(3);
                 }
                 got = self.get_each(dir, &list, stop)?;
@@ -249,7 +249,7 @@ impl Ctx<'_> {
                 Ok(0)
             }
             Got::Failed => {
-                self.say("WARN", "a package could not be downloaded; the install downloads the rest as usual")?;
+                self.say("WARN", "couldn't download a package")?;
                 Ok(3)
             }
         }
@@ -264,7 +264,11 @@ impl Ctx<'_> {
         }
         self.say(
             "INFO",
-            &if n == 1 { "1 package was fetched beforehand".to_string() } else { format!("{n} packages were fetched beforehand") },
+            &if n == 1 {
+                "1 package was downloaded ahead of time".to_string()
+            } else {
+                format!("{n} packages were downloaded ahead of time")
+            },
         )
     }
 

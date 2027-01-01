@@ -376,7 +376,7 @@ impl Picker {
                     opts.enabled,
                     egui::TextEdit::singleline(&mut self.search)
                         .id(self.id.with("tz-search"))
-                        .hint_text("Search: a city, a country or UTC-07")
+                        .hint_text("City, country, or offset (UTC-07)")
                         .desired_width(size.x - 22.0)
                         .frame(egui::Frame::NONE),
                 )
@@ -437,7 +437,7 @@ impl Picker {
             .flatten();
         if rows.is_empty() {
             inner.add_space(10.0);
-            inner.label(egui::RichText::new("No time zone matches").color(pal.dim));
+            inner.label(egui::RichText::new("No matching time zones").color(pal.dim));
         }
         let mut area = egui::ScrollArea::vertical().id_salt("tz-list").auto_shrink([false, false]);
         // (`scroll_to_rect` goes by the part of the list that shows: with none, under the edge of a low window, by nothing)

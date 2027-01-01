@@ -77,19 +77,19 @@ pub(crate) fn menu(ui: &mut egui::Ui, st: &State, dir: &Path, pi: usize, actions
     ui.label(RichText::new("This folder").small());
     let from = st.view_from(dir);
     let mut own = from.is_some_and(|(at, _)| at == dir);
-    let tip = "Layout, order and grouping are changed for this folder only, and it opens with them";
-    if ui.checkbox(&mut own, "Own view").on_hover_text(tip).changed() {
+    let tip = "Changes to the layout, sorting, and grouping apply only to this folder, and it always opens with them";
+    if ui.checkbox(&mut own, "Custom view").on_hover_text(tip).changed() {
         actions.push(Action::OwnView(pi, if own { Own::Keep } else { Own::Usual }));
     }
     match from {
         Some((at, mut v)) if at == dir => {
-            if ui.checkbox(&mut v.inside_too, "Also for the folders in it").changed() {
+            if ui.checkbox(&mut v.inside_too, "Include subfolders").changed() {
                 actions.push(Action::OwnView(pi, Own::InsideToo(v.inside_too)));
             }
         }
         Some((at, _)) => {
             let name = at.file_name().unwrap_or(at.as_os_str()).to_string_lossy();
-            ui.label(RichText::new(format!("Shown as \u{201c}{name}\u{201d} above it")).small());
+            ui.label(RichText::new(format!("Uses the view of \u{201c}{name}\u{201d}")).small());
         }
         None => {}
     }

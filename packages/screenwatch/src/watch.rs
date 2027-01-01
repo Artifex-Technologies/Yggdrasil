@@ -311,7 +311,7 @@ impl Watch {
             // (locked, or no answer: at a later look)
             if let Some(d) = w.desk().filter(|d| !d.locked) {
                 if !names.contains(&d.main) {
-                    w.offer(&screens(&names, "stands", "stand"));
+                    w.offer(&screens(&names, "is", "are"));
                     self.offered = names;
                 }
             }

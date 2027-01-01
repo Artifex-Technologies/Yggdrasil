@@ -28,7 +28,7 @@ impl std::fmt::Display for EvalError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             EvalError::Empty => write!(f, ""),
-            EvalError::DivideByZero => write!(f, "Cannot divide by zero"),
+            EvalError::DivideByZero => write!(f, "Can't divide by zero"),
             EvalError::Syntax(s) => write!(f, "{s}"),
             EvalError::Domain => write!(f, "Invalid input"),
             EvalError::Overflow => write!(f, "Overflow"),
@@ -88,7 +88,7 @@ fn tokenize(src: &str) -> Result<Vec<Tok>, EvalError> {
                     }
                 }
                 let _ = start;
-                let n: f64 = text.parse().map_err(|_| EvalError::Syntax(format!("Bad number {text}")))?;
+                let n: f64 = text.parse().map_err(|_| EvalError::Syntax(format!("Invalid number: {text}")))?;
                 out.push(Tok::Num(n));
             }
             '+' => {

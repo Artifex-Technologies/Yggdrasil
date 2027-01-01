@@ -516,7 +516,7 @@ impl App {
         ui.painter().text(
             hint.center(),
             Align2::CENTER_CENTER,
-            format!("Arrows, WASD or hjkl to move · U undo · N new game · goal {}", self.game.goal),
+            format!("Arrows, WASD, or HJKL to move · U undo · N new game · goal {}", self.game.goal),
             FontId::proportional(11.5),
             pal.dim,
         );
@@ -583,7 +583,14 @@ impl App {
             ui.label(RichText::new(m.about()).size(12.0).color(pal.dim));
         }
         ui.add_space(14.0);
-        ui.label(RichText::new("Each mode and board size keeps its own game, best score and stats. Daily's game is the same for everyone on a given day (UTC) and board size.").size(12.0).color(pal.dim));
+        ui.label(
+            RichText::new(
+                "Each mode and board size keeps its own game, best score, and stats. The Daily game is the same for \
+                 everyone who plays that board size on the same day (UTC).",
+            )
+            .size(12.0)
+            .color(pal.dim),
+        );
     }
 }
 

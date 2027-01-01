@@ -71,7 +71,7 @@ impl<S: Read + Write> Greetd<S> {
                             // asked again (a changed-password prompt, a second factor): this greeter cannot answer that
                             let _ = self.send(json!({"type": "cancel_session"}));
                             let _ = self.recv();
-                            return Err(Fail::Auth("The system wants more than a password; use another way to sign in".into()));
+                            return Err(Fail::Auth("Signing in needs more than a password. Use another way to sign in".into()));
                         }
                         answered = true;
                         self.send(json!({"type": "post_auth_message_response", "response": password})).map_err(other)?;

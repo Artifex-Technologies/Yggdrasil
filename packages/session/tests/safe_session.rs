@@ -287,8 +287,11 @@ fn the_menu_switches_the_network_and_sets_settings_aside_only_on_a_yes() {
     let out = c.wait_with_output().unwrap();
     let text = String::from_utf8_lossy(&out.stdout);
     assert!(out.status.success(), "{text}");
-    assert!(text.contains("Yggdrasil: Safe Mode") && text.contains("the one that last worked, kept 2023-11-1"), "{text}");
-    assert!(text.contains("The network is off.") && text.contains("Not possible: 9"), "{text}");
+    assert!(
+        text.contains("Yggdrasil: Safe Mode") && text.contains("the last version of the desktop that worked, saved 2023-11-1"),
+        "{text}"
+    );
+    assert!(text.contains("The network is off.") && text.contains("Not available: 9"), "{text}");
     let nm: Vec<String> = w.log("nmcli").into_iter().filter(|l| l != "networking").collect();
     assert_eq!(nm, ["networking off", "networking on"]);
     assert!(!w.dir.join("home/.config/yggdrasil").exists(), "set aside");
@@ -387,7 +390,7 @@ fn a_restart_from_the_console_asks_after_an_update_that_broke_off() {
     let text = menu(&w, b"5\n\nq\n");
     let words = "This computer may not start again. The last update did not finish what linux starts with.\n\
                  To fix this, run this command in a terminal:\n\n    run0 labyrinth-package-hold repair\n\n\
-                 Type yes to restart all the same: ";
+                 Type yes to restart anyway: ";
     assert!(text.contains(words), "{text}");
     assert!(w.log("power").is_empty() && text.matches("Your choice: ").count() == 2, "{text}");
     menu(&w, b"5\nyes\n");

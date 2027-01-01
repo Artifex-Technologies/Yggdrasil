@@ -76,7 +76,7 @@ impl Machine<'_> {
         let list = (self.run)("snapper", &["--jsonout", "-c", "root", "list"])?;
         let read = |p: &Path| std::fs::read_to_string(p).unwrap_or_default();
         let running = yggdrasil_conf::older::running_point(&read(&self.mounts), &read(&self.started));
-        old_points(&list, running).ok_or_else(|| "snapper's list is not understood".into())
+        old_points(&list, running).ok_or_else(|| "snapper's list couldn't be read".into())
     }
 }
 
@@ -89,7 +89,7 @@ fn run(program: &str, args: &[&str]) -> Result<String, String> {
         return Ok(String::from_utf8_lossy(&o.stdout).into_owned());
     }
     let said = [&o.stderr, &o.stdout].map(|s| String::from_utf8_lossy(s).trim().to_string());
-    let line = said.iter().find_map(|s| s.lines().last()).unwrap_or("it failed and did not say why");
+    let line = said.iter().find_map(|s| s.lines().last()).unwrap_or("it failed without saying why");
     Err(format!("{program}: {line}"))
 }
 
@@ -213,7 +213,8 @@ fn item(pc: &Machine, kind: Kind) -> Result<Option<Item>, String> {
             Ok(p) => Some(Item { partial: true, ..Item::new(p.len().to_string(), 0, "/.snapshots") }),
             Err(e) if e.contains("No permissions") => {
                 return Err(
-                    "Old restore points are not counted: snapper does not show them to you. General > Restore points can ask for that"
+                    "Old restore points weren't counted because snapper doesn't let you see them. You can ask for access in General > \
+                     Restore points"
                         .into(),
                 )
             }
@@ -248,7 +249,7 @@ fn clean_one(pc: &Machine, kind: Kind) -> Outcome {
     match kind {
         Kind::OldPackages | Kind::CurrentPackages => {
             if pc.lock.symlink_metadata().is_ok() {
-                o.fail("The packages stay: the system is being updated, or a program is being installed".into());
+                o.fail("The packages were kept because the system is being updated or an app is being installed".into());
                 return o;
             }
             let sum = || pc.packages().iter().map(|(_, b)| b).sum::<u64>();
@@ -277,7 +278,7 @@ fn clean_one(pc: &Machine, kind: Kind) -> Outcome {
                 let left = left.iter().filter(|n| old.contains(n)).count();
                 o.points = (old.len() - left) as u64;
                 if left > 0 {
-                    let why = failed.unwrap_or_else(|| "snapper left them there".into());
+                    let why = failed.unwrap_or_else(|| "snapper didn't remove them".into());
                     o.fail(format!("{left} restore point{}: {why}", if left == 1 { "" } else { "s" }));
                 }
             }
@@ -318,9 +319,8 @@ pub fn read(said: &str) -> Option<Vec<Outcome>> {
 /// Why nothing of the system's was cleaned: how pkexec ended.
 pub fn refused(code: Option<i32>, said: &str) -> String {
     match code {
-        Some(126) => "The system files stay: the password was not given.".into(),
-        Some(127) => "The system files stay: you may not clean them up.".into(),
-        _ => format!("The system files stay: {}", said.trim().lines().last().unwrap_or("the helper did not answer")),
+        Some(126 | 127) => "The system files weren't cleaned up because administrator permission wasn't given.".into(),
+        _ => format!("The system files weren't cleaned up: {}", said.trim().lines().last().unwrap_or("the helper didn't respond")),
     }
 }
 

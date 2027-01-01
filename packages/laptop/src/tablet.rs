@@ -377,7 +377,7 @@ impl Osk {
         if show {
             let (prog, args) = self.command.split_first().ok_or("no keyboard program")?;
             if !Path::new(prog).exists() {
-                return Err(format!("{prog} is not installed (Agora: On-screen keyboard)"));
+                return Err(format!("{prog} isn't installed. Install \"On-screen keyboard\" from Agora"));
             }
             self.child = Some(Command::new(prog).args(args).spawn().map_err(|e| e.to_string())?);
         } else if let Some(mut c) = self.child.take() {

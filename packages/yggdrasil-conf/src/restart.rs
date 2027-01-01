@@ -27,7 +27,7 @@ const PACMAN: &str = "var/lib/pacman/db.lck";
 pub const TITLE: &str = "Restart to finish the update";
 
 /// What a replaced kernel means for whoever does not restart.
-const GOES_ON: &str = "This computer keeps running the old one until it restarts, so you can finish your work first.";
+const GOES_ON: &str = "Your computer will keep using the old version until you restart, so you can finish your work first.";
 
 /// What only a restart brings. At least one of them.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -47,8 +47,8 @@ impl Wanted {
             (None, _) => "A new graphics driver is installed.",
             _ => "The update replaced the kernel, the core of the system, and the graphics driver.",
         };
-        let until = "Until a restart, games and other programs that need the graphics card may not start.";
-        let first = "The update also left something to repair: do that first, then restart.";
+        let until = "Until you restart, games and other apps that need the graphics card might not start.";
+        let first = "The update also left something to repair. Do that first, then restart.";
         let more = [self.driver.as_ref().map(|_| until), repair.then_some(first)];
         let more: Vec<&str> = more.into_iter().flatten().collect();
         format!("{new} {}", if more.is_empty() { GOES_ON.into() } else { more.join(" ") })
@@ -328,15 +328,15 @@ mod tests {
         let (kernel, driver) = (wanted(Some("7.3"), None), wanted(None, Some("620.90")));
         let both = wanted(Some("7.3"), Some("620.90"));
         assert_eq!(kernel.says(false), format!("The update replaced the kernel, the core of the system. {GOES_ON}"));
-        assert!(driver.says(false).starts_with("A new graphics driver is installed. Until a restart, games"));
+        assert!(driver.says(false).starts_with("A new graphics driver is installed. Until you restart, games"));
         assert!(!driver.says(false).contains("kernel") && !both.says(false).contains(GOES_ON));
-        let both_new = "The update replaced the kernel, the core of the system, and the graphics driver. Until a restart, games";
+        let both_new = "The update replaced the kernel, the core of the system, and the graphics driver. Until you restart, games";
         assert!(both.says(false).starts_with(both_new), "{}", both.says(false));
         assert_eq!(both.words(), ["kernel:7.3", "driver:620.90"]);
         // the repair decides which kernel starts next
         for wanted in [kernel, driver, both] {
             let says = wanted.says(true);
-            assert!(says.ends_with(" The update also left something to repair: do that first, then restart."), "{says}");
+            assert!(says.ends_with(" The update also left something to repair. Do that first, then restart."), "{says}");
             assert!(!says.contains(GOES_ON), "{says}");
         }
     }

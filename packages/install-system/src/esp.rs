@@ -55,15 +55,16 @@ pub fn kept_problem(part: &str, size: i128, free: Option<i128>, loader: Loader) 
     };
     match free {
         Some(free) if free < KEPT_NEEDS => Some(format!(
-            "the EFI partition {part} has {} MB free; installing beside what is on it needs {} MB free ({} MB for the {what}, \
-             and {} MB left for the system already there to update its own start-up files)",
+            "the EFI partition {part} has {} MB free, but installing next to what's on it needs {} MB free ({} MB for the {what}, and \
+             {} MB so the system already there can update its own startup files)",
             free.max(0) / MIB,
             KEPT_NEEDS / MIB,
             LOADER / MIB,
             LEFT_FREE / MIB
         )),
         None if size < FORMATTED_MIN => Some(format!(
-            "the free space on the EFI partition {part} could not be read: one under {} MB is used as it is only when it can be",
+            "couldn't read the free space on the EFI partition {part}. An EFI partition under {} MB can only be kept if its free space \
+             can be read",
             FORMATTED_MIN / MIB
         )),
         _ => None,
@@ -72,13 +73,13 @@ pub fn kept_problem(part: &str, size: i128, free: Option<i128>, loader: Loader) 
 
 /// What stops a partition from being formatted (or made) as the EFI partition, or None.
 pub fn formatted_problem(size: i128) -> Option<String> {
-    (size < FORMATTED_MIN).then(|| format!("an EFI partition formatted for the install needs at least {} MB", FORMATTED_MIN / MIB))
+    (size < FORMATTED_MIN).then(|| format!("a new or newly formatted EFI partition needs at least {} MB", FORMATTED_MIN / MIB))
 }
 
 /// What stops a partition from holding /boot with systemd-boot (`esp`: the EFI partition formatted for the install, else the
 /// boot partition), or None.
 pub fn boot_problem(size: i128, esp: bool) -> Option<String> {
-    let what = if esp { "an EFI partition that also holds /boot" } else { "the boot partition (/boot)" };
+    let what = if esp { "an EFI partition that also contains /boot" } else { "the boot partition (/boot)" };
     (size < BOOT_MIN).then(|| format!("{what} needs at least {} GB", BOOT_MIN / GIB))
 }
 
@@ -555,25 +556,28 @@ pub(crate) mod tests {
         assert_eq!(
             kept_problem("/dev/vda1", 100 * MIB, Some(KEPT_NEEDS - 1), grub).as_deref(),
             Some(
-                "the EFI partition /dev/vda1 has 17 MB free; installing beside what is on it needs 18 MB free (2 MB for the boot \
-                 menu, and 16 MB left for the system already there to update its own start-up files)"
+                "the EFI partition /dev/vda1 has 17 MB free, but installing next to what's on it needs 18 MB free (2 MB for the boot \
+                 menu, and 16 MB so the system already there can update its own startup files)"
             )
         );
         assert_eq!(
             kept_problem("/dev/vda1", 100 * MIB, None, grub).as_deref(),
-            Some("the free space on the EFI partition /dev/vda1 could not be read: one under 260 MB is used as it is only when it can be")
+            Some(
+                "couldn't read the free space on the EFI partition /dev/vda1. An EFI partition under 260 MB can only be kept if its \
+                 free space can be read"
+            )
         );
         assert_eq!(kept_problem("/dev/vda1", 300 * MIB, None, grub), None, "as big as a formatted one: used, as before");
         // systemd-boot needs the same room there, for its program alone (YGG-443)
         assert_eq!(
             kept_problem("/dev/vda1", 100 * MIB, Some(KEPT_NEEDS - 1), Loader::SystemdBoot).as_deref(),
             Some(
-                "the EFI partition /dev/vda1 has 17 MB free; installing beside what is on it needs 18 MB free (2 MB for the boot \
-                 loader, and 16 MB left for the system already there to update its own start-up files)"
+                "the EFI partition /dev/vda1 has 17 MB free, but installing next to what's on it needs 18 MB free (2 MB for the boot \
+                 loader, and 16 MB so the system already there can update its own startup files)"
             )
         );
         assert_eq!(formatted_problem(260 * MIB), None);
-        assert_eq!(formatted_problem(100 * MIB).as_deref(), Some("an EFI partition formatted for the install needs at least 260 MB"));
+        assert_eq!(formatted_problem(100 * MIB).as_deref(), Some("a new or newly formatted EFI partition needs at least 260 MB"));
     }
 
     #[test]
@@ -581,7 +585,7 @@ pub(crate) mod tests {
         assert_eq!(boot_problem(BOOT_MIN, false), None);
         assert_eq!(boot_problem(BOOT_MIN, true), None);
         assert_eq!(boot_problem(BOOT_MIN - 1, false).as_deref(), Some("the boot partition (/boot) needs at least 1 GB"));
-        assert_eq!(boot_problem(BOOT_MIN - 1, true).as_deref(), Some("an EFI partition that also holds /boot needs at least 1 GB"));
-        assert_eq!(boot_problem(FORMATTED_MIN, true).as_deref(), Some("an EFI partition that also holds /boot needs at least 1 GB"));
+        assert_eq!(boot_problem(BOOT_MIN - 1, true).as_deref(), Some("an EFI partition that also contains /boot needs at least 1 GB"));
+        assert_eq!(boot_problem(FORMATTED_MIN, true).as_deref(), Some("an EFI partition that also contains /boot needs at least 1 GB"));
     }
 }

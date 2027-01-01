@@ -90,7 +90,7 @@ pub struct List {
 pub struct Asked {
     pub ip: String,
     pub mac: String,
-    /// What it did, for people ("asked its name (NetBIOS)").
+    /// What it did, for people ("asked for your computer's name (NetBIOS)").
     pub what: String,
     /// Seconds since 1970.
     pub time: i64,
@@ -99,16 +99,16 @@ pub struct Asked {
 /// What a device asked of this computer, from the protocol, port and ICMP type the firewall logged.
 pub fn asked_what(proto: &str, port: &str, icmp: &str) -> String {
     match (proto, port) {
-        _ if (proto == "ICMP" && icmp == "8") || (proto == "ICMPv6" && icmp == "128") => "pinged it".into(),
-        ("UDP", "137") => "asked its name (NetBIOS)".into(),
-        ("UDP", "5353") => "asked it directly (multicast DNS)".into(),
-        (_, "5355") => "asked its name (LLMNR)".into(),
-        ("UDP", "1900") => "asked it over UPnP".into(),
-        ("UDP", "161") => "asked for its details (SNMP)".into(),
+        _ if (proto == "ICMP" && icmp == "8") || (proto == "ICMPv6" && icmp == "128") => "pinged your computer".into(),
+        ("UDP", "137") => "asked for your computer's name (NetBIOS)".into(),
+        ("UDP", "5353") => "queried your computer directly (multicast DNS)".into(),
+        (_, "5355") => "asked for your computer's name (LLMNR)".into(),
+        ("UDP", "1900") => "queried your computer over UPnP".into(),
+        ("UDP", "161") => "asked for your computer's details (SNMP)".into(),
         ("TCP", "445" | "139") => "tried Windows file sharing".into(),
         ("TCP", "22") => "tried SSH".into(),
         (_, p) if !p.is_empty() && p.len() <= 5 && p.bytes().all(|b| b.is_ascii_digit()) => format!("tried port {p}"),
-        _ => "sent it a packet".into(),
+        _ => "sent your computer a packet".into(),
     }
 }
 
@@ -199,7 +199,7 @@ pub fn load(uuid: &str) -> Option<List> {
 
 /// Asks the monitor to look again now and waits for it (a few seconds): the integration's `devices_scan` command.
 pub fn scan_now() -> Result<(), String> {
-    let cmd = monitor().and_then(|i| i.command("devices_scan")).ok_or("there is no device list")?;
+    let cmd = monitor().and_then(|i| i.command("devices_scan")).ok_or("There's no device list")?;
     let out = std::process::Command::new(&cmd[0]).args(&cmd[1..]).stdin(std::process::Stdio::null()).output().map_err(|e| e.to_string())?;
     if out.status.success() {
         Ok(())
@@ -269,8 +269,8 @@ pub fn look(uuid: &str, now: i64) -> Result<List, String> {
     if crate::fixture::get().is_some() {
         return Err("A made-up system (a fixture): nothing is looked for.".into());
     }
-    let cmd = monitor().and_then(|i| i.command("devices_look")).ok_or("The security monitor cannot look at this network.")?;
-    let args = look_args(&cmd, uuid).ok_or("Not a connection the security monitor can look at.")?;
+    let cmd = monitor().and_then(|i| i.command("devices_look")).ok_or("The security monitor can't scan this network.")?;
+    let args = look_args(&cmd, uuid).ok_or("The security monitor can't scan this connection.")?;
     let out =
         std::process::Command::new(&args[0]).args(&args[1..]).stdin(std::process::Stdio::null()).output().map_err(|e| e.to_string())?;
     if !out.status.success() {
@@ -278,7 +278,7 @@ pub fn look(uuid: &str, now: i64) -> Result<List, String> {
     }
     let mut l = parse_look(&String::from_utf8_lossy(&out.stdout), now);
     if l.status == "unavailable" {
-        return Err("The security monitor is too old to look at this network.".into());
+        return Err("The security monitor is too old to scan this network.".into());
     }
     l.monitor = monitor_name();
     // who reached for this computer here in the last hour: the monitor's own alerts (a local call)
@@ -330,12 +330,12 @@ pub fn kind_args(cmd: &[String], mac: &str, kind: &str) -> Option<Vec<String>> {
 /// Tells the monitor what a device is: its `devices_kind` command through pkexec (polkit asks for the administrator's
 /// password). The list is read again afterwards.
 pub fn set_kind(mac: &str, kind: &str) -> Result<(), String> {
-    let cmd = monitor().and_then(|i| i.command("devices_kind")).ok_or("The security monitor cannot keep what a device is.")?;
-    let args = kind_args(&cmd, mac, kind).ok_or("Not a device or a kind the security monitor takes.")?;
+    let cmd = monitor().and_then(|i| i.command("devices_kind")).ok_or("The security monitor can't save a device's type.")?;
+    let args = kind_args(&cmd, mac, kind).ok_or("The security monitor doesn't accept this device or type.")?;
     let refs: Vec<&str> = args.iter().map(String::as_str).collect();
     crate::sys::act("pkexec", &refs).map_err(|e| {
         if e.is_empty() || e.contains("Not authorized") || e.contains("dismissed") {
-            "Not changed: the administrator's password was not given.".to_string()
+            "Nothing was changed. This needs an administrator.".to_string()
         } else {
             e
         }
@@ -346,7 +346,7 @@ pub fn set_kind(mac: &str, kind: &str) -> Result<(), String> {
 pub fn kind_name(kind: &str) -> &'static str {
     match kind {
         "router" => "Router",
-        "this" => "This computer",
+        "this" => "Your computer",
         "tv" => "TV or streaming stick",
         "speaker" => "Speaker",
         "printer" => "Printer",
@@ -354,7 +354,7 @@ pub fn kind_name(kind: &str) -> &'static str {
         "computer" => "Computer",
         "console" => "Game console",
         "smart" => "Smart-home device",
-        "private" => "Phone, tablet or laptop",
+        "private" => "Phone, tablet, or laptop",
         _ => "Device",
     }
 }
@@ -430,7 +430,7 @@ pub fn shown_name(d: &Device, own: &BTreeMap<String, String>) -> String {
     }
     match shown_kind(d) {
         "router" => return "Router".into(),
-        "this" => return "This computer".into(),
+        "this" => return "Your computer".into(),
         _ => {}
     }
     if !d.name.is_empty() {
@@ -524,9 +524,15 @@ mod tests {
         let got: Vec<(&str, &str, &str)> = a.iter().map(|x| (x.ip.as_str(), x.mac.as_str(), x.what.as_str())).collect();
         // one per device (its newest), an older alert shape read too; not the router, another interface, an older hour or
         // another kind of alert
-        assert_eq!(got, vec![("192.0.2.23", "0E:00:00:00:00:05", "asked its name (NetBIOS)"), ("192.0.2.24", "", "pinged it")]);
+        assert_eq!(
+            got,
+            vec![
+                ("192.0.2.23", "0E:00:00:00:00:05", "asked for your computer's name (NetBIOS)"),
+                ("192.0.2.24", "", "pinged your computer")
+            ]
+        );
         assert_eq!(asked_what("TCP", "8080", ""), "tried port 8080");
-        assert_eq!(asked_what("TCP", "80; rm", ""), "sent it a packet", "only a port number is shown");
+        assert_eq!(asked_what("TCP", "80; rm", ""), "sent your computer a packet", "only a port number is shown");
         assert!(parse_asked("not json", "wlan0", 0).is_empty());
     }
 
@@ -550,7 +556,7 @@ mod tests {
         let l = parse(BODY, "u1");
         let mut own = BTreeMap::new();
         assert_eq!(shown_name(&l.devices[0], &own), "Router");
-        assert_eq!(shown_name(&l.devices[2], &own), "Phone, tablet or laptop");
+        assert_eq!(shown_name(&l.devices[2], &own), "Phone, tablet, or laptop");
         own.insert("DA:00:00:00:00:01".to_string(), "Sam's phone".to_string());
         assert_eq!(shown_name(&l.devices[2], &own), "Sam's phone");
         let text = "da:00:00:00:00:01 = Sam's phone\nbad line\n00:11:22:33:44:55=\n";

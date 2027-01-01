@@ -84,12 +84,12 @@ fn reports(objects: &Value, serial: impl Fn(&str) -> Option<String>) -> Vec<(Str
         if let Some(of) = of.get(NVME).filter(|of| number(of, "SmartUpdated").is_some()) {
             let wrong = of["SmartCriticalWarning"]["data"].as_array().into_iter().flatten().filter_map(Value::as_str);
             let wrong = wrong.map(|w| match w {
-                "spare" => "It has little spare room left for worn parts.",
-                "temperature" => "It is too hot or too cold.",
+                "spare" => "It's running out of spare space to replace worn parts.",
+                "temperature" => "It's too hot or too cold.",
                 "degraded" => "It has had errors and is less reliable.",
-                "readonly" => "It can only be read from now.",
-                "volatile_mem" => "Its protection against a power cut has failed.",
-                _ => "It reports a fault.",
+                "readonly" => "It's now read-only.",
+                "volatile_mem" => "Its protection against power loss has failed.",
+                _ => "It's reporting a fault.",
             });
             let hours = number(of, "SmartPowerOnHours").map(|h| h as u64);
             let health = Health { wrong: wrong.collect(), temp: celsius(of), hours, ..Default::default() };
@@ -97,7 +97,7 @@ fn reports(objects: &Value, serial: impl Fn(&str) -> Option<String>) -> Vec<(Str
         } else if let Some(of) = of.get(ATA).filter(|of| number(of, "SmartUpdated").is_some()) {
             let failing = of["SmartFailing"]["data"].as_bool() == Some(true);
             let health = Health {
-                wrong: failing.then_some("It expects to fail soon.").into_iter().collect(),
+                wrong: failing.then_some("It's expected to fail soon.").into_iter().collect(),
                 temp: celsius(of),
                 hours: number(of, "SmartPowerOnSeconds").map(|s| (s / 3600.0) as u64),
                 bad_sectors: number(of, "SmartNumBadSectors").map(|n| n as u64),
@@ -250,9 +250,9 @@ mod tests {
         let mut fast = all[0].1.clone();
         assert_eq!((fast.wrong.len(), fast.hours, fast.temp.unwrap().round()), (0, Some(1708), 41.0));
         assert_eq!(all[0].2.as_deref(), Some("/d/fast"));
-        assert_eq!(all[1].1.wrong, ["It has little spare room left for worn parts.", "It can only be read from now."]);
+        assert_eq!(all[1].1.wrong, ["It's running out of spare space to replace worn parts.", "It's now read-only."]);
         let old = &all[3].1;
-        assert_eq!((old.wrong.as_slice(), old.hours, old.bad_sectors), (&["It expects to fail soon."][..], Some(2000), Some(8)));
+        assert_eq!((old.wrong.as_slice(), old.hours, old.bad_sectors), (&["It's expected to fail soon."][..], Some(2000), Some(8)));
         more(
             &json!({"type": "a{sv}", "data": [{"percent_used": {"type": "y", "data": 4}, "total_data_written": {"type": "t", "data": 35_436_473_856_000u64}}]}),
             &mut fast,

@@ -324,8 +324,8 @@ Restart and Shut down.
 An update that begins only after the session has ended is waited for on the console before the computer restarts
 (`yggdrasil-compositor-session`). Any other program is given ten minutes there, and so is a logind that does not answer, from
 its last answer on; then the computer stays on and the console says why. In the middle of an update silence ends no wait there
-either. After ten minutes of it the console says how to get on: "The system has stopped answering: if it stays so and the update
-is surely over by now, hold the power button until the computer is off." That is the only way that is certain: whether another
+either. After ten minutes of it the console says how to get on: "The system isn't responding. If it stays this way and you're
+sure the update is finished, hold the power button until your computer turns off." That is the only way that is certain: whether another
 console or Ctrl+Alt+Del still works depends on what broke.
 
 The console asks no question, since nobody may be there. When that update leaves something to repair, the computer stays on, and
@@ -488,8 +488,8 @@ several windows each click goes to the next.)
 
 The Trash sits at the end of the dock (the lower end on a side). A click opens it in Minos; a right click (or a long press) shows its menu:
 **Open**, and **Empty Trash** while the trash holds something (it is not there while the trash is empty). Empty Trash shows
-only a small pop-up with the question ("Delete N items for good? This cannot be undone") and two buttons, **OK** and
-**Cancel** (Cancel is chosen first: Enter and Esc cancel). It opens no Minos window: OK empties the trash and the icon turns
+only a small pop-up with the question ("Delete N items permanently? This can't be undone.") and two buttons, **Delete permanently** and
+**Cancel** (Cancel is chosen first: Enter and Esc cancel). It opens no Minos window: Delete permanently empties the trash and the icon turns
 empty, Cancel deletes nothing. Emptying that takes longer than two seconds says how far it is, and a trash that cannot be used (its
 folder is a link, or belongs to someone else) says why nothing was deleted. It works with no Minos open. The icon and its menu are about the home trash only: what was deleted
 on another drive lies in that drive's trash, which Minos shows. The words follow the layout: in the
@@ -596,8 +596,8 @@ size.
   pill has them). Over it, while something plays, the card of what is playing (cover, title, artist, previous, play or pause,
   next). In it the tiles, six to a page and more behind the dots at the right (the wheel turns them too): Wi-Fi and Bluetooth
   (a click switches them, the arrow opens their page; the Wi-Fi tile is named after the network joined), Airplane mode (every
-  radio, as the airplane key does), Accessibility (Settings > Accessibility), Energy saver (power-profiles-daemon's power
-  saver), Calm mode, Night light and Dark mode; then the brightness (a laptop's own screen) and the volume (its speaker mutes, its arrow
+  radio, as the airplane key does), Accessibility (Settings > Accessibility), Power saver (power-profiles-daemon's power
+  saver), Calm mode, Night Light and Dark mode; then the brightness (a laptop's own screen) and the volume (its speaker mutes, its arrow
   opens the Sound output page), and at its foot the battery's level and a gear for Settings. Anything this computer does not
   have is left out, never greyed out: no Wi-Fi or Bluetooth adapter, no radio switch, no power profiles, no backlight, no sound
   server, no battery. **Wi-Fi page**: the switch, the networks in reach (strength, a lock on a secured one, the one joined
@@ -651,13 +651,13 @@ size.
   tray icon's, the arrow's list) is a menu of its entries, the edges radio buttons with the current one checked and "Lock the taskbar" a check box with its state, each a reader
   can choose. The date and time button reads the time, the date and the unread count (and "Do not disturb on"); the
   notification centre is a dialog, "Notification center", whose buttons all have names: each notification by its app and title,
-  its caret ("Whole text, hidden"), a question's buttons by their labels, a group's "+N notifications" or "show fewer", Do not
+  its caret ("Full text, hidden"), a question's buttons by their labels, a group's "+N notifications" or "show fewer", Do not
   disturb with its state,
   Notification settings, the month's arrows, the minutes, "Focus for 30 minutes" and "End focus, 24 min left". Quick settings is a dialog, "Quick settings": each tile named
-  with its state ("Wi-Fi, on, connected to" the network, "Bluetooth, off", "Night light, on"), each arrow where it leads ("Wi-Fi
+  with its state ("Wi-Fi, on, connected to" the network, "Bluetooth, off", "Night Light, on"), each arrow where it leads ("Wi-Fi
   networks", "Sound output"), the dots "Tiles, page 1 of 2, shown", the media buttons with what plays, and the brightness and
   the volumes as sliders with their level ("Volume, 64%"), which a reader sets (AT-SPI's value) or steps by 5 %, never by a
-  click; on a page behind, "Back", the switch, each network ("Library Guest, open, signal 64%", "joined before"), each device
+  click; on a page behind, "Back", the switch, each network ("Library Guest, open, signal 64%", "saved"), each device
   ("connected" or "paired"), each output and the links to Settings.
 
 ![The taskbar's menu](../assets/screenshots/taskbar-menu.png)

@@ -35,7 +35,7 @@ pub struct Facts {
 }
 
 /// Why Share is greyed: no program on the system shares files (the share picker that exists asks which screen to share).
-pub const SHARE_UNAVAILABLE: &str = "Share: no file sharing service is installed";
+pub const SHARE_UNAVAILABLE: &str = "Can't share: no file sharing service is installed";
 
 /// Whether a command can be used now.
 pub fn enabled(c: Command, f: &Facts) -> bool {
@@ -67,9 +67,9 @@ pub fn tooltip(c: Command, inside_trash: bool) -> &'static str {
         Command::Paste => "Paste (Ctrl+V)",
         Command::Rename => "Rename (F2)",
         Command::Share => SHARE_UNAVAILABLE,
-        Command::Delete if inside_trash => "Delete for good (Delete)",
+        Command::Delete if inside_trash => "Delete permanently (Delete)",
         Command::Delete => "Move to trash (Delete)",
-        Command::Restore => "Restore: put back where it was",
+        Command::Restore => "Restore to the original location",
         Command::Properties => "Properties (Alt+Enter)",
     }
 }
@@ -115,7 +115,7 @@ mod tests {
         assert!(enabled(Command::Restore, &bin(2)) && !enabled(Command::Restore, &bin(0)));
         assert!(!enabled(Command::Restore, &facts(2, false)), "outside the trash");
         assert!(enabled(Command::Delete, &bin(1)));
-        assert_eq!(tooltip(Command::Delete, true), "Delete for good (Delete)");
+        assert_eq!(tooltip(Command::Delete, true), "Delete permanently (Delete)");
         assert_eq!(tooltip(Command::Delete, false), "Move to trash (Delete)");
     }
 

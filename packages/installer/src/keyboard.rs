@@ -411,8 +411,8 @@ mod tests {
         Summary: [
             ("summary", "Back", &["Back", "Install"]),
             ("summary-two", "Back", &["Back", "Install"]),
-            ("summary-updates", "Wait for the updates", &["Wait for the updates", "Install now, update after the first start"]),
-            ("summary-updates-waiting", "Back to the Summary", &["Back to the Summary", "Install now, update after the first start"]),
+            ("summary-updates", "Wait for updates", &["Wait for updates", "Install now and update later"]),
+            ("summary-updates-waiting", "Back to Summary", &["Back to Summary", "Install now and update later"]),
         ],
         Installing: [("installing", "", &[]), ("failed", "Save the log", &["Back"])],
         Done: [("done", "Save the log", &["Restart now"])],
@@ -561,12 +561,12 @@ mod tests {
         }
         app.login_touched = false;
         let mut w = Window::open(app, DARK);
-        let fields = ["Your name", "Account name", "Computer's name", "Password", "Password, the same again"];
+        let fields = ["Your name", "Account name", "Computer name", "Password", "Confirm password"];
         for field in fields {
             assert_eq!((w.at().as_str(), w.said_of_it().as_str()), (field, ""), "nothing is said of a field not left yet");
             w.press(Key::Enter);
         }
-        assert_eq!((w.app.page, w.at().as_str(), w.said_of_it().as_str()), (Page::Account, "Your name", "Type your name"));
+        assert_eq!((w.app.page, w.at().as_str(), w.said_of_it().as_str()), (Page::Account, "Your name", "Enter your name"));
         w.write("Ada Lovelace");
         w.press(Key::Enter);
         assert_eq!((w.at().as_str(), w.app.login.as_str()), ("Account name", "ada"));
@@ -593,12 +593,9 @@ mod tests {
         let mut w = Window::open(app, DARK);
         w.go_to("Encryption password");
         w.press(Key::Enter);
-        assert_eq!(w.at(), "Encryption password, the same again");
+        assert_eq!(w.at(), "Confirm encryption password");
         w.press(Key::Enter);
-        assert_eq!(
-            (w.at().as_str(), w.said_of_it().as_str()),
-            ("Encryption password, the same again", "The two encryption passwords are not the same")
-        );
+        assert_eq!((w.at().as_str(), w.said_of_it().as_str()), ("Confirm encryption password", "The encryption passwords don't match"));
         w.write("-passphrase");
         w.press(Key::Enter);
         assert_eq!((w.app.page, w.at().as_str()), (Page::Disk, "Next"));
@@ -626,11 +623,11 @@ mod tests {
     /// Escape and Back return to the Summary, and only "Install now" installs without them.
     #[test]
     fn enter_never_skips_the_updates() {
-        let now = "Install now, update after the first start";
+        let now = "Install now and update later";
         let mut w = Window::page("summary-updates");
-        assert_eq!(w.at(), "Wait for the updates");
+        assert_eq!(w.at(), "Wait for updates");
         w.press(Key::Enter);
-        assert_eq!((w.app.updates.ask, w.at().as_str()), (Some(updates::Ask::Waiting), "Back to the Summary"));
+        assert_eq!((w.app.updates.ask, w.at().as_str()), (Some(updates::Ask::Waiting), "Back to Summary"));
         w.press(Key::Enter);
         assert_eq!(w.app.updates.ask, None);
         for page in ["summary-updates", "summary-updates-waiting"] {
@@ -644,7 +641,7 @@ mod tests {
             w.go_to(now);
             w.press(Key::Enter);
             assert_eq!((w.app.updates.ask, w.app.updates.left_out, w.app.page == Page::Installing), (None, true, true));
-            assert!(w.app.updates.done_line().is_some_and(|l| l.contains("not installed")));
+            assert!(w.app.updates.done_line().is_some_and(|l| l.contains("aren't installed")));
             // the install program hears of it: a browser that cannot be had without the updates must not bring them
             assert_eq!(w.app.plan()["updates"], serde_json::json!(false));
         }
@@ -683,7 +680,7 @@ mod tests {
         assert_eq!((w.at().as_str(), w.app.net.form.is_none()), ("Example-5G", true));
         w.press(Key::Enter);
         w.press(Key::Enter);
-        assert_eq!((w.at().as_str(), w.said_of_it().as_str()), (password, "Type the network's password"));
+        assert_eq!((w.at().as_str(), w.said_of_it().as_str()), (password, "Enter the network's password"));
         w.write("sample");
         w.join();
         assert_eq!((w.at().as_str(), w.said_of_it().as_str()), (password, TOO_SHORT));
@@ -906,7 +903,7 @@ mod tests {
         // Windows shrunk, and as large again (YGG-314)
         let mut w = Window::page("disk-manual-shrink");
         let windows = |w: &Window| w.at().starts_with("/dev/nvme0n1p3, ");
-        w.go_to("Leave Windows as large as it is");
+        w.go_to("Keep Windows at its current size");
         w.press(Key::Enter);
         assert!(windows(&w) && w.app.manual.here().shrink.is_none(), "{}", w.at());
         w.go_to("Shrink Windows");
@@ -924,12 +921,12 @@ mod tests {
         assert_eq!((w.at().as_str(), w.app.chosen_browsers.len()), ("Firefox", 2));
 
         let mut w = Window::page("account");
-        w.go_to("Computer's name");
+        w.go_to("Computer name");
         w.app.close_ask = Some(CloseAsk::Ask);
         w.settle();
         assert_eq!(w.at(), "Keep installing");
         w.press(Key::Enter);
-        assert_eq!((w.at().as_str(), w.app.close_ask), ("Computer's name", None));
+        assert_eq!((w.at().as_str(), w.app.close_ask), ("Computer name", None));
 
         let mut w = Window::page("failed");
         w.press(Key::Enter);

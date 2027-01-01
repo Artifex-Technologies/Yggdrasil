@@ -90,7 +90,7 @@ impl App {
     /// Opens the home trash, which is made where nothing was deleted yet.
     pub(crate) fn open_trash(&mut self, ctx: &egui::Context, in_tab: bool) {
         let Some(root) = fileops::trash_root() else {
-            self.status = format!("There is no {} without a home folder", self.st.layout.trash_name());
+            self.status = format!("Can't use the {} because there's no home folder", self.st.layout.trash_name());
             return;
         };
         let (pane, files, c) = (self.focus, root.join("files"), ctx.clone());
@@ -101,7 +101,7 @@ impl App {
             move |app, made| match made {
                 Ok(()) if in_tab => app.apply(&c, vec![Action::OpenTab(pane, files)]),
                 Ok(()) => app.apply(&c, vec![Action::Go(pane, files)]),
-                Err(e) => app.status = format!("Could not open the {}: {}", app.st.layout.trash_name(), fileops::reason(&e)),
+                Err(e) => app.status = format!("Couldn't open the {}: {}", app.st.layout.trash_name(), fileops::reason(&e)),
             },
         );
     }
@@ -133,7 +133,7 @@ impl App {
         };
         let icon = if full { Icon::TrashFull } else { Icon::Trash };
         let r = side_row(ui, pal, icon, pal.drive, &[], self.st.layout.trash_name(), selected, None);
-        r.ctx.accesskit_node_builder(r.id, |node| node.set_description(if full { "Holds deleted items" } else { "Empty" }));
+        r.ctx.accesskit_node_builder(r.id, |node| node.set_description(if full { "Has deleted items" } else { "Empty" }));
         if r.clicked() {
             actions.push(Action::OpenTrash { in_tab: false });
         }

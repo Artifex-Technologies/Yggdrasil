@@ -241,13 +241,13 @@ fn shown<'a>(
     let name = match (group, l.pid.and_then(|pid| data.procs.iter().find(|p| p.pid == pid))) {
         (Some(g), _) => g.name.clone(),
         (_, Some(p)) => p.name.clone(),
-        _ => format!("A program of {}", user(l.uid)),
+        _ => format!("An app run by {}", user(l.uid)),
     };
     let place = match (l.state, reach(l.own.ip())) {
-        (State::Waiting, Reach::Here) => "This computer only".to_string(),
+        (State::Waiting, Reach::Here) => "Your computer only".to_string(),
         (State::Waiting, Reach::Anywhere) => "The network".to_string(),
         (State::Waiting, Reach::At(ip)) => format!("The network, at {ip}"),
-        _ if l.far.ip().is_loopback() || l.far.ip() == l.own.ip() => "This computer".to_string(),
+        _ if l.far.ip().is_loopback() || l.far.ip() == l.own.ip() => "Your computer".to_string(),
         _ if private(l.far.ip()) => format!("{} (private network)", l.far.ip()),
         _ => l.far.ip().to_string(),
     };
@@ -292,15 +292,15 @@ enum Line<'a> {
     One(Shown<'a>),
 }
 
-const PLACE_TIP: &str = "The address at the other end. For an open port: who can reach it, unless a firewall keeps them out.";
-const PORT_TIP: &str = "What the connection is for. \"here\": the other end connected to this port of your computer.";
-const BYTES_TIP: &str = "Since the connection opened. Linux does not count this for UDP.";
+const PLACE_TIP: &str = "The address at the other end. For an open port, this is who can reach it, unless a firewall blocks them.";
+const PORT_TIP: &str = "What the connection is for. \"here\" means the other end connected to this port on your computer.";
+const BYTES_TIP: &str = "Since the connection opened. Linux doesn't count this for UDP.";
 
 impl App {
     pub fn connections(&mut self, ui: &mut egui::Ui, pal: &Palette, data: &Data) {
         self.sel_shown = false;
         let Some(links) = data.links.as_ref() else {
-            let why = if data.links_refused { "Linux does not list the connections here." } else { "Reading..." };
+            let why = if data.links_refused { "Linux doesn't list connections on this system." } else { "Loading..." };
             ui.label(RichText::new(why).color(pal.dim));
             return;
         };
@@ -339,7 +339,7 @@ impl App {
         if lines.is_empty() {
             ui.add_space(12.0);
             let none =
-                if self.search.is_empty() { "No program is connected to anything." } else { "Nothing here has that name or number." };
+                if self.search.is_empty() { "No apps are connected to anything." } else { "Nothing here matches that name or number." };
             ui.label(RichText::new(none).color(pal.dim));
             return;
         }
@@ -525,7 +525,7 @@ mod tests {
         let mut v: Vec<Shown> = all.iter().map(|l| shown(l, &HashSet::new(), &data, &HashMap::new(), &|_| "root".into())).collect();
         sort(&mut v, (Col::Far, false));
         let places: Vec<&str> = v.iter().map(|s| s.place.as_str()).collect();
-        assert_eq!(places, ["The network", "The network", "The network, at 192.0.2.7", "This computer only", "This computer only"]);
+        assert_eq!(places, ["The network", "The network", "The network, at 192.0.2.7", "Your computer only", "Your computer only"]);
     }
 
     #[test]
@@ -537,15 +537,15 @@ mod tests {
             (s.name.clone(), s.place.clone(), s.port())
         };
         let place = |l: &Link| of(l, &[]).1;
-        assert_eq!(place(&link(1, State::Waiting, "127.0.0.1:631", "0.0.0.0:0")), "This computer only");
+        assert_eq!(place(&link(1, State::Waiting, "127.0.0.1:631", "0.0.0.0:0")), "Your computer only");
         assert_eq!(place(&link(1, State::Waiting, "[::]:22", "[::]:0")), "The network");
         assert_eq!(place(&link(1, State::Waiting, "192.0.2.7:22", "0.0.0.0:0")), "The network, at 192.0.2.7");
-        assert_eq!(place(&link(1, State::Connected, "[::1]:5000", "[::1]:22")), "This computer");
-        assert_eq!(place(&link(1, State::Connected, "192.0.2.7:5000", "192.0.2.7:22")), "This computer", "by its own address");
+        assert_eq!(place(&link(1, State::Connected, "[::1]:5000", "[::1]:22")), "Your computer");
+        assert_eq!(place(&link(1, State::Connected, "192.0.2.7:5000", "192.0.2.7:22")), "Your computer", "by its own address");
         assert_eq!(place(&link(1, State::Connected, "10.0.0.2:5000", "10.0.0.9:22")), "10.0.0.9 (private network)");
         assert_eq!(place(&link(1, State::Connected, "192.0.2.7:5000", "203.0.113.9:443")), "203.0.113.9");
         let l = link(1, State::Connected, "192.0.2.7:5000", "203.0.113.9:443");
-        assert_eq!(of(&l, &[22]), ("A program of root".into(), "203.0.113.9".into(), "443 (HTTPS)".into()));
+        assert_eq!(of(&l, &[22]), ("An app run by root".into(), "203.0.113.9".into(), "443 (HTTPS)".into()));
         // the other end called: its own port says nothing
         let l = link(1, State::Connected, "192.0.2.7:22", "203.0.113.9:51544");
         assert_eq!((of(&l, &[22]).2, of(&l, &[]).2), ("22 (SSH), here".into(), "51544".into()));

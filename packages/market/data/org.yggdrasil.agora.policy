@@ -6,8 +6,8 @@
        remembered for a few minutes for the process that asked, so one update asks once. Every other pkexec use
        still asks every time. -->
   <action id="org.yggdrasil.agora.packages">
-    <description>Install, remove or update software with Agora</description>
-    <message>Authentication is required to install, remove or update software</message>
+    <description>Install, remove, or update software with Agora</description>
+    <message>Authentication is required to install, remove, or update software</message>
     <defaults>
       <allow_any>no</allow_any>
       <allow_inactive>no</allow_inactive>

@@ -633,13 +633,13 @@ pub fn record_args(path: &std::path::Path) -> Vec<std::ffi::OsString> {
 
 /// Starts recording the microphone (mono, 16 kHz, what speech tools want) to a new file.
 pub fn start_recording() -> Result<(Child, PathBuf), String> {
-    let dir = voice_dir().ok_or("Could not make a private folder for the recording.")?;
+    let dir = voice_dir().ok_or("Couldn't create a private folder for the recording.")?;
     let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
     let path = dir.join(format!("ask-{stamp}.wav"));
     let mut record = Command::new("pw-record");
     record.args(record_args(&path)).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
     let child =
-        hears_sigint(&mut record).spawn().map_err(|_| "Recording needs PipeWire (pw-record), which is not installed.".to_string())?;
+        hears_sigint(&mut record).spawn().map_err(|_| "Recording needs PipeWire (pw-record), which isn't installed.".to_string())?;
     // the assistant may wake its model while the question is being said, so the answer does not wait for it
     if let Some(w) = crate::assistant::get().and_then(|a| a.warm()) {
         quiet(w);
@@ -781,7 +781,7 @@ fn run_ask(
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
-        .map_err(|_| format!("{name} is not installed properly (its program is missing)."))?;
+        .map_err(|_| format!("{name} isn't installed correctly. Its program is missing."))?;
     let mut text = String::new();
     if let Some(out) = child.stdout.take() {
         for (i, line) in BufReader::new(out).lines().map_while(Result::ok).enumerate() {
@@ -796,7 +796,7 @@ fn run_ask(
             text.push('\n');
         }
     }
-    let status = child.wait().map_err(|_| format!("{name} could not answer."))?;
+    let status = child.wait().map_err(|_| format!("{name} couldn't answer."))?;
     let text = text.trim().to_string();
     if status.success() {
         return Ok(text);
@@ -807,7 +807,7 @@ fn run_ask(
         let _ = e.read_to_string(&mut err);
     }
     let msg = if text.is_empty() { err.trim().to_string() } else { text };
-    Err(if msg.is_empty() { format!("{name} could not answer.") } else { msg })
+    Err(if msg.is_empty() { format!("{name} couldn't answer.") } else { msg })
 }
 
 // ---------------------------------------------------------------- acting
@@ -1263,7 +1263,7 @@ fn paint_wallpaper(
     let pages = n.div_ceil(WALL_PAGE).max(1);
     let page = d.wall_page.min(pages - 1);
     if n == 0 {
-        let text = "No wallpapers found: add a folder of your own";
+        let text = "No wallpapers found. Add a folder of your own.";
         let tw = paint::text_width(&fonts.regular, 13.0 * s, text);
         paint::draw_text(pix, &fonts.regular, 13.0 * s, (cx + cw / 2.0) * s - tw / 2.0, (cy + 74.0) * s, dim(), text);
     }
@@ -1482,7 +1482,7 @@ fn paint_controls(
             false,
             match m.status.net {
                 crate::status::Net::Wired => "Wired".to_string(),
-                crate::status::Net::Phone => "Through the phone".to_string(),
+                crate::status::Net::Phone => "Phone tethering".to_string(),
                 _ => "No adapter".to_string(),
             },
         ),
@@ -1641,7 +1641,7 @@ fn paint_controls(
         if let Some(ic) = icons.get_tinted(speaker, (16.0 * s) as u32, ink) {
             paint::draw_pixmap(pix, ic, ((x0 + 10.0) * s) as i32, ((vy + 7.0) * s) as i32);
         }
-        paint::draw_text(pix, &fonts.bold, 11.0 * s, (x0 + 34.0) * s, (vy + 15.0) * s, ink, "Master");
+        paint::draw_text(pix, &fonts.bold, 11.0 * s, (x0 + 34.0) * s, (vy + 15.0) * s, ink, "Volume");
         paint::draw_text(pix, &fonts.bold, 12.0 * s, label_right * s - lw, (vy + 15.0) * s, ink, &label);
         let arrow = if st.mixer { "pan-up-symbolic" } else { "pan-down-symbolic" };
         if let Some(ic) = icons.get_tinted(arrow, (14.0 * s) as u32, ink).filter(|_| has_apps) {
@@ -2546,7 +2546,7 @@ mod tests {
             let (black, white) = inks(&pix, (x + 12.0, y + 6.0, w - 24.0, h - 12.0));
             assert!(if on { black > 20 && white == 0 } else { black == 0 && white > 20 }, "on {on}: {black} black, {white} white");
         }
-        // the volume: "Master" at its left, the level at its right
+        // the volume: "Volume" at its left, the level at its right
         for (level, muted, left_on, right_on) in
             [(70, false, true, false), (100, false, true, true), (70, true, false, false), (0, false, false, false)]
         {

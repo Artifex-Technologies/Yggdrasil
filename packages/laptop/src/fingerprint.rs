@@ -36,7 +36,7 @@ pub fn pam_with(text: &str) -> Result<String, String> {
     }
     let lines: Vec<&str> = text.lines().collect();
     if !lines.iter().any(|l| l.split_whitespace().next() == Some("auth")) {
-        return Err("this sudo PAM file has no auth rule; it was left as it is".into());
+        return Err("this sudo PAM file has no auth rule, so it wasn't changed".into());
     }
     let at = lines.iter().position(|l| !l.trim().is_empty() && !l.trim_start().starts_with('#')).unwrap_or(lines.len());
     let mut out: Vec<&str> = lines[..at].to_vec();
@@ -72,7 +72,7 @@ pub fn set_sudo(path: &Path, on: bool, module: &Path) -> Result<bool, String> {
     use std::os::unix::fs::PermissionsExt;
     let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
     if on && !module.exists() {
-        return Err("fprintd is not installed (Agora: Fingerprint reader)".into());
+        return Err("fprintd isn't installed. Install \"Fingerprint reader\" from Agora".into());
     }
     let new = if on { pam_with(&text)? } else { pam_without(&text) };
     if new == text {
@@ -120,14 +120,14 @@ impl Trust {
     pub fn why_not(self) -> &'static str {
         match (self.secure_boot, self.keys_enrolled, self.encrypted) {
             (true, _, true) => "",
-            (false, Some(false), _) => "The reader cannot be used on this system yet, as nothing checks this system when it starts",
+            (false, Some(false), _) => "The reader can't be used on this system yet because nothing checks this system when it starts",
             (false, None, _) => {
-                "The reader cannot be used on this system yet. Whether this system would start with Secure Boot on is not known, as \
-                 the firmware's keys cannot be read"
+                "The reader can't be used on this system yet. The firmware's keys can't be read, so it isn't known whether this system \
+                 would start with Secure Boot on"
             }
-            (false, Some(true), false) => "Off until Secure Boot is on and the system disk is encrypted",
-            (false, Some(true), true) => "Off until Secure Boot is on",
-            (true, _, false) => "Off until the system disk is encrypted",
+            (false, Some(true), false) => "Turned off until Secure Boot is on and the system disk is encrypted",
+            (false, Some(true), true) => "Turned off until Secure Boot is on",
+            (true, _, false) => "Turned off until the system disk is encrypted",
         }
     }
 
@@ -252,12 +252,12 @@ pub fn words(result: &str) -> &'static str {
         "enroll-completed" => "Fingerprint added",
         "enroll-stage-passed" => "Good. Lift your finger and touch the reader again",
         "enroll-retry-scan" | "enroll-swipe-too-short" | "enroll-finger-not-centered" | "enroll-remove-and-retry" => {
-            "Not quite: lift your finger and touch the reader again"
+            "Not quite. Lift your finger and touch the reader again"
         }
-        "enroll-data-full" => "There is no room for more fingers on this reader",
-        "enroll-duplicate" => "That finger is already enrolled",
-        "enroll-disconnected" => "The reader went away",
-        _ => "The reader could not take the fingerprint",
+        "enroll-data-full" => "This reader can't store any more fingerprints",
+        "enroll-duplicate" => "This fingerprint has already been added",
+        "enroll-disconnected" => "The reader was disconnected",
+        _ => "Couldn't read your fingerprint",
     }
 }
 
@@ -300,13 +300,16 @@ mod tests {
     fn a_system_without_its_keys_enrolled_never_asks_for_secure_boot() {
         for encrypted in [false, true] {
             let t = Trust { secure_boot: false, keys_enrolled: Some(false), encrypted };
-            assert!(!t.ok() && t.why_not().starts_with("The reader cannot be used on this system yet"), "{}", t.why_not());
+            assert!(!t.ok() && t.why_not().starts_with("The reader can't be used on this system yet"), "{}", t.why_not());
             assert!(!t.why_not().contains("Secure Boot"), "switched on, the unsigned boot loader would not start: {}", t.why_not());
             let t = Trust { secure_boot: false, keys_enrolled: None, encrypted };
-            assert!(!t.ok() && t.why_not().starts_with("The reader cannot be used on this system yet"), "{}", t.why_not());
-            assert!(t.why_not().contains("not known") && !t.why_not().contains("until"), "{}", t.why_not());
+            assert!(!t.ok() && t.why_not().starts_with("The reader can't be used on this system yet"), "{}", t.why_not());
+            assert!(t.why_not().contains("isn't known") && !t.why_not().contains("until"), "{}", t.why_not());
         }
-        assert_eq!(Trust { secure_boot: false, keys_enrolled: Some(true), encrypted: true }.why_not(), "Off until Secure Boot is on");
+        assert_eq!(
+            Trust { secure_boot: false, keys_enrolled: Some(true), encrypted: true }.why_not(),
+            "Turned off until Secure Boot is on"
+        );
     }
 
     use super::*;
@@ -362,7 +365,7 @@ mod tests {
     fn steps_are_said_in_words() {
         assert_eq!(words("enroll-completed"), "Fingerprint added");
         assert!(words("enroll-retry-scan").starts_with("Not quite"));
-        assert!(words("something new").contains("could not"));
+        assert!(words("something new").starts_with("Couldn't read"));
         let s = Status {
             installed: true,
             reader: Some("Synaptics Sensors".into()),

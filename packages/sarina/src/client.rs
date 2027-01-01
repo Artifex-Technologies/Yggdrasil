@@ -312,7 +312,7 @@ fn link(
                     let mut out = line.into_bytes();
                     out.push(b'\n');
                     if stream.write_all(&out).is_err() {
-                        break (Down::Lost("the connection to Sarina broke".into()), true);
+                        break (Down::Lost("The connection dropped".into()), true);
                     }
                 }
                 Ok(Cmd::Retry) => {}
@@ -369,10 +369,10 @@ fn reader(n: u64, stream: UnixStream, to_app: Arc<Outlet>, wake: Arc<dyn Fn() + 
     let why = loop {
         buf.clear();
         match read_line(&mut lines, &mut buf) {
-            Ok(0) => break Down::Lost(if hello { "Sarina closed the connection" } else { "Sarina did not answer" }.into()),
+            Ok(0) => break Down::Lost(if hello { "Sarina closed the connection" } else { "Sarina didn't respond" }.into()),
             Ok(_) => {}
             Err(ReadErr::TooLong) if hello => break Down::Overlong,
-            Err(ReadErr::TooLong) => break Down::Lost("Sarina sent a line too long to read".into()),
+            Err(ReadErr::TooLong) => break Down::Lost("Sarina sent something too long to read".into()),
             Err(ReadErr::Io(e)) => break Down::Lost(e),
         }
         let text = String::from_utf8_lossy(&buf);
@@ -386,11 +386,11 @@ fn reader(n: u64, stream: UnixStream, to_app: Arc<Outlet>, wake: Arc<dyn Fn() + 
         let wanted = match line {
             Incoming::Hello { name, protocol, first_seq, last_seq, ops } if !hello => {
                 if name != proto::HOST_NAME {
-                    break Down::Refused("what answered at Sarina's socket is not Sarina's app interface".into());
+                    break Down::Refused("Something other than Sarina's app interface answered at Sarina's socket".into());
                 }
                 if !proto::speaks(&protocol) {
                     break Down::Refused(format!(
-                        "Sarina speaks version {protocol} of its app interface; this app speaks {}. Update the app or Sarina.",
+                        "Sarina uses version {protocol} of its app interface, but this app uses {}. Update the app or Sarina.",
                         proto::PROTOCOL
                     ));
                 }
@@ -403,7 +403,7 @@ fn reader(n: u64, stream: UnixStream, to_app: Arc<Outlet>, wake: Arc<dyn Fn() + 
             }
             other if hello => to_app.line(n, Inbound::Line(other), bytes),
             // anything before the hello is not the host this app knows
-            _ => break Down::Refused("what answered at Sarina's socket is not Sarina's app interface".into()),
+            _ => break Down::Refused("Something other than Sarina's app interface answered at Sarina's socket".into()),
         };
         // the window is gone, or the link has ended this connection: nobody waits to hear how it ends
         if !wanted {
@@ -440,8 +440,8 @@ fn peer_is_me(stream: &UnixStream) -> Result<(), String> {
 fn same_account(peer: Option<u32>, me: u32) -> Result<(), String> {
     match peer {
         Some(u) if u == me => Ok(()),
-        Some(_) => Err("Sarina's socket is served by another account; this window does not talk to it".into()),
-        None => Err("the account behind Sarina's socket could not be checked; this window does not talk to it".into()),
+        Some(_) => Err("Sarina's socket is run by another account, so this window won't connect to it".into()),
+        None => Err("Couldn't check which account runs Sarina's socket, so this window won't connect to it".into()),
     }
 }
 
@@ -457,7 +457,7 @@ enum ReadErr {
 /// Read piece by piece: `buf` never holds more than the cap, however long the line is.
 fn read_line<R: BufRead>(r: &mut R, buf: &mut Vec<u8>) -> Result<usize, ReadErr> {
     loop {
-        let chunk = r.fill_buf().map_err(|e| ReadErr::Io(format!("reading from Sarina failed: {e}")))?;
+        let chunk = r.fill_buf().map_err(|e| ReadErr::Io(format!("Couldn't read from Sarina: {e}")))?;
         if chunk.is_empty() {
             return Ok(buf.len());
         }

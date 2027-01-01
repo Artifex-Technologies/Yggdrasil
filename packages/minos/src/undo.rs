@@ -187,7 +187,7 @@ fn named<'a>(mut all: impl ExactSizeIterator<Item = &'a PathBuf>) -> String {
 impl Deed {
     fn new(what: String, way: Way) -> Self {
         // a way with only a part of it would leave the rest behind without a word
-        let way = if way.count() > MOST { Way::Never(format!("it is about more than {MOST} files and folders")) } else { way };
+        let way = if way.count() > MOST { Way::Never(format!("it affects more than {MOST} files and folders")) } else { way };
         Self { what, way, stays: None, out: vec![] }
     }
 
@@ -206,16 +206,20 @@ impl Deed {
             let way = if binned { Way::Trash(placed.iter().map(|p| p.dst.clone()).collect()) } else { way_back(placed, vec![]) };
             let mut deed = Self::new(what, way);
             deed.out = if binned { placed.iter().map(|p| p.src.clone()).collect() } else { vec![] };
-            deed.stays = (gone > 0).then(|| format!("what {} replaced is gone", items_word(gone)));
+            deed.stays = (gone > 0)
+                .then(|| format!("{} {} replaced and can't be restored", items_word(gone), if gone == 1 { "was" } else { "were" }));
             return Some(deed);
         }
         // without the copy that replaced another neither would be there
         let new: Vec<PathBuf> = placed.iter().filter(|p| !p.replaced).map(|p| p.dst.clone()).collect();
         if new.is_empty() {
-            return Some(Self::new(what, Way::Never("what it replaced is gone".into())));
+            return Some(Self::new(what, Way::Never("what was replaced is gone".into())));
         }
         let mut deed = Self::new(what, Way::Trash(new));
-        deed.stays = (gone > 0).then(|| format!("{} that replaced another stays", items_word(gone)));
+        deed.stays = (gone > 0).then(|| match gone {
+            1 => "1 item that replaced another was kept".into(),
+            n => format!("{} that replaced others were kept", items_word(n)),
+        });
         Some(deed)
     }
 
@@ -249,7 +253,7 @@ impl Deed {
 
     /// `n` things that no trash has.
     pub fn deleted_for_good(n: usize) -> Option<Self> {
-        (n > 0).then(|| Self::new(format!("{} deleted for good", items_word(n)), Way::Never("it was deleted for good".into())))
+        (n > 0).then(|| Self::new(format!("{} permanently deleted", items_word(n)), Way::Never("no copy was kept".into())))
     }
 }
 
@@ -493,7 +497,7 @@ pub fn restore(items: &[Binned]) -> Back {
     let mut out = Back::default();
     for group in items.chunk_by(|a, b| a.item.parent() == b.item.parent()) {
         let Some(root) = fileops::trash_of(&group[0].item) else {
-            out.failed.extend(group.iter().map(|b| format!("{} is not in the trash any more", name(&b.place))));
+            out.failed.extend(group.iter().map(|b| format!("{} is no longer in the trash", name(&b.place))));
             continue;
         };
         let bin = Bin::at(&root);
@@ -501,7 +505,7 @@ pub fn restore(items: &[Binned]) -> Back {
         for b in group {
             let id = b.item.file_name().unwrap_or_default();
             if !bin.as_ref().is_ok_and(|bin| bin.record(id).is_ok_and(|r| r == b.record)) {
-                out.failed.push(format!("{} is not in the trash any more", name(&b.place)));
+                out.failed.push(format!("{} is no longer in the trash", name(&b.place)));
             } else if there(&b.place).is_ok_and(|p| p.is_some()) {
                 out.taken.push(Pair { from: b.item.clone(), to: b.place.clone() });
             } else {
@@ -537,7 +541,7 @@ impl Step {
 
 /// The status line after a step was taken back or done again; `problems`: what did not go.
 pub fn status(step: &Step, side: Side, problems: &[String]) -> String {
-    let mut parts = vec![format!("{}: {}", if side == Side::Undo { "Undone" } else { "Done again" }, step.what)];
+    let mut parts = vec![format!("{}: {}", if side == Side::Undo { "Undone" } else { "Redone" }, step.what)];
     parts.extend(step.stays.iter().filter(|_| side == Side::Undo).cloned());
     parts.extend(trouble(problems));
     parts.join("; ")
@@ -545,7 +549,7 @@ pub fn status(step: &Step, side: Side, problems: &[String]) -> String {
 
 /// The same when nothing of it went.
 pub fn status_not(step: &Step, side: Side, problems: &[String]) -> String {
-    let mut parts = vec![format!("{}: {}", if side == Side::Undo { "Not undone" } else { "Not done again" }, step.what)];
+    let mut parts = vec![format!("{}: {}", if side == Side::Undo { "Couldn't undo" } else { "Couldn't redo" }, step.what)];
     parts.extend(trouble(problems));
     parts.join("; ")
 }
@@ -562,12 +566,12 @@ pub fn trouble(problems: &[String]) -> Option<String> {
 impl No {
     /// The status line for it.
     pub fn said(&self, side: Side) -> String {
-        let word = if side == Side::Undo { "undone" } else { "done again" };
+        let (word, done) = if side == Side::Undo { ("undo", "undone") } else { ("redo", "redone") };
         match self {
-            No::Nothing => format!("There is nothing to be {word}"),
-            No::Busy(what) => format!("Still busy with: {what}"),
-            No::Gone { what, drive } => format!("{what}: it cannot be {word} while {drive} is not connected"),
-            No::Never { what, why } => format!("{what}: it cannot be {word}, {why}"),
+            No::Nothing => format!("There's nothing to {word}"),
+            No::Busy(what) => format!("Still in progress: {what}"),
+            No::Gone { what, drive } => format!("{what}: can't be {done} while {drive} isn't connected"),
+            No::Never { what, why } => format!("{what}: can't be {done} because {why}"),
         }
     }
 }
@@ -741,7 +745,7 @@ mod tests {
         let no = j.begin(Side::Undo).unwrap_err();
         assert_eq!(
             no.said(Side::Undo),
-            "50001 items made: it cannot be undone, it is about more than 50000 files and folders",
+            "50001 items made: can't be undone because it affects more than 50000 files and folders",
             "a part of it only would leave the rest behind"
         );
         assert_eq!(j.begin(Side::Undo).unwrap().what, "more");
@@ -774,7 +778,7 @@ mod tests {
         held.steps[0].drives = vec!["/run/media/someone/STICK".into()];
         held.save();
         let no = j.begin(Side::Undo).unwrap_err();
-        assert_eq!(no.said(Side::Undo), "a: it cannot be undone while STICK is not connected");
+        assert_eq!(no.said(Side::Undo), "a: can't be undone while STICK isn't connected");
         assert_eq!(whats(&j), [("a".into(), false)], "it can when that is back");
     }
 
@@ -785,7 +789,7 @@ mod tests {
         j.add(Deed::deleted_for_good(2));
         assert_eq!(
             j.begin(Side::Undo).unwrap_err().said(Side::Undo),
-            "2 items deleted for good: it cannot be undone, it was deleted for good"
+            "2 items permanently deleted: can't be undone because no copy was kept"
         );
         assert_eq!(j.begin(Side::Undo).unwrap().what, "a");
     }
@@ -806,7 +810,7 @@ mod tests {
         let out = moved(&[t.at("from/trip")], &t.at("to"), Some(Decision::Replace));
         assert!(!exists(t.at("from/trip")).unwrap());
         let deed = Deed::transfer(true, &t.at("to"), &out.done, &out.placed).unwrap();
-        assert_eq!((deed.what.as_str(), deed.stays.as_deref()), ("trip moved to to", Some("what 1 item replaced is gone")));
+        assert_eq!((deed.what.as_str(), deed.stays.as_deref()), ("trip moved to to", Some("1 item was replaced and can't be restored")));
         let (back, asked) = put(&ways(deed.way), None);
         assert_eq!((back.stats.errors.as_slice(), asked, back.stopped), (&[][..], 0, false));
         assert_eq!(t.files("from"), from, "all of it is back, folders too");
@@ -913,11 +917,11 @@ mod tests {
         let both = copy(&srcs, "to").unwrap();
         assert_eq!(both.what, "2 items copied to to");
         assert_eq!(both.way, Way::Trash(vec![t.at("to/a.txt")]), "without the second one neither b would be left");
-        assert_eq!(both.stays.as_deref(), Some("1 item that replaced another stays"));
+        assert_eq!(both.stays.as_deref(), Some("1 item that replaced another was kept"));
         assert_eq!(copy(&srcs, "to"), None, "the same files are there: nothing was done");
         assert_eq!(copy(&srcs[..1], "from").unwrap().way, Way::Trash(vec![t.at("from/a (2).txt")]));
         t.file("to/a.txt", "changed");
-        assert_eq!(copy(&srcs[..1], "to").unwrap().way, Way::Never("what it replaced is gone".into()));
+        assert_eq!(copy(&srcs[..1], "to").unwrap().way, Way::Never("what was replaced is gone".into()));
     }
 
     /// Deleted, restored by hand, and both taken back: each time it goes into the trash it has another name or date there.

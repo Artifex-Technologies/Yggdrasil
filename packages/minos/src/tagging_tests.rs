@@ -91,7 +91,7 @@ fn a_tag_of_ones_own_is_made_renamed_and_deleted() {
         w.press(egui::Key::Enter, Default::default());
         assert!(w.app.tag_ask.is_some(), "a tag has to have a name");
         type_in(&mut w, "To, do");
-        w.until("it says what the name will be", |w| w.says("The comma is left out"));
+        w.until("it says what the name will be", |w| w.says("The comma will be removed"));
         w.press(egui::Key::Enter, Default::default());
         let all = egui::Modifiers::COMMAND | egui::Modifiers::CTRL;
         w.until("both have it", |w| tags(&a) == "To do" && tags(&b) == "To do" && w.app.tag_ask.is_none() && w.tells("To do"));

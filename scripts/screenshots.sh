@@ -657,7 +657,7 @@ EOF
             exec {ask}<> "$work/$name.in"
             "$target/debug/yggdrasil-polkit" --dialog <&"$ask" > "$work/$name.log" 2>&1 &
             app=$!
-            printf '%s\n' '{"t":"begin","kind":"admin","message":"Authentication is required to install, remove or update software","action_id":"org.yggdrasil.agora.packages","user":"example","program":"/usr/lib/agora/pkg-root","command_line":"/usr/lib/agora/pkg-root 1000 pacman -S -- inkscape"}' \
+            printf '%s\n' '{"t":"begin","kind":"admin","message":"Authentication is required to install, remove, or update software","action_id":"org.yggdrasil.agora.packages","user":"example","program":"/usr/lib/agora/pkg-root","command_line":"/usr/lib/agora/pkg-root 1000 pacman -S -- inkscape"}' \
                 '{"t":"prompt","text":"Password: ","echo":false}' >&"$ask"
             exec {ask}>&- ;;
         term)

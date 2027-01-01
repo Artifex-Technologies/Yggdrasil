@@ -1,4 +1,4 @@
-//! The login screen's power buttons (YGG-34): Suspend (when the machine can), Restart and Shut down, bottom right on the main
+//! The login screen's power buttons (YGG-34): Sleep (when the machine can), Restart and Shut down, bottom right on the main
 //! display. A click, or Enter on one reached with Tab, asks once ("Shut down now?"); the same button again does it. Escape,
 //! another key or ten seconds without an answer take the question back.
 //!
@@ -54,7 +54,7 @@ const LOOK_FOR: Duration = Duration::from_secs(4);
 impl Act {
     pub fn label(self) -> &'static str {
         match self {
-            Act::Suspend => "Suspend",
+            Act::Suspend => "Sleep",
             Act::Reboot => "Restart",
             Act::PowerOff => "Shut down",
         }
@@ -62,7 +62,7 @@ impl Act {
 
     pub fn question(self) -> &'static str {
         match self {
-            Act::Suspend => "Suspend now?",
+            Act::Suspend => "Sleep now?",
             Act::Reboot => "Restart now?",
             Act::PowerOff => "Shut down now?",
         }
@@ -76,7 +76,7 @@ impl Act {
     /// The line when logind said no.
     pub fn refused(self) -> &'static str {
         match self {
-            Act::Suspend => "Couldn't suspend",
+            Act::Suspend => "Couldn't go to sleep",
             Act::Reboot => "Couldn't restart",
             Act::PowerOff => "Couldn't shut down",
         }
@@ -435,7 +435,7 @@ mod tests {
         let mut c = Confirm::default();
         assert_eq!(c.press(Act::Suspend, t), Step::Ask);
         c.shown(t);
-        assert_eq!((c.asking(), c.says().as_str()), (Some(Act::Suspend), "Suspend now?"));
+        assert_eq!((c.asking(), c.says().as_str()), (Some(Act::Suspend), "Sleep now?"));
         assert_eq!(c.press(Act::Suspend, t + ms(150)), Step::Nothing);
         assert_eq!(c.press(Act::Reboot, t + ms(500)), Step::Look, "a question of its own");
         assert_eq!(c.asking(), None);
@@ -767,7 +767,7 @@ mod tests {
         assert!(!offered("no") && !offered("na") && !offered(""));
         assert_eq!(Act::PowerOff.question(), "Shut down now?");
         assert_eq!(Act::Reboot.label(), "Restart");
-        assert_eq!(Act::Suspend.refused(), "Couldn't suspend");
+        assert_eq!(Act::Suspend.refused(), "Couldn't go to sleep");
         assert_eq!(ALL.map(Act::word), ["suspend", "reboot", "poweroff"]);
         assert_eq!(Act::PowerOff.how_to_answer(), "Shut down now? Click again or press Enter to confirm, or Esc to cancel");
     }

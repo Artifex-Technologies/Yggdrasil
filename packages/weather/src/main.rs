@@ -84,8 +84,8 @@ fn cmd_panel() -> ExitCode {
         Err(_) => {
             println!(
                 "{}",
-                serde_json::json!({"text": "Set weather place", "state": "warn", "icon": "weather-few-clouds-symbolic",
-                "help": "Choose your place with Settings below: found automatically, or a city you pick.", "card": card::blocks(None, &st, boreas().is_some())})
+                serde_json::json!({"text": "Set your location", "state": "warn", "icon": "weather-few-clouds-symbolic",
+                "help": "Choose your location in Settings below. It can be found automatically, or you can choose a city.", "card": card::blocks(None, &st, boreas().is_some())})
             );
             return ExitCode::SUCCESS;
         }
@@ -148,7 +148,7 @@ fn cmd_press(args: &[String]) -> ExitCode {
         let null = std::process::Stdio::null;
         let opened =
             boreas().map(|b| std::process::Command::new("setsid").arg("-f").arg(b).stdin(null()).stdout(null()).stderr(null()).status());
-        return if matches!(opened, Some(Ok(s)) if s.success()) { ExitCode::SUCCESS } else { die("Boreas could not be opened") };
+        return if matches!(opened, Some(Ok(s)) if s.success()) { ExitCode::SUCCESS } else { die("Couldn't open Boreas") };
     }
     let now = now_epoch();
     let mut st = card::load_state(now);

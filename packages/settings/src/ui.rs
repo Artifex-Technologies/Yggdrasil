@@ -848,7 +848,7 @@ pub fn colour_picker(
     let before = *colour;
     let mut typing = false;
     ui.push_id(salt, |ui| {
-        if colour_button(ui, colour).on_hover_text("Pick a color").changed() {
+        if colour_button(ui, colour).on_hover_text("Choose a color").changed() {
             *text = hex(*colour);
         }
         if text.is_empty() {

@@ -47,7 +47,7 @@ fn ask_with(pkexec: &Path, program: &Path, device: &Path, patience: Duration) ->
     look.arg("--disable-internal-agent").args([program, device]);
     let mut look = match look.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn() {
         Ok(child) => child,
-        Err(e) => return Err(Doubt::Unknown(format!("pkexec could not be started: {e}"))),
+        Err(e) => return Err(Doubt::Unknown(format!("couldn't start pkexec: {e}"))),
     };
     let (tell, told) = channel();
     // pkexec is root by then and cannot be stopped from here: this thread stays until it ends, also when nobody waits any more
@@ -74,7 +74,7 @@ fn read(code: Option<i32>, said: &str) -> Result<(), Doubt> {
         (Some(0), Some("none" | "other")) => Ok(()),
         (Some(0), Some("image")) => Err(Doubt::InUse(why)),
         (Some(0), Some("unknown")) => Err(Doubt::Unknown(why)),
-        (Some(0), _) => Err(Doubt::Unknown("the check gave an answer that Minos does not know".into())),
+        (Some(0), _) => Err(Doubt::Unknown("the check gave an answer that Minos doesn't recognize".into())),
         (Some(code), _) => Err(Doubt::Unknown(format!("the check ended with exit code {code}"))),
         (None, _) => Err(Doubt::Unknown("the check was stopped".into())),
     }
@@ -110,9 +110,9 @@ mod tests {
         assert_eq!(read(Some(0), "image"), Err(Doubt::InUse("".into())), "the reason is missing");
         assert_eq!(read(Some(0), "unknown\n"), unknown(""));
         for said in ["", "\n", "\nnone\n", "None\n", "nonesuch\n", "none of them\n", " other\n", "noneother", "\0none\n", "error: none\n"] {
-            assert_eq!(read(Some(0), said), unknown("the check gave an answer that Minos does not know"), "{said:?}");
+            assert_eq!(read(Some(0), said), unknown("the check gave an answer that Minos doesn't recognize"), "{said:?}");
         }
-        assert_eq!(read(Some(0), &"none".repeat(100_000)), unknown("the check gave an answer that Minos does not know"));
+        assert_eq!(read(Some(0), &"none".repeat(100_000)), unknown("the check gave an answer that Minos doesn't recognize"));
         // what is said counts only when it ended well: 2 for something that is no disk, 126 and 127 from pkexec
         for code in 1..=255 {
             for said in ["none\n", "other\n", "image\nx\n", ""] {
@@ -125,7 +125,7 @@ mod tests {
     #[test]
     fn a_reason_is_plain_text_and_not_too_long() {
         assert_eq!(read(Some(0), "unknown\n  a\tb\u{1b}[31m\u{0}c  \n"), unknown("a b [31m c"));
-        let Err(Doubt::InUse(why)) = read(Some(0), &format!("image\n{}\n", "ü".repeat(100_000))) else { panic!("it is in use") };
+        let Err(Doubt::InUse(why)) = read(Some(0), &format!("image\n{}\n", "ü".repeat(100_000))) else { panic!("it's in use") };
         assert_eq!(why, "ü".repeat(300) + "…");
         assert_eq!(read(Some(0), &format!("unknown\n{}\n", "x".repeat(300))), unknown(&"x".repeat(300)));
     }
@@ -162,7 +162,7 @@ mod tests {
         else {
             panic!("nothing is known")
         };
-        assert!(why.starts_with("pkexec could not be started: "), "{why}");
+        assert!(why.starts_with("couldn't start pkexec: "), "{why}");
         let _ = std::fs::remove_dir_all(&d);
     }
 

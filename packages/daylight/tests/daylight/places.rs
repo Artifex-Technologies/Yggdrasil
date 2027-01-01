@@ -85,7 +85,7 @@ fn a_place_the_weather_found_by_itself_does_not_count() {
     m.link("../usr/share/zoneinfo/America/Denver");
     for text in [
         r#"{"name": "Here", "lat": 35.01, "lon": 135.77, "mode": "auto", "detected_at": 5}"#,
-        // one that was chosen earlier and given up since is only kept for a click on "Chosen place"
+        // one that was chosen earlier and given up since is only kept for a click on "Chosen location"
         r#"{"name": "Here", "lat": 1, "lon": 2, "mode": "auto", "chosen": {"name": "Kyoto", "lat": 35.01, "lon": 135.77}}"#,
         r#"{"name": "Denver", "lat": 1, "lon": 2, "mode": "timezone"}"#,
         r#"{"name": "x", "lat": 1, "lon": 2, "mode": "another"}"#,

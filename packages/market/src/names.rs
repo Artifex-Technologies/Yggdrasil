@@ -25,7 +25,7 @@ pub fn flags(apps: &[Entry], os: &str) -> Vec<Option<Flag>> {
             if !e.reviewed {
                 // compared with the reviewed list: a different listing that looks like one of its apps, or has its very name
                 if let Some(o) = reviewed.iter().find(|o| o.id != e.id && lookalike::confusable(&e.name, &o.name)) {
-                    words = join(&words, &format!("It looks like \"{}\" from {os}'s list, but it is a different listing.", o.name));
+                    words = join(&words, &format!("It looks like \"{}\" from {os}'s list, but it's a different listing.", o.name));
                 } else if let Some(o) = reviewed.iter().find(|o| o.name == e.name && (o.id != e.id || o.from != e.from)) {
                     words = join(&words, &format!("It has the same name as \"{}\" from {os}'s list, but comes from {}.", o.name, e.from));
                 }

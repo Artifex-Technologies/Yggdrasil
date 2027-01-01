@@ -2,7 +2,7 @@
 Type=Application
 Name=Event Viewer
 GenericName=Log Viewer
-Comment=The system's logs: errors and warnings, sign-ins and sudo, updates, the kernel and each service
+Comment=View the system's logs: errors and warnings, sign-ins and sudo, updates, the kernel, and each service
 Exec=yggdrasil-events
 Icon=yggdrasil-events
 Terminal=false

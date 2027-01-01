@@ -98,7 +98,7 @@ fn bar_json(shares: &[(String, Vec<String>)]) -> String {
     format!(
         "{{\"text\": {}, \"state\": \"alert\", \"icon\": \"screen-shared-symbolic\", \"lines\": [{}], \
          \"card\": [{{\"buttons\": [{{\"id\": \"stop\", \"label\": \"Stop sharing\", \"accent\": true, \"close\": true}}]}}], \
-         \"help\": \"These programs see the screens named. Stop sharing ends every share at once; a program shares again only by asking again.\"}}\n",
+         \"help\": \"These apps can see the screens listed. Stop sharing ends every share at once. An app has to ask again before it can share again.\"}}\n",
         js(&text),
         lines.join(", ")
     )
@@ -391,7 +391,7 @@ impl ScreenCast {
                 }
             }
         }
-        let app = yggdrasil_conf::apps::app_name(&app_id).unwrap_or_else(|| "A program".into());
+        let app = yggdrasil_conf::apps::app_name(&app_id).unwrap_or_else(|| "An app".into());
         match self.sessions.lock().unwrap().get_mut(&path) {
             Some(s) => {
                 s.started = true;
@@ -564,7 +564,7 @@ mod tests {
         assert!(one.contains("\"text\": \"Sharing\"") && one.contains("\"state\": \"alert\""), "{one}");
         assert!(one.contains("{\"title\": \"Example Call\", \"value\": \"DP-1\"}"), "{one}");
         assert!(one.contains("\"id\": \"stop\""), "{one}");
-        let two = bar_json(&[("Say \"hi\"\\".into(), vec!["DP-1".into(), "DP-2".into()]), ("A program".into(), vec!["eDP-1".into()])]);
+        let two = bar_json(&[("Say \"hi\"\\".into(), vec!["DP-1".into(), "DP-2".into()]), ("An app".into(), vec!["eDP-1".into()])]);
         assert!(two.contains("\"Sharing 3 screens\"") && two.contains("\"DP-1, DP-2\""), "{two}");
         assert!(two.contains(r#""title": "Say \"hi\"\\""#), "a name is quoted, never ends the string: {two}");
         // valid JSON, read back as the panel reads it

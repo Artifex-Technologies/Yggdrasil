@@ -137,7 +137,7 @@ pub fn paint(
         paint::stroke_rounded(pix, r.0 * scale, r.1 * scale, r.2 * scale, r.3 * scale, 14.0 * scale, 2.0 * scale, paint::night_accent(220));
         let head = "Choose a window for this space";
         paint::draw_text(pix, &fonts.bold, 14.0 * scale, (r.0 + 24.0) * scale, (r.1 + 26.0) * scale, tones::of(true).text, head);
-        let hint = "Click elsewhere or Esc to stop";
+        let hint = "Click elsewhere or press Esc to cancel";
         let hw = paint::text_width(&fonts.regular, 11.5 * scale, hint) / scale;
         paint::draw_text(
             pix,

@@ -229,11 +229,11 @@ fn with_prefix(a: &str, v6: bool) -> Result<String, String> {
     let max = if v6 { 128 } else { 32 };
     let ok = if v6 { addr.parse::<Ipv6Addr>().is_ok() } else { addr.parse::<Ipv4Addr>().is_ok() };
     if !ok {
-        return Err(format!("“{addr}” is not an IPv{} address", if v6 { 6 } else { 4 }));
+        return Err(format!("“{addr}” isn't an IPv{} address", if v6 { 6 } else { 4 }));
     }
     let p: u8 = match prefix {
         Some(p) => {
-            p.parse().ok().filter(|&n: &u8| n >= 1 && n <= max).ok_or_else(|| format!("“/{p}” is not a prefix length (1 to {max})"))?
+            p.parse().ok().filter(|&n: &u8| n >= 1 && n <= max).ok_or_else(|| format!("“/{p}” isn't a valid prefix length (1 to {max})"))?
         }
         None => {
             if v6 {
@@ -256,7 +256,7 @@ pub fn changes(old: &Profile, new: &Profile) -> Result<Vec<(String, String)>, St
     if old.mac != new.mac {
         if let MacMode::Custom(a) = &new.mac {
             if !sys::valid_mac(a) {
-                return Err("that is not a usable hardware address (six pairs like 02:1A:2B:3C:4D:5E)".into());
+                return Err("That isn't a valid hardware address. Use six pairs, such as 02:1A:2B:3C:4D:5E.".into());
             }
         }
         let key = if new.wifi { "802-11-wireless.cloned-mac-address" } else { "802-3-ethernet.cloned-mac-address" };
@@ -268,7 +268,10 @@ pub fn changes(old: &Profile, new: &Profile) -> Result<Vec<(String, String)>, St
             match b.method {
                 IpMethod::Manual => {
                     if b.address.trim().is_empty() {
-                        return Err(format!("type the {} address to use, or set it back to Automatic", if six { "IPv6" } else { "IPv4" }));
+                        return Err(format!(
+                            "Enter the {} address to use, or switch back to Automatic.",
+                            if six { "IPv6" } else { "IPv4" }
+                        ));
                     }
                     let addr = with_prefix(&b.address, six)?;
                     let router = b.router.trim();
@@ -276,7 +279,7 @@ pub fn changes(old: &Profile, new: &Profile) -> Result<Vec<(String, String)>, St
                         && !matches!(router.parse::<IpAddr>(), Ok(IpAddr::V6(_)) if six)
                         && !matches!(router.parse::<IpAddr>(), Ok(IpAddr::V4(_)) if !six)
                     {
-                        return Err(format!("“{router}” is not the router's IPv{} address", if six { 6 } else { 4 }));
+                        return Err(format!("“{router}” isn't an IPv{} address for the router", if six { 6 } else { 4 }));
                     }
                     set(&format!("{v}.method"), "manual".into());
                     set(&format!("{v}.addresses"), addr);
@@ -299,7 +302,7 @@ pub fn changes(old: &Profile, new: &Profile) -> Result<Vec<(String, String)>, St
                     Err(_) => false,
                 };
                 if !ok {
-                    return Err(format!("“{s}” is not an IPv{} DNS server address", if six { 6 } else { 4 }));
+                    return Err(format!("“{s}” isn't an IPv{} DNS server address", if six { 6 } else { 4 }));
                 }
             }
             set(&format!("{v}.dns"), servers.join(","));
@@ -317,7 +320,7 @@ pub fn changes(old: &Profile, new: &Profile) -> Result<Vec<(String, String)>, St
             ProxyMode::Auto => {
                 let url = new.pac_url.trim();
                 if !(url.starts_with("http://") || url.starts_with("https://") || url.starts_with("file://")) {
-                    return Err("the proxy configuration's address starts with http:// or https://".into());
+                    return Err("The proxy file's address must start with http:// or https://.".into());
                 }
                 set("proxy.method", "auto".into());
                 set("proxy.pac-url", url.to_string());
@@ -332,7 +335,7 @@ pub fn changes(old: &Profile, new: &Profile) -> Result<Vec<(String, String)>, St
                         && p.parse::<u16>().is_ok_and(|n| n > 0)
                 });
                 if !ok {
-                    return Err("type the proxy as server:port (proxy.example.com:8080)".into());
+                    return Err("Enter the proxy as server:port, such as proxy.example.com:8080.".into());
                 }
                 set("proxy.method", "auto".into());
                 set("proxy.pac-url", String::new());
@@ -457,11 +460,11 @@ ipv4.gateway:--\nipv6.method:auto\nipv6.dns:\nipv6.addresses:\nipv6.gateway:--\n
             changes(&old, &p).unwrap_err()
         };
         assert!(bad(&|p| p.v4 = Ip { method: IpMethod::Manual, address: "192.168.1.300".into(), ..p.v4.clone() })
-            .contains("not an IPv4 address"));
+            .contains("isn't an IPv4 address"));
         assert!(bad(&|p| p.v4 = Ip { method: IpMethod::Manual, address: "10.0.0.2/33".into(), ..p.v4.clone() }).contains("prefix length"));
-        assert!(bad(&|p| p.v4 = Ip { method: IpMethod::Manual, ..p.v4.clone() }).contains("type the IPv4 address"));
-        assert!(bad(&|p| p.v4.dns = "2606:4700::1111".into()).contains("not an IPv4 DNS server"));
-        assert!(bad(&|p| p.v6.dns = "dns.google".into()).contains("not an IPv6 DNS server"));
+        assert!(bad(&|p| p.v4 = Ip { method: IpMethod::Manual, ..p.v4.clone() }).contains("Enter the IPv4 address"));
+        assert!(bad(&|p| p.v4.dns = "2606:4700::1111".into()).contains("isn't an IPv4 DNS server"));
+        assert!(bad(&|p| p.v6.dns = "dns.google".into()).contains("isn't an IPv6 DNS server"));
         assert!(bad(&|p| {
             p.proxy = ProxyMode::Manual;
             p.proxy_server = "proxy; DIRECT\"".into()

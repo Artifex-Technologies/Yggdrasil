@@ -56,7 +56,7 @@ const KP_SHOW: [&str; 3] = ["off", "always", "from"];
 const KP_LEVELS: [&str; 9] = [
     "1, nearly always",
     "2, quiet",
-    "3, a little unsettled",
+    "3, slightly unsettled",
     "4, active",
     "5, minor storm",
     "6, moderate storm",
@@ -80,9 +80,9 @@ impl Weather {
     /// For the row on Date & Time: what the weather goes by.
     pub fn short(&self) -> String {
         match (self.follows(), &self.name) {
-            (true, _) => "Follows this computer".into(),
+            (true, _) => "Follows your computer".into(),
             (false, Some(n)) => n.clone(),
-            (false, None) => "No place yet".into(),
+            (false, None) => "No place set".into(),
         }
     }
 }
@@ -96,7 +96,7 @@ pub struct State {
     said: Option<(String, bool)>,
     /// a call is under way: the page's choices wait for its answer
     busy: bool,
-    /// "Chosen place" was pressed before any place was ever chosen: the search is shown, and nothing has changed yet
+    /// "Chosen location" was pressed before any place was ever chosen: the search is shown, and nothing has changed yet
     choosing: bool,
 }
 
@@ -106,8 +106,8 @@ pub fn installed() -> bool {
 
 pub fn ask(args: &[&str]) -> Result<Weather, String> {
     let all: Vec<&str> = std::iter::once("place").chain(args.iter().copied()).collect();
-    let text = sys::run(PROGRAM, &all).ok_or("The weather did not answer.")?;
-    serde_json::from_str(&text).map_err(|_| "The weather gave an answer Settings cannot read. Update both.".into())
+    let text = sys::run(PROGRAM, &all).ok_or("The weather service isn't responding.")?;
+    serde_json::from_str(&text).map_err(|_| "Settings couldn't read the weather service's answer. Update both apps.".into())
 }
 
 /// The page's own reading, and the row on Date & Time.
@@ -153,8 +153,10 @@ impl App {
         let st = &mut self.weather;
         let mut follows = w.follows();
         ui::group(ui, pal, Some("Location"), |ui| {
-            let sub = "From your IP address only, looked up at beaconDB, every few hours. No Wi-Fi networks are read. Nothing is asked while a VPN is on";
-            ui::row(ui, pal, true, "Use this computer's location", Some(sub), |ui| {
+            let sub =
+                "Based only on your IP address, looked up at beaconDB every few hours. Wi-Fi networks aren't read. Nothing is looked up \
+                 while a VPN is on";
+            ui::row(ui, pal, true, "Use your computer's location", Some(sub), |ui| {
                 if ui::switch(ui, pal, &mut follows).changed() && !st.busy {
                     // off: back to the place that was chosen once, else to the time zone's
                     call = words(&[if follows {
@@ -168,16 +170,16 @@ impl App {
             });
             if w.follows() {
                 if let Some(n) = &w.name {
-                    ui::row(ui, pal, false, "Place", Some("Rough: the city or the region"), |ui| {
+                    ui::row(ui, pal, false, "Place", Some("Approximate: the city or region"), |ui| {
                         ui.label(RichText::new(n).color(pal.dim));
                     });
                 }
                 return;
             }
             let chosen = w.mode.as_deref() == Some("manual") || st.choosing;
-            let name = w.name.as_deref().filter(|_| !st.choosing).unwrap_or("Search for it below");
+            let name = w.name.as_deref().filter(|_| !st.choosing).unwrap_or("Search for a place below");
             ui::row(ui, pal, false, "Place", Some(name), |ui| {
-                match ui::segmented(ui, pal, &["From time zone", "Chosen place"], usize::from(chosen)) {
+                match ui::segmented(ui, pal, &["From time zone", "Chosen location"], usize::from(chosen)) {
                     Some(0) if st.choosing => st.choosing = false,
                     Some(0) if !st.busy => call = words(&["timezone"]),
                     Some(1) if w.chosen.is_none() => st.choosing = true,
@@ -188,7 +190,7 @@ impl App {
             if !chosen {
                 return;
             }
-            ui::row(ui, pal, false, "Another place", Some("A city. What you type goes to Open-Meteo when you search"), |ui| {
+            ui::row(ui, pal, false, "Another place", Some("Enter a city. What you type is sent to Open-Meteo when you search"), |ui| {
                 let go = ui::action(ui, pal, "Search").clicked();
                 let field = ui::field(ui, pal, &mut st.query, "Search for a city", 200.0, false).accessible_name("City");
                 let enter = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
@@ -220,7 +222,7 @@ impl App {
         if let Some(by) = &w.warned_by {
             ui::group(ui, pal, Some("Severe weather"), |ui| {
                 let about = format!(
-                    "Issued by: {by}. The weather's card lists them; a notification comes once for a severe one, also during a game"
+                    "Issued by: {by}. The weather card lists them. You get one notification for each severe warning, even during a game"
                 );
                 let now = WARNINGS.iter().position(|s| *s == w.warnings).unwrap_or(2);
                 ui::row(ui, pal, true, "Official warnings", Some(&about), |ui| {
@@ -234,8 +236,8 @@ impl App {
         }
         ui::group(ui, pal, Some("Northern and southern lights"), |ui| {
             let about =
-                "Right of the weather. It says how disturbed the Earth's magnetic field is, from 0 to 9: the higher, the farther from \
-                         the poles the lights reach. NOAA is asked for it only while this is on";
+                "Shown to the right of the weather. It measures how disturbed the Earth's magnetic field is, from 0 to 9. The higher it \
+                 is, the farther from the poles the lights reach. It's requested from NOAA only while this is on";
             let now = KP_SHOW.iter().position(|s| *s == w.kp.show).unwrap_or(0);
             ui::row(ui, pal, true, "Kp index in the top bar", Some(about), |ui| {
                 if let Some(i) = ui::segmented(ui, pal, &["Off", "Always", "From a level"], now) {
@@ -245,7 +247,7 @@ impl App {
                 }
             });
             if now == 2 {
-                ui::row(ui, pal, false, "Level", Some("Below it, only the weather's card has the index"), |ui| {
+                ui::row(ui, pal, false, "Level", Some("Below this level, only the weather card shows the index"), |ui| {
                     let level = |n: u8| KP_LEVELS[usize::from(n.clamp(1, 9)) - 1];
                     let list =
                         egui::ComboBox::from_id_salt("kp-level").selected_text(level(w.kp.from)).width(200.0_f32.min(ui.available_width()));
@@ -263,13 +265,13 @@ impl App {
         });
         let mut time = false;
         ui::group(ui, pal, Some("Time"), |ui| {
-            time = ui::nav_row(ui, pal, true, "Time zone", Some("Can follow this computer's location too"), |_| {});
+            time = ui::nav_row(ui, pal, true, "Time zone", Some("Can also follow your computer's location"), |_| {});
         });
         ui::footnote(
             ui,
             pal,
-            "The weather services see your IP address, as every website does, and get the place rounded to two decimals, about 1 km. \
-             The weather in the top bar follows a change here within a minute.",
+            "The weather services see your IP address, as every website does, and get the place rounded to two decimals (about 1 km). The \
+             weather in the top bar updates within a minute of a change here.",
         );
         if let Some(args) = call {
             self.ask_weather(ctx, args);
@@ -296,8 +298,8 @@ mod tests {
         );
         assert!(!w.follows() && w.short() == "Denver" && w.results[0].name == "Oslo, Norway");
         let w = weather(r#"{"mode":null,"name":null,"units":"metric"}"#);
-        assert_eq!(w.short(), "No place yet");
-        assert_eq!(weather(r#"{"mode":"auto","name":"Oslo","units":"us"}"#).short(), "Follows this computer");
+        assert_eq!(w.short(), "No place set");
+        assert_eq!(weather(r#"{"mode":"auto","name":"Oslo","units":"us"}"#).short(), "Follows your computer");
         assert_eq!((&w.kp, &w.warned_by), (&Kp::default(), &None));
         assert_eq!(weather(r#"{"mode":"auto","name":"Oslo","units":"us","kp":{"show":"from","from":7}}"#).kp.from, 7);
     }
@@ -308,7 +310,7 @@ mod tests {
         let mut app = App::bare();
         app.data.weather = Some(weather(r#"{"mode":"timezone","name":"Denver","units":"metric"}"#));
         (app.weather.busy, app.weather.choosing) = (true, true);
-        app.weather_answered(Err("The weather did not answer.".into()));
+        app.weather_answered(Err("The weather service isn't responding.".into()));
         assert!(!app.weather.busy && app.weather.choosing && app.weather.said.as_ref().is_some_and(|s| s.1));
         assert_eq!(app.data.weather.as_ref().unwrap().short(), "Denver");
         let found = r#"{"mode":"timezone","name":"Denver","units":"metric","results":[{"name":"Oslo, Norway","lat":59.91,"lon":10.75}]}"#;

@@ -9,7 +9,7 @@ use crate::osk;
 
 /// What the login screen says while a power button asks, one of the longest lines under the field; and the lock's longest.
 const ASKS: &str = "Shut down now? Click again or press Enter to confirm, or Esc to cancel";
-const WRONG: &str = "Wrong password: wait 9999 s";
+const WRONG: &str = "Wrong password. Wait 9999 s";
 
 /// Letters smaller than this are hard to read.
 pub const LEAST: f32 = 12.0;

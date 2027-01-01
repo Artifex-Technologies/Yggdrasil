@@ -104,7 +104,8 @@ impl Ctx<'_> {
         let live = |w: &&String| w.starts_with("archiso") || *w == "copytoram" || w.starts_with("copytoram=");
         if let Some(word) = self.os.kernel_options.iter().find(live) {
             return stop(format!(
-                "the kernel options hold {word}, a word of the live medium's: the installed system would look for the medium at every start"
+                "the kernel options contain {word}, which belongs to the installer. The installed system would look for the USB stick \
+                 every time it starts"
             ));
         }
         let mut words = self.os.kernel_options.clone();
@@ -145,7 +146,7 @@ impl Ctx<'_> {
             .iter()
             .map(|p| format!("{p}.preset"))
             .filter(|name| !read.iter().any(|l| l[0] == name && l[1] == "default"))
-            .map(|name| format!("{name} (default): its settings could not be read"))
+            .map(|name| format!("{name} (default): couldn't read its settings"))
             .collect();
         for l in &read {
             let hooks: Vec<&str> = l[2].split_whitespace().collect();
@@ -158,7 +159,8 @@ impl Ctx<'_> {
         }
         wrong.sort();
         stop(format!(
-            "the new system's start-up images would not open the encrypted disk, which needs the systemd and sd-encrypt hooks (its /etc/mkinitcpio.conf, the drop-ins in /etc/mkinitcpio.conf.d and its presets choose them): {}",
+            "the new system's startup images wouldn't unlock the encrypted disk, which needs the systemd and sd-encrypt hooks (set in \
+             its /etc/mkinitcpio.conf, the drop-ins in /etc/mkinitcpio.conf.d, and its presets): {}",
             wrong.join("; ")
         ))
     }
@@ -173,9 +175,9 @@ impl Ctx<'_> {
         let mut names: Vec<String> =
             py::listdir(&dir).unwrap_or_default().into_iter().filter(|n| n.len() > ".preset".len() && n.ends_with(".preset")).collect();
         names.sort();
-        let none = "the system's start-up presets make no unified kernel image";
+        let none = "the system's startup presets don't create a unified kernel image";
         if names.is_empty() {
-            return stop(format!("{none}: /etc/mkinitcpio.d has none"));
+            return stop(format!("{none}: /etc/mkinitcpio.d doesn't have any"));
         }
         let folder = format!("{UKIS}/{}-", self.os.id);
         let mut ukis = vec![];
@@ -186,12 +188,12 @@ impl Ctx<'_> {
             let uki = match preset_value(&text, "default_uki") {
                 Some(uki) if named(&uki) => uki,
                 None if image.is_some() => format!("{folder}{}.efi", &name[..name.len() - ".preset".len()]),
-                _ => return stop(format!("{none}: {name} has no default_uki at {folder}<kernel>.efi")),
+                _ => return stop(format!("{none}: {name} doesn't have a default_uki at {folder}<kernel>.efi")),
             };
             if let Some(image) = image {
                 let parent = py::dirname(&image);
                 if !py::isdir(&self.t(&parent)) {
-                    return stop(format!("the start-up preset {name} puts its image in {parent}, which is not there"));
+                    return stop(format!("the startup preset {name} puts its image in {parent}, which doesn't exist"));
                 }
             }
             ukis.push((name, uki));
@@ -219,7 +221,7 @@ impl Ctx<'_> {
     /// menu.
     pub(crate) fn ukis_made(&self, ukis: &[(String, String)]) -> R<()> {
         match ukis.iter().find(|(_, uki)| !py::isfile(&self.t(uki))) {
-            Some((name, uki)) => stop(format!("the start-up preset {name} made no unified kernel image at {uki}")),
+            Some((name, uki)) => stop(format!("the startup preset {name} didn't create a unified kernel image at {uki}")),
             None => Ok(()),
         }
     }
@@ -283,7 +285,7 @@ impl Ctx<'_> {
             let name = self.os.name.clone();
             self.say(
                 "INFO",
-                &format!("an earlier {name} install's start-up files are removed from the EFI partition: {}", gone.join(", ")),
+                &format!("removing an earlier {name} installation's startup files from the EFI partition: {}", gone.join(", ")),
             )?;
         }
         write_synced(&format!("{esp}/{ON_ESP}"), &program)?;
@@ -309,7 +311,7 @@ impl Ctx<'_> {
     pub(crate) fn loader_settings(&mut self, kept: bool) -> R<()> {
         let esp = self.t(self.layout.esp);
         if !self.loader_is_the_packages() {
-            return stop(format!("systemd-boot is not on the EFI partition: {ON_ESP} is missing there, or is not the new system's"));
+            return stop(format!("systemd-boot isn't on the EFI partition ({ON_ESP} is missing or isn't the new system's)"));
         }
         let id = self.os.id.clone();
         let conf = format!("{esp}/loader/loader.conf");
@@ -318,13 +320,13 @@ impl Ctx<'_> {
             std::fs::copy(&conf, &before).map_err(|e| py::oserror(&e, &before))?;
             self.say(
                 "INFO",
-                &format!("the EFI partition's loader.conf is replaced; the one it had is kept as loader/loader.conf.before-{id}"),
+                &format!("the EFI partition's loader.conf is replaced. The old one is kept as loader/loader.conf.before-{id}"),
             )?;
         }
         write_synced(&conf, format!("timeout 2\neditor no\ndefault {id}-*.efi\n").as_bytes())?;
         let r = self.inside(&strings(&["systemctl", "enable", UPDATE_UNIT]), None, false)?;
         if r.code != 0 {
-            self.say("WARN", &format!("{UPDATE_UNIT} could not be enabled: systemd-boot is not updated with systemd until it is"))?;
+            self.say("WARN", &format!("couldn't turn on {UPDATE_UNIT}. Until it's on, systemd-boot isn't updated along with systemd"))?;
         }
         Ok(())
     }

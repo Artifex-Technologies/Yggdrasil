@@ -187,7 +187,8 @@ fn a_failed_install_says_where_to_look() {
     w.offers(&[], &[("ANSWER", "install"), ("APPS_RC", "1")]);
     let calls = w.calls();
     assert!(
-        calls.contains("[Could not install Razer] [Agora can install it too. Details: ~/.local/state/yggdrasil/device-offers.log]"),
+        calls
+            .contains("[Couldn't install Razer] [You can also install it from Agora. Details: ~/.local/state/yggdrasil/device-offers.log]"),
         "{calls}"
     );
 }
@@ -201,7 +202,7 @@ fn several_devices_one_question() {
     let calls = w.calls();
     let q = World::questions(&calls);
     assert_eq!(q.len(), 1, "{calls}");
-    assert!(q[0].contains("[Software for your devices] [Found on this computer: Razer, Corsair keyboards and mice."), "{}", q[0]);
+    assert!(q[0].contains("[Software for your devices] [Found on your computer: Razer, Corsair keyboards and mice."), "{}", q[0]);
     assert!(calls.contains("os-apps [install] [razer] [ckb-next]\n"), "{calls}");
 }
 

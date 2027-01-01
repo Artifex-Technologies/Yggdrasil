@@ -51,17 +51,17 @@ pub fn load(controls: Vec<Control>) -> Vec<State> {
 
 /// Turns a switch on or off.
 pub fn set_switch(c: &Control, on: bool) -> Result<(), String> {
-    run(&c.command, &[if on { "on" } else { "off" }]).map(|_| ()).ok_or_else(|| format!("{}: could not change it", c.label))
+    run(&c.command, &[if on { "on" } else { "off" }]).map(|_| ()).ok_or_else(|| format!("Couldn't change “{}”", c.label))
 }
 
 /// Picks an option of a choice.
 pub fn set_choice(c: &Control, option: &str) -> Result<(), String> {
-    run(&c.command, &["set", option]).map(|_| ()).ok_or_else(|| format!("{}: could not change it", c.label))
+    run(&c.command, &["set", option]).map(|_| ()).ok_or_else(|| format!("Couldn't change “{}”", c.label))
 }
 
 /// Runs a button's command; what it prints (if anything) is returned to show.
 pub fn act(c: &Control) -> Result<String, String> {
-    run(&c.command, &[]).ok_or_else(|| format!("{}: it did not work", c.label))
+    run(&c.command, &[]).ok_or_else(|| format!("“{}” didn't work", c.label))
 }
 
 #[cfg(test)]

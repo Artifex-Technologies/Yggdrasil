@@ -32,9 +32,9 @@ pub fn main() {
             });
         }
         let _ = c.spawn();
-        say("Screen reader on", "Super+Alt+S turns it off")
+        say("Screen reader on", "Press Super+Alt+S to turn it off")
     } else {
-        say("No screen reader installed", "Settings > Apps > Optional software: Accessibility (Orca)");
+        say("No screen reader installed", "To get Orca, go to Settings > Apps > Optional software");
         1
     };
     std::process::exit(code)

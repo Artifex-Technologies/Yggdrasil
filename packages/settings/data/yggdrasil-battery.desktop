@@ -1,7 +1,7 @@
 [Desktop Entry]
 Type=Application
 Name=Battery
-Comment=The battery in the top bar, and low-battery warnings
+Comment=Shows the battery in the top bar and warns you when it's low
 Exec=/usr/lib/yggdrasil/battery watch
 NoDisplay=true
 OnlyShowIn=Yggdrasil;

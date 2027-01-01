@@ -212,7 +212,7 @@ fn row_of(ui: &mut egui::Ui, pal: &Palette, all: &[Tile], wide: f32) -> Option<(
         p.galley(pos2(left, rect.top() + 42.0 - big.size().y / 2.0), big, pal.text);
         p.text(pos2(end + 4.0, rect.top() + 45.0), Align2::LEFT_CENTER, unit, FontId::proportional(13.0), pal.dim);
         p.text(pos2(left, rect.top() + 66.0), Align2::LEFT_CENTER, &t.line, FontId::proportional(11.5), pal.dim);
-        if resp.on_hover_text("Open its page").clicked() {
+        if resp.on_hover_text("Show in Performance").clicked() {
             to = Some((t.to, ui.memory(|m| m.has_focus(id))));
         }
     }
@@ -390,7 +390,7 @@ impl App {
 
     fn computer(&self, ui: &mut egui::Ui, pal: &Palette, data: &Data) {
         let t = tones(pal);
-        ui.label(RichText::new("This computer").size(17.0).strong());
+        ui.label(RichText::new("Your computer").size(17.0).strong());
         ui.add_space(10.0);
         part(ui, pal, t.cpu, "Processor", &self.cpu_info.model, &cores(&self.cpu_info));
         let m = &data.sys.mem;
@@ -404,14 +404,16 @@ impl App {
             };
             // (its number, where there is more than one)
             let what = name.split_once(' ').map_or(what.to_string(), |(_, n)| format!("{what} {n}"));
-            let own = g.dedicated_total.filter(|_| g.integrated != Some(true)).map(|m| format!("{} of its own memory", gib(m)));
+            let own = g.dedicated_total.filter(|_| g.integrated != Some(true)).map(|m| format!("{} dedicated memory", gib(m)));
             part(ui, pal, t.gpu, &what, &g.name, &own.unwrap_or_default());
         }
         for d in &data.sys.disks {
             let name = if d.model.is_empty() { &d.name } else { &d.model };
             part(ui, pal, t.disk, "Storage", name, &format!("{}, {}", human_size(d.size), d.kind));
             if data.health.get(&d.name).is_some_and(|h| !h.wrong.is_empty()) {
-                ui.add(egui::Label::new(RichText::new("This disk reports a problem: see Performance.").size(12.0).color(pal.red)).wrap());
+                ui.add(
+                    egui::Label::new(RichText::new("This disk is reporting a problem. See Performance.").size(12.0).color(pal.red)).wrap(),
+                );
                 ui.add_space(12.0);
             }
         }
@@ -562,7 +564,7 @@ impl App {
             if self.tab == Tab::Details {
                 ui.add_space(4.0);
                 let tree = widgets::switch(ui, pal, &mut self.tree).accessible_name("Tree");
-                tree.on_hover_text("Each process under the one that started it");
+                tree.on_hover_text("Show each process under the one that started it");
                 ui.label("Tree");
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {

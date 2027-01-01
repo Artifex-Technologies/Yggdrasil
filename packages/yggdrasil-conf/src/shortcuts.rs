@@ -215,7 +215,7 @@ pub fn group(key: &str, what: &str) -> &'static str {
         "Screenshots"
     } else if has(&["desktop", "workspace"]) {
         "Desktops"
-    } else if has(&["window", "maximize", "minimize", "full screen", "half", "tile", "snap"]) {
+    } else if has(&["window", "task view", "maximize", "minimize", "full screen", "half", "tile", "snap"]) {
         "Windows"
     } else if has(&["lock", "start menu", "notification", "calendar", "settings", "running programs", "shortcuts", "log out", "power"]) {
         "System"
@@ -413,10 +413,11 @@ mod tests {
     fn find_my_mouse_reads_as_a_double_tap() {
         let mut find = b(4, "Control_L", "Find my mouse (press Ctrl twice)");
         find.release = true;
-        let list = list(&[find, b(65, "Z", "Window zones for the window in front")]);
+        let list = list(&[find, b(65, "Z", "Window zones for the active window")]);
         let get = |k: &str| list.iter().find(|s| s.keys == k).map(|s| (s.what.clone(), s.group));
         assert_eq!(get("Ctrl twice"), Some(("Find my mouse".into(), "Mouse")));
-        assert_eq!(get("Win + Shift + Z"), Some(("Window zones for the window in front".into(), "Windows")));
+        assert_eq!(get("Win + Shift + Z"), Some(("Window zones for the active window".into(), "Windows")));
+        assert_eq!(group("Tab", "Task view (not available yet)"), "Windows");
     }
 
     #[test]

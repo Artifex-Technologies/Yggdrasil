@@ -77,7 +77,7 @@ fn the_files_are_one_stop_for_tab() {
             let on = around(&mut w, Modifiers::NONE);
             let files: Vec<_> = on.iter().filter(|n| n.ends_with(".txt") || *n == "deep" || *n == "Files").collect();
             assert_eq!(files, ["a.txt"], "{on:?}");
-            let others = ["New folder or file", "Menu", "Type a location", "My User Home"]
+            let others = ["New folder or file", "Menu", "Type a location", "Home"]
                 .iter()
                 .chain(["Name", "Size"].iter().filter(|_| view == ViewMode::Details));
             for other in others {

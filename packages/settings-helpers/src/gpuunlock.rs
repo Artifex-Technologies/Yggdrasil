@@ -46,10 +46,10 @@ pub const ENTRY_TITLE: &str = "Labyrinth Linux, graphics card unlock (one try)";
 pub const PARAM: &str = "turing_unlock.targets=";
 /// The reason `status` gives with the state `systemd-boot`
 pub const SYSTEMD_BOOT_REASON: &str =
-    "This computer starts through systemd-boot, and the one-try start is made for GRUB's boot menu only: arming is refused";
+    "Your computer starts with systemd-boot, and the one-try start works only with GRUB's boot menu, so it can't be armed";
 /// The reason `status` gives with the state `armed` on systemd-boot, for an arming an earlier version made there
 pub const SYSTEMD_BOOT_ARMED_REASON: &str =
-    "Armed earlier, but this computer starts through systemd-boot: its boot menu has no one-try entry to pick; canceling ends the arming and its power hold";
+    "Armed earlier, but your computer starts with systemd-boot, and its boot menu has no one-try entry to choose. Canceling ends the arming and its temporary power limit";
 const MODULE_FIRMWARE: &str = "/usr/lib/firmware/turing-unlock/610.43.03";
 const MODULE_DROPIN: &str = "/etc/mkinitcpio.conf.d/zz-turing-unlock.conf";
 const METHODS: &[&str] = &["turing-unlock-module"];
@@ -950,13 +950,13 @@ impl Gpu {
     fn module_problem(&self) -> R<Option<String>> {
         let (code, out) = self.run(&["modinfo", "-F", "filename", "turing_unlock"], 10)?;
         if code != 0 || pycompat::strip(&out).is_empty() {
-            return Ok(Some("The turing_unlock module is not installed (Labyrinth OS docs/GPU_UNLOCK.md, \"How to use it\")".into()));
+            return Ok(Some("The turing_unlock module isn't installed (Labyrinth OS docs/GPU_UNLOCK.md, \"How to use it\")".into()));
         }
         if !Path::new(&self.at(MODULE_FIRMWARE)).is_dir() {
-            return Ok(Some("The turing_unlock firmware is not installed".into()));
+            return Ok(Some("The turing_unlock firmware isn't installed".into()));
         }
         if !is_file(&self.at(MODULE_DROPIN)) {
-            return Ok(Some("The start-up image is not set to load turing_unlock before the graphics driver".into()));
+            return Ok(Some("The startup image isn't set to load turing_unlock before the graphics driver".into()));
         }
         Ok(None)
     }
@@ -976,7 +976,7 @@ impl Gpu {
         let (timeout, style) = (value("GRUB_TIMEOUT").unwrap_or_default(), value("GRUB_TIMEOUT_STYLE"));
         let zero = !timeout.is_empty() && timeout.chars().all(|c| pycompat::decimal(c).is_some()) && pycompat::int(&timeout) == Some(0);
         if style.as_deref() == Some("hidden") || zero {
-            return Some("The boot menu is hidden, so the one-try entry could not be picked at the restart".into());
+            return Some("The boot menu is hidden, so you can't choose the one-try entry when you restart".into());
         }
         None
     }
@@ -993,7 +993,7 @@ impl Gpu {
             }
         };
         if opt_truthy(b.get("quick")) || !opt_truthy(sub_dict(&b, "check")?.get("ok")) || !opt_truthy(b.get("mma_f16_acc_f32")) {
-            return Ok(Some("The locked baseline is not a full, correct run: run gpuunlock bench --baseline again".into()));
+            return Ok(Some("The locked baseline isn't a full, correct run: run gpuunlock bench --baseline again".into()));
         }
         let card = self.nvidia_card();
         let same = |k: &str, mine: Option<&String>| match (b.get(k), mine) {
@@ -1028,12 +1028,12 @@ impl Gpu {
         let s = |t: &str| Value::String(t.into());
         let Some(card) = self.nvidia_card() else { return e("no-nvidia", s("No NVIDIA graphics card"), None, None) };
         if card.vbios.is_none() || card.driver_series.is_none() {
-            return e("unsupported", s("The NVIDIA driver is not loaded, so the card's firmware version cannot be read"), Some(card), None);
+            return e("unsupported", s("The NVIDIA driver isn't loaded, so the card's firmware version can't be read"), Some(card), None);
         }
         let entries = match self.load_table() {
             Ok(t) => t,
             Err(why) => {
-                return e("unsupported", s(&format!("The support table is not valid ({why}); nothing is offered")), Some(card), None)
+                return e("unsupported", s(&format!("The support table isn't valid ({why}), so nothing is offered")), Some(card), None)
             }
         };
         let Some(entry) = matching(&card, &entries) else {
@@ -1053,13 +1053,13 @@ impl Gpu {
                 // armed by an earlier version: there is no entry to pick
                 return e("armed", s(SYSTEMD_BOOT_ARMED_REASON), Some(card), Some(entry));
             }
-            return e("armed", s(&format!("Pick \"{ENTRY_TITLE}\" in the boot menu at the next restart")), Some(card), Some(entry));
+            return e("armed", s(&format!("Choose \"{ENTRY_TITLE}\" in the boot menu the next time you restart")), Some(card), Some(entry));
         }
         if Path::new(&self.sp("trying")).exists() {
-            return e("armed", s("This start is the attempt; it is checked once the desktop is up"), Some(card), Some(entry));
+            return e("armed", s("This start is the attempt. It's checked once the desktop has started"), Some(card), Some(entry));
         }
         if !sd && self.secure_boot() {
-            return e("secure-boot", s("Needs Secure Boot off: the unlock module is not signed"), Some(card), Some(entry));
+            return e("secure-boot", s("Secure Boot has to be off because the unlock module isn't signed"), Some(card), Some(entry));
         }
         if let Some(live @ ("unlocked" | "throttled")) = state {
             if st.get("boot_id").and_then(|v| v.as_str()) == Some(self.boot_id().as_str()) {
@@ -1138,7 +1138,7 @@ impl Gpu {
         if code == 0 && !pycompat::strip(&out).is_empty() {
             let busy = pmon_busy(&out)?;
             if !busy.is_empty() {
-                return Ok(Some(format!("programs are computing on the card: {}", busy.join(", "))));
+                return Ok(Some(format!("apps are computing on the card: {}", busy.join(", "))));
             }
         } else {
             let (code, out) = self.run(&["nvidia-smi", "--query-compute-apps=pid,process_name", "--format=csv,noheader"], 15)?;
@@ -1148,7 +1148,7 @@ impl Gpu {
                     .filter(|l| !pycompat::strip(l).is_empty())
                     .map(|l| pycompat::strip(l.rsplit(',').next().unwrap_or("")))
                     .collect();
-                return Ok(Some(format!("programs are computing on the card: {}", names.join(", "))));
+                return Ok(Some(format!("apps are computing on the card: {}", names.join(", "))));
             }
         }
         self.ollama_models()
@@ -1256,7 +1256,7 @@ impl Gpu {
         }
         let card = ev.card.expect("a supported card");
         let Some(entry_text) = one_try_entry(read_text(&self.grub_cfg).as_deref(), &card.bdf) else {
-            return Ok(self.refuse("not armed: the boot menu's first entry is not one plain Linux entry to copy", 2));
+            return Ok(self.refuse("not armed: the boot menu's first entry isn't a single plain Linux entry that can be copied", 2));
         };
         let (code, snap) = self.run(
             &[
@@ -1284,7 +1284,7 @@ impl Gpu {
             remove(&self.sp("power-hold"))?;
             self.remove_entry()?;
             self.log(&format!("arm stopped: {why}; put back"))?;
-            Ok(self.refuse(&format!("not armed: {why}; everything was put back"), 1))
+            Ok(self.refuse(&format!("not armed: {why}. Everything was restored"), 1))
         };
         let attempt = || -> Result<i32, StepErr> {
             let before = read_text(&self.grub_cfg);
@@ -1295,7 +1295,7 @@ impl Gpu {
             {
                 let detail =
                     if code != 0 { py::last_chars(&out, 200) } else { "its first entry changed or the new entry is missing".into() };
-                return put_back(&format!("the boot menu did not come out as expected ({detail})"));
+                return put_back(&format!("the boot menu wasn't written as expected ({detail})"));
             }
             let mut hold = Map::new();
             hold.insert("watts".into(), Value::Null);
@@ -1305,7 +1305,7 @@ impl Gpu {
             for unit in UNITS {
                 let (code, out) = self.run(&["systemctl", "enable", unit], 30)?;
                 if code != 0 {
-                    return put_back(&format!("{unit} could not be enabled ({})", py::last_chars(&out, 200)));
+                    return put_back(&format!("{unit} couldn't be enabled ({})", py::last_chars(&out, 200)));
                 }
             }
             let mut armed = Map::new();
@@ -1328,7 +1328,7 @@ impl Gpu {
         }
         self.log(&format!("armed: the one-try entry is in the boot menu (snapshot {snap}, {})", card.bdf))?;
         self.say(&format!(
-            "Armed. At the next restart pick \"{ENTRY_TITLE}\" in the boot menu; any other choice starts normally. Snapshot {snap} was taken first."
+            "Armed. The next time you restart, choose \"{ENTRY_TITLE}\" in the boot menu. Any other choice starts normally. Restore point {snap} was created first."
         ));
         Ok(0)
     }
@@ -1344,7 +1344,7 @@ impl Gpu {
         self.remove_entry()?;
         remove(&self.sp("power-hold"))?;
         self.log("disarmed by the owner")?;
-        self.say("Canceled: the next restart is a normal one.");
+        self.say("Canceled. The next restart will be a normal one.");
         Ok(0)
     }
 
@@ -1354,7 +1354,7 @@ impl Gpu {
         }
         let mut st = read_json(&self.sp("state.json")).unwrap_or_default();
         if st.get("state").and_then(|v| v.as_str()) != Some("failed") {
-            return Ok(self.refuse("the unlock is not switched off by a failure", 0));
+            return Ok(self.refuse("the unlock wasn't turned off by a failure", 0));
         }
         st.insert("state".into(), Value::String("idle".into()));
         st.remove("why");
@@ -1368,10 +1368,10 @@ impl Gpu {
             return Ok(1);
         }
         if Path::new(&self.sp("armed")).exists() || Path::new(&self.sp("trying")).exists() {
-            return Ok(self.refuse("an attempt is pending: the power hold stays until it is checked", 2));
+            return Ok(self.refuse("an attempt is pending, so the temporary power limit stays until it's checked", 2));
         }
         if !self.hold_on() {
-            return Ok(self.refuse("no power hold is set", 0));
+            return Ok(self.refuse("no temporary power limit is set", 0));
         }
         remove(&self.sp("power-hold"))?;
         self.log("power hold ended by the owner: each mode's own limit applies again")?;
@@ -1401,9 +1401,9 @@ impl Gpu {
                 let mut last = Map::new();
                 last.insert("time".into(), tr.get("time").cloned().unwrap_or(Value::Null));
                 last.insert("result".into(), Value::String("failed".into()));
-                last.insert("why".into(), Value::String("did not reach the desktop".into()));
+                last.insert("why".into(), Value::String("didn't reach the desktop".into()));
                 let when = tr.get("time").map(json::py_str).unwrap_or_else(|| "?".into());
-                self.fail(&format!("The last attempt ({when}) did not reach the desktop. The unlock is off."), Value::Object(last))?;
+                self.fail(&format!("The last attempt ({when}) didn't reach the desktop. The unlock is off."), Value::Object(last))?;
                 t = None;
             }
         }
@@ -1440,7 +1440,7 @@ impl Gpu {
     fn bench_binary(&self) -> R<Result<String, String>> {
         let Some(src) = self.bench_source() else { return Ok(Err("the benchmark's source is missing (gpuunlock-bench.cu)".into())) };
         let Some(nvcc) = which("nvcc").or_else(|| is_file(NVCC).then(|| NVCC.to_string())) else {
-            return Ok(Err("the CUDA toolkit is not installed (pacman -S cuda): the benchmark is compiled with its nvcc".into()));
+            return Ok(Err("the CUDA toolkit isn't installed (pacman -S cuda). The benchmark is compiled with its nvcc".into()));
         };
         let source = fs::read(&src).map_err(|e| OsErr::new(&e, Some(&src)))?;
         let digest = ring::digest::digest(&ring::digest::SHA256, &source);
@@ -1469,7 +1469,7 @@ impl Gpu {
                 remove(&part)?;
                 let tail = py::last_chars(&msg, 200);
                 return Ok(Err(format!(
-                    "the benchmark did not compile ({})",
+                    "the benchmark didn't compile ({})",
                     if tail.is_empty() { "no program came out".into() } else { tail }
                 )));
             }
@@ -1518,11 +1518,11 @@ impl Gpu {
             return Ok((false, None, why));
         }
         let Some(card) = self.nvidia_card() else {
-            return Ok((false, None, "The module reports the unlock, but the card is not visible to the driver".into()));
+            return Ok((false, None, "The module reports the unlock, but the card isn't visible to the driver".into()));
         };
         let res = match self.run_bench(&card.bdf, false)? {
             Ok(r) => r,
-            Err(why) => return Ok((false, None, format!("The module reports the unlock, but it could not be checked: {why}"))),
+            Err(why) => return Ok((false, None, format!("The module reports the unlock, but it couldn't be checked: {why}"))),
         };
         let Value::Object(res) = res else { return Err(no_get(&res)) };
         judge(read_json(&self.sp("baseline.json")).as_ref(), &res)
@@ -1658,7 +1658,7 @@ impl Gpu {
             if !matches!(limits, Some((l, d)) if (l - d).abs() <= 1.0) {
                 let (l, d) = limits.map(|(l, d)| (float_str(l), float_str(d))).unwrap_or(("None".into(), "None".into()));
                 return Ok(self.refuse(
-                    &format!("the card is at {l} W; the baseline is measured at its default {d} W (Settings > Power, or the power hold)"),
+                    &format!("the card is at {l} W; the baseline is measured at its default {d} W (Settings > Power, or the temporary power limit)"),
                     2,
                 ));
             }
@@ -1809,7 +1809,7 @@ fn unsupported_reason(card: &Card, entries: &[Map]) -> String {
     }
     if let Some(first) = same.first() {
         let status = first.get("status").map(json::py_str).unwrap_or_else(|| "not experimental".into());
-        return format!("The entry for {mine} is marked {status}, so the unlock is not offered");
+        return format!("The entry for {mine} is marked {status}, so the unlock isn't offered");
     }
     let tested: Vec<String> = entries
         .iter()
@@ -1951,7 +1951,7 @@ pub fn module_result(kernel_log: &str) -> (bool, String) {
         return (false, format!("The module reported: {}", py::take_chars(bad, 160)));
     }
     match lines.last() {
-        None => (false, "The module did not run at this start (it must be in the start-up image)".into()),
+        None => (false, "The module didn't run at this start (it must be in the startup image)".into()),
         Some(l) => (false, format!("The module gave no result ({})", py::take_chars(l, 120))),
     }
 }
@@ -2000,7 +2000,7 @@ pub fn judge(baseline: Option<&Map>, now: &Map) -> R<(bool, Option<f64>, String)
         return Ok((false, None, "No locked baseline to compare with (gpuunlock bench --baseline)".into()));
     };
     if opt_truthy(now.get("quick")) || opt_truthy(baseline.get("quick")) {
-        return Ok((false, None, "A quick run measures nothing; the full benchmark is needed".into()));
+        return Ok((false, None, "A quick run doesn't measure anything. The full benchmark is needed".into()));
     }
     let vals = (
         float_of(baseline.get("mma_f16_acc_f32")),
@@ -2012,7 +2012,7 @@ pub fn judge(baseline: Option<&Map>, now: &Map) -> R<(bool, Option<f64>, String)
         return Ok((false, None, "The benchmark's result is incomplete".into()));
     };
     if !(b.is_finite() && bc.is_finite()) || b <= 0.0 || bc <= 0.0 {
-        return Ok((false, None, "The locked baseline is not usable".into()));
+        return Ok((false, None, "The locked baseline can't be used".into()));
     }
     if !(n.is_finite() && nc.is_finite()) {
         return Ok((false, None, "The benchmark's result is incomplete".into()));
@@ -2022,7 +2022,8 @@ pub fn judge(baseline: Option<&Map>, now: &Map) -> R<(bool, Option<f64>, String)
             false,
             None,
             format!(
-                "The control rate (FP16 accumulate) is {} TFLOPS against {} locked: the card was busy or held back, so the comparison means nothing; measure again",
+                "The control rate (FP16 accumulate) is {} TFLOPS against {} locked: the card was busy or held back, so the comparison \
+                 means nothing. Measure again",
                 fmt_f(nc, 1),
                 fmt_f(bc, 1)
             ),

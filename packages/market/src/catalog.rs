@@ -288,7 +288,10 @@ pub fn parse_omarchy(text: &str, from: &str) -> Result<Catalog, String> {
             let cat = s(p, "category");
             let games = tags.iter().any(|t| t == "games");
             let name = pid.rsplit('.').next().unwrap_or(pid).replace(['-', '_'], " ");
-            let mut note = String::from("An Omarchy shell plugin (QML for Quickshell). It runs unsandboxed with your user's permissions in Omarchy's shell, and the listing's checks are a pattern scan, not an audit.");
+            let mut note = String::from(
+                "An Omarchy shell plugin (QML for Quickshell). It runs in Omarchy's shell with your account's \
+                                         permissions and without a sandbox. The registry checks it with a pattern scan, not an audit.",
+            );
             if !caps.is_empty() {
                 note.push_str(&format!(" Flagged capabilities: {}.", caps.join(", ")));
             }
@@ -398,14 +401,14 @@ fn cache_path(url: &str) -> PathBuf {
 /// Download a catalog (HTTPS only, size-limited) into the cache; returns its text.
 pub fn fetch(url: &str) -> Result<String, String> {
     if !url.starts_with("https://") {
-        return Err("only https:// addresses are accepted".into());
+        return Err("the address has to start with https://".into());
     }
     let out = std::process::Command::new("curl")
         .args(["-fsSL", "--proto", "=https", "--max-time", "60", "--max-filesize", "40000000", url])
         .output()
         .map_err(|e| format!("curl: {e}"))?;
     if !out.status.success() {
-        return Err("could not download it".into());
+        return Err("couldn't download it".into());
     }
     let text = String::from_utf8(out.stdout).map_err(|_| "not text".to_string())?;
     let p = cache_path(url);
@@ -885,7 +888,7 @@ fn aur_updates(repos: &yggdrasil_updates::Check, local: &[String], yay: &str) ->
     let look = std::process::Command::new(yay).arg("-Qua").args(&repos.on).env("LC_ALL", "C").stdin(std::process::Stdio::null()).output();
     let said = match look {
         Ok(said) => said,
-        Err(e) => return (vec![], Some(format!("could not start {yay}: {e}"))),
+        Err(e) => return (vec![], Some(format!("couldn't start {yay}: {e}"))),
     };
     let mut aur = yggdrasil_updates::parse_updates(&String::from_utf8_lossy(&said.stdout), true);
     aur.retain(|u| !theirs(&u.name) && newer(&u.new, &u.old));
@@ -1096,7 +1099,7 @@ pub fn offer(apps: &[Entry], installed: &Installed, e: &Entry) -> Offer {
     }
 }
 
-/// The install command an entry's page shows under Information ("Installing runs: ..."): `install_script`, but none
+/// The install command an entry's page shows under Information ("Installs with: ..."): `install_script`, but none
 /// for an add-on whose parent is not installed. Its page offers no Get then, and does not hand out the command that would
 /// install it by its package alone either.
 pub fn shown_install_script(apps: &[Entry], installed: &Installed, e: &Entry) -> Option<String> {
@@ -1252,7 +1255,7 @@ mod tests {
         let look = |updates: Vec<Update>| {
             let repos = yggdrasil_updates::Check { updates, asked: yggdrasil_updates::Asked::NoAnswer, ..Default::default() };
             let aur = vec![up("spotify", true), up("mesa", true), up("by-hand", true)];
-            found(repos, (aur, Some("it did not answer".into())), &["by-hand".to_string()], &files, info)
+            found(repos, (aur, Some("it didn't respond".into())), &["by-hand".to_string()], &files, info)
         };
         let found = look(vec![up("mesa", false)]);
         let replacing = look(vec![Update { replaces: vec!["old-notes".into()], ..up("saga-git", false) }]);
@@ -1261,7 +1264,7 @@ mod tests {
         // a set of packages is not the one package
         assert_eq!(found.joined, [joined("saga-git", "Notes", "Text in tabs"), joined("gparted", "gparted", "Partitions : all of them")]);
         assert_eq!((found.updates, found.held), (vec![up("mesa", false), up("spotify", true)], vec![up("by-hand", true)]));
-        assert_eq!((found.asked, found.aur_silent.as_deref()), (yggdrasil_updates::Asked::NoAnswer, Some("it did not answer")));
+        assert_eq!((found.asked, found.aur_silent.as_deref()), (yggdrasil_updates::Asked::NoAnswer, Some("it didn't respond")));
         // one that comes in the place of an old package is an update, and not named twice (YGG-542)
         assert_eq!(replacing.joined.iter().map(|j| j.package.as_str()).collect::<Vec<_>>(), ["gparted"]);
         assert!(replacing.updates.iter().any(|u| u.name == "saga-git"));
@@ -1312,10 +1315,10 @@ mod tests {
             Some("unable to CreateHandle: x")
         );
         assert_eq!(look(foreign, 2, "", "").1.as_deref(), Some("yay stopped with an error"));
-        let why = "it takes no more questions from this internet connection for now";
+        let why = "it isn't accepting more requests from your internet connection for now";
         assert_eq!(look(foreign, 1, "", &format!(" \u{1b}[31m->\u{1b}[0m {}\n", &limit[3..])), (vec![], Some(why.into()), did));
         std::fs::remove_dir_all(&d).unwrap();
-        assert!(look_without_yay(&d).1.unwrap().starts_with("could not start "));
+        assert!(look_without_yay(&d).1.unwrap().starts_with("couldn't start "));
     }
 
     fn look_without_yay(gone: &std::path::Path) -> (Vec<Update>, Option<String>) {

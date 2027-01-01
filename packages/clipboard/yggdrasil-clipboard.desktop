@@ -1,7 +1,7 @@
 [Desktop Entry]
 Type=Application
 Name=Clipboard
-Comment=What you copied, and your snippets
+Comment=Clipboard history and snippets
 Exec=yggdrasil-clipboard
 Icon=yggdrasil-clipboard
 Categories=Utility;

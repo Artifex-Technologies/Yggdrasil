@@ -230,18 +230,20 @@ pub fn warning(s: &Series, v: &Verdict) -> (String, String) {
     let span = format!("{:.0} hours", v.hours.max(1.0));
     match s.kind {
         Kind::Process => (
-            format!("Memory keeps growing: {}", s.name),
+            format!("Memory use keeps growing: {}", s.name),
             format!(
-                "{} went from {} to {} over {span} and has not come back down. Restarting it gives the memory back. Details: yggdrasil-leakwatch report",
+                "{} went from {} to {} over {span} and hasn't gone back down. Restart it to free the memory. For details, run: \
+                 yggdrasil-leakwatch report",
                 s.name,
                 human(v.first_kb),
                 human(v.last_kb)
             ),
         ),
         Kind::Buffers => (
-            format!("{} is not giving back its images", s.name),
+            format!("{} isn't freeing memory used by its images", s.name),
             format!(
-                "{} holds {} of images from {} ({} {span} ago). A program that drops images without saying so leaves them there; restarting {} gives the memory back. Details: yggdrasil-leakwatch report",
+                "{} is holding {} of images from {} (it was {} {span} ago). They stay there when an app stops using them without saying \
+                 so. Restart {} to free the memory. For details, run: yggdrasil-leakwatch report",
                 s.holder,
                 human(v.last_kb),
                 s.name,
@@ -405,8 +407,8 @@ Rss:      300 kB
         s.name = "yggdrasil-panel".into();
         let v = judge(&s).unwrap();
         let (title, body) = warning(&s, &v);
-        assert_eq!(title, "yggdrasil-panel is not giving back its images");
-        assert!(body.starts_with("yggdrasil-compo holds 900 MB of images from yggdrasil-panel"), "{body}");
+        assert_eq!(title, "yggdrasil-panel isn't freeing memory used by its images");
+        assert!(body.starts_with("yggdrasil-compo is holding 900 MB of images from yggdrasil-panel"), "{body}");
     }
 
     #[test]

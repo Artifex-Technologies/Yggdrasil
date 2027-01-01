@@ -80,7 +80,7 @@ impl Ctx<'_> {
     /// The whole `--check-medium` run (see the module's text); the exit code.
     pub fn check_medium(&mut self, stop: &dyn Fn() -> bool) -> R<i32> {
         if self.sys.euid() != 0 {
-            self.say("ERROR", "checking the medium needs root")?;
+            self.say("ERROR", "the check needs administrator permission")?;
             return Ok(1);
         }
         let dir = self.host.medium_check.clone();
@@ -93,7 +93,7 @@ impl Ctx<'_> {
             .open(&lock_path)
             .map_err(|e| py::oserror(&e, &lock_path))?;
         if !flock(&lock, libc::LOCK_EX, false) {
-            self.say("INFO", "the medium is being checked already")?;
+            self.say("INFO", "the USB stick is already being checked")?;
             return Ok(0);
         }
         let skipped = |me: &mut Self, why: &str| -> R<i32> {
@@ -153,10 +153,11 @@ impl Ctx<'_> {
         let verdict = std::fs::read_to_string(py::join(&dir, VERDICT)).unwrap_or_default();
         match verdict.split_whitespace().next() {
             Some("bad") => stop(format!(
-                "the system image on this USB stick is damaged (it does not match its checksum): write the {} ISO to the stick again and start over",
+                "the system image on this USB stick is damaged (it doesn't match its checksum). Write the {} ISO to the stick again and \
+                 start over",
                 self.os.name
             )),
-            Some("good") => self.say("INFO", "the USB stick was checked: its system image is whole"),
+            Some("good") => self.say("INFO", "the USB stick was checked, and its system image is intact"),
             _ => Ok(()),
         }
     }

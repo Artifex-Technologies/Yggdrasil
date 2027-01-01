@@ -131,11 +131,11 @@ pub fn kind(name: &str) -> &'static str {
     if name.starts_with("wl") {
         "Wi-Fi"
     } else if usb || name.starts_with("usb") || name.starts_with("rndis") {
-        "USB (a phone, or an adapter)"
+        "USB (phone or adapter)"
     } else if name.starts_with("ww") {
         "Mobile data"
     } else if name.starts_with("bnep") {
-        "Bluetooth (a phone)"
+        "Bluetooth (phone)"
     } else if name.starts_with("en") || name.starts_with("eth") {
         "Ethernet"
     } else {
@@ -157,7 +157,7 @@ pub fn mbit(bytes_per_s: u64) -> String {
 pub fn describe(l: &Link, state: &str) -> String {
     let mut parts: Vec<String> = vec![kind(&l.name).to_string()];
     match l.trust {
-        Some(crate::wifitrust::Level::Untrusted) => parts.push("untrusted network: every protection on".into()),
+        Some(crate::wifitrust::Level::Untrusted) => parts.push("untrusted network, all protections on".into()),
         Some(crate::wifitrust::Level::Trusted) => parts.push("trusted network".into()),
         Some(crate::wifitrust::Level::Home) => parts.push("home network".into()),
         None => {}
@@ -166,17 +166,17 @@ pub fn describe(l: &Link, state: &str) -> String {
         parts.push("not connected".into());
     } else if let Some(why) = &l.poor_why {
         parts.push(match l.good_in {
-            Some(s) if s > 0 => format!("{why}: not used, good again in {} min if it stays so", s.div_ceil(60)),
+            Some(s) if s > 0 => format!("{why}: not used, back in {} min if it stays good", s.div_ceil(60)),
             _ => format!("{why}: not used"),
         });
     } else if state == "active" && l.role != "off" {
         match l.healthy {
-            Some(false) => parts.push("no internet through it now".into()),
+            Some(false) => parts.push("no internet right now".into()),
             Some(true) => {
                 parts.push(mbit(l.rate));
                 match l.weight {
                     Some(w) => parts.push(format!("{w} % of new connections")),
-                    None if l.role == "backup" || l.over_cap => parts.push("waiting as backup".into()),
+                    None if l.role == "backup" || l.over_cap => parts.push("on standby as backup".into()),
                     None => {}
                 }
             }
@@ -235,7 +235,7 @@ fn run(args: Vec<String>) -> Result<(), String> {
         Some(0) => Ok(()),
         // the password dialog was closed
         Some(126) | Some(127) => Err(String::new()),
-        _ => Err(String::from_utf8_lossy(&o.stderr).lines().next().unwrap_or("It could not be changed").to_string()),
+        _ => Err(String::from_utf8_lossy(&o.stderr).lines().next().unwrap_or("Couldn't change this").to_string()),
     }
 }
 
@@ -313,7 +313,7 @@ impl Panel {
             ui.colored_label(pal.red, &self.error);
         }
         let Some(st) = self.shown.clone() else {
-            ui::group(ui, pal, None, |ui| ui::row(ui, pal, true, "Looking at the connections…", None, |_| {}));
+            ui::group(ui, pal, None, |ui| ui::row(ui, pal, true, "Checking your connections…", None, |_| {}));
             return;
         };
         let on = st.state != "off";
@@ -322,21 +322,21 @@ impl Panel {
             let best = st.mode == "best";
             let sub = match st.state.as_str() {
                 "active" if best => match &st.in_use {
-                    Some(l) if st.why.is_empty() => format!("New connections go through {l}, the better one now"),
+                    Some(l) if st.why.is_empty() => format!("New connections use {l}, the better one right now"),
                     Some(_) => st.why.clone(),
-                    None => "No connection reaches the internet now".into(),
+                    None => "None of your connections can reach the internet right now".into(),
                 },
                 "active" => {
                     let n = st.links.iter().filter(|l| l.weight.is_some()).count();
                     format!(
-                        "New connections are spread over {n} connection{} · together {} now",
+                        "New connections are spread across {n} connection{} · {} in total right now",
                         if n == 1 { "" } else { "s" },
                         mbit(st.combined_rate)
                     )
                 }
                 "paused" => format!("Paused: {}", st.reason),
                 "waiting" => "Waiting for a second connection (Wi-Fi, Ethernet, or a phone over USB)".into(),
-                _ => "Off: each connection works as usual, one at a time".into(),
+                _ => "Off. Your connections work as usual, one at a time".into(),
             };
             let title = if best { "Use the better connection" } else { "Use several connections at once" };
             ui::row(ui, pal, true, title, Some(&sub), |ui| {
@@ -353,11 +353,11 @@ impl Panel {
                     ui,
                     pal,
                     false,
-                    "How",
+                    "Mode",
                     Some(if best {
-                        "The better one: the Wi-Fi or Ethernet while it is good, the phone while it drops, loses or lags"
+                        "The better one uses Wi-Fi or Ethernet while it's good, and your phone when it drops, loses data, or lags"
                     } else {
-                        "Spread: new connections over all of them, for many downloads at once"
+                        "Spread splits new connections across all of them, for many downloads at once"
                     }),
                     |ui| {
                         ui.add_enabled_ui(!self.busy, |ui| {
@@ -370,7 +370,7 @@ impl Panel {
             }
         });
         if st.links.is_empty() {
-            ui::footnote(ui, pal, "No connection to the internet is on right now.");
+            ui::footnote(ui, pal, "No internet connection is on right now.");
         } else {
             ui::group(ui, pal, Some("Connections"), |ui| {
                 for (i, l) in st.links.iter().enumerate() {
@@ -409,7 +409,7 @@ impl Panel {
                             Some(75) => 3,
                             _ => 0,
                         };
-                        ui::row(ui, pal, false, "Largest share of new connections", Some("For a link that should carry less"), |ui| {
+                        ui::row(ui, pal, false, "Largest share of new connections", Some("For a connection you want to use less"), |ui| {
                             ui.add_enabled_ui(!self.busy, |ui| {
                                 if let Some(k) = ui::segmented(ui, pal, &shares, cur) {
                                     let v = ["none", "25", "50", "75"][k];
@@ -423,7 +423,10 @@ impl Panel {
                             pal,
                             false,
                             "Data cap",
-                            Some("For mobile data: past it, this link is kept for backup only until the next day or month. Empty: no cap"),
+                            Some(
+                                "For mobile data. Past the cap, this connection is only used as backup until the next day or month. Leave \
+                                 it empty for no cap",
+                            ),
                             |ui| {
                                 ui.add_enabled_ui(!self.busy, |ui| {
                                     let mut cap = None;
@@ -433,7 +436,7 @@ impl Panel {
                                     if let Some(k) = ui::segmented(ui, pal, &["Day", "Month"], per) {
                                         cap = Some(k);
                                     }
-                                    ui.label("MB a");
+                                    ui.label("MB per");
                                     ui::field(ui, pal, &mut self.cap_text, "MB", 70.0, false);
                                     if let Some(k) = cap {
                                         let t = self.cap_text.trim();
@@ -449,7 +452,7 @@ impl Panel {
                                                 ["day", "month"][k].into(),
                                             ]);
                                         } else {
-                                            self.error = "The data cap is a number of megabytes.".into();
+                                            self.error = "Enter the data cap as a number of megabytes.".into();
                                         }
                                     }
                                 });
@@ -492,29 +495,29 @@ impl Panel {
             ui::footnote(
                 ui,
                 pal,
-                "Every 2 seconds each connection opens (and closes) a connection to one of these, to know it reaches the internet; \
-                 they see each connection's public address. Up to 8 a kind, as address:port.",
+                "Every 2 seconds, each connection briefly connects to one of these servers to check that it can reach the internet. The \
+                 servers see each connection's public address. Up to 8 of each kind, as address:port.",
             );
         }
         ui::footnote(
             ui,
             pal,
-            "It helps when the connections reach the internet by different ways: two providers, or your provider and a phone's \
-             mobile data. Wi-Fi and Ethernet from the same router share that router's one line, so together they are no faster.",
+            "This helps when your connections reach the internet in different ways, such as two providers, or your provider and a phone's \
+             mobile data. Wi-Fi and Ethernet from the same router share that router's one line, so together they're no faster.",
         );
         ui::footnote(
             ui,
             pal,
-            "Each new connection goes over one of them and stays there, so one download over one connection is never faster; \
-             many at once (a game store, a web page, a download manager) are. Sites see a different address per connection and \
-             may ask you to log in again. With a VPN on there is nothing to spread: it pauses until the VPN is off. Off, \
-             stopped or crashed, the normal routing is back at once. Untrusted Wi-Fi keeps all its protections.",
+            "Each new connection uses one of them and stays there, so a download over a single connection is never faster, but many at \
+             once are (a game store, a web page, a download manager). Sites see a different address for each connection and may ask you to \
+             log in again. With a VPN on, there's nothing to spread, so this pauses until the VPN is off. If it's turned off, stops, or \
+             crashes, normal routing returns right away. Untrusted Wi-Fi keeps all its protections.",
         );
         ui::footnote(
             ui,
             pal,
-            "A phone as the second connection: USB tethering (iPhone: Personal Hotspot with the cable, tap Trust; it needs \
-             usbmuxd. Android: USB tethering). Set a data cap for mobile data.",
+            "To use a phone as the second connection, turn on USB tethering. On an iPhone, turn on Personal Hotspot, connect the cable, \
+             and tap Trust (this needs usbmuxd). On Android, turn on USB tethering. Set a data cap for mobile data.",
         );
         if let Some(args) = want {
             self.act(ctx, args);
@@ -546,7 +549,7 @@ mod tests {
         assert_eq!(describe(&s.links[0], &s.state), "Wi-Fi · 32 Mbit/s · 70 % of new connections");
         assert_eq!(
             describe(&s.links[1], &s.state),
-            "USB (a phone, or an adapter) · 10 Mbit/s · 30 % of new connections · 512 of 2000 MB this month"
+            "USB (phone or adapter) · 10 Mbit/s · 30 % of new connections · 512 of 2000 MB this month"
         );
         assert_eq!(mbit(s.combined_rate), "42 Mbit/s");
     }
@@ -567,7 +570,7 @@ mod tests {
         assert_eq!(t.links[1].trust, None);
         assert_eq!(describe(&t.links[0], &t.state), "Wi-Fi · trusted network · 32 Mbit/s · 70 % of new connections");
         let u = with_trust(s.clone(), active, Some("{}"));
-        assert_eq!(describe(&u.links[0], &u.state), "Wi-Fi · untrusted network: every protection on · 32 Mbit/s · 70 % of new connections");
+        assert_eq!(describe(&u.links[0], &u.state), "Wi-Fi · untrusted network, all protections on · 32 Mbit/s · 70 % of new connections");
         // no file, or the link on no profile: nothing said
         assert_eq!(with_trust(s.clone(), active, None).links[0].trust, None);
         assert_eq!(with_trust(s, "", Some(trusted)).links[0].trust, None);
@@ -591,7 +594,7 @@ mod tests {
         let s = parse(best).unwrap();
         assert_eq!((s.mode.as_str(), s.in_use.as_deref()), ("best", Some("usb0")));
         assert!(s.why.contains("on the phone"));
-        assert_eq!(describe(&s.links[0], &s.state), "Wi-Fi · lost 4 of the last 15 checks: not used, good again in 3 min if it stays so");
+        assert_eq!(describe(&s.links[0], &s.state), "Wi-Fi · lost 4 of the last 15 checks: not used, back in 3 min if it stays good");
         assert_eq!(s.links[1].poor_why, None);
         // an older Heimdall: no mode, nothing of best mode shown
         let old = parse(ACTIVE).unwrap();
@@ -603,8 +606,8 @@ mod tests {
         assert_eq!(kind("wlp3s0"), "Wi-Fi");
         assert_eq!(kind("eno2"), "Ethernet");
         assert_eq!(kind("enp5s0"), "Ethernet");
-        assert_eq!(kind("enp0s20f0u1c4i2"), "USB (a phone, or an adapter)");
-        assert_eq!(kind("bnep0"), "Bluetooth (a phone)");
+        assert_eq!(kind("enp0s20f0u1c4i2"), "USB (phone or adapter)");
+        assert_eq!(kind("bnep0"), "Bluetooth (phone)");
         assert_eq!(mbit(150_000), "1.2 Mbit/s");
     }
 }

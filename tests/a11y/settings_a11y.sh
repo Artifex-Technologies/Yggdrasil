@@ -249,8 +249,8 @@ check "no control without a name on Taskbar" unnamed "$W/tree8"
 walk_until "$W/tree9" ' +check box "Trash" - .*'
 check "Free up space, opened by its name" grep -qxE ' +label "General  ›  Storage  ›  Free up space"' "$W/tree9"
 check "a kind that makes itself again, a check box with its size, checked" \
-    grep -qxE ' +check box "Picture previews" - Drawn again when you open a folder [0-9.]+ K?B \[checked\] actions=click' "$W/tree9"
-check "the trash, not checked" grep -qxE ' +check box "Trash" - 1 item, from 3 December 2025 [0-9.]+ K?B actions=click' "$W/tree9"
+    grep -qxE ' +check box "Picture previews" - Created again when you open a folder [0-9.]+ K?B \[checked\] actions=click' "$W/tree9"
+check "the trash, not checked" grep -qxE ' +check box "Trash" - 1 item, from December 3, 2025 [0-9.]+ K?B actions=click' "$W/tree9"
 check "what is gained, and the button" grep -qxE ' +button "Clean up"( - .*)? actions=click' "$W/tree9"
 check "no control without a name on Free up space" unnamed "$W/tree9"
 walk --press "Trash" 2>> "$W/walk.log"
@@ -259,7 +259,7 @@ check "a reader's click checks it, and it says so" grep -qxE ' +check box "Trash
 walk --press "Choose Trash" 2>> "$W/walk.log"
 walk_until "$W/tree11" ' +check box "Draft.odt" - .*'
 check "its list, a check box for each thing" \
-    grep -qxE ' +check box "Draft.odt" - Put in the trash on 3 December 2025 [0-9.]+ K?B \[checked\] actions=click' "$W/tree11"
+    grep -qxE ' +check box "Draft.odt" - Moved to the trash on December 3, 2025 [0-9.]+ K?B \[checked\] actions=click' "$W/tree11"
 check "no control without a name in the list" unnamed "$W/tree11"
 untouched() { [ -f "$W/home/.cache/thumbnails/large/a.png" ] && [ -f "$W/home/.local/share/Trash/files/Draft.odt" ]; }
 check "nothing was cleaned up" untouched

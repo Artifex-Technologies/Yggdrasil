@@ -375,7 +375,7 @@ pub fn session() -> Result<Connection, String> {
     zbus::blocking::connection::Builder::session()
         .map(|b| b.method_timeout(TIMEOUT))
         .and_then(|b| b.build())
-        .map_err(|e| format!("The session bus could not be reached: {e}"))
+        .map_err(|e| format!("Couldn't connect to the session bus: {e}"))
 }
 
 /// Whether the daemon runs (asked of the bus, so a daemon that is not running is not started by the asking).
@@ -542,13 +542,13 @@ const MAX_COLS: i32 = 64;
 /// them), then `setCustom` puts it on the lights, as OpenRazer's own ripple does for each of its frames.
 pub fn draw_on(bus: &Connection, id: &str, frame: &[u8]) -> Result<(), String> {
     if !id_ok(id) {
-        return Err("Not a Razer device's name.".into());
+        return Err("That isn't a valid Razer device name.".into());
     }
     let p = path(id);
     let o = object(bus, &p, "razer.device.lighting.chroma")?;
     o.call::<_, _, ()>("setKeyRow", &(frame,))
         .and_then(|()| o.call::<_, _, ()>("setCustom", &()))
-        .map_err(|e| format!("The device did not take the frame: {e}"))
+        .map_err(|e| format!("The device didn't accept the frame: {e}"))
 }
 
 /// Turns OpenRazer's own syncing of effects across devices off, when it is on (only in the running daemon: its settings file
@@ -565,7 +565,7 @@ pub fn unsync(bus: &Connection) -> Result<bool, String> {
 /// Makes one change on one device.
 pub fn apply_on(bus: &Connection, id: &str, change: &Change) -> Result<(), String> {
     if !id_ok(id) {
-        return Err("Not a Razer device's name.".into());
+        return Err("That isn't a valid Razer device name.".into());
     }
     let p = path(id);
     let r = match change {
@@ -575,7 +575,7 @@ pub fn apply_on(bus: &Connection, id: &str, change: &Change) -> Result<(), Strin
         }
         Change::Effect(z, e, paint, motion) => {
             let Some(setter) = e.setter_for(paint.colours) else {
-                return Err(format!("{} has no such colours.", e.label()));
+                return Err(format!("{} doesn't support those colors.", e.label()));
             };
             let o = object(bus, &p, e.iface(*z))?;
             let m = z.method(setter);
@@ -603,7 +603,7 @@ pub fn apply_on(bus: &Connection, id: &str, change: &Change) -> Result<(), Strin
             object(bus, &p, "razer.device.misc")?.call::<_, _, ()>("setPollRate", &(r,))
         }
     };
-    r.map_err(|e| format!("The device did not take it: {e}"))
+    r.map_err(|e| format!("The device didn't accept the change: {e}"))
 }
 
 #[cfg(test)]

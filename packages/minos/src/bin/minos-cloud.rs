@@ -142,7 +142,7 @@ impl Ahead<'_> {
         let ahead = Ahead { drive, rclone: rclone.into(), socket, start: Instant::now() };
         while !ahead.socket.exists() {
             if !ahead.mounted() || ahead.start.elapsed() > Duration::from_secs(15) {
-                return Err(io::Error::other("rclone does not start"));
+                return Err(io::Error::other("couldn't start rclone"));
             }
             std::thread::sleep(Duration::from_millis(10));
         }
@@ -227,7 +227,7 @@ fn park(drive: &CloudDrive) -> Result<(), String> {
     let cache = drive.cache_env();
     match drive.set_env(&(cache.clone() + &wait)) {
         // its rclone would be at work on the files of another drive
-        Err(e) if !cache.is_empty() => return Err(format!("its rclone cannot be given a cache of its own: {e}")),
+        Err(e) if !cache.is_empty() => return Err(format!("couldn't give it its own cache: {e}")),
         _ => {}
     }
     let _ = fs::remove_file(drive.stay_file());
@@ -246,7 +246,7 @@ fn park(drive: &CloudDrive) -> Result<(), String> {
     match drive.take_folder() {
         Ok(true) => println!("files saved in the folder while the drive was off: set aside, they go into the cloud once it is on"),
         Ok(false) => {}
-        Err(e) => return Err(format!("files saved in the folder while the drive was off: cannot be set aside: {e}")),
+        Err(e) => return Err(format!("couldn't set aside the files saved in the folder while the drive was off: {e}")),
     }
     Ok(())
 }

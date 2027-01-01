@@ -25,12 +25,12 @@ pub const TOOLS: [Tool; 2] = [
     Tool {
         program: "yggdrasil-taskmanager",
         title: "Task Manager",
-        what: "Apps and processes, performance, startup apps, users and services (Ctrl + Shift + Esc)",
+        what: "Apps and processes, performance, startup apps, users, and services (Ctrl + Shift + Esc)",
     },
     Tool {
         program: "yggdrasil-events",
         title: "Event Viewer",
-        what: "The system's logs: errors and warnings, sign-ins and sudo, updates, the kernel and each service",
+        what: "System logs: errors and warnings, sign-ins and sudo, updates, the kernel, and each service",
     },
 ];
 
@@ -59,7 +59,7 @@ pub fn open(program: &str) -> Result<(), String> {
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()
-        .map_err(|e| format!("{program} could not be started: {e}"))?;
+        .map_err(|e| format!("Couldn't start {program}: {e}"))?;
     std::thread::spawn(move || {
         let _ = child.wait();
     });
@@ -72,7 +72,7 @@ pub fn page(ui: &mut egui::Ui, pal: &Palette) -> Result<(), String> {
     let mut result = Ok(());
     ui.add_space(4.0);
     if tools.is_empty() {
-        ui::footnote(ui, pal, "None of the system's tools is installed. Agora has them under Apps.");
+        ui::footnote(ui, pal, "No system tools are installed. You can get them in Agora, under Apps.");
         return result;
     }
     ui::group(ui, pal, None, |ui| {
@@ -84,7 +84,7 @@ pub fn page(ui: &mut egui::Ui, pal: &Palette) -> Result<(), String> {
             });
         }
     });
-    ui::footnote(ui, pal, "Each tool opens in a window of its own and stays open when Settings is closed.");
+    ui::footnote(ui, pal, "Each tool opens in its own window and stays open when you close Settings.");
     result
 }
 

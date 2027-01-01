@@ -31,7 +31,7 @@ pub fn about(name: &str) -> &'static str {
     match name {
         "eye" => "20-20-20: look 20 feet away for 20 seconds",
         "eyeexercise" => "A routine your eye-care professional gave you (off unless you turn it on)",
-        "move" => "Stand up, stretch, check your posture",
+        "move" => "Stand up, stretch, and check your posture",
         "water" => "Drink some water",
         "breath" => "A minute of slow breathing",
         "meal" => "Eat away from the screen",
@@ -47,19 +47,19 @@ pub fn messages(name: &str) -> &'static [(&'static str, &'static str)] {
             ("Eyes: 20-20-20", "Look at something 20 feet away for 20 seconds."),
             ("Eye break", "Focus on a distant object for 20 seconds, then blink slowly."),
             ("Rest your eyes", "Look far away for 20 seconds and let your focus relax."),
-            ("Screen glare", "Match the screen's brightness to the room; avoid working in the dark."),
+            ("Screen glare", "Match the screen's brightness to the room, and avoid working in the dark."),
             ("Blink", "Blink fully a few times to wet your eyes again."),
         ],
         "eyeexercise" => &[("Eye exercise", "Do your 5-minute eye push-up exercise.")],
         "move" => &[
-            ("Stand up", "Stretch, roll your shoulders and walk for a minute."),
-            ("Posture check", "Sit up, drop your shoulders, flex your wrists."),
-            ("Move", "Take a short walk: even 60 seconds resets your focus."),
+            ("Stand up", "Stretch, roll your shoulders, and walk for a minute."),
+            ("Posture check", "Sit up, drop your shoulders, and flex your wrists."),
+            ("Move", "Take a short walk. Even 60 seconds resets your focus."),
             ("Neck and shoulders", "Gently roll your neck and shoulders to release stiffness."),
         ],
         "water" => &[
             ("Hydrate", "Drink some water."),
-            ("Water break", "Time for a glass of water; keep one at your desk."),
+            ("Water break", "Time for a glass of water. Keep one at your desk."),
             ("Sip", "Take a few sips of water to stay sharp."),
         ],
         "breath" => &[
@@ -68,13 +68,13 @@ pub fn messages(name: &str) -> &'static [(&'static str, &'static str)] {
             ("Stress reset", "One minute of slow breathing to clear your head."),
         ],
         "meal" => &[
-            ("Meal time", "Step away and eat, away from the screen if you can."),
-            ("Lunch break", "Eat away from the desk: a real break for eyes and posture."),
+            ("Meal time", "Step away and eat, away from your screen if you can."),
+            ("Lunch break", "Eat away from your desk to give your eyes and posture a real break."),
         ],
         "winddown" => &[
-            ("Wind down", "Step away from the screen; dim the room and start getting ready for sleep."),
+            ("Wind down", "Step away from the screen, dim the room, and start getting ready for sleep."),
             ("Screens off soon", "Wrapping up? Give your eyes and brain a break before bed."),
-            ("Sleep prep", "Dim the lights and stop scrolling: protect tomorrow's focus."),
+            ("Sleep prep", "Dim the lights and stop scrolling to protect tomorrow's focus."),
         ],
         _ => &[],
     }
@@ -368,7 +368,7 @@ pub fn bar(cfg: &Config, st: &State, clock: &Clock) -> serde_json::Value {
     } else {
         match next_due(cfg, st, clock) {
             Some((name, t)) => json!({"text": "{countdown}", "until": t, "help": format!("Next: {}", label(&name))}),
-            None => json!({"text": "On", "help": "No reminder is turned on."}),
+            None => json!({"text": "On", "help": "No reminders are turned on."}),
         }
     };
     v["card"] = serde_json::Value::Array(card(cfg, st, clock));
@@ -395,7 +395,7 @@ pub fn card(cfg: &Config, st: &State, clock: &Clock) -> Vec<serde_json::Value> {
         }
         c.push(big);
     } else {
-        c.push(json!({"big": "On", "caption": "No reminder is turned on"}));
+        c.push(json!({"big": "On", "caption": "No reminders are turned on"}));
     }
     c.push(json!({"buttons": [
         {"id": "reminders", "label": if cfg.reminders { "Reminders on" } else { "Reminders off" }, "accent": cfg.reminders},

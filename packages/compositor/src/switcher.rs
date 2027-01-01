@@ -639,7 +639,7 @@ impl HeldSign {
 
     /// What each tile says.
     pub fn words(&self) -> Vec<String> {
-        self.keys.iter().map(|(name, stays)| if *stays { format!("{name} stays") } else { name.to_string() }).collect()
+        self.keys.iter().map(|(name, stays)| if *stays { format!("{name} stays on") } else { name.to_string() }).collect()
     }
 
     /// The tiles' widths and the size of the whole.

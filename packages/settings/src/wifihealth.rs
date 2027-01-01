@@ -60,23 +60,23 @@ pub fn run(speed: bool) -> Result<Report, String> {
     if crate::fixture::get().is_some() {
         return Err("A made-up system (a fixture): nothing is checked.".into());
     }
-    let (i, cmd) = monitor().ok_or("There is no Wi-Fi check on this computer.")?;
+    let (i, cmd) = monitor().ok_or("Wi-Fi checks aren't available on your computer.")?;
     let name = i.get("name").unwrap_or("The security monitor");
     let mut c = std::process::Command::new(&cmd[0]);
     c.args(&cmd[1..]).stdin(std::process::Stdio::null());
     if speed {
         c.arg("--speed");
     }
-    let out = c.output().map_err(|_| format!("{name} could not be started."))?;
+    let out = c.output().map_err(|_| format!("Couldn't start {name}."))?;
     if !out.status.success() {
         let e = String::from_utf8_lossy(&out.stderr).trim().to_string();
-        return Err(if e.is_empty() { format!("{name} could not run the check.") } else { e });
+        return Err(if e.is_empty() { format!("{name} couldn't run the check.") } else { e });
     }
     parse(&String::from_utf8_lossy(&out.stdout))
 }
 
 pub fn parse(text: &str) -> Result<Report, String> {
-    serde_json::from_str(text.trim()).map_err(|_| "The answer could not be read.".to_string())
+    serde_json::from_str(text.trim()).map_err(|_| "Couldn't read the result.".to_string())
 }
 
 #[cfg(test)]

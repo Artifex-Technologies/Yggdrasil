@@ -18,7 +18,7 @@ pub struct Config {
     /// For "auto": when the place was last found (seconds since 1970).
     #[serde(default)]
     pub detected_at: i64,
-    /// The last place picked from a search, kept while another mode is used, so "Chosen place" can go back to it.
+    /// The last place picked from a search, kept while another mode is used, so "Chosen location" can go back to it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub chosen: Option<Chosen>,
     /// When the top bar shows the Kp index, off by default.
@@ -66,7 +66,7 @@ impl Config {
     pub fn how(&self) -> &'static str {
         match self.mode.as_str() {
             "auto" => "from your IP address",
-            "timezone" => "from your time zone (rough)",
+            "timezone" => "from your time zone (approximate)",
             _ => "chosen",
         }
     }

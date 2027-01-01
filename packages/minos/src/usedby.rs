@@ -97,7 +97,7 @@ impl UsedBy {
         let (tx, rx) = channel();
         let ctx = ctx.clone();
         std::thread::spawn(move || {
-            let _ = tx.send(inuse::end(&user.procs).map_err(|e| format!("Could not end {}: {e}", user.name)));
+            let _ = tx.send(inuse::end(&user.procs).map_err(|e| format!("Couldn't end {}: {e}", user.name)));
             ctx.request_repaint();
         });
         (self.ending, self.said) = (Some(rx), None);
@@ -131,13 +131,13 @@ impl UsedBy {
         let eject = self.drive.as_ref().filter(|d| d.eject).map(|d| d.name.clone());
         let mut answer = None;
         let high = (smallwin::room(ctx).y - 90.0 - smallwin::ANSWERS).max(40.0);
-        let title = if eject.is_some() { "Still in use" } else { "Programs using it" };
+        let title = if eject.is_some() { "Still in use" } else { "Apps using it" };
         let shown = smallwin::window(egui::Id::unique("minos-used-by"), title).width(460.0).show(ctx, |ui| {
             ui.add(egui::Label::new(RichText::new(&self.name).strong()).truncate());
             ui.add_space(6.0);
             match self.found.clone() {
                 None => {
-                    ui.label("Looking...");
+                    ui.label("Checking...");
                 }
                 Some(f) => {
                     egui::ScrollArea::vertical().max_height(high).min_scrolled_height(high).show(ui, |ui| {
@@ -150,9 +150,9 @@ impl UsedBy {
                         }
                         if f.users.is_empty() && f.others.is_empty() {
                             ui.label(match (f.closed.is_empty(), &eject) {
-                                (false, _) => "None of the programs that can be looked into uses it.",
-                                (true, Some(_)) => "None of your programs uses it any more.",
-                                (true, None) => "None of your programs uses it.",
+                                (false, _) => "None of the apps that could be checked are using it.",
+                                (true, Some(_)) => "None of your apps are using it anymore.",
+                                (true, None) => "None of your apps are using it.",
                             });
                             ui.add_space(4.0);
                         }
@@ -164,9 +164,9 @@ impl UsedBy {
                 ui.add(egui::Label::new(RichText::new(e).color(pal.red)).wrap());
             }
             let mut note: String =
-                "Programs of the system and of other accounts are not listed: Linux does not show what they have open.".into();
+                "System programs and other users' apps aren't listed because Linux doesn't show what they have open.".into();
             if let Some(f) = self.found.as_ref().filter(|f| !f.closed.is_empty()) {
-                note += &format!(" Nor does it for these of yours: {}.", f.closed.join(", "));
+                note += &format!(" The same goes for these apps of yours: {}.", f.closed.join(", "));
             }
             ui.add(egui::Label::new(RichText::new(note).color(pal.dim).size(12.0)).wrap());
             let close = smallwin::quiet("Close", Answer::Close).focus(std::mem::take(&mut self.fresh) || crate::stop::free(ctx));
@@ -190,9 +190,9 @@ impl UsedBy {
         ui.allocate_ui_with_layout(vec2(ui.available_width(), 40.0), Layout::right_to_left(Align::Center), |ui| {
             if sure {
                 // where "End" was: a double click there ends nothing
-                let keep = ui.button("Keep it");
-                let end = ui.button(RichText::new("End it").color(pal.red));
-                named(&end, "End for good:");
+                let keep = ui.button("Cancel");
+                let end = ui.button(RichText::new("End anyway").color(pal.red));
+                named(&end, "End anyway:");
                 if end.clicked() {
                     self.sure = None;
                     self.end(ui.ctx(), u.clone());
@@ -221,8 +221,8 @@ impl UsedBy {
                 ui.spacing_mut().item_spacing.y = 2.0;
                 ui.add(egui::Label::new(&u.name).truncate());
                 let does = match (sure, u.procs.len(), &u.windows[..]) {
-                    (true, 1, _) => "What is not saved in it is lost".into(),
-                    (true, n, _) => format!("What is not saved in it is lost ({n} processes)"),
+                    (true, 1, _) => "Unsaved changes will be lost".into(),
+                    (true, n, _) => format!("Unsaved changes will be lost ({n} processes)"),
                     (_, _, [w]) if !w.title.is_empty() && w.title != u.name => format!("{}. Window: {}", u.does(), w.title),
                     // which of them it is about cannot be told
                     (_, _, w) if w.len() > 1 => format!("{}. In one of {} windows", u.does(), w.len()),

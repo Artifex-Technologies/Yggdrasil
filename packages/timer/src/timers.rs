@@ -218,7 +218,7 @@ pub fn card(st: &State, now: i64) -> serde_json::Value {
     }
     let (pause_id, pause_label) = match t {
         Some(t) if t.running() => ("pause", "Pause"),
-        Some(t) if t.done => ("again", "Again"),
+        Some(t) if t.done => ("again", "Repeat"),
         Some(_) => ("resume", "Resume"),
         None => ("start-custom", "Start"),
     };
@@ -479,9 +479,9 @@ pub const ICON: &str = "/usr/share/yggdrasil/icons/timer-symbolic.svg";
 /// The alert: a notification, and a sound when the system has one.
 pub fn alert(t: &Timer) {
     let body = if t.label.trim().is_empty() {
-        format!("{} is up.", describe(t.duration))
+        format!("Your {} timer has finished.", describe(t.duration))
     } else {
-        format!("{} ({}) is up.", t.label.trim(), describe(t.duration))
+        format!("{} ({}) has finished.", t.label.trim(), describe(t.duration))
     };
     let icon = if Path::new(ICON).is_file() { ICON } else { "alarm-symbolic" };
     quiet(Command::new("notify-send").args(["-a", "Timer", "-i", icon, "-u", "critical", "Time's up", &body]));

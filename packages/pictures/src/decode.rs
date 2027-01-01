@@ -72,12 +72,12 @@ impl Out<'_> {
     }
 }
 
-pub const TOO_LARGE: &str = "it has more pixels than there is memory for";
-pub const UNKNOWN: &str = "this kind of picture is not known here";
+pub const TOO_LARGE: &str = "there isn't enough memory for a picture this large";
+pub const UNKNOWN: &str = "this picture format isn't supported";
 /// More than this is not kept of what a photo says of itself: a JPEG has no room for it.
 const ABOUT: usize = 65_000;
-const DAMAGED: &str = "it is damaged";
-const RARE: &str = "it is of a rare kind that cannot be shown here";
+const DAMAGED: &str = "it's damaged";
+const RARE: &str = "it's a rare kind of picture that isn't supported";
 
 /// The reason in words for the person.
 fn why(e: image::ImageError) -> String {
@@ -302,7 +302,7 @@ fn play(
         made.frames.push(Frame { pixels: out.put(&img)?, ms: if ms < QUICKEST { USUAL } else { ms } });
     }
     match made.frames.len() {
-        0 => Err("there is no picture in it".into()),
+        0 => Err("there's no picture in it".into()),
         // (a GIF as a rule: a picture as any other, with what is there of it already)
         1 => {
             made.levels = vec![made.frames.remove(0).pixels];

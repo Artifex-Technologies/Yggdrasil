@@ -291,12 +291,12 @@ impl Calc {
 /// What a screen reader says of a key whose label is a sign or cut short.
 fn said(label: &'static str, angle: Angle) -> &'static str {
     match label {
-        "(" => "open bracket",
-        ")" => "close bracket",
+        "(" => "open parenthesis",
+        ")" => "close parenthesis",
         "x²" => "squared",
         "√" => "square root",
         "C" => "clear",
-        "DEL" => "delete the last sign",
+        "DEL" => "delete the last character",
         "%" => "percent",
         "÷" => "divided by",
         "×" => "times",
@@ -721,7 +721,7 @@ mod tests {
         assert_eq!(c.expr, "5+3");
         c.expr = "5÷0".into();
         c.evaluate();
-        assert_eq!(c.error.as_deref(), Some("Cannot divide by zero"));
+        assert_eq!(c.error.as_deref(), Some("Can't divide by zero"));
         assert!(c.history.is_empty());
         assert_eq!(c.expr, "5÷0");
     }

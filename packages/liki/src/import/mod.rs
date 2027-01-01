@@ -381,16 +381,21 @@ pub fn build(pack: &Path, name: &str, out_root: &Path) -> Result<Result<(PathBuf
     let pngs = collect_pngs(&zf)?;
     drop(zf);
     if pngs.is_empty() {
-        return Ok(Err("No PNG pictures found in that file (is it an Android icon pack?).".into()));
+        return Ok(Err("No PNG pictures found in that file. Is it an Android icon pack?".into()));
     }
     if items.is_empty() {
-        return Ok(Err("That file has no appfilter.xml, so there is no list of which app gets which picture.".into()));
+        return Ok(Err("That file has no appfilter.xml, so there's no list of which picture goes with which app.".into()));
     }
     let apps = installed_apps();
     let chosen = match_(&items, &pngs, &apps);
     let with_png = items.iter().filter(|(_, d)| pngs.contains_key(d)).count();
-    println!("The pack lists {} app(s), {} of them with a usable PNG picture ({} PNG pictures in all).", items.len(), with_png, pngs.len());
-    println!("{} installed program(s) looked at, {} matched.", apps.len(), chosen.len());
+    println!(
+        "The pack lists {} app(s), {} of them with a usable PNG picture ({} PNG pictures in total).",
+        items.len(),
+        with_png,
+        pngs.len()
+    );
+    println!("{} installed app(s) checked, {} matched.", apps.len(), chosen.len());
     let theme = join(out_root, name);
     if theme.is_dir() && join(&theme, "index.theme").is_file() {
         // a fresh import replaces the old one (shutil.rmtree, which refuses a link)
@@ -424,7 +429,7 @@ pub fn build(pack: &Path, name: &str, out_root: &Path) -> Result<Result<(PathBuf
         here.sort();
         let ex_here: Vec<&str> = here.iter().take(8).map(|s| s.as_str()).collect();
         return Ok(Err(format!(
-            "None of the installed programs matched a picture in that pack.\n  The pack's picture names look like: {}\n  Installed icon names look like: {}",
+            "None of your installed apps matched a picture in that pack.\n  The pack's picture names look like: {}\n  Installed icon names look like: {}",
             ex_pack.join(", "),
             ex_here.join(", ")
         )));
@@ -433,7 +438,7 @@ pub fn build(pack: &Path, name: &str, out_root: &Path) -> Result<Result<(PathBuf
     let parts: String = sizes.iter().map(|s| format!("\n[{s}x{s}/apps]\nSize={s}\nType=Threshold\nContext=Applications\n")).collect();
     let index = join(&theme, "index.theme");
     let text = format!(
-        "[Icon Theme]\nName={name}\nComment=Imported from an Android icon pack ({} of {} installed programs matched)\nInherits=hicolor\nDirectories={}\n{parts}",
+        "[Icon Theme]\nName={name}\nComment=Imported from an Android icon pack ({} of {} installed apps matched)\nInherits=hicolor\nDirectories={}\n{parts}",
         chosen.len(),
         apps.len(),
         dirs.join(",")
@@ -485,8 +490,8 @@ pub fn main(argv: &[String]) -> i32 {
             1
         }
         Ok(Ok((theme, n, total))) => {
-            println!("{name}: {n} of {total} installed programs matched, written to {}", theme.display());
-            println!("Choose it in Settings > Appearance > Icons (use the 'Use' button); programs without a match keep their usual icon.");
+            println!("{name}: {n} of {total} installed apps matched, saved to {}", theme.display());
+            println!("To use it, go to Settings > Appearance > Icons and choose Use. Apps without a match keep their usual icon.");
             0
         }
     }

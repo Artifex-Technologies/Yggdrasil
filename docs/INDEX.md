@@ -15,6 +15,7 @@ The short version is the [README](../README.md).
 - [docs/LOCKSCREEN.md](LOCKSCREEN.md), [docs/LOGIN_SCREEN.md](LOGIN_SCREEN.md): the lock and login screens
 - [docs/ACCESSIBILITY.md](ACCESSIBILITY.md), [docs/THEME.md](THEME.md), [docs/LIKI.md](LIKI.md): accessibility,
   the look of other toolkits' programs, the icon pack
+- [docs/WORDING.md](WORDING.md): how the texts in our apps are written
 - [docs/INTEGRATIONS.md](INTEGRATIONS.md), [docs/CONTRACTS.md](CONTRACTS.md): what an operating system adds, and
   what other projects rely on
 - [docs/SCREENSHOTS.md](SCREENSHOTS.md): how every picture is made again

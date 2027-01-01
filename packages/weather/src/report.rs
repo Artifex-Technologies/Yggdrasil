@@ -179,18 +179,18 @@ pub fn panel_json(
     }
     lines.extend(rain);
     if let Some(i) = i {
-        lines.push(json!({"title": "Place", "value": i.place, "note": i.how}));
+        lines.push(json!({"title": "Location", "value": i.place, "note": i.how}));
     }
     if parts.is_empty() {
         // just the icon, so the card (and its settings) can still be opened
-        return json!({"text": "", "state": "ok", "icon": icon_name, "help": "No weather data right now (offline, or the services did not answer)."});
+        return json!({"text": "", "state": "ok", "icon": icon_name, "help": "No weather data right now. You might be offline, or the weather services aren't responding."});
     }
     json!({
         "text": parts.join(" \u{00B7} "),
         "state": state,
         "icon": icon_name,
         "lines": lines,
-        "help": "From Open-Meteo; the temperature is GFS, ECMWF and ICON combined. Settings has the place and the units.",
+        "help": "Data from Open-Meteo. The temperature combines GFS, ECMWF, and ICON. Change your location and units in Settings.",
     })
 }
 
@@ -217,7 +217,7 @@ pub fn rain_row(hours: &[Step], units: &str, clock: impl Fn(i64) -> Option<Strin
             Some(json!({"title": clock(h.start)?, "value": value, "percent": (h.mm_h * 10.0).min(100.0)}))
         })
         .collect();
-    Some(json!({"title": title, "value": value, "note": format!("{} {unit} in all{most}", say(all)), "more": more.unwrap_or_default()}))
+    Some(json!({"title": title, "value": value, "note": format!("{} {unit} in total{most}", say(all)), "more": more.unwrap_or_default()}))
 }
 
 /// An amount of rain as a number, in mm or inches; None for so little that it would say 0.
@@ -259,7 +259,7 @@ mod tests {
         let some = hours(&[0.0, 1.44, 3.6, 3.6, 0.04]);
         let v = rain_row(&some, "metric", clock).unwrap();
         assert_eq!((v["title"].as_str(), v["value"].as_str()), (Some("Rain, next 5 hours"), Some("0 to 3.6 mm/h")));
-        assert_eq!(v["note"], "8.7 mm in all, most from 15:00");
+        assert_eq!(v["note"], "8.7 mm in total, most from 15:00");
         let rows: Vec<_> =
             v["more"].as_array().unwrap().iter().map(|r| (r["title"].as_str().unwrap(), r["value"].as_str().unwrap())).collect();
         assert_eq!(rows, [("13:00", "dry"), ("14:00", "1.4 mm"), ("15:00", "3.6 mm"), ("16:00", "3.6 mm"), ("17:00", "dry")]);
@@ -272,7 +272,7 @@ mod tests {
         assert_eq!((dry["value"].as_str(), dry.get("more")), (Some("none"), None));
         assert_eq!(rain_row(&[], "metric", clock), None);
         let v = rain_row(&some, "metric", |_| None).unwrap();
-        assert_eq!((v["note"].as_str(), v["more"].as_array().map(Vec::len)), (Some("8.7 mm in all"), Some(0)));
+        assert_eq!((v["note"].as_str(), v["more"].as_array().map(Vec::len)), (Some("8.7 mm in total"), Some(0)));
         assert_eq!([rate(1.6, "metric"), rate(1.6, "us"), rate(0.2, "us")], ["1.6 mm/h", "0.06 in/h", "0.01 in/h"]);
     }
     use crate::consensus::Confidence;
@@ -374,7 +374,7 @@ mod tests {
         assert_eq!(v["state"], "warn");
         let lines = v["lines"].as_array().unwrap();
         let titles: Vec<_> = lines.iter().map(|l| l["title"].as_str().unwrap()).collect();
-        assert_eq!(titles, ["Now", "Rain chance this hour", "Rain", "Rain, next 12 hours", "Place"]);
+        assert_eq!(titles, ["Now", "Rain chance this hour", "Rain", "Rain, next 12 hours", "Location"]);
         assert_eq!(lines[2]["note"], "moderate rain, up to 6.0 mm/h");
         assert_eq!(lines.last().unwrap()["value"], "New York");
         // nothing at all: no pill

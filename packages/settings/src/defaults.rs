@@ -14,10 +14,14 @@ pub struct Kind {
 }
 
 pub const KINDS: &[Kind] = &[
-    Kind { name: "Text and Markdown", what: "notes, .md and .txt files", mimes: &["text/markdown", "text/x-markdown", "text/plain"] },
+    Kind {
+        name: "Text and Markdown",
+        what: "Notes, .md files, and .txt files",
+        mimes: &["text/markdown", "text/x-markdown", "text/plain"],
+    },
     Kind {
         name: "Documents",
-        what: "Word, OpenDocument and RTF files",
+        what: "Word, OpenDocument, and RTF files",
         mimes: &[
             "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
             "application/msword",
@@ -26,29 +30,29 @@ pub const KINDS: &[Kind] = &[
         ],
     },
     Kind { name: "PDF", what: "PDF files", mimes: &["application/pdf"] },
-    Kind { name: "Web browser", what: "links and web pages", mimes: &["x-scheme-handler/http", "x-scheme-handler/https", "text/html"] },
+    Kind { name: "Web browser", what: "Links and web pages", mimes: &["x-scheme-handler/http", "x-scheme-handler/https", "text/html"] },
     Kind {
         name: "Pictures",
-        what: "PNG, JPEG, GIF, WebP, SVG, and the others the app opens",
+        what: "PNG, JPEG, GIF, WebP, SVG, and other formats the app can open",
         mimes: &["image/png", "image/jpeg", "image/gif", "image/webp", "image/svg+xml"],
     },
     Kind {
         name: "Music",
-        what: "MP3, FLAC, Ogg, WAV, and the others the app opens",
+        what: "MP3, FLAC, Ogg, WAV, and other formats the app can open",
         mimes: &["audio/mpeg", "audio/flac", "audio/ogg", "audio/x-wav"],
     },
     Kind {
         name: "Video",
-        what: "MP4, Matroska, WebM, and the others the app opens",
+        what: "MP4, Matroska, WebM, and other formats the app can open",
         mimes: &["video/mp4", "video/x-matroska", "video/webm"],
     },
     Kind {
         name: "Archives",
-        what: "ZIP, tar, 7z and gzip",
+        what: "ZIP, tar, 7z, and gzip",
         mimes: &["application/zip", "application/x-tar", "application/x-7z-compressed", "application/gzip"],
     },
-    Kind { name: "Folders", what: "opening a folder", mimes: &["inode/directory"] },
-    Kind { name: "Email", what: "mailto: links", mimes: &["x-scheme-handler/mailto"] },
+    Kind { name: "Folders", what: "Opening a folder", mimes: &["inode/directory"] },
+    Kind { name: "Email", what: "Email links (mailto:)", mimes: &["x-scheme-handler/mailto"] },
 ];
 
 /// A program that can be chosen: its desktop file name and the name shown.
@@ -125,7 +129,7 @@ fn types<'a>(k: &Kind, opens: &'a [String]) -> Vec<&'a str> {
 pub fn set(kind: usize, app: &str) -> Result<(), String> {
     let Some(k) = KINDS.get(kind) else { return Err("no such kind".into()) };
     if !app.ends_with(".desktop") || app.contains('/') || app.contains(' ') {
-        return Err("that is not a program".into());
+        return Err("That isn't an app".into());
     }
     let opens = programs().into_iter().find(|(id, ..)| id == app).map(|(.., m)| m).unwrap_or_default();
     let mut words = vec!["default", app];

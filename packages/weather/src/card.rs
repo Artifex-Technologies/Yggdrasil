@@ -76,11 +76,11 @@ pub fn blocks(cfg: Option<&Config>, st: &CardState, app: bool) -> Value {
         _ => text.to_string(),
     };
     let mut b = vec![
-        json!({"section": "PLACE"}),
+        json!({"section": "LOCATION"}),
         json!({"list": [
-            {"id": "mode:auto", "title": "Automatic", "note": place_note("auto", "from your IP address, through beaconDB; off while a VPN is on"), "on": mode == "auto"},
-            {"id": "mode:timezone", "title": "From time zone", "note": place_note("timezone", "rough, offline"), "on": mode == "timezone"},
-            {"id": "mode:manual", "title": "Chosen place", "note": chosen.unwrap_or_else(|| "search below".into()), "on": mode == "manual"},
+            {"id": "mode:auto", "title": "Automatic", "note": place_note("auto", "From your IP address, using beaconDB. Off while a VPN is on"), "on": mode == "auto"},
+            {"id": "mode:timezone", "title": "From time zone", "note": place_note("timezone", "Approximate, works offline"), "on": mode == "timezone"},
+            {"id": "mode:manual", "title": "Chosen location", "note": chosen.unwrap_or_else(|| "Search below".into()), "on": mode == "manual"},
         ]}),
         json!({"field": {"id": "search", "hint": "Search for a city", "value": st.query, "submit": "search-go"}}),
     ];
@@ -177,7 +177,7 @@ pub fn press(
                 None
             }
             Err(e) => {
-                st.status = format!("Could not find your place: {e}");
+                st.status = format!("Couldn't find your location: {e}");
                 None
             }
         },
@@ -198,7 +198,7 @@ pub fn press(
             }
             None if base.mode == "manual" && current.is_some() => None,
             None => {
-                st.status = "Search for a city below and pick it.".into();
+                st.status = "Search for a city below and choose it.".into();
                 None
             }
         },
@@ -209,12 +209,12 @@ pub fn press(
         "search-go" => {
             let q = st.query.trim().to_string();
             if q.is_empty() {
-                st.status = "Type a city first.".into();
+                st.status = "Enter a city first.".into();
                 return None;
             }
             match search(&q) {
                 Ok(v) => {
-                    st.status = if v.is_empty() { format!("No place found for \u{201C}{q}\u{201D}.") } else { String::new() };
+                    st.status = if v.is_empty() { format!("No results for \u{201C}{q}\u{201D}.") } else { String::new() };
                     st.results = v.into_iter().take(MAX_RESULTS).collect();
                 }
                 Err(e) => st.status = e,
@@ -307,7 +307,7 @@ mod tests {
         let rows = &b[1]["list"];
         assert_eq!((rows[0]["on"].as_bool(), rows[1]["on"].as_bool()), (Some(false), Some(true)));
         assert!(rows[1]["note"].as_str().unwrap().contains("now Denver"));
-        assert_eq!(rows[2]["note"], "search below");
+        assert_eq!(rows[2]["note"], "Search below");
         assert_eq!(b[2]["field"]["value"], "boz");
         assert_eq!(b[2]["field"]["submit"], "search-go");
         assert_eq!(b[3]["list"][0]["id"], "pick:0");

@@ -2,7 +2,7 @@
 Type=Application
 Name=Task Manager
 GenericName=System Monitor
-Comment=See and end running apps and processes, watch performance, choose startup apps and services
+Comment=View and end apps and processes, check performance, and manage startup apps and services
 Exec=yggdrasil-taskmanager
 Icon=yggdrasil-taskmanager
 Terminal=false

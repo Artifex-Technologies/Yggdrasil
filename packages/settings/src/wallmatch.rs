@@ -72,7 +72,7 @@ pub fn style_line(a: &sys::Appearance) -> &'static str {
     }
     match light {
         _ if !a.wall_day => "Light with a bright picture, dark with a dark one",
-        Light::Follows | Light::Day => "Light, because the wallpaper stays in the light of day",
+        Light::Follows | Light::Day => "Light, because the wallpaper stays in daylight",
         Light::Sunrise => "Dark, because the wallpaper stays at sunrise",
         Light::Sunset => "Dark, because the wallpaper stays at sunset",
         Light::Night => "Dark, because the wallpaper stays at night",
@@ -82,7 +82,7 @@ pub fn style_line(a: &sys::Appearance) -> &'static str {
 /// The line below Accent color while it goes with the wallpaper.
 pub fn accent_line(found: Option<Option<Rgb>>) -> &'static str {
     if found == Some(None) {
-        "The picture has no colors, so it is the usual accent"
+        "The picture has no colors, so the usual accent color is used"
     } else {
         "From the picture's colors"
     }

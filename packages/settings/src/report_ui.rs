@@ -57,7 +57,7 @@ impl ReportUi {
             if self.making.is_some() {
                 ui.horizontal(|ui| {
                     ui.spinner();
-                    ui.label("Making the report: a few seconds.");
+                    ui.label("Creating the report. This takes a few seconds.");
                 });
             } else if let Some(made) = self.made.clone() {
                 self.result(ui, pal, made);
@@ -71,14 +71,14 @@ impl ReportUi {
     }
 
     fn form(&mut self, ui: &mut egui::Ui, pal: &Palette, ctx: &egui::Context) {
-        ui.label(RichText::new("What is it about?").strong());
+        ui.label(RichText::new("What are you having trouble with?").strong());
         let area = egui::ComboBox::from_id_salt("report-area").width(300.0_f32.min(ui.available_width())).selected_text(AREAS[self.area]);
         let area = area.show_ui(ui, |ui| {
             for (i, a) in AREAS.iter().enumerate() {
                 ui.selectable_value(&mut self.area, i, *a);
             }
         });
-        area.response.accessible_name("What is it about?");
+        area.response.accessible_name("What are you having trouble with?");
         ui.add_space(8.0);
         ui.label(RichText::new("What happened?").strong());
         let text = egui::TextEdit::multiline(&mut self.text)
@@ -94,7 +94,8 @@ impl ReportUi {
         if self.pictures.is_empty() {
             ui.add(
                 egui::Label::new(
-                    RichText::new("To show the problem, press Print Screen first: the picture appears here to add.").color(pal.dim),
+                    RichText::new("To show the problem, press Print Screen first. The screenshot then appears here so you can add it.")
+                        .color(pal.dim),
                 )
                 .wrap(),
             );
@@ -104,14 +105,14 @@ impl ReportUi {
                 ui.checkbox(on, name);
             }
         }
-        if ui::quiet(ui, pal, "Look again").clicked() {
+        if ui::quiet(ui, pal, "Refresh").clicked() {
             let ticked: Vec<PathBuf> = self.pictures.iter().filter(|(_, on)| *on).map(|(p, _)| p.clone()).collect();
             self.pictures = recent_screenshots().into_iter().map(|(p, _)| (p.clone(), ticked.contains(&p))).collect();
         }
         ui.add_space(8.0);
         ui.add(egui::Label::new(RichText::new(WHAT_IT_HOLDS).size(12.0).color(pal.dim)).wrap());
         let ready = self.text.trim().chars().count() >= 3;
-        let said = RichText::new(if ready { "" } else { "Say what happened first" }).size(12.0).color(pal.dim);
+        let said = RichText::new(if ready { "" } else { "Describe what happened first" }).size(12.0).color(pal.dim);
         let line = [smallwin::quiet("Cancel", false), smallwin::main("Create report", true).on(ready)];
         match smallwin::answers_beside(ui, pal, said, line) {
             Some(true) => {
@@ -138,7 +139,7 @@ impl ReportUi {
         let made = match made {
             Ok(m) => m,
             Err(e) => {
-                ui.colored_label(pal.red, format!("The report could not be made: {e}"));
+                ui.colored_label(pal.red, format!("Couldn't create the report: {e}"));
                 if smallwin::answers(ui, pal, [smallwin::quiet("Back", ())]).is_some() {
                     self.made = None;
                 }
@@ -165,17 +166,17 @@ impl ReportUi {
             }
             let said = match self.mail {
                 None => None,
-                Some(Mail::Attached) => Some("Your mail app opened a message with the report attached: press Send there.".to_string()),
+                Some(Mail::Attached) => Some("Your mail app opened a message with the report attached. Send it from there.".to_string()),
                 Some(Mail::AttachYourself) => {
-                    Some(format!("A new message opened, and the folder with the report: attach {name} to it, then send it."))
+                    Some(format!("A new message and the report's folder opened. Attach {name} to the message, then send it."))
                 }
-                Some(Mail::NoMailApp) => Some("No mail app is set up here: copy these into any mail service instead.".to_string()),
+                Some(Mail::NoMailApp) => Some("No mail app is set up. Copy these into any mail service instead.".to_string()),
             };
             if let Some(s) = said {
                 ui.add(egui::Label::new(RichText::new(s).color(pal.dim)).wrap());
             }
             ui.add_space(8.0);
-            ui.label(RichText::new("Or paste these into any mail service, and attach the file:").strong());
+            ui.label(RichText::new("Or paste these into any mail service and attach the file:").strong());
             copy_line(ui, pal, "To", to);
             copy_line(ui, pal, "Subject", &made.subject);
             ui.horizontal(|ui| {
@@ -187,14 +188,17 @@ impl ReportUi {
             ui.add(egui::TextEdit::multiline(&mut made.message.as_str()).desired_rows(4).desired_width(f32::INFINITY))
                 .accessible_name("Message");
         } else {
-            ui.add(egui::Label::new("Send this file to whoever helps you with this computer.").wrap());
+            ui.add(egui::Label::new("Send this file to whoever helps you with your computer.").wrap());
         }
         if let Some(repo) = &github {
             ui.add_space(10.0);
             ui.add(
                 egui::Label::new(
-                    RichText::new("Have a GitHub account? You can open an issue there instead. GitHub issues are public, and they show your account's name.")
-                        .color(pal.dim),
+                    RichText::new(
+                        "Have a GitHub account? You can open an issue there instead. GitHub issues are public and show your account's \
+                         name.",
+                    )
+                    .color(pal.dim),
                 )
                 .wrap(),
             );
@@ -204,11 +208,12 @@ impl ReportUi {
             match self.github {
                 Some(true) => {
                     ui.label(
-                        RichText::new(format!("Your browser opened the issue: drag {name} into it to attach the report.")).color(pal.dim),
+                        RichText::new(format!("The issue opened in your browser. Drag {name} into it to attach the report."))
+                            .color(pal.dim),
                     );
                 }
                 Some(false) => {
-                    ui.colored_label(pal.red, "No browser could be opened.");
+                    ui.colored_label(pal.red, "Couldn't open a browser.");
                 }
                 None => {}
             }

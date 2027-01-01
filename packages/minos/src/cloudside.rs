@@ -263,7 +263,7 @@ impl CloudDrives {
                         }
                         std::thread::sleep(Duration::from_millis(500));
                     }
-                    Err(format!("{} did not mount (Settings > Cloud Storage shows why)", d.label()))
+                    Err(format!("Couldn't mount {}. To see why, go to Settings > Cloud Storage", d.label()))
                 })
             } else {
                 cd::unmount(&sys, &d)
@@ -415,7 +415,7 @@ pub(crate) fn open_settings() -> Result<(), String> {
         .arg("cloudstorage")
         .spawn()
         .map(|_| ())
-        .map_err(|e| format!("Could not open Settings: {e}"))
+        .map_err(|e| format!("Couldn't open Settings: {e}"))
 }
 
 /// The theme icon names for a provider (the drawn cloud when the theme has none).
@@ -452,7 +452,7 @@ impl App {
         if failed > 0 {
             // the drive's name is right above, and there is no room for more
             full = format!("{text}, {failed} failed. ");
-            text = format!("{} wait{}, {failed} failed", files(n), if n == 1 { "s" } else { "" });
+            text = format!("{} waiting, {failed} failed", files(n));
         }
         let (rect, r) = ui.allocate_exact_size(vec2(ui.available_width(), 22.0), Sense::click());
         r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, if failed > 0 { full.trim_end() } else { &text }));
@@ -470,7 +470,7 @@ impl App {
         if r.clicked() {
             actions.push(Action::ShowWaiting(label.into()));
         }
-        r.on_hover_text(format!("{full}So far on this computer only. Click to see them."));
+        r.on_hover_text(format!("{full}Only on your computer so far. Click to see them."));
     }
 
     /// In the bottom bar, where the transfers are: how many uploads to cloud drives failed. A click lists them.
@@ -535,14 +535,14 @@ impl App {
             if let Some(c) = dot {
                 ui.painter().circle_filled(pos2(r.rect.right() - 12.0, r.rect.top() + 14.0), 3.5, c);
             }
-            let kind = d.provider().map(cd::provider_label).unwrap_or("Folder kept by a sync app");
+            let kind = d.provider().map(cd::provider_label).unwrap_or("Folder from a sync app");
             let tip = match (error, state) {
                 (Some(e), _) => format!("{kind}: {e}"),
                 (None, s) if s.usable() => match &held {
                     Some(h) => format!("{kind}: {}, {h}\n{}", s.label(), d.path().display()),
                     None => format!("{kind}: {}\n{}", s.label(), d.path().display()),
                 },
-                (None, cd::State::Missing) => format!("{kind}: the folder {} is not there", d.path().display()),
+                (None, cd::State::Missing) => format!("{kind}: the folder {} can't be found", d.path().display()),
                 (None, s) => format!("{kind}: {}. Click or right-click > Mount", s.label()),
             };
             let r = r.on_hover_text(tip);

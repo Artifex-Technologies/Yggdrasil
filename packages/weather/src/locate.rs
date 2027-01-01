@@ -32,10 +32,10 @@ pub fn from_timezone() -> Result<Found, String> {
 fn zone_city(zones: &Path, tz: Option<&str>, localtime: &Path) -> Result<Found, String> {
     // only an Area/City in TZ says where the computer is; a program may have been started with TZ=UTC anywhere
     let tz = tz.map(|t| t.trim_start_matches(':')).filter(|t| t.contains('/') && !t.starts_with('/'));
-    let zone = timezone::zone(tz, localtime).ok_or("the time zone is not set")?;
+    let zone = timezone::zone(tz, localtime).ok_or("the time zone isn't set")?;
     let city = timezone::city(zones, &zone).map_err(|e| match e {
         NoCity::NoTable(e) => format!("no time zone table: {e}"),
-        NoCity::NoPlace => format!("{zone} has no place in the time zone table"),
+        NoCity::NoPlace => format!("{zone} has no location in the time zone table"),
     })?;
     Ok(Found { name: city.name(), lat: round2(city.lat), lon: round2(city.lon) })
 }
@@ -65,7 +65,7 @@ pub fn search_places(query: &str) -> Result<Vec<crate::openmeteo::Place>, String
         .get(&crate::openmeteo::geocode_url(query))
         .header("User-Agent", &crate::user_agent())
         .call()
-        .map_err(|e| format!("the place search could not be reached: {e}"))?;
+        .map_err(|e| format!("couldn't reach the location search: {e}"))?;
     crate::openmeteo::parse_places(&resp.body_mut().read_to_string().map_err(|e| e.to_string())?)
 }
 
@@ -81,7 +81,7 @@ mod tests {
         std::fs::write(dir.join("zone.tab"), "NO\t+5955+01045\tEurope/Oslo\nUS\t+394421-1045903\tAmerica/Denver\n").unwrap();
         let link = dir.join("localtime");
         let city = |tz: Option<&str>| zone_city(&dir, tz, &link).map(|f| (f.name, f.lat, f.lon));
-        assert_eq!(city(None), Err("the time zone is not set".into()));
+        assert_eq!(city(None), Err("the time zone isn't set".into()));
         std::os::unix::fs::symlink("/usr/share/zoneinfo/America/Denver", &link).unwrap();
         let denver = Ok(("Denver".to_string(), 39.74, -104.98));
         // a TZ that is no Area/City says nothing about the place
@@ -94,7 +94,7 @@ mod tests {
         // a computer that runs in UTC
         std::fs::remove_file(&link).unwrap();
         std::os::unix::fs::symlink("../usr/share/zoneinfo/UTC", &link).unwrap();
-        assert_eq!(city(None), Err("UTC has no place in the time zone table".into()));
+        assert_eq!(city(None), Err("UTC has no location in the time zone table".into()));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

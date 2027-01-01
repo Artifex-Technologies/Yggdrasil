@@ -120,33 +120,33 @@ impl Here {
             State::SetupMode => {}
             State::On | State::Off => {
                 return Decision::Not(format!(
-                    "the firmware is not in setup mode ({}); clear its Secure Boot keys before installing to have it set up",
+                    "the firmware isn't in setup mode ({}). To set up Secure Boot, clear the firmware's Secure Boot keys before installing",
                     state.words().to_lowercase()
                 ))
             }
-            State::Absent => return not("this computer's firmware has no Secure Boot"),
-            State::Unknown => return not("Secure Boot's state could not be read"),
+            State::Absent => return not("your computer doesn't support it"),
+            State::Unknown => return not("couldn't read the state of Secure Boot"),
         }
         if loader == Loader::Grub && !tpm2 {
-            return not("this computer has no TPM 2.0, which GRUB needs under Secure Boot");
+            return not("your computer doesn't have TPM 2.0, which GRUB needs for Secure Boot");
         }
         if !sbctl_present {
-            return not("the system has no sbctl to make and use the keys");
+            return not("the system doesn't have sbctl, which creates and uses the keys");
         }
         if keys_in_image {
-            return Decision::Refused("Secure Boot keys came with the system image: they are never reused".to_string());
+            return Decision::Refused("the system image came with Secure Boot keys, which are never reused".to_string());
         }
         if sbctl_configured {
             return Decision::Refused("the system image configures sbctl itself".to_string());
         }
         if !others.is_empty() {
             return Decision::Not(format!(
-                "another system's boot loader is on the EFI partition ({}) and may stop starting unless Microsoft signed it",
+                "another system's boot loader is on the EFI partition ({}), and it may stop working unless Microsoft signed it",
                 others.join(", ")
             ));
         }
         if let Some(kind) = encrypted.filter(|kind| loader == Loader::SystemdBoot && *kind != "btrfs") {
-            return Decision::Not(format!("on an encrypted disk it needs btrfs, and / is {kind}; choose btrfs for / to have it set up"));
+            return Decision::Not(format!("on an encrypted disk, it needs btrfs, but / is {kind}. To set it up, choose btrfs for /"));
         }
         Decision::SetUp
     }
@@ -192,11 +192,11 @@ pub fn sign_systemd_boot() -> Vec<String> {
 pub fn systemd_boot_files(root: &str, esp: &str) -> Result<Vec<String>, String> {
     let main = efi_programs(root, UKIS);
     if main.is_empty() {
-        return Err(format!("no unified kernel image is in {UKIS}"));
+        return Err(format!("there's no unified kernel image in {UKIS}"));
     }
     let mut list = vec![format!("{esp}/{ON_ESP}")];
     if !crate::py::exists(&format!("{root}{}", list[0])) {
-        return Err(format!("systemd-boot is not on the EFI partition: {} is not there", list[0]));
+        return Err(format!("systemd-boot isn't on the EFI partition ({} is missing)", list[0]));
     }
     let fallback = format!("{esp}/{FALLBACK}");
     if std::fs::read(format!("{root}{fallback}")).is_ok_and(|program| is_systemd_boot(&program)) {
@@ -268,13 +268,13 @@ pub fn efi_programs(root: &str, dir: &str) -> Vec<String> {
 /// 0 for unsigned files, and when one of them is not a program (cut to nothing, say) it stops there and prints nothing of any.
 pub fn unsigned(json: &str, wanted: &[String]) -> Result<Vec<String>, String> {
     if json.trim().is_empty() {
-        return Err(format!("one of these is not an EFI program: {}", wanted.join(", ")));
+        return Err(format!("one of these isn't an EFI program: {}", wanted.join(", ")));
     }
     let Ok(parsed) = crate::pyjson::loads(json.trim(), 8) else {
-        return Err("sbctl verify did not print JSON".to_string());
+        return Err("sbctl verify didn't return JSON".to_string());
     };
     let Some(list) = parsed.as_list() else {
-        return Err("sbctl verify did not print a list".to_string());
+        return Err("sbctl verify didn't return a list".to_string());
     };
     let signed: Vec<&str> =
         list.iter().filter(|e| e.at("is_signed").whole() == Some(1)).filter_map(|e| e.at("file_name").as_str()).collect();
@@ -511,7 +511,7 @@ mod tests {
         };
         assert_eq!([on(Loader::SystemdBoot, "btrfs"), on(Loader::Grub, "ext4")], [Decision::SetUp, Decision::SetUp]);
         for kind in ["ext4", "xfs"] {
-            let why = format!("on an encrypted disk it needs btrfs, and / is {kind}; choose btrfs for / to have it set up");
+            let why = format!("on an encrypted disk, it needs btrfs, but / is {kind}. To set it up, choose btrfs for /");
             assert_eq!(on(Loader::SystemdBoot, kind), no(&why));
         }
     }
@@ -523,27 +523,28 @@ mod tests {
         // on and off: the keys cannot be enrolled, and the way to have it set up is said
         for state in [State::On, State::Off] {
             let Decision::Not(why) = decide(state, Loader::Grub, true, true, false, false, none) else { panic!("{state:?}") };
-            assert!(why.starts_with("the firmware is not in setup mode ("), "{why}");
-            assert!(why.ends_with("clear its Secure Boot keys before installing to have it set up"), "{why}");
+            assert!(why.starts_with("the firmware isn't in setup mode ("), "{why}");
+            assert!(why.ends_with("To set up Secure Boot, clear the firmware's Secure Boot keys before installing"), "{why}");
         }
         // no Secure Boot at all, or a state that could not be read: no advice about clearing keys
-        assert_eq!(decide(State::Absent, Loader::Grub, true, true, false, false, none), no("this computer's firmware has no Secure Boot"));
-        assert_eq!(decide(State::Unknown, Loader::Grub, true, true, false, false, none), no("Secure Boot's state could not be read"));
+        assert_eq!(decide(State::Absent, Loader::Grub, true, true, false, false, none), no("your computer doesn't support it"));
+        assert_eq!(decide(State::Unknown, Loader::Grub, true, true, false, false, none), no("couldn't read the state of Secure Boot"));
         assert_eq!(
             decide(State::SetupMode, Loader::Grub, false, true, false, false, none),
-            no("this computer has no TPM 2.0, which GRUB needs under Secure Boot")
+            no("your computer doesn't have TPM 2.0, which GRUB needs for Secure Boot")
         );
         assert_eq!(
             decide(State::SetupMode, Loader::Grub, true, false, false, false, none),
-            no("the system has no sbctl to make and use the keys")
+            no("the system doesn't have sbctl, which creates and uses the keys")
         );
         assert_eq!(
             decide(State::SetupMode, Loader::Grub, true, true, true, false, none),
-            Decision::Refused("Secure Boot keys came with the system image: they are never reused".into())
+            Decision::Refused("the system image came with Secure Boot keys, which are never reused".into())
         );
         assert_eq!(
             decide(State::SetupMode, Loader::Grub, true, true, false, false, &["Fedora".to_string(), "systemd".to_string()]),
-            no("another system's boot loader is on the EFI partition (Fedora, systemd) and may stop starting unless Microsoft signed it")
+            no("another system's boot loader is on the EFI partition (Fedora, systemd), and it may stop working unless Microsoft signed \
+                it")
         );
         assert_eq!(
             decide(State::SetupMode, Loader::Grub, true, true, false, true, none),
@@ -622,7 +623,7 @@ mod tests {
         assert_eq!(unsigned("[]", &wanted), Ok(wanted.to_vec()));
         for broken in ["", "   ", "not json", "{\"a\": 1}", "\"a\"", "[{"] {
             let why = unsigned(broken, &wanted).unwrap_err();
-            assert_eq!(why == "one of these is not an EFI program: /a, /b", broken.trim().is_empty(), "{broken:?}: {why}");
+            assert_eq!(why == "one of these isn't an EFI program: /a, /b", broken.trim().is_empty(), "{broken:?}: {why}");
         }
     }
 
@@ -727,7 +728,7 @@ mod tests {
         assert_eq!(decide(State::SetupMode, Loader::SystemdBoot, true, true, false, false, none), Decision::SetUp);
         assert_eq!(
             decide(State::SetupMode, Loader::Grub, false, true, false, false, none),
-            no("this computer has no TPM 2.0, which GRUB needs under Secure Boot")
+            no("your computer doesn't have TPM 2.0, which GRUB needs for Secure Boot")
         );
         // every other reason holds as on GRUB, whatever the TPM: only the all-clear rows set it up
         for bits in 0..32u8 {
@@ -769,12 +770,12 @@ mod tests {
             // the signed copy is named though it is not there: sbctl then finds it not signed. Without the program nothing starts
             assert!(!Path::new(&format!("{root}{signed}")).exists());
             std::fs::remove_file(format!("{root}{program}")).unwrap();
-            assert_eq!(systemd_boot_files(&root, esp), Err(format!("systemd-boot is not on the EFI partition: {program} is not there")));
+            assert_eq!(systemd_boot_files(&root, esp), Err(format!("systemd-boot isn't on the EFI partition ({program} is missing)")));
             // no main image: they cannot be read, whatever else is there
             for main in &images[..2] {
                 std::fs::remove_file(format!("{root}{main}")).unwrap();
             }
-            assert_eq!(systemd_boot_files(&root, esp), Err("no unified kernel image is in /boot/EFI/Linux".to_string()));
+            assert_eq!(systemd_boot_files(&root, esp), Err("there's no unified kernel image in /boot/EFI/Linux".to_string()));
             std::fs::remove_dir_all(&dir).unwrap();
         }
     }

@@ -2,7 +2,7 @@
 Type=Application
 Name=Settings
 GenericName=System Settings
-Comment=Wi-Fi, Bluetooth, displays, sound, appearance and more
+Comment=Wi-Fi, Bluetooth, displays, sound, appearance, and more
 Exec=yggdrasil-settings %u
 Icon=preferences-system
 Terminal=false

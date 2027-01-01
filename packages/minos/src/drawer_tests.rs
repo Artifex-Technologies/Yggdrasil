@@ -70,8 +70,8 @@ fn copies_stay_in_it_and_names_are_followed() {
         let mut w = start(d);
         // while something is in the hand it shows where it is
         w.take("a.txt");
-        w.until("the place", |w| w.says("Let go here to put it in the drawer"));
-        let at = w.at("Let go here to put it in the drawer");
+        w.until("the place", |w| w.says("Drop here to add to the drawer"));
+        let at = w.at("Drop here to add to the drawer");
         w.drop_at(at);
         w.until("it is there", |w| w.says("Drawer (1)"));
         assert!(w.files().contains_key("Documents/a.txt"));

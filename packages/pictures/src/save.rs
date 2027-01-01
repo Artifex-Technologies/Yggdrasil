@@ -22,7 +22,7 @@ pub fn save(exe: &Path, new: &Path, file: &Path) -> Result<(), String> {
     let write: fn(&Picture, BufWriter<&File>) -> Result<(), String> = match ending.as_str() {
         "jpg" | "jpeg" => jpeg,
         "png" => png,
-        _ => return Err("only .jpg and .png can be written".into()),
+        _ => return Err("only .jpg and .png can be saved".into()),
     };
     let pic = reader::read(exe, file, &AtomicBool::new(false))?;
     let out = File::create_new(new).map_err(|e| e.to_string())?;

@@ -12,7 +12,7 @@ you like.
   |---|---|
   | Classic | The original. The goal is 256, 2048, 4096 or 8192 on 3x3 to 6x6 boards |
   | Fibonacci | Tiles are 1, 2, 3, 5, 8, ... and neighbours in the sequence merge. The goal is 144, 2584, 10946 or 17711 |
-  | Evil | Each new tile lands where it leaves your best next move worst. The first two are random |
+  | Evil | Each new tile appears in the worst spot for your next move. The first two are random |
   | Daily | Classic, but everyone gets the same game for the date (UTC) and board size; the best score is for today |
 
 - **Boards:** sizes from 3x3 to 6x6. Each mode and size keeps its own game, best score and stats.

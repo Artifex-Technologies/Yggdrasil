@@ -1,7 +1,7 @@
 [Desktop Entry]
 Type=Application
 Name=Minos icon
-Comment=Gives Minos the right icon for the icon pack in use
+Comment=Matches the Minos icon to your icon pack
 Exec=liki-minos-icon
 OnlyShowIn=Yggdrasil;
 NoDisplay=true

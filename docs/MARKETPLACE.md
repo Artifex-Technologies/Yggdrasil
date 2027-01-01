@@ -26,7 +26,7 @@ Passwords never pass through Agora.
 
 ## Sources
 - **The operating system's catalog** (reviewed): the file named by `catalog` in its `packages` integration (see INTEGRATIONS.md; Labyrinth's is `/usr/share/labyrinth/agora/catalog.json` in its own repository), with apps in Create, Work, Play, Develop, Security, Internet and Utilities, each with a sub-category. Components can only appear in this catalog, and only when the integration names a `component` command. Without an integration Agora lists only the sources you add.
-- **Repositories you add** (Sources, bottom of the sidebar): an https address to a catalog file, or the Omarchy plugin registry. Adding shows a warning and needs a tick: *(the system) has not tested or reviewed anything from this source; it is up to you to decide what to trust.* Their apps are marked "Not reviewed by" the system (an amber dot in lists, a notice on the page). A repository cannot mark itself reviewed, cannot define components, and package names that are not plain names are dropped (they end up in a shell command).
+- **Repositories you add** (Sources, bottom of the sidebar): an https address to a catalog file, or the Omarchy plugin registry. Adding shows a warning and needs a tick: *(the system) hasn't tested or reviewed anything from this source. Its apps can do anything your account can do, so it's up to you to decide what to trust.* Their apps are marked "Not reviewed by" the system (an amber dot in lists, a notice on the page). A repository cannot mark itself reviewed, cannot define components, and package names that are not plain names are dropped (they end up in a shell command).
 - **Omarchy plugins** (`omacom/omarchy-plugin-marketplace` registry.json, ~5,600 listings): browse and search only. They are QML for Omarchy's own shell and run unsandboxed there, so there is no install button; **View** opens the plugin's repository. Plugins tagged `games` show under Play. The plugins I wanted (timer, health, browser warm-up, agent usage, Proton Authenticator, controllers, 2048, Sudoku) were instead rewritten in Rust as native apps; they are in the system's catalog (Plugins, or Play for the games) and install like any reviewed app (THIRD_PARTY_NOTICES.md names each original).
 
 ## Look-alike names
@@ -93,7 +93,7 @@ found on its app's page, not in the lists.
   its own button. The section is not drawn while the app is not installed or has no add-ons.
 - **On the add-on's page**: "Add-on for NAME" beside the publisher, a link to the app. Opened while the app is not
   installed (`AGORA_PAGE=detail:<id>`), the page says "Needs NAME", also a link, where Get would be, and nothing can be
-  installed from it; the "Installing runs: ..." line under Information is left out too.
+  installed from it; the "Installs with: ..." line under Information is left out too.
 - **Buttons**: an installed add-on has **Open** only when its entry names something to start (`launch`); otherwise the
   word "Installed". **Remove** is on its page. An update for an installed add-on is offered like any other, on the
   Updates page too.
@@ -111,7 +111,7 @@ found on its app's page, not in the lists.
   notification. When the app's own step fails, the card reads "Sarina and its add-ons were only partly removed", and under it
   "it stopped with an error (code 1). Tarot was removed; Sarina is still installed." Remove on the app's page then removes
   the app alone. A cancel after the first step starts no second one, or stops it, and says "Tarot was removed and stays
-  removed, the removal of Sarina was stopped" (a cancelled install is taken back; a removal is not). Retry on a stalled job
+  removed. The removal of Sarina was stopped." (a cancelled install is taken back; a removal is not). Retry on a stalled job
   runs it again from the step it stopped at, so add-ons that are gone are not removed a second time.
 - **Jobs of one family do not cross**: while an app is being removed, nothing is done to its add-ons (their button shows
   "..."), because an add-on installed then would bring the app's package back by dependency; and Remove is not on an
@@ -140,7 +140,7 @@ An app's page can show a fuller description, screenshots, the licence, the maker
 - Pictures are downloaded from where that data points (Flathub's media server, the app's repository) into `~/.cache/yggdrasil/market/img`, HTTPS only, 8 MB each.
 - **Icons**: the vendor's own, from this computer, else Flathub's, else the address in the system catalog's `icon_url` (for apps on neither, such as the ArtCraft apps from the AUR: their repository's icon, pinned to a commit). That address is fetched once in the background, HTTPS only (redirects too), at most 1 MB, and kept in `~/.cache/yggdrasil/market/icons` under the app's id only if its content is a PNG (up to 1024 px a side) or an SVG that draws only itself (no scripts, pictures or links outside the file). Then the brand logo, the icon pack's, and the letter tile.
 
-**Nothing is fetched until you say yes.** The first app page with remote data asks ("Show screenshots and a fuller description?"); the answer is kept in `~/.config/yggdrasil/market/settings.json` and can be changed under Sources. Added repositories cannot set these fields (they are read only from the system's own catalog), so a repository cannot make the Marketplace contact an address of its choosing.
+**Nothing is fetched until you say yes.** The first app page with remote data asks ("Allow screenshots and longer descriptions?"); the answer is kept in `~/.config/yggdrasil/market/settings.json` and can be changed under Sources. Added repositories cannot set these fields (they are read only from the system's own catalog), so a repository cannot make the Marketplace contact an address of its choosing.
 
 ## Install progress, reinstall
 Installs, removals and updates of **reviewed** apps now run inside the Marketplace: the Get pill fills as it goes, the app's page shows a progress card (what it is doing, a bar, and "Show details" for the output), and **Activity** in the sidebar lists everything running or finished (the badge counts running ones). A desktop notification says when it is done. **Reinstall** (next to Remove, on an installed reviewed app) runs the install again without `--needed`.
@@ -158,8 +158,8 @@ Installs, removals and updates of **reviewed** apps now run inside the Marketpla
 - **History** (sidebar, above Sources): apps whose install (or reinstall) *finished*, newest first, with the date; Open or Get beside each one, "Clear history". Kept in `~/.local/share/yggdrasil/market/history.json`. Cancelled and failed installs, removals and updates are not added.
 - **Bar:** downloading and installing are two stretches of one bar (each half, when there was a download; pacman's per-file download bars and its `(n/m)` install counts are read), it never goes backwards, it starts moving the moment the job begins, moves on gently while a build gives no numbers, and is eased toward each new value so it glides.
 
-## Take your apps along
-**History > Take your apps along** (YGG-720) saves the names of the installed apps in a small file. Agora on another computer opens
+## Take your apps with you
+**History > Take your apps with you** (YGG-720) saves the names of the installed apps in a small file. Agora on another computer opens
 it, shows what it means there, and installs what is ticked.
 
 - **What is in it:** the apps of the system's catalog that are installed, apps from Flathub, and every other package that someone
@@ -199,19 +199,19 @@ page like any other: its output from the first line, the bar, Cancel where the j
 ended. Nothing else starts beside it. A job that ended meanwhile is shown the same way, once. A finished install goes into the
 history as always.
 
-- **What had not begun is not begun by itself.** The card says what was not done, and **Retry** does it: "The update is done, but
-  Agora was closed before the apps from the AUR were updated", "the system is updated, but Agora was closed before Krita was
+- **What had not begun is not begun by itself.** The card says what was not done, and **Retry** does it: "The update is finished, but
+  Agora was closed before the apps from the AUR were updated", "the system was updated, but Agora was closed before Krita was
   installed", "Agora was closed before the rest was removed. Tarot was removed; Sarina is still installed." A job that was still
   waiting its turn is forgotten.
-- **yay's builds and Flatpak end with the desktop.** They change nothing of the system. The card says "Installing Krita was cut
-  off" and "Agora was closed before it was done", with Retry. So it does when the password had not been given yet. When only
+- **yay's builds and Flatpak end with the desktop.** They change nothing of the system. The card says "Installing Krita was
+  interrupted" and "Agora was closed before it finished", with Retry. So it does when the password had not been given yet. When only
   Agora was killed, yay can build on for a while; the next Agora stops it first, so a Retry never runs beside it. An app from
   the AUR whose packages were all installed by then is shown as installed.
 - **What Settings or the device offer asked for** is shown as well, with the packages' names as its title. It has no
   notification of Agora's and is not in the history. A component's setup, which is a request of its own right after its packages,
   is shown when it begins.
 - **What a cancel says.** yay and a component's command ask for several things one after the other, and a cancel takes back only
-  the one that runs: "what it was downloading or installing was removed, what it had installed before that stays".
+  the one that runs: "What was being downloaded or installed was removed. What was installed before that stays.".
 - **After a restart** nothing is left to follow, so a job that ran until then is shown as cut off, also when its pacman came to
   its end before the computer switched off. Retry finds that part done then.
 
@@ -258,17 +258,17 @@ unrelated packages with the same names (a different `heimdall-git`, a different 
 - **yay asks the AUR only about what no repository has**, by the lists the look has just fetched. When nothing of that kind is
   installed, yay is not started. When a repository has no list, every package installed from it would pass for one of the AUR's:
   then the AUR is not asked at all, and the page says so.
-- **When the AUR could not be asked, the line at the top says it**: "No updates known (the apps from the AUR could not be checked:
-  it did not answer)", or that it takes no more questions from this internet connection for now. It never says "Everything is up
+- **When the AUR could not be asked, the line at the top says it**: "No known updates (the apps from the AUR couldn't be
+  checked: it didn't respond)", or that it isn't accepting more requests from your internet connection for now. It never says "Everything is up
   to date" then.
 
 **What the last update left to do** stands under the page's heading for as long as it is so (`packages/market/src/after.rs`); the panel
 says it once when it happens ([NOTIFICATIONS.md](NOTIFICATIONS.md), "After an update"):
 
 - **Something to repair:** the operating system's note with its title and text, and the command that repairs it, with **Copy**. Agora
-  shows that command and never runs it. The card is red while this computer may not start again, and says that an ordinary update does
-  not repair this; else it is amber. When the note cannot be read there is no command, and the card says: "Do not restart yet, and ask
-  for help."
+  shows that command and never runs it. The card is red while this computer may not start again, and says that a regular
+  update won't fix this; else it is amber. When the note cannot be read there is no command, and the card says: "Don't restart yet. Ask for
+  help first."
 - **"Restart to finish the update"**, with **Restart**: the running kernel was replaced, or the loaded NVIDIA driver is not the
   installed one any more. After a new kernel it says that this computer keeps running the old one, so I can finish my work first. The
   button brings the panel's countdown, as Restart in the start menu does (`yggdrasil-panelctl restart`), and where no panel answers it
@@ -293,9 +293,9 @@ something for it:
 
 What the AUR's step could not do does not make the update a failure, because the system is updated by then:
 
-- An app that could not be built is named: "The update is done, but spotify from the AUR could not be updated". yay's own words are
+- An app that could not be built is named: "The update is finished, but spotify from the AUR couldn't be updated". yay's own words are
   under Show details.
-- An AUR that did not answer: "The update is done, but the apps from the AUR could not be checked", with the reason.
+- An AUR that did not answer: "The update is finished, but the apps from the AUR couldn't be checked", with the reason.
 
 The next press then begins with the AUR's step, as long as the page lists nothing else that waits. When nothing at all is
 listed, because the AUR could not be asked, the page offers Check again until it answers.
@@ -314,9 +314,9 @@ The Updates page says which updates Update all will hold back. An AUR update for
 listed under **Held back** with the reason: it was installed outside Agora, so its updates are held back, and an AUR package of
 the same name cannot replace it. Each such package has two choices:
 
-- **Update it from the AUR from now on** adds it to Agora's own list (`~/.local/state/agora/aur-installed`, the same list an
+- **Always update from the AUR** adds it to Agora's own list (`~/.local/state/agora/aur-installed`, the same list an
   install from the AUR goes to). The next Update all takes it.
-- **Keep holding it back** is remembered in `~/.local/state/agora/aur-kept`. The row stays, marked "kept back, as you chose",
+- **Keep holding it back** is remembered in `~/.local/state/agora/aur-kept`. The row stays, marked "You chose to hold this back",
   and is not asked about again.
 
 Held-back updates are not counted in the Updates badge.
@@ -335,11 +335,11 @@ nor in "N packages can be updated". When there is no update, Settings > General 
   runs with snap-pac's `SNAP_PAC_SKIP=y`), so Safe Mode's **Undo the last update** goes back to before the update and not to
   between the two. pacman's log says whether it changed something. When it did not, the new packages have snapshots of their own,
   as any install has.
-- **With nothing to update**, the button says "Install what is new". It starts the same job, the full update first, so nothing
+- **With nothing to update**, the button says "Install new software". It starts the same job, the full update first, so nothing
   new is installed onto a system that is half updated.
 - **One that cannot be installed keeps none of the others away.** When they do not go in together, each is tried by itself. The
   update before them is done and stays done. The card and the notification name what stayed out, with pacman's own short reason:
-  "not all that is new in Labyrinth OS could be installed: Limbo (conflicting files)". The page still lists it, and the next
+  "some of the new software for Labyrinth OS couldn't be installed: Limbo (conflicting files)". The page still lists it, and the next
   update tries it again. After a password box that was dismissed nothing more is tried, nor after two of them by
   themselves that no server answered: with the network gone, each further one would only wait for all of them again.
 - **After an update in a terminal**, the next look for updates finds them.
@@ -383,12 +383,12 @@ and what joined the system) and once for yay.
 
 ### A step that stalls, and what jobs printed (YGG-194)
 
-A running job that prints nothing for four minutes says so on its card: "Stalled: nothing new for N minutes". The case that
+A running job that prints nothing for four minutes says so on its card: "No progress for N minutes". The case that
 prompted it: `waydroid init` stopped mid-download when the internet dropped and ran on for ever. An install or a removal
 then has **Retry** beside Cancel. Retry cancels the job (removing what it had, as Cancel does) and starts the same job
-again. Update all has no Cancel, so its card only says it may still be working. Every job's output is kept when it ends, in
+again. Update all has no Cancel, so its card only says it might still be working. Every job's output is kept when it ends, in
 `~/.local/state/yggdrasil/agora/jobs/` (the newest 20; its first line says what it was and how it ended). Activity lists
-them under **Earlier jobs**, and **Show output** opens one in a window, also after Agora was closed. Tested: the stall
+them under **Earlier activity**, and **Show output** opens one in a window, also after Agora was closed. Tested: the stall
 check (silence, a new line, a job that waits or ended), and the kept files and their pruning.
 
 Downloads in Agora's AUR builds give up on a dead server. Without that, a download that stops mid-way would hold Update all for ever, because makepkg's curl has no low-speed limit.

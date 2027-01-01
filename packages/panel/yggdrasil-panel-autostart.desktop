@@ -1,7 +1,7 @@
 [Desktop Entry]
 Type=Application
 Name=Yggdrasil Panel
-Comment=The top bar, the dock and Fylgja
+Comment=The top bar, the dock, and Fylgja
 Exec=/usr/bin/yggdrasil-panel
 OnlyShowIn=Yggdrasil;
 NoDisplay=true

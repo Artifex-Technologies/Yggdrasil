@@ -303,8 +303,8 @@ impl User {
             all.first().map(|p| name_of(p) + &more)
         };
         let open = some(|h| if let How::Open(p) = h { Some(p) } else { None }).map(|f| format!("Has {f} open"));
-        let stands = some(|h| if let How::In(p) = h { Some(p) } else { None }).map(|f| format!("Is in the folder {f}"));
-        let runs = some(|h| if let How::Runs(p) = h { Some(p) } else { None }).map(|f| format!("Runs {f}"));
+        let stands = some(|h| if let How::In(p) = h { Some(p) } else { None }).map(|f| format!("Working in the folder {f}"));
+        let runs = some(|h| if let How::Runs(p) = h { Some(p) } else { None }).map(|f| format!("Running {f}"));
         [open, stands, runs].into_iter().flatten().collect::<Vec<_>>().join(". ")
     }
 
@@ -314,7 +314,7 @@ impl User {
         let line = |h: &How| match h {
             How::Open(p) => format!("Open: {}", p.display()),
             How::In(p) => format!("In the folder: {}", p.display()),
-            How::Runs(p) => format!("Runs: {}", p.display()),
+            How::Runs(p) => format!("Running: {}", p.display()),
         };
         let more = (self.how.len() > MOST).then(|| format!("and {} more", self.how.len() - MOST));
         self.how.iter().take(MOST).map(line).chain(more).collect::<Vec<_>>().join("\n")
@@ -343,7 +343,7 @@ pub fn end(procs: &[Proc]) -> Result<(), String> {
             return Ok(());
         }
     }
-    Err("it does not end; it may be waiting for a drive that does not answer".into())
+    Err("it won't end. It might be waiting for a drive that isn't responding".into())
 }
 
 fn folder_of(p: &Proc) -> PathBuf {
@@ -429,7 +429,7 @@ mod tests {
         assert!(found.users.iter().all(|u| u.can_end && u.procs.len() == 1) && found.others.is_empty());
         let mut does: Vec<String> = found.users.iter().map(User::does).collect();
         does.sort();
-        assert_eq!(does, ["Has a b.txt open", "Is in the folder my photos"]);
+        assert_eq!(does, ["Has a b.txt open", "Working in the folder my photos"]);
         assert_eq!(pids(&look(&[dir.join("stick/a b.txt")], &[])), [reads.id()]);
         // a file that was deleted meanwhile still keeps the drive, but another one that got its name is not in use
         std::fs::remove_file(dir.join("stick/a b.txt")).unwrap();

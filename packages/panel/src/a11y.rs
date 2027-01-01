@@ -177,7 +177,7 @@ pub fn describe(a: &Action, m: &Model) -> Option<(Role, String, String)> {
             button(if t.title.is_empty() { t.id.clone() } else { t.title.clone() })
         }
         // `say_arrow` puts in how many
-        Action::Fold => Some((Role::Button, "More items".into(), "What the bar has no room for".into())),
+        Action::Fold => Some((Role::Button, "More items".into(), "Items that don't fit on the bar".into())),
         Action::QuickSettings => {
             let (vol, muted) = m.fylgja.snap.master.unwrap_or((100, false));
             let sound = if muted { "sound muted".to_string() } else { format!("volume {vol}%") };
@@ -667,13 +667,13 @@ fn today(m: &Model) -> Vec<(NodeId, Node, Action)> {
         (id_of(&remind(act)), n, remind(act))
     };
     let (now, h24) = (m.now_secs, m.conf.clock_24h);
-    let (label, keep) = if r.changes.is_some() { ("Change the reminder", "Save") } else { ("New reminder", "Add") };
+    let (label, keep) = if r.changes.is_some() { ("Edit reminder", "Save") } else { ("New reminder", "Add") };
     let mut field = part(Role::TextInput, Act::Field, label.into(), reminders::words(r, now, h24).0);
     field.1.set_value(r.line.as_str());
     let mut all = vec![field, part(Role::Button, Act::Keep, keep.into(), String::new())];
     for one in r.shown() {
         let when = reminders::said(one.at, now, h24);
-        all.push(part(Role::Button, Act::Change(one.id), format!("{}, {when}", one.text), "Changes it".into()));
+        all.push(part(Role::Button, Act::Change(one.id), format!("{}, {when}", one.text), "Edits it".into()));
         all.push(part(Role::Button, Act::Remove(one.id), format!("Remove {}", one.text), String::new()));
     }
     if r.pages() > 1 {
@@ -833,7 +833,7 @@ mod tests {
         assert_eq!((card.role(), card.label(), card.is_modal()), (Role::AlertDialog, Some("Restart?"), true));
         let time = node(LEFT);
         assert_eq!(time.live(), Some(Live::Assertive));
-        assert_eq!(time.value(), Some("The computer restarts in 30 seconds. Press Escape to cancel, or Enter to restart now."));
+        assert_eq!(time.value(), Some("Your computer will restart in 30 seconds. Press Escape to cancel, or Enter to restart now."));
         let buttons: Vec<_> = card.children()[1..].iter().map(|id| (node(*id).label().unwrap(), table[&id.0].clone())).collect();
         assert_eq!(buttons, [("Cancel", Action::ConfirmCancel), ("Restart now", Action::ConfirmNow)]);
         assert_eq!(t.focus, card.children()[2]);
@@ -994,7 +994,7 @@ mod tests {
             let words = (node(id).label()?.to_string(), node(id).description()?.to_string());
             Some((words, node(id).is_expanded(), update.focus == id))
         };
-        let says = |state: &str| (format!("Whole text, {state}"), "App 1: Note".to_string());
+        let says = |state: &str| (format!("Full text, {state}"), "App 1: Note".to_string());
         assert_eq!(caret(&m), None, "no list is open");
         m.notifs.settle((400.0, 350.0), &fonts);
         assert_eq!(caret(&m), Some((says("hidden"), Some(false), false)));
@@ -1359,7 +1359,7 @@ mod tests {
             (q(FAct::Quick(QAct::Page(Page::Wifi))), "Wi-Fi networks"),
             (q(FAct::Bt), "Bluetooth, off"),
             (q(FAct::Quick(QAct::Airplane)), "Airplane mode, off"),
-            (q(FAct::Night), "Night light, on"),
+            (q(FAct::Night), "Night Light, on"),
             (q(FAct::Dark), "Dark mode, on"),
             (Action::QuickPage(0, true), "Tiles, page 1 of 2, shown"),
             (q(FAct::Mute), "Mute, off"),

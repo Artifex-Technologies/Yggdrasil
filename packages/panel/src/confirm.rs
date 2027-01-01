@@ -59,13 +59,13 @@ pub fn words(act: PowerAct, left: u64) -> (&'static str, String, &'static str) {
 pub fn reader_words(act: PowerAct, left: u64) -> (&'static str, &'static str, String, &'static str) {
     let (title, _, at_once) = words(act, left);
     let (what, enter) = match act {
-        PowerAct::Restart => ("The computer restarts", "restart"),
-        PowerAct::Shutdown => ("The computer shuts down", "shut down"),
-        _ => ("You are logged out", "log out"),
+        PowerAct::Restart => ("Your computer will restart", "restart"),
+        PowerAct::Shutdown => ("Your computer will shut down", "shut down"),
+        _ => ("You'll be logged out", "log out"),
     };
     let tens = left.clamp(1, SECONDS).div_ceil(10) * 10;
     let within = if tens == SECONDS { "in" } else { "in less than" };
-    let keys = "Open programs are asked to close first, so they can save.";
+    let keys = "Your apps will be asked to close first so you can save your work.";
     (title, keys, format!("{what} {within} {tens} seconds. Press Escape to cancel, or Enter to {enter} now."), at_once)
 }
 
@@ -85,7 +85,7 @@ pub fn paint(pix: &mut Pixmap, s: f32, c: &Confirm, now: Instant, hover: Option<
         26.0 * s,
         96.0 * s,
         paint::hc_or(tones::night().dim, paint::HC_DIM),
-        "Open programs are asked to close first, so they can save.",
+        "Your apps will be asked to close first so you can save your work.",
     );
     // the time left, as a thin bar
     let frac = (c.until.saturating_duration_since(now).as_secs_f32() / SECONDS as f32).clamp(0.0, 1.0);
@@ -150,10 +150,13 @@ mod tests {
     #[test]
     fn a_reader_hears_the_time_left_every_ten_seconds() {
         let says = |act, left| reader_words(act, left).2;
-        assert_eq!(says(PowerAct::Restart, 30), "The computer restarts in 30 seconds. Press Escape to cancel, or Enter to restart now.");
+        assert_eq!(
+            says(PowerAct::Restart, 30),
+            "Your computer will restart in 30 seconds. Press Escape to cancel, or Enter to restart now."
+        );
         assert_eq!(says(PowerAct::Restart, 30), says(PowerAct::Restart, 21));
-        assert!(says(PowerAct::Shutdown, 20).starts_with("The computer shuts down in less than 20 seconds."));
-        assert!(says(PowerAct::Logout, 10).starts_with("You are logged out in less than 10 seconds."));
+        assert!(says(PowerAct::Shutdown, 20).starts_with("Your computer will shut down in less than 20 seconds."));
+        assert!(says(PowerAct::Logout, 10).starts_with("You'll be logged out in less than 10 seconds."));
         assert_eq!(says(PowerAct::Logout, 10), says(PowerAct::Logout, 0));
     }
 

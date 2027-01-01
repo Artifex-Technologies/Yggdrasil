@@ -88,16 +88,16 @@ impl Allowed {
 /// `--allow`; Limbo checks the address itself when the list is sent.
 pub fn parse_allowed(text: &str) -> Result<Allowed, String> {
     let t = text.trim();
-    let bad = || "Write it as ADDRESS:tcp:PORT or ADDRESS:udp:PORT, e.g. 1.1.1.1:udp:53".to_string();
+    let bad = || "Enter it as ADDRESS:tcp:PORT or ADDRESS:udp:PORT, such as 1.1.1.1:udp:53".to_string();
     let (rest, port) = t.rsplit_once(':').ok_or_else(bad)?;
     let (addr, proto) = rest.rsplit_once(':').ok_or_else(bad)?;
     if addr.is_empty() || addr.contains(',') || addr.chars().any(char::is_whitespace) {
         return Err(bad());
     }
     if proto != "tcp" && proto != "udp" {
-        return Err("The protocol is tcp or udp".into());
+        return Err("The protocol must be tcp or udp".into());
     }
-    let port = port.parse::<i64>().ok().filter(|p| (1..=65535).contains(p)).ok_or("The port is a number from 1 to 65535")?;
+    let port = port.parse::<i64>().ok().filter(|p| (1..=65535).contains(p)).ok_or("The port must be a number from 1 to 65535")?;
     Ok(Allowed { addr: addr.into(), proto: proto.into(), port })
 }
 
@@ -239,15 +239,15 @@ pub fn describe(i: &Instance) -> String {
     } else if i.running {
         "running".to_string()
     } else if i.unknown() {
-        "not known whether it runs".to_string()
+        "status unknown".to_string()
     } else {
         "stopped".to_string()
     };
     let words = |network: &str| {
         match network {
             "none" => "no network",
-            "allowlist" => "a few sites only",
-            "internet-only" => "internet, not your network",
+            "allowlist" => "listed addresses only",
+            "internet-only" => "internet only",
             n => n,
         }
         .to_string()
@@ -257,7 +257,7 @@ pub fn describe(i: &Instance) -> String {
         _ => words(&i.network),
     };
     let mut s = format!(
-        "{os} · {state} · {} processor{} · {} memory · {net} · its own changes {}",
+        "{os} · {state} · {} processor{} · {} memory · {net} · {} of changes",
         i.cpus,
         if i.cpus == 1 { "" } else { "s" },
         memory(i.memory_mb),
@@ -276,10 +276,10 @@ pub fn describe(i: &Instance) -> String {
 /// or at least 512 MiB (a manifest's own ranges; 0 is Limbo's own).
 pub fn defaults_args(cpus: i64, mem: i64) -> Result<Vec<String>, String> {
     if !(0..=64).contains(&cpus) {
-        return Err("Processors: 0 to 64".into());
+        return Err("Processors must be from 0 to 64".into());
     }
     if mem != 0 && !(512..=1 << 20).contains(&mem) {
-        return Err("Memory: 0, or 512 MB or more".into());
+        return Err("Memory must be 0, or 512 MB or more".into());
     }
     Ok(vec!["settings".into(), "defaults".into(), cpus.to_string(), mem.to_string()])
 }
@@ -373,19 +373,19 @@ fn change(p: &Programs, args: &[String], root: bool, stdin: Option<String>) -> R
     })
 }
 
-const NO_PASSWORD: &str = "Not changed: the password was not given.";
+const NO_PASSWORD: &str = "Nothing was changed. This needs an administrator.";
 
 /// A license's key: `pkexec limbo license reveal ID` (Limbo writes down that it was asked for, never the key).
 fn reveal(p: &Programs, id: &str) -> Result<String, String> {
     let out = answer(p, &["license".into(), "reveal".into(), id.into()], true, None).map_err(|e| {
         if e == NO_PASSWORD {
-            "Not shown: the password was not given.".into()
+            "The key wasn't shown. This needs an administrator.".into()
         } else {
             e
         }
     })?;
     let v: serde_json::Value = serde_json::from_str(&out).unwrap_or_default();
-    v["key"].as_str().map(String::from).ok_or("Limbo did not say the key".into())
+    v["key"].as_str().map(String::from).ok_or("Limbo didn't return the key".into())
 }
 
 /// Runs `limbo ARGS --json` as the person, and through pkexec when Limbo asks for the password (or `root` says it must). What it
@@ -405,7 +405,7 @@ fn answer(p: &Programs, args: &[String], root: bool, stdin: Option<String>) -> R
             Stdio::null()
         });
         let mut child =
-            c.spawn().map_err(|_| if pk { "pkexec is not available".to_string() } else { "Limbo is not installed".to_string() })?;
+            c.spawn().map_err(|_| if pk { "pkexec isn't available".to_string() } else { "Limbo isn't installed".to_string() })?;
         if let (Some(text), Some(mut w)) = (&stdin, child.stdin.take()) {
             let _ = w.write_all(text.as_bytes());
         }
@@ -456,19 +456,19 @@ fn save_report() -> Result<std::path::PathBuf, String> {
     if plain {
         args.push("--plain");
     }
-    let o = Command::new("pkexec").args(&args).stdin(Stdio::null()).output().map_err(|_| "pkexec is not available".to_string())?;
+    let o = Command::new("pkexec").args(&args).stdin(Stdio::null()).output().map_err(|_| "pkexec isn't available".to_string())?;
     if !o.status.success() {
         if matches!(o.status.code(), Some(126) | Some(127)) {
-            return Err("No report: the password was not given.".into());
+            return Err("The report wasn't created. This needs an administrator.".into());
         }
         let err = String::from_utf8_lossy(&o.stderr);
-        return Err(format!("No report: {}", err.lines().next().unwrap_or("Limbo did not answer")));
+        return Err(format!("Couldn't create the report: {}", err.lines().next().unwrap_or("Limbo isn't responding")));
     }
-    let home = std::env::var_os("HOME").map(std::path::PathBuf::from).ok_or("No home folder")?;
+    let home = std::env::var_os("HOME").map(std::path::PathBuf::from).ok_or("Couldn't find your home folder")?;
     let date =
         Command::new("date").arg("+%Y-%m-%d").output().map(|d| String::from_utf8_lossy(&d.stdout).trim().to_string()).unwrap_or_default();
     let path = report_path(&home, &date, &|p| p.exists());
-    std::fs::write(&path, &o.stdout).map_err(|e| format!("Not saved: {e}"))?;
+    std::fs::write(&path, &o.stdout).map_err(|e| format!("Couldn't save the report: {e}"))?;
     let _ = Command::new("xdg-open").arg(&path).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn();
     Ok(path)
 }
@@ -476,7 +476,7 @@ fn save_report() -> Result<std::path::PathBuf, String> {
 fn one_line(out: &str) -> String {
     match parse(out) {
         Some(Shown::Error(_, line)) => line,
-        _ => out.lines().next().unwrap_or("Limbo did not answer").to_string(),
+        _ => out.lines().next().unwrap_or("Limbo isn't responding").to_string(),
     }
 }
 
@@ -532,7 +532,7 @@ impl Panel {
         let (tx, ctx, limbo) = (self.tx.clone(), ctx.clone(), self.programs.limbo.clone());
         std::thread::spawn(move || {
             let r = ask(&limbo, &["instance", "snapshots", &name, "--json"])
-                .ok_or("Limbo is not installed".to_string())
+                .ok_or("Limbo isn't installed".to_string())
                 .and_then(|out| parse_snaps(&out).ok_or_else(|| one_line(&out)));
             let _ = tx.send(Msg::Snaps(name, r));
             ctx.request_repaint();
@@ -610,17 +610,17 @@ impl Panel {
             ui.colored_label(pal.red, &self.status);
         }
         let Some(shown) = self.shown.clone() else {
-            ui::group(ui, pal, None, |ui| ui::row(ui, pal, true, "Asking Limbo…", None, |_| {}));
+            ui::group(ui, pal, None, |ui| ui::row(ui, pal, true, "Loading…", None, |_| {}));
             return;
         };
         let (status, instances, licenses) = match shown {
             Shown::Ready { status, instances, licenses } => (status, instances, licenses),
             Shown::Error(code, line) => {
                 let (title, sub) = match code.as_str() {
-                    "old" => ("This Limbo is older than this page".to_string(), "Update Limbo (limbo-git) to see its guests and figures here".to_string()),
-                    "" if line.contains("permission denied") => ("Limbo's figures are for its users".to_string(), "Join the limbo-users group to see them without the password: sudo gpasswd -a YOUR-NAME limbo-users, then sign in again".to_string()),
-                    _ if line.contains("no such file") || line.contains("connection refused") => ("Limbo is not running".to_string(), "Check it with: systemctl status limbo".to_string()),
-                    _ => ("Limbo did not answer".to_string(), line),
+                    "old" => ("This version of Limbo is too old for this page".to_string(), "Update Limbo (limbo-git) to see its guests and usage here".to_string()),
+                    "" if line.contains("permission denied") => ("Only Limbo's users can see this page".to_string(), "To see it without a password, join the limbo-users group with sudo gpasswd -a YOUR-NAME limbo-users, and then sign in again".to_string()),
+                    _ if line.contains("no such file") || line.contains("connection refused") => ("Limbo isn't running".to_string(), "To check it, run systemctl status limbo".to_string()),
+                    _ => ("Limbo isn't responding".to_string(), line),
                 };
                 ui::group(ui, pal, None, |ui| ui::row(ui, pal, true, &title, Some(&sub), |_| {}));
                 return;
@@ -638,17 +638,13 @@ impl Panel {
                 pal,
                 false,
                 "Hardware virtualization (KVM)",
-                Some(if status.kvm { "Guests run at full speed" } else { "Not available: switch on VT-x or AMD-V in the firmware setup" }),
+                Some(if status.kvm { "Guests run at full speed" } else { "Not available. Turn on VT-x or AMD-V in the firmware setup" }),
                 |ui| {
                     ui.label(if status.kvm { "Available" } else { "Off" });
                 },
             );
-            let sub = format!(
-                "Base images {} · guests' own changes {} · kept as evidence {}",
-                size(status.images),
-                size(status.guests),
-                size(status.evidence)
-            );
+            let sub =
+                format!("Base images {} · guest changes {} · evidence {}", size(status.images), size(status.guests), size(status.evidence));
             ui::row(ui, pal, false, "Space used", Some(&sub), |ui| {
                 ui.label(size(status.total));
             });
@@ -656,15 +652,25 @@ impl Panel {
         ui.add_space(8.0);
         ui::group(ui, pal, None, |ui| {
             let mut ask = status.ask_password;
-            ui::row(ui, pal, true, "Ask for my password for Limbo changes", Some("Off: you start, stop and change your own guests without it. Quarantine decisions and anything Heimdall restricted always ask"), |ui| {
-                if ui.add_enabled_ui(!self.busy, |ui| ui::switch(ui, pal, &mut ask)).inner.changed() {
-                    job = Some((vec!["settings".into(), "password".into(), if ask { "on" } else { "off" }.into()], true, None));
-                }
-            });
+            ui::row(
+                ui,
+                pal,
+                true,
+                "Ask for my password to change Limbo",
+                Some(
+                    "When this is off, you can start, stop, and change your own guests without it. Quarantine decisions and anything \
+                     Heimdall restricted always ask for it",
+                ),
+                |ui| {
+                    if ui.add_enabled_ui(!self.busy, |ui| ui::switch(ui, pal, &mut ask)).inner.changed() {
+                        job = Some((vec!["settings".into(), "password".into(), if ask { "on" } else { "off" }.into()], true, None));
+                    }
+                },
+            );
             // a new guest's processors and memory when its description names none (YGG-139), root's: with the password
             let (mut cpus, mut mem) = self.defaults.unwrap_or((status.default_cpus, status.default_memory_mb));
-            let sub = "For a guest whose description names none. 0 is Limbo's own: 2 processors, 4096 MB";
-            ui::row(ui, pal, false, "New guests get", Some(sub), |ui| {
+            let sub = "Used when a guest's description doesn't set them. 0 means Limbo's own default: 2 processors, 4096 MB";
+            ui::row(ui, pal, false, "Defaults for new guests", Some(sub), |ui| {
                 ui.add_enabled_ui(!self.busy, |ui| {
                     ui.add(egui::DragValue::new(&mut cpus).range(0..=64).suffix(" processors"))
                         .accessible_name("Processors of a new guest");
@@ -691,7 +697,9 @@ impl Panel {
         ui::group(ui, pal, None, |ui| {
             let sub = match &self.saved {
                 Some(p) => format!("Saved: {p}"),
-                None => "What the guests did and every hold of the last seven days, in plain words (Markdown), for you or for someone helping you".to_string(),
+                None => "What the guests did and every hold from the last seven days, in plain language (Markdown), for you or someone \
+                         helping you"
+                    .to_string(),
             };
             ui::row(ui, pal, true, "Evidence report", Some(&sub), |ui| {
                 if ui.add_enabled(!self.busy, egui::Button::new("Save a report…")).clicked() {
@@ -710,16 +718,18 @@ impl Panel {
         let others: Vec<&Instance> = instances.iter().filter(|i| i.kind != "instance").collect();
         ui::group(ui, pal, Some("Guests"), |ui| {
             if status.libvirt_silent {
-                let sub = "So nobody knows which guests run, and none can be started or stopped. Check it with: systemctl status libvirtd";
-                ui::row(ui, pal, true, "libvirt does not answer", Some(sub), |_| {});
+                let sub =
+                    "There's no way to tell which guests are running, and none can be started or stopped. To check it, run systemctl \
+                     status libvirtd";
+                ui::row(ui, pal, true, "libvirt isn't responding", Some(sub), |_| {});
             }
             if mine.is_empty() {
                 ui::row(
                     ui,
                     pal,
                     !status.libvirt_silent,
-                    "No guests of your own yet",
-                    Some("An administrator adds one with: sudo limbo instance add MANIFEST"),
+                    "You don't have any guests yet",
+                    Some("An administrator can add one with sudo limbo instance add MANIFEST"),
                     |_| {},
                 );
             }
@@ -739,7 +749,11 @@ impl Panel {
                         .show_ui(ui, |ui| {
                             for (mode, label, hint) in [
                                 ("none", "No network", "Nothing in or out"),
-                                ("internet-only", "Internet only", "The internet, never this computer, the home network or other guests"),
+                                (
+                                    "internet-only",
+                                    "Internet only",
+                                    "The internet, but never your computer, your home network, or other guests",
+                                ),
                             ] {
                                 if ui
                                     .add_enabled(!self.busy && !i.held, egui::Button::selectable(i.network == mode, label))
@@ -766,7 +780,7 @@ impl Panel {
                             }
                         })
                         .response
-                        .on_hover_text("What it may reach, from its next start (asks for your password)");
+                        .on_hover_text("What it can connect to from its next start. You'll be asked for your password");
                     if i.running {
                         if ui::quiet_if(ui, pal, "Stop", can).clicked() {
                             job = Some((vec!["instance".into(), "stop".into(), i.name.clone()], false, None));
@@ -780,14 +794,15 @@ impl Panel {
                         if can && (has_network || i.own_bytes > 0) {
                             ui::menu(ui, &format!("More for {}", i.name), RichText::new("More…"), |ui| {
                                 // this once; what it may reach at its other starts stays as it is set
-                                let hint = "This time it reaches nothing, not even this computer. Usually needs no password";
+                                let hint = "It can't connect to anything this time, not even your computer. You usually don't need a \
+                                            password";
                                 if has_network && ui.button("Start without network").on_hover_text(hint).clicked() {
                                     let args = ["instance", "start", &i.name, "--no-network"].map(String::from).to_vec();
                                     job = Some((args, false, None));
                                     ui.close();
                                 }
                                 if i.own_bytes > 0 {
-                                    let hint = "Keep the guest as it is now, and go back to that later";
+                                    let hint = "Save the guest as it is now so you can go back to it later";
                                     if ui.button("Snapshots…").on_hover_text(hint).clicked() {
                                         open_snaps = Some(i.name.clone());
                                         ui.close();
@@ -816,9 +831,9 @@ impl Panel {
                             ui.label(RichText::new(format!("{}  ·  {} port {}", e.addr, e.proto, e.port)).size(13.0));
                             let only = i.allow.len() == 1;
                             let r = ui.add_enabled(editable && !only, egui::Button::new("Remove")).on_disabled_hover_text(if only {
-                                "A guest on listed addresses needs at least one: choose No network instead"
+                                "A guest with listed addresses needs at least one. Choose No network instead"
                             } else {
-                                "Not now"
+                                "Not available right now"
                             });
                             if r.clicked() {
                                 let mut rest = i.allow.clone();
@@ -830,11 +845,12 @@ impl Panel {
                     ui::line(ui, |ui| {
                         ui.add_space(24.0);
                         let text = self.allow_text.entry(i.name.clone()).or_default();
-                        ui::field(ui, pal, text, "1.1.1.1:udp:53", 240.0, false).accessible_name(format!("Addresses {} may reach", i.name));
+                        ui::field(ui, pal, text, "1.1.1.1:udp:53", 240.0, false)
+                            .accessible_name(format!("Addresses {} can connect to", i.name));
                         let label = if listed { "Add address" } else { "Use listed addresses" };
                         if ui.add_enabled(editable && !text.trim().is_empty(), egui::Button::new(label)).clicked() {
                             match parse_allowed(text) {
-                                Ok(a) if listed && i.allow.contains(&a) => self.status = format!("{} is listed already", a.text()),
+                                Ok(a) if listed && i.allow.contains(&a) => self.status = format!("{} is already listed", a.text()),
                                 Ok(a) => {
                                     let mut list = if listed { i.allow.clone() } else { vec![] };
                                     list.push(a);
@@ -849,7 +865,7 @@ impl Panel {
                             self.allow_for = None;
                         }
                     })
-                    .on_hover_text("From its next start; asks for your password");
+                    .on_hover_text("Applies from its next start. You'll be asked for your password");
                     ui.add_space(4.0);
                 }
             }
@@ -858,7 +874,7 @@ impl Panel {
             ui.add_space(8.0);
             ui::group(ui, pal, Some("Runs and test guests"), |ui| {
                 for (n, i) in others.iter().enumerate() {
-                    let who = if i.kind == "run" { "A test or analysis run (Sarina's or Heimdall's)" } else { "Started by hand" };
+                    let who = if i.kind == "run" { "A test or analysis run by Sarina or Heimdall" } else { "Started manually" };
                     ui::row(ui, pal, n == 0, &i.name, Some(&format!("{who} · {}", describe(i))), |_| {});
                 }
             });
@@ -871,7 +887,7 @@ impl Panel {
                     pal,
                     true,
                     "None added",
-                    Some("Only for programs that need a real Windows guest; Wine never needs one"),
+                    Some("Only needed for apps that require a real Windows guest. Wine never needs one"),
                     |_| {},
                 );
             }
@@ -900,7 +916,7 @@ impl Panel {
                         ui::menu(ui, &format!("Use {} for", l.name), RichText::new("Use for…"), |ui| {
                             ui.set_max_width((ui.ctx().content_rect().width() - 40.0).min(300.0));
                             ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
-                            ui.label(RichText::new("Given to a guest while its Windows is installed").size(12.0).color(pal.dim));
+                            ui.label(RichText::new("Used when Windows is installed in the guest").size(12.0).color(pal.dim));
                             for g in guests {
                                 let mut on = l.assigned.contains(&g.name);
                                 if ui.checkbox(&mut on, &g.name).changed() {
@@ -918,7 +934,7 @@ impl Panel {
                 pal,
                 false,
                 "Add a license",
-                Some("Kept where only the administrator can read it, shown masked, never logged or given to Sarina or Heimdall"),
+                Some("Only an administrator can read it. It's shown masked and never logged or given to Sarina or Heimdall"),
                 |ui| {
                     if ui::quiet(ui, pal, if self.adding { "Cancel" } else { "Add…" }).clicked() {
                         self.adding = !self.adding;
@@ -929,7 +945,7 @@ impl Panel {
             if self.adding {
                 ui::line(ui, |ui| {
                     ui.add_space(12.0);
-                    ui::field(ui, pal, &mut self.lic_name, "A name, e.g. Windows 11 Pro", 220.0, false).accessible_name("Name");
+                    ui::field(ui, pal, &mut self.lic_name, "Name, such as Windows 11 Pro", 220.0, false).accessible_name("Name");
                     ui::field(ui, pal, &mut self.lic_key, "XXXXX-XXXXX-XXXXX-XXXXX-XXXXX", 300.0, true).accessible_name("License key");
                     let ok = !self.lic_name.trim().is_empty() && self.lic_key.trim().len() >= 29 && !self.busy;
                     if ui.add_enabled(ok, egui::Button::new("Add")).clicked() {
@@ -946,11 +962,18 @@ impl Panel {
                 ui.add_space(6.0);
             }
         });
-        ui.label(RichText::new("Held guests and quarantined files are on Heimdall's page (Settings > Security). Changes that need it ask for your password.").size(11.5).color(pal.dim));
+        ui.label(
+            RichText::new(
+                "Held guests and quarantined files are on Heimdall's page (Settings > Security). You'll be asked for your password when a \
+                 change needs it.",
+            )
+            .size(11.5)
+            .color(pal.dim),
+        );
         if let Some(name) = self.free_confirm.clone() {
             let mut answer = None;
-            let escaped = ui::dialog(format!("Free the space of {name}?")).show(ctx, |ui| {
-                ui.label("Everything changed inside this guest since it was made is deleted: it starts again as new.");
+            let escaped = ui::dialog(format!("Free up space in {name}?")).show(ctx, |ui| {
+                ui.label("Everything that changed inside this guest since it was created will be deleted. It will start again as new.");
                 answer = smallwin::answers(ui, pal, [smallwin::quiet("Cancel", false), smallwin::dangerous("Free space", true)]);
             });
             if answer == Some(true) {
@@ -963,7 +986,9 @@ impl Panel {
         if let Some((id, name)) = self.lic_confirm.clone() {
             let mut answer = None;
             let escaped = ui::dialog(format!("Remove {name}?")).show(ctx, |ui| {
-                ui.label("Limbo forgets this key. A Windows that is installed already keeps it. This asks for your password.");
+                ui.label(
+                    "Limbo will delete this key. Copies of Windows that are already installed keep it. You'll be asked for your password.",
+                );
                 answer = smallwin::answers(ui, pal, [smallwin::quiet("Cancel", false), smallwin::dangerous("Remove", true)]);
             });
             if answer == Some(true) {
@@ -995,12 +1020,12 @@ impl Panel {
         let mut run = None;
         let mut close = false;
         let escaped = ui::dialog(format!("Snapshots of {name}")).width(420.0).show(ctx, |ui| {
-            ui.label("A snapshot keeps this guest's disk as it is now. Going back to one deletes what changed since.");
+            ui.label("A snapshot saves this guest's disk as it is now. Going back to one deletes everything that changed since.");
             ui.add_space(6.0);
             let (mut ready, mut full) = (false, false);
             match &list {
                 None => {
-                    ui.label("Reading…");
+                    ui.label("Loading…");
                 }
                 Some(Err(e)) => {
                     ui.label(e);
@@ -1016,7 +1041,9 @@ impl Panel {
                             let n = if i == 0 { "off".to_string() } else { KEPT[i].1.to_string() };
                             run = Some(s(&["instance", "set", &name, "--start-snapshots", &n]));
                         }
-                        ui.label("The newest ones stay, as many as chosen. Those you take yourself are never removed.");
+                        ui.label(
+                            "Only the newest ones are kept, up to the number you choose. Snapshots you take yourself are never removed.",
+                        );
                         ui.add_space(6.0);
                     }
                     if l.list.is_empty() {
@@ -1024,7 +1051,7 @@ impl Panel {
                     }
                     let (auto, own): (Vec<&Snap>, Vec<&Snap>) = l.list.iter().partition(|sn| sn.before_start);
                     let titled = !auto.is_empty();
-                    for (title, group) in [("Taken by you", &own), ("From before a start", &auto)] {
+                    for (title, group) in [("Taken by you", &own), ("Taken before a start", &auto)] {
                         if titled && !group.is_empty() {
                             ui.strong(title);
                         }
@@ -1034,7 +1061,7 @@ impl Panel {
                                 if ui.add_enabled(!self.busy, egui::Button::new("Go back…")).clicked() {
                                     self.snap_confirm = Some((name.clone(), sn.id.clone(), true));
                                 }
-                                if ui.add_enabled(!self.busy, egui::Button::new("Forget…")).clicked() {
+                                if ui.add_enabled(!self.busy, egui::Button::new("Delete…")).clicked() {
                                     self.snap_confirm = Some((name.clone(), sn.id.clone(), false));
                                 }
                             });
@@ -1043,7 +1070,7 @@ impl Panel {
                     (ready, full) = (!self.busy, own.len() >= MAX_SNAPSHOTS);
                 }
             }
-            let hint = if full { "It keeps 8 at most: forget one first" } else { "" };
+            let hint = if full { "You can keep up to 8. Delete one first" } else { "" };
             let take = smallwin::main("Take a snapshot now", true).on(ready && !full).hint(hint);
             match smallwin::answers(ui, pal, [smallwin::quiet("Close", false), take]) {
                 Some(true) => run = Some(s(&["instance", "snapshot", &name])),
@@ -1053,14 +1080,14 @@ impl Panel {
         });
         if let Some((guest, id, back)) = self.snap_confirm.clone() {
             let mut answer = None;
-            let title = if back { format!("Go back to the snapshot of {guest}?") } else { "Forget this snapshot?".to_string() };
+            let title = if back { format!("Go back to this snapshot of {guest}?") } else { "Delete this snapshot?".to_string() };
             let escaped = ui::dialog(title).lower(ctx, 40.0).show(ctx, |ui| {
                 ui.label(if back {
-                    "Everything the guest changed since this snapshot is deleted. The snapshot stays."
+                    "Everything that changed in the guest since this snapshot will be deleted. The snapshot is kept."
                 } else {
-                    "The guest stays as it is now; this point can no longer be gone back to."
+                    "The guest stays as it is now, but you won't be able to go back to this point."
                 });
-                let yes = smallwin::dangerous(if back { "Go back" } else { "Forget" }, true);
+                let yes = smallwin::dangerous(if back { "Go back" } else { "Delete" }, true);
                 answer = smallwin::answers(ui, pal, [smallwin::quiet("Cancel", false), yes]);
             });
             if answer == Some(true) {
@@ -1085,7 +1112,7 @@ fn trash_button(ui: &mut egui::Ui, pal: &Palette, name: &str, enabled: bool, arm
         return ui::icon_button(ui, pal, Icon::Trash, &format!("Remove {name}"), enabled, true);
     }
     let (rect, resp) = ui.allocate_exact_size(egui::vec2(30.0, 30.0), egui::Sense::click());
-    let tip = format!("Remove {name}: press again to go on");
+    let tip = format!("Remove {name}: press again to continue");
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &tip));
     ui.painter().rect_filled(rect, egui::CornerRadius::same(8), pal.red_fill);
     crate::icons::paint(ui.painter(), rect.shrink(6.0), Icon::Trash, pal.on(pal.red_fill));
@@ -1382,11 +1409,11 @@ mod tests {
         let p = r.panel.as_mut().unwrap();
         p.snaps = Some(("lab".into(), Some(Ok(Snaps { list: vec![], before_start: None }))));
         p.snap_confirm = Some(("lab".into(), "limbo-20261201T120000Z".into(), true));
-        assert!(r.has("No snapshots yet.") && r.has("Go back to the snapshot of lab?"));
+        assert!(r.has("No snapshots yet.") && r.has("Go back to this snapshot of lab?"));
         let escape =
             egui::Event::Key { key: egui::Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() };
         r.frame(vec![escape.clone()]);
-        assert!(!r.has("Go back to the snapshot of lab?") && r.has("No snapshots yet."));
+        assert!(!r.has("Go back to this snapshot of lab?") && r.has("No snapshots yet."));
         r.frame(vec![escape]);
         assert!(!r.has("No snapshots yet."));
         assert!(!r.dir.join("seen").exists(), "nothing is asked of Limbo");
@@ -1426,7 +1453,7 @@ mod tests {
     fn without_the_password_no_key_is_shown() {
         let mut r = Rig::new("refused", "exit 126");
         r.click("Show the key of Windows 11 Pro");
-        r.until("why", |t| t.iter().any(|(t, _)| t == "Not shown: the password was not given."));
+        r.until("why", |t| t.iter().any(|(t, _)| t == "The key wasn't shown. This needs an administrator."));
         assert!(!r.has(KEY));
         assert_eq!(r.seen(), "pkexec\n");
     }
@@ -1441,7 +1468,7 @@ mod tests {
             let named = |n: &String| ["Start", "Stop", "Free space…", "Snapshots…"].contains(&n.as_str());
             r.frame(vec![]).1.into_iter().map(|(n, _)| n).filter(named).collect::<Vec<_>>()
         };
-        assert!(!r.has("libvirt does not answer") && r.has("· stopped ·"));
+        assert!(!r.has("libvirt isn't responding") && r.has("· stopped ·"));
         assert_eq!(buttons(&mut r), ["Start"; 3]);
         let known = std::fs::read_to_string(r.dir.join("shown")).unwrap();
         let guest = r#""kind": "instance", "state": "unknown", "running": false, "disk": {"own_bytes": 52428800}"#;
@@ -1451,8 +1478,8 @@ mod tests {
             let programs = r.panel.take().unwrap().programs;
             r.panel = Some(Panel::with(&r.ctx, programs));
             r.until("the page again", |t| t.iter().any(|(t, _)| t == "Windows 11 Pro"));
-            assert_eq!(r.has("libvirt does not answer"), silent);
-            assert_eq!((r.has("· not known whether it runs ·"), r.has("· stopped ·")), (silent, !silent));
+            assert_eq!(r.has("libvirt isn't responding"), silent);
+            assert_eq!((r.has("· status unknown ·"), r.has("· stopped ·")), (silent, !silent));
             assert_eq!(buttons(&mut r).len(), if silent { 0 } else { 3 });
         }
     }
@@ -1479,7 +1506,7 @@ mod tests {
         r.until("the answer", |_| true);
         assert_eq!(r.seen(), "limbo instance start lab --no-network --json\n", "and pkexec is not asked");
         assert_eq!(again(&mut r, r#""network": "internet-only", "running": true, "started_network": "none""#), 0);
-        assert!(r.has("· no network this time (next start: internet, not your network) ·"));
+        assert!(r.has("· no network this time (next start: internet only) ·"));
     }
 
     /// YGG-582: what Limbo says of a start stands under that guest, a screen reader says it, and the next change takes it away.
@@ -1513,7 +1540,7 @@ mod tests {
     #[test]
     fn one_click_never_removes_a_key() {
         let mut r = Rig::new("trash", YES);
-        let (first, second) = ("Remove Windows 11 Pro", "Remove Windows 11 Pro: press again to go on");
+        let (first, second) = ("Remove Windows 11 Pro", "Remove Windows 11 Pro: press again to continue");
         r.click(first);
         assert!(!r.has("Remove Windows 11 Pro?"), "no question yet");
         // a click anywhere else puts the button back, so the next one is a first click again

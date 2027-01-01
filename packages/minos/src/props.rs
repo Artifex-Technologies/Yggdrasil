@@ -42,9 +42,9 @@ pub fn mode_string(mode: u32) -> String {
 pub fn access_words(mode: u32, is_dir: bool) -> String {
     let words = |b: u32| -> &'static str {
         match (b & 4 != 0, b & 2 != 0, b & 1 != 0 && is_dir) {
-            (true, true, _) => "read and change",
+            (true, true, _) => "read and write",
             (true, false, _) => "read only",
-            (false, true, _) => "change only",
+            (false, true, _) => "write only",
             (false, false, true) => "pass through only",
             (false, false, false) => "no access",
         }
@@ -107,9 +107,9 @@ mod tests {
         assert_eq!(mode_string(0o755), "rwxr-xr-x");
         assert_eq!(mode_string(0o640), "rw-r-----");
         assert_eq!(mode_string(0o100600), "rw-------", "only the permission bits");
-        assert_eq!(access_words(0o644, false), "Owner: read and change; group: read only; others: read only");
-        assert_eq!(access_words(0o711, true), "Owner: read and change; group: pass through only; others: pass through only");
-        assert_eq!(access_words(0o600, false), "Owner: read and change; group: no access; others: no access");
+        assert_eq!(access_words(0o644, false), "Owner: read and write; group: read only; others: read only");
+        assert_eq!(access_words(0o711, true), "Owner: read and write; group: pass through only; others: pass through only");
+        assert_eq!(access_words(0o600, false), "Owner: read and write; group: no access; others: no access");
     }
 
     #[test]

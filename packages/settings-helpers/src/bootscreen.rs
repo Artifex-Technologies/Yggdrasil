@@ -558,7 +558,7 @@ fn set(p: &Paths, h: &Host, what: &str, arg: Option<&str>) -> R<Result<String, S
             Some(a) if !a.is_empty() && Path::new(a).is_file() => make_picture_theme(p, a)?,
             // no picture named (Settings' "Apply again"): the one set before stays, and this version's script goes around it
             None if Path::new(&py::join(&d, "picture.png")).is_file() => write_picture_theme(&d)?,
-            _ => return Ok(Err("the picture was not found".into())),
+            _ => return Ok(Err("couldn't find the picture".into())),
         }
     }
     // NVIDIA: its driver in the start-up image too (the boot screen is drawn through it from the start)
@@ -588,7 +588,7 @@ fn set(p: &Paths, h: &Host, what: &str, arg: Option<&str>) -> R<Result<String, S
             if r.code != 0 {
                 copy2(&kept, g)?;
                 return Ok(Err(format!(
-                    "GRUB could not be updated, nothing was changed: {}",
+                    "couldn't update GRUB, so nothing was changed: {}",
                     py::last_chars(pycompat::strip(&r.stderr), 300)
                 )));
             }
@@ -596,7 +596,7 @@ fn set(p: &Paths, h: &Host, what: &str, arg: Option<&str>) -> R<Result<String, S
     }
     let r = (h.run)(&["plymouth-set-default-theme", theme.as_str()])?;
     if r.code != 0 {
-        return Ok(Err(format!("Plymouth did not take the theme: {}", tail_of(&r, 300))));
+        return Ok(Err(format!("Plymouth didn't accept the theme: {}", tail_of(&r, 300))));
     }
     // On systemd-boot: Yggdrasil's drop-in, which the rebuild below puts in every image. Every choice writes "splash", as
     // every choice adds it on GRUB, and none takes it away; the animation and the picture add plymouth.ignore-serial-consoles
@@ -604,7 +604,7 @@ fn set(p: &Paths, h: &Host, what: &str, arg: Option<&str>) -> R<Result<String, S
     // refuses leaves the file as it was, with the words of the theme Plymouth keeps
     if sd {
         if let Err(e) = write_cmdline_dropin(&p.root, cmdline_text) {
-            return Ok(Err(format!("the boot screen's kernel option could not be written: {e}")));
+            return Ok(Err(format!("couldn't save the boot screen's kernel option: {e}")));
         }
     }
     let r = (h.run)(&["mkinitcpio", "-P"])?;
@@ -612,8 +612,8 @@ fn set(p: &Paths, h: &Host, what: &str, arg: Option<&str>) -> R<Result<String, S
         // on systemd-boot the drop-in stays: it is what was asked for, and the next build takes it (a kernel update, or
         // setting the boot screen again)
         let kept =
-            if sd { format!(" (the boot screen's kernel option stays in {CMDLINE_DROPIN} for the next build)") } else { String::new() };
-        return Ok(Err(format!("the start-up image could not be rebuilt{kept}: {}", tail_of(&r, 400))));
+            if sd { format!(" (the boot screen's kernel option was kept in {CMDLINE_DROPIN} for the next build)") } else { String::new() };
+        return Ok(Err(format!("couldn't rebuild the startup image{kept}: {}", tail_of(&r, 400))));
     }
     Ok(Ok(format!("boot screen: {what} ({theme}); shows from the next start")))
 }

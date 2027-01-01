@@ -5,10 +5,10 @@
 | → or Page Down or Space | The next picture of the folder |
 | ← or Page Up or Backspace | The one before it |
 | Home / End | The first / the last one |
-| + / − | Larger / smaller |
-| 0 | The whole picture |
-| 1 | Its real size |
-| R / Shift + R | Turn right / left (the file stays as it is) |
+| + / − | Zoom in / out |
+| 0 | Fit to window |
+| 1 | Actual size |
+| R / Shift + R | Rotate right / left (the file stays as it is) |
 | F or F11 | Full screen (Esc leaves it) |
 | P | A moving picture stops / plays |
 | I | Details |

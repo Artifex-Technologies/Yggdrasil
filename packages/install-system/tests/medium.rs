@@ -82,7 +82,7 @@ fn skipped_without_room_or_checksum_and_stopped_by_the_window() {
     let mut f = live.fake();
     f.euid = 1000;
     assert_eq!(live.check_medium(&mut f, &|| false), 1);
-    assert_eq!(f.out, ["ERROR checking the medium needs root"]);
+    assert_eq!(f.out, ["ERROR the check needs administrator permission"]);
 }
 
 #[test]
@@ -94,13 +94,14 @@ fn the_install_refuses_a_damaged_medium_before_anything_runs() {
     assert_eq!(
         plain(&f.out),
         [
-            "STEP 1 10 Checking the computer",
-            "ERROR the system image on this USB stick is damaged (it does not match its checksum): write the Example ISO to the stick again and start over"
+            "STEP 1 10 Checking your computer",
+            "ERROR the system image on this USB stick is damaged (it doesn't match its checksum). Write the Example ISO to the stick \
+             again and start over"
         ]
     );
     assert_eq!(only_the_stops_cleanup(&live, &f), Ok(()));
     // a whole one is said and the install goes on; no check (or a skipped one) changes nothing
-    for (said, line) in [("good\n", Some("INFO the USB stick was checked: its system image is whole")), ("skipped (x)\n", None)] {
+    for (said, line) in [("good\n", Some("INFO the USB stick was checked, and its system image is intact")), ("skipped (x)\n", None)] {
         let live = Live::new();
         live.dir.write("run-install/medium", said);
         let mut f = live.fake();
@@ -150,12 +151,12 @@ fn a_failed_copy_from_an_unchecked_stick_says_it_may_be_damaged() {
         f.fail.push(vec!["unsquashfs".into()]);
         assert_eq!(live.run(&mut f, &[], &plan().dumps()), 1, "{:?}", f.out);
         let error = f.out.last().unwrap();
-        assert!(error.starts_with("ERROR copying the system failed: "), "{error}");
+        assert!(error.starts_with("ERROR couldn't copy the system: "), "{error}");
         assert!(error.ends_with("unsquashfs: failed (made up)"), "the details last: {error}");
         assert_eq!(error.contains("the USB stick may be damaged"), damaged, "{verdict:?}: {error}");
         assert_eq!(error.contains("too little") || error.contains("free memory"), memory, "{verdict:?}: {error}");
         if damaged {
-            assert!(error.contains("Write the Example ISO to the stick again"), "{error}");
+            assert!(error.contains("write the Example ISO to the stick again"), "{error}");
             assert!(error.contains("checksum"), "how to check it: {error}");
         }
         assert!(f.calls.iter().any(|(a, _)| a[..2] == ["umount", "-R"]), "unmounted");

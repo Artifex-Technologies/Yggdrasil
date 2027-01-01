@@ -220,7 +220,7 @@ fn status(args: &[String]) -> i32 {
             println!("Updates are waiting: {}. Each runs after a day anyway.", network::REASON);
         }
         if system.is_empty() && user.is_empty() {
-            println!("No chore is waiting.");
+            println!("No background tasks are waiting.");
         } else {
             println!("Waiting (they start within 5 minutes of the game's end, or of a better network or a VPN):");
             if !system.is_empty() {

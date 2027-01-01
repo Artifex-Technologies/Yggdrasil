@@ -69,7 +69,7 @@ pub fn looking_notice(program: &str, a: &Assistant) -> Notice {
         app: a.name.clone(),
         icon: "dialog-information",
         summary: format!("{} is looking at the {program} crash", a.name),
-        body: format!("{}'s answer shows here in a moment.", a.name),
+        body: format!("{}'s answer will appear here in a moment.", a.name),
         actions: vec![],
         timeout: -1,
     }
@@ -102,7 +102,7 @@ pub fn question(program: &str, signal: &str, a: &Assistant) -> String {
 pub fn answer_text(stdout: &str, stderr: &str, name: &str) -> String {
     let t = if stdout.trim().is_empty() { stderr.trim() } else { stdout.trim() };
     if t.is_empty() {
-        format!("{name} had nothing to say about it.")
+        format!("{name} didn't have an answer.")
     } else {
         t.to_string()
     }
@@ -167,11 +167,11 @@ mod tests {
         let l = looking_notice("game", &a);
         assert_eq!(
             (l.summary.as_str(), l.body.as_str()),
-            ("Sarina is looking at the game crash", "Sarina's answer shows here in a moment.")
+            ("Sarina is looking at the game crash", "Sarina's answer will appear here in a moment.")
         );
         assert_eq!(answer_text("  It ran out of memory.\n", "warning", "Sarina"), "It ran out of memory.");
         assert_eq!(answer_text(" \n", "sarina: model server not running\n", "Sarina"), "sarina: model server not running");
-        assert_eq!(answer_text("", "", "Sarina"), "Sarina had nothing to say about it.");
+        assert_eq!(answer_text("", "", "Sarina"), "Sarina didn't have an answer.");
         let n = answer_notice("game", &a, &"é".repeat(2000));
         assert_eq!(n.body.chars().count(), 900);
         assert_eq!((n.summary.as_str(), n.timeout), ("About the game crash", 0));

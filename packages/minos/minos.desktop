@@ -1,7 +1,7 @@
 [Desktop Entry]
 Name=Minos
 GenericName=File Manager
-Comment=Browse files, with tabs, split view and Proton Drive link status
+Comment=Browse files with tabs, split view, and Proton Drive status
 Exec=minos %U
 Icon=minos
 Terminal=false

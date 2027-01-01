@@ -139,7 +139,7 @@ fn notification(said: &mut Said, m: &Model, a: &NAct) {
     let words = match a {
         NAct::Toggle(key) => m.notifs.groups().into_iter().find(|g| &g.key == key).map(|g| {
             let n = g.items.len();
-            (format!("{}, {n} notification{}", g.name, if n == 1 { "" } else { "s" }), "Opens or folds the group".to_string())
+            (format!("{}, {n} notification{}", g.name, if n == 1 { "" } else { "s" }), "Expands or collapses the group".to_string())
         }),
         a => crate::centre::reader_words(&crate::centre::CAct::N(a.clone()), m, m.now_secs.max(0) as u64),
     };
@@ -314,9 +314,9 @@ fn words(a: &FAct, m: &Model, st: &FyState) -> Option<(String, String)> {
         FAct::BtMore => ("Bluetooth settings".into(), "Opens Settings".into()),
         FAct::Picker => ("Sound outputs".into(), shows(st.picker)),
         FAct::Mixer => ("Volume of each app".into(), shows(st.mixer)),
-        FAct::NightMore => ("Night Light's temperature".into(), if st.night { "Hides it" } else { "Shows it" }.into()),
+        FAct::NightMore => ("Night Light temperature".into(), if st.night { "Hides it" } else { "Shows it" }.into()),
         FAct::NightSettings => ("Night Light settings".into(), "Opens Settings".into()),
-        FAct::Slide(Slider::Night) => (format!("Night Light's temperature, {} kelvin", d.night.temp), String::new()),
+        FAct::Slide(Slider::Night) => (format!("Night Light temperature, {} kelvin", d.night.temp), String::new()),
         FAct::Slideshow => (format!("Slideshow, {}", on(d.wall_conf.slideshow)), String::new()),
         FAct::WallMenu(WallMenu::Every) => {
             (format!("Next picture: {}", wallpapers::every_label(d.wall_conf.every)), shows(st.wall_menu == Some(WallMenu::Every)))
@@ -332,14 +332,14 @@ fn words(a: &FAct, m: &Model, st: &FyState) -> Option<(String, String)> {
             (format!("{}{now}", wallpapers::every_label(*minutes)), String::new())
         }
         FAct::AddFolder => plain("Add a folder"),
-        FAct::RemoveFolder(f) => (format!("Remove {}", wallpapers::folder_label(f)), "The pictures stay on the disk".into()),
+        FAct::RemoveFolder(f) => (format!("Remove {}", wallpapers::folder_label(f)), "The pictures aren't deleted".into()),
         FAct::InSlideshow(f) => {
             let name = f.as_deref().map_or("Built-in pictures".into(), wallpapers::folder_label);
             (format!("{name} in the slideshow, {}", on(d.wall_conf.in_slideshow(f.as_deref()))), String::new())
         }
         FAct::TopToggle => {
             let (now, other) = if d.top_ram { ("memory", "processor") } else { ("processor", "memory") };
-            (format!("Top apps by {now}"), format!("Shows those by {other}"))
+            (format!("Top apps by {now}"), format!("Shows top apps by {other}"))
         }
         FAct::SpeedTest => plain("Run speed test"),
         FAct::Start(StartAct::Power(act)) => plain(match act {
@@ -545,6 +545,6 @@ mod tests {
             assert!(names.iter().any(|n| n == want), "{want}: {names:?}");
         }
         assert!(names.iter().any(|n| n.starts_with("Label Processor 12%")));
-        assert!(names.iter().any(|n| n.starts_with("Slider Night Light's temperature")));
+        assert!(names.iter().any(|n| n.starts_with("Slider Night Light temperature")));
     }
 }

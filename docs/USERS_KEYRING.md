@@ -8,7 +8,7 @@ Two pieces that keep the login password and gnome-keyring's login keyring togeth
   It changes the password through the system's own `passwd`, run in a terminal of its own (`script -qefc passwd /dev/null`) and answered question by question.
   That is the point: `passwd` goes through PAM with the old and the new password, so `pam_gnome_keyring` (the `-password optional` line in
   `/etc/pam.d/passwd`) changes the keyring's password with it. AccountsService is not used: it has no old password and would leave the keyring behind.
-  Failures are put in plain words ("The current password is not right.", "The new password is too weak: ...", "do not match").
+  Failures are put in plain words ("The current password is incorrect.", "The new password is too weak: ...", "don't match").
 - Tested with a stand-in `passwd` (right answers, wrong current password, weak new password); the real `passwd` was never run by the tests.
 - **Other accounts:** adding and removing them, the full name and the account type go through the account helper (`/usr/lib/yggdrasil/account`, packages/settings-helpers), with an administrator's password through pkexec.
 

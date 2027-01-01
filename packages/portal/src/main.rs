@@ -123,7 +123,7 @@ fn filter_args(filters: &Filters, types: &Types) -> Vec<String> {
                 globs.extend(types.globs(pat));
             }
         }
-        let every = if globs.is_empty() { " (every file)" } else { "" };
+        let every = if globs.is_empty() { " (all files)" } else { "" };
         a.push("--filter".to_string());
         a.push(format!("{label}{every}|{}", globs.join(";")));
     }
@@ -437,7 +437,7 @@ mod tests {
         let of = |label: &str, pats: &[(u32, &str)]| (label.to_string(), pats.iter().map(|(k, p)| (*k, p.to_string())).collect());
         let f: Filters =
             vec![of("Pictures", &[(1, "image/*"), (1, "image/x-unknown")]), of("Text", &[(0, "*.txt")]), of("Videos", &[(1, "video/*")])];
-        let says = ["--filter", "Pictures|*.png;*.jpg;*.jpeg;*.svg", "--filter", "Text|*.txt", "--filter", "Videos (every file)|"];
+        let says = ["--filter", "Pictures|*.png;*.jpg;*.jpeg;*.svg", "--filter", "Text|*.txt", "--filter", "Videos (all files)|"];
         assert_eq!(filter_args(&f, &types()), says);
     }
 

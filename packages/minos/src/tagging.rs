@@ -91,7 +91,7 @@ impl TagAsk {
         let shown = smallwin::window(egui::Id::unique("minos-tag"), title).width(330.0).show(ctx, |ui| {
             let (yes, ready) = match self {
                 TagAsk::Delete(_) => {
-                    ui.label("It is taken off the files in your home folder that have it. The files stay.");
+                    ui.label("It will be removed from the files in your home folder that have it. The files won't be deleted.");
                     (smallwin::dangerous("Delete", Answer::Yes), true)
                 }
                 TagAsk::Edit { of, files, name, color, fresh } => {
@@ -114,9 +114,9 @@ impl TagAsk {
                     let same = |a: &str, b: &str| a.to_lowercase() == b.to_lowercase();
                     let there = clean.as_deref().and_then(|n| known.find(n)).filter(|t| !of.as_deref().is_some_and(|of| same(of, &t.name)));
                     let said = match (there, &of) {
-                        (Some(_), Some(_)) => "There is such a tag: the two become one",
+                        (Some(_), Some(_)) => "A tag with this name already exists. The two will be merged",
                         // the names on a file are kept with one between them
-                        _ if name.contains(',') => "The comma is left out",
+                        _ if name.contains(',') => "The comma will be removed",
                         _ => "",
                     };
                     ui.add_space(4.0);
@@ -208,8 +208,8 @@ impl App {
             app.show_tags(&now);
             if let Some(first) = failed.first() {
                 app.status = match failed.len() {
-                    1 => format!("The tags stay as they were: {first}"),
-                    n => format!("The tags of {n} items stay as they were: {first}"),
+                    1 => format!("Couldn't change the tags: {first}"),
+                    n => format!("Couldn't change the tags of {n} items: {first}"),
                 };
             }
         });
@@ -260,7 +260,7 @@ impl App {
                         self.read_tags();
                         self.tag(ctx, files, name, true);
                     }
-                    Some(Err(e)) => self.status = format!("The tag was not made: {}", reason(&e)),
+                    Some(Err(e)) => self.status = format!("Couldn't create the tag: {}", reason(&e)),
                     None => {}
                 }
             }
@@ -274,7 +274,7 @@ impl App {
         let what = if new.is_some() { "Changing the tag" } else { "Deleting the tag" };
         let was = old.clone();
         let job = move || {
-            let store = tagged::store().ok_or("there is no home folder")?;
+            let store = tagged::store().ok_or("there's no home folder")?;
             let files = |name: &str| dirs::home_dir().map(|h| tagged::with_tag(&h, name, &AtomicBool::new(false))).unwrap_or_default();
             let done = match new {
                 None => store.delete(&old, &files(&old)).map(|()| None),
@@ -289,9 +289,9 @@ impl App {
             app.read_tags();
             app.status = match &done {
                 Ok(Some(name)) if *name == was => format!("The tag \"{name}\" was changed"),
-                Ok(Some(name)) => format!("The tag \"{was}\" is called \"{name}\" now"),
+                Ok(Some(name)) => format!("The tag \"{was}\" is now called \"{name}\""),
                 Ok(None) => format!("The tag \"{was}\" was deleted"),
-                Err(e) => format!("The tag \"{was}\" was not changed on every file: {e}"),
+                Err(e) => format!("The tag \"{was}\" wasn't changed on every file: {e}"),
             };
             if let Ok(name) = done {
                 if let Some(at) = app.st.used_tags.iter().position(|u| u.to_lowercase() == was.to_lowercase()) {
@@ -379,7 +379,7 @@ impl App {
                     actions.push(Action::ChangeTag(tag.name.clone()));
                     ui.close();
                 }
-                if ui.button("Delete the tag...").clicked() {
+                if ui.button("Delete tag...").clicked() {
                     actions.push(Action::DeleteTag(tag.name.clone()));
                     ui.close();
                 }

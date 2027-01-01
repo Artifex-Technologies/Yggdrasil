@@ -97,7 +97,7 @@ fn to_trash_on(drives: &dyn Drives, items: &[PathBuf], home: &Path) -> Trashed {
 impl Trashed {
     /// All of `items` lie in one folder. The error is why none of them can go.
     fn folder(&mut self, drives: &dyn Drives, items: &[PathBuf], home: &Path, reads: &mut Reads) -> io::Result<()> {
-        let folder = items[0].parent().ok_or_else(|| io::Error::other("it is a whole drive"))?.canonicalize()?;
+        let folder = items[0].parent().ok_or_else(|| io::Error::other("it's a whole drive"))?.canonicalize()?;
         // nobody is asked about what cannot be deleted anyway
         changeable(&folder)?;
         let from = Dir::root(&folder)?;
@@ -117,7 +117,7 @@ impl Trashed {
             };
             let place = folder.join(name);
             if place.starts_with(&way.root) || way.root.starts_with(&place) {
-                self.failed.push(line(item, "it is the trash, or a part of it"));
+                self.failed.push(line(item, "it's the trash or part of it"));
                 continue;
             }
             match way.bin.put(&from, name, &way.recorded.join(name)) {
@@ -256,7 +256,7 @@ pub fn status(t: &Trashed, trash: &str) -> String {
         parts.push(format!("Moved {}", taken.join(" and ")));
     }
     if !t.failed.is_empty() {
-        parts.push(format!("{} could not be deleted: {}", t.failed.len(), t.failed.join("; ")));
+        parts.push(format!("{} couldn't be deleted: {}", t.failed.len(), t.failed.join("; ")));
     }
     parts.join("; ")
 }
@@ -265,8 +265,8 @@ pub fn status(t: &Trashed, trash: &str) -> String {
 pub fn why_asked(refused: &[(NoTrash, Vec<Asked>)], trash: &str) -> String {
     let one = |(no, _): &(NoTrash, Vec<Asked>)| match no {
         NoTrash::Removable(top) => format!("{} has no {trash}.", places::drive_name(top)),
-        NoTrash::Unusable(None, why) => format!("The {trash} cannot be used: {why}."),
-        NoTrash::Unusable(Some(top), why) => format!("The {trash} on {} cannot be used: {why}.", places::drive_name(top)),
+        NoTrash::Unusable(None, why) => format!("The {trash} can't be used: {why}."),
+        NoTrash::Unusable(Some(top), why) => format!("The {trash} on {} can't be used: {why}.", places::drive_name(top)),
     };
     refused.iter().map(one).collect::<Vec<_>>().join(" ")
 }
@@ -415,9 +415,9 @@ mod tests {
         t.file("home/other/keep");
         symlink(t.0.join("home/other"), t.0.join("linked").join(&own)).unwrap();
         let r = to_trash_on(&t, std::slice::from_ref(&a), &t.home());
-        let why = "it is a link to somewhere else".to_string();
+        let why = "it's a link to somewhere else".to_string();
         assert_eq!(r.refused, [(NoTrash::Unusable(Some(t.0.join("linked")), why), vec![Asked::about(a.clone())])]);
-        assert_eq!(why_asked(&r.refused, "Recycle Bin"), "The Recycle Bin on linked cannot be used: it is a link to somewhere else.");
+        assert_eq!(why_asked(&r.refused, "Recycle Bin"), "The Recycle Bin on linked can't be used: it's a link to somewhere else.");
         assert!(a.exists() && names(&t.0.join("home/other")) == ["keep"] && !t.home().exists());
         if uid() != 0 {
             // the top is someone else's, a folder on it is not
@@ -446,12 +446,7 @@ mod tests {
         assert_eq!(r.taken, [(t.home(), 1)]);
         assert_eq!(
             r.failed,
-            [
-                "/: it is a whole drive",
-                ": it is a whole drive",
-                "data: it is the trash, or a part of it",
-                "files: it is the trash, or a part of it"
-            ]
+            ["/: it's a whole drive", ": it's a whole drive", "data: it's the trash or part of it", "files: it's the trash or part of it"]
         );
         assert_eq!(names(&t.home().join("files")), ["a.txt", "old"]);
         assert_eq!(names(&t.home().join("info")), ["a.txt.trashinfo"]);
@@ -537,11 +532,11 @@ mod tests {
         t.taken.push((own("/mnt/data"), 3));
         assert_eq!(status(&t, "Trash"), "Moved 1 item to the Trash and 3 items to the Trash on data");
         t.failed = vec!["a: permission denied".into()];
-        assert!(status(&t, "Trash").ends_with("on data; 1 could not be deleted: a: permission denied"));
+        assert!(status(&t, "Trash").ends_with("on data; 1 couldn't be deleted: a: permission denied"));
         t.taken.clear();
-        assert_eq!(status(&t, "Trash"), "1 could not be deleted: a: permission denied");
+        assert_eq!(status(&t, "Trash"), "1 couldn't be deleted: a: permission denied");
         assert_eq!(status(&Trashed::default(), "Trash"), "", "nothing was there any more: nothing to say");
         let full = NoTrash::Unusable(None, "the drive is full".into());
-        assert_eq!(why_asked(&[(full, vec![])], "Trash"), "The Trash cannot be used: the drive is full.");
+        assert_eq!(why_asked(&[(full, vec![])], "Trash"), "The Trash can't be used: the drive is full.");
     }
 }

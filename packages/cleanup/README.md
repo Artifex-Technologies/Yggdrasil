@@ -17,7 +17,7 @@ let done = clean(&at, &computer, &chosen, &stop); // what was freed, left out, a
 | `Trash` | each item in the trash | deleted, with its record |
 | `Builds` | what a project's tools make again, unchanged for 7 days (`src/projects.rs`) | deleted; not while something is started from it or uses it |
 | `Downloads` | what lies in Downloads and did not change for 90 days | moved to the trash |
-| `Big` | files over 1 GB unchanged for 90 days, disc images and virtual machines' disks for 7 (`src/files.rs`) | moved to the trash; not while a program has it open |
+| `Big` | files over 1 GB unchanged for 90 days, disk images and virtual machines' disks for 7 (`src/files.rs`) | moved to the trash; not while a program has it open |
 | `Duplicates` | files from 1 MB up whose content is there twice, in the person's own folders (`src/files.rs`) | moved to the trash; not when the one that stays changed or is gone |
 
 The system's part is in `src/system.rs`. Counting it runs as the person; removing it runs in the helper `cleanup-system`, installed as

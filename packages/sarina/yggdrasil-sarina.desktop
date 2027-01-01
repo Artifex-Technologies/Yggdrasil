@@ -2,7 +2,7 @@
 Type=Application
 Name=Sarina
 GenericName=Assistant
-Comment=Talk with Sarina, answer approval cards and review what Sarina remembers
+Comment=Chat with Sarina, answer approval requests, and review what Sarina remembers
 Exec=yggdrasil-sarina
 TryExec=sarina
 Icon=sarina

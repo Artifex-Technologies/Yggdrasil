@@ -39,7 +39,7 @@ fn draw(fonts: &Fonts, d: Design, pix: &mut Pixmap, case: &Case, wall: Option<&(
     let (w, h) = (pix.width() as f32, pix.height() as f32);
     let of = |(label, question), asking| PowerButton { label, question, focused: false, asking };
     let power =
-        [of(("Suspend", "Suspend now?"), false), of(("Restart", "Restart now?"), false), of(("Shut down", "Shut down now?"), case.asks)];
+        [of(("Sleep", "Sleep now?"), false), of(("Restart", "Restart now?"), false), of(("Shut down", "Shut down now?"), case.asks)];
     let power = if case.login { &power[..] } else { &[] };
     let (sessions, accounts) = (["Yggdrasil", "Plasma (Wayland)"].map(String::from), ["example", "demo"].map(String::from));
     let pickers =
@@ -115,9 +115,9 @@ const SCREENS: [(u32, u32); 8] =
     [(1024, 600), (1280, 720), (1366, 768), (1920, 1080), (3440, 1440), (768, 1024), (800, 1280), (1080, 1920)];
 const TEXTS: [f32; 6] = [1.0, 1.25, 1.5, 1.75, 2.0, 2.5];
 
-const HINT: &str = "Yggdrasil session \u{b7} F2 to change \u{b7} Up/Down: another user";
+const HINT: &str = "Yggdrasil session \u{b7} F2 to change \u{b7} Up/Down: switch user";
 /// The session's name makes it longer than anything else that is said.
-const LONG_HINT: &str = "Hyprland (uwsm-managed) session \u{b7} F2 to change \u{b7} Up/Down: another user";
+const LONG_HINT: &str = "Hyprland (uwsm-managed) session \u{b7} F2 to change \u{b7} Up/Down: switch user";
 const ASKS: &str = "Shut down now? Click again or press Enter to confirm, or Esc to cancel";
 
 #[test]
@@ -131,9 +131,9 @@ fn nothing_lies_on_anything_else_in_any_design() {
     let usual = Case { look: Look::default(), keys: false, login: false, asks: false, drops: false, user: "", message: "", time: "23:58" };
     let of = |user, message, login, drops| Case { login, asks: message == ASKS, drops, user, message, ..usual };
     let cases = [
-        of("example", "Wrong password: wait 16 s", false, false),
+        of("example", "Wrong password. Wait 16 s", false, false),
         of(long, "", false, false),
-        of("example", "Wrong password: wait 16 s", true, false),
+        of("example", "Wrong password. Wait 16 s", true, false),
         of(long, HINT, true, false),
         of("example", LONG_HINT, true, false),
         of("example", ASKS, true, false),

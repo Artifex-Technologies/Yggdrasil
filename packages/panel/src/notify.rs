@@ -1756,11 +1756,11 @@ impl Feed {
         }
         let mut told: Vec<Told> = new.iter().filter_map(|a| Told::of(a, "critical")).collect();
         if told.len() > 1 {
-            let title = format!("{} critical alerts, raised earlier", told.len());
+            let title = format!("{} critical alerts from earlier", told.len());
             return Told::as_one(told, title);
         }
         let mut one = told.pop()?;
-        one.note.summary.push_str(" · raised earlier");
+        one.note.summary.push_str(" · from earlier");
         Some(one)
     }
 }
@@ -2960,7 +2960,7 @@ pub fn button_words(n: &Notif, i: usize) -> Option<(String, String)> {
 
 /// What it says of a row's caret. The state is in its name: no reader on Linux hears AccessKit's (`Node::set_expanded`) yet.
 pub fn caret_words(n: &Notif, whole: bool) -> (String, String) {
-    (format!("Whole text, {}", if whole { "shown" } else { "hidden" }), app_and_title(n))
+    (format!("Full text, {}", if whole { "shown" } else { "hidden" }), app_and_title(n))
 }
 
 fn app_and_title(n: &Notif) -> String {
@@ -4549,7 +4549,7 @@ pub mod tests {
         let mut feed = me.signs_in();
         let notes = read(&mut feed, &list, "warning");
         assert_eq!(notes.len(), 1, "the critical one, neither the warning nor the one known: {notes:?}");
-        assert_eq!((notes[0].summary.as_str(), notes[0].body.as_str()), ("Critical · file-watch · raised earlier", "A"));
+        assert_eq!((notes[0].summary.as_str(), notes[0].body.as_str()), ("Critical · file-watch · from earlier", "A"));
         assert_eq!((notes[0].urgency, notes[0].link.as_str()), (2, "security:monitor"));
         assert!(told(&mut feed, &list).is_empty(), "read again");
         // the panel or the compositor starts again, then the next sign-ins
@@ -4580,7 +4580,7 @@ pub mod tests {
         list[9]["fields"] = serde_json::json!({"practice": "1"});
         let notes = read(&mut me.signs_in(), &list, "critical");
         assert_eq!(notes.len(), 1);
-        assert_eq!((notes[0].summary.as_str(), notes[0].urgency), ("7 critical alerts, raised earlier", 2));
+        assert_eq!((notes[0].summary.as_str(), notes[0].urgency), ("7 critical alerts from earlier", 2));
         assert_eq!((notes[0].body.as_str(), notes[0].link.as_str()), ("Click to see them in Settings.", "security:monitor"));
         assert!(told(&mut me.signs_in(), &list).is_empty(), "announced twice");
     }
@@ -4604,7 +4604,7 @@ pub mod tests {
         }
         // one raised by a clock set back is new all the same
         let c = alert("1970-01-01T00:00:03Z", "critical", "C");
-        assert_eq!(told(&mut me.signs_in(), &[c, b, a]), ["Critical · file-watch · raised earlier"]);
+        assert_eq!(told(&mut me.signs_in(), &[c, b, a]), ["Critical · file-watch · from earlier"]);
     }
 
     /// Known words never keep a new critical alert silent, live or at the sign-in: a watched file that changed twice, a tool that
@@ -4758,7 +4758,7 @@ pub mod tests {
         assert_eq!(last.note.link, "security:monitor");
         // the list kept the first four only
         told_of.into_iter().take(4).for_each(|t| feed.known.note(t.marks));
-        assert_eq!(told(&mut me.signs_in(), &list), ["3 critical alerts, raised earlier"]);
+        assert_eq!(told(&mut me.signs_in(), &list), ["3 critical alerts from earlier"]);
     }
 
     #[test]
@@ -4766,7 +4766,7 @@ pub mod tests {
         let me = Account::new("file");
         told(&mut me.signs_in(), &[]);
         let list: Vec<_> = (0..1500).map(|i| alert("t", "critical", &format!("a word {i}"))).collect();
-        assert_eq!(told(&mut me.signs_in(), &list), ["1500 critical alerts, raised earlier"]);
+        assert_eq!(told(&mut me.signs_in(), &list), ["1500 critical alerts from earlier"]);
         let text = std::fs::read_to_string(me.file()).unwrap();
         assert!(text.len() < 20_000 && !text.contains("word"), "{}", text.len());
         assert!(told(&mut me.signs_in(), &list[..500]).is_empty(), "the newest are the ones kept");
@@ -4776,7 +4776,7 @@ pub mod tests {
         for i in 1..5 {
             let mut others: Vec<_> = (0..499).map(|j| alert(&format!("{i}"), "critical", &format!("{j}"))).collect();
             others.push(stands(i));
-            assert_eq!(told(&mut me.signs_in(), &others), ["499 critical alerts, raised earlier"]);
+            assert_eq!(told(&mut me.signs_in(), &others), ["499 critical alerts from earlier"]);
         }
     }
 

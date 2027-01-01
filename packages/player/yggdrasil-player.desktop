@@ -2,7 +2,7 @@
 Type=Application
 Name=Video Player
 GenericName=Video and Music Player
-Comment=Watch videos and listen to music, played with VLC's engine
+Comment=Watch videos and listen to music with VLC's engine
 Exec=yggdrasil-player %f
 Icon=vlc
 Terminal=false

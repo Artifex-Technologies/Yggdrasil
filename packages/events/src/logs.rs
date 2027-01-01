@@ -115,16 +115,16 @@ impl Log {
     /// One line on what the log holds.
     pub fn about(&self) -> &'static str {
         match self {
-            Log::System => "The system's journal: its services, devices and the kernel",
-            Log::Application => "Your own programs and services",
-            Log::Security => "Sign-ins, sudo, polkit, password checks and remote logins",
-            Log::Setup => "Installs, updates and removals by the package manager",
-            Log::Kernel => "The kernel's messages: hardware, drivers and file systems",
-            Log::Program { .. } => "A program of the desktop",
+            Log::System => "The system journal: services, devices, and the kernel",
+            Log::Application => "Your own apps and services",
+            Log::Security => "Sign-ins, sudo, polkit, password checks, and remote logins",
+            Log::Setup => "Software installed, updated, and removed by the package manager",
+            Log::Kernel => "Kernel messages: hardware, drivers, and file systems",
+            Log::Program { .. } => "A desktop component",
             Log::Unit { user: false, .. } => "A system service",
             Log::Unit { user: true, .. } => "One of your services",
-            Log::Problems => "Errors and crashes of the last 30 days, each once",
-            Log::Problem { .. } => "The entries of one problem, newest first",
+            Log::Problems => "Errors and crashes from the last 30 days, each listed once",
+            Log::Problem { .. } => "The entries for one problem, newest first",
         }
     }
 

@@ -3,7 +3,7 @@
 <policyconfig>
   <vendor>Yggdrasil</vendor>
   <action id="org.yggdrasil.gpuunlock.arm">
-    <description>Arm, cancel or re-enable the graphics card unlock</description>
+    <description>Arm, cancel, or re-enable the graphics card unlock</description>
     <message>Authentication is required to change the graphics card unlock</message>
     <defaults>
       <!-- a password every time (not auth_admin_keep): only the owner, at the computer, arms it -->

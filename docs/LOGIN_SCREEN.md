@@ -77,7 +77,7 @@ sets: its Num Lock is whatever the firmware left. Test:
 
 ## Power buttons and the default picture (YGG-34)
 
-- **Suspend** (only when the machine can), **Restart** and **Shut down**, bottom right on the main display (the other screens
+- **Sleep** (only when the machine can), **Restart** and **Shut down**, bottom right on the main display (the other screens
   stay black). A click, or Enter or Space on one reached with Tab, asks once: the button turns to the accent colour and reads
   "Shut down now?", and the line under the field says how to answer. The same button again (a click, or Enter) does it;
   Escape, typing, a click elsewhere or ten seconds without an answer take the question back. A second click within 0.4 s
@@ -90,8 +90,8 @@ sets: its Num Lock is whatever the firmware left. Test:
   what runs. The greeter runs in greetd's greeter session, the active session on the seat, and on Arch polkit's
   defaults let the active session do all three (`org.freedesktop.login1.power-off`, `-multiple-sessions`, `reboot`,
   `suspend`: `allow_active` yes); logind refuses when a program holds a "block" inhibitor (that needs an administrator:
-  `power-off-ignore-inhibit`) or when a local polkit rule says no. Then a box says "Couldn't shut down", "Couldn't
-  restart" or "Couldn't suspend" and why, when that can be found out: which program holds the computer on, or that the system does not answer.
+  `power-off-ignore-inhibit`) or when a local polkit rule says no. Then a box says "Couldn't shut down" (or "restart",
+  "go to sleep") and why, when that can be found out: which program holds the computer on, or that the system does not answer.
   Without a reason, and while somebody is being signed in, the line under the field says it. Nothing else happens. Without
   logind on the bus there are no buttons.
 - **Screen readers** get them as buttons with their labels (the question while one asks), the reader's focus on the one the
@@ -137,7 +137,7 @@ through `busctl`, for what holds the computer on, and then the operating system'
   too soon begins them anew, so whoever goes on clicking restarts nothing. The box stays for two minutes. Escape, typing and a
   click elsewhere take the question back; a click or a tap on the box itself does nothing, since a finger may follow what
   somebody reads. (A note can say of itself that the computer starts all the same. Then there is only the question.)
-- **Suspend** asks without looking: a suspended computer goes on where it was.
+- **Sleep** asks without looking: a suspended computer goes on where it was.
 - **The box** (`packages/lock/src/notice.rs`) is in the middle of the room over the power buttons, and over the on-screen
   keyboard while it shows. It never covers a power button or a key, but it may cover the clock, the field with the button
   beside it, and the drop-downs. The line under the field is empty meanwhile: the box says all of it. It has an amber edge
@@ -177,7 +177,7 @@ through `busctl`, for what holds the computer on, and then the operating system'
   the error line in a light red (10:1).
 - **Sticky, slow and bounce keys** work as on the desktop ([ACCESSIBILITY.md](ACCESSIBILITY.md)); the login screen does them
   itself (`packages/lock/src/typing.rs`, with yggdrasil-wm's `keys`), as cage has none. The line under the field says which modifier is
-  held ("Shift for the next key", "Shift stays"). Num Lock and Caps Lock are never slow: cage has turned them round by then. Mouse
+  held ("Shift for the next key", "Shift stays on"). Num Lock and Caps Lock are never slow: cage has turned them round by then. Mouse
   keys are not copied; everything here is reached with the keyboard.
 - Reduce motion is not copied: the login screen has nothing that moves.
 - The copy is read as strictly as the display's: root's, writable by nobody else, a plain file (never through a link), at

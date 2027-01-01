@@ -95,13 +95,13 @@ impl Typing {
         out.into_iter().find(|(c, down)| *down && *c == code).map_or(Came::Nothing, |_| Came::Pressed(code.into()))
     }
 
-    /// What the modifiers held for the next key say on the screen: "Shift for the next key", "Shift stays".
+    /// What the modifiers held for the next key say on the screen: "Shift for the next key", "Shift stays on".
     pub fn held(&self) -> Option<String> {
         let named = |stay: bool| {
             let names: Vec<_> = self.keys.held().iter().filter(|h| h.1 == stay).filter_map(|h| name(self.plain_symbol(h.0))).collect();
             (!names.is_empty()).then(|| names.join(" + "))
         };
-        let parts = [named(true).map(|n| format!("{n} stays")), named(false).map(|n| format!("{n} for the next key"))];
+        let parts = [named(true).map(|n| format!("{n} stays on")), named(false).map(|n| format!("{n} for the next key"))];
         let parts: Vec<_> = parts.into_iter().flatten().collect();
         (!parts.is_empty()).then(|| parts.join(" \u{b7} "))
     }
@@ -145,7 +145,7 @@ mod tests {
         assert_eq!(t.held(), None);
         // pressed twice it stays, and a third time lets it go
         assert_eq!(taps(&mut t, &[SHIFT, SHIFT, A, B]), "AB");
-        assert_eq!(t.held().as_deref(), Some("Shift stays"));
+        assert_eq!(t.held().as_deref(), Some("Shift stays on"));
         assert_eq!(taps(&mut t, &[SHIFT, A]), "a");
         // without them it is gone with the finger
         assert_eq!(taps(&mut typing(Keys::default()), &[SHIFT, A]), "a");

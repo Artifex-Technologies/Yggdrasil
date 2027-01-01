@@ -226,7 +226,7 @@ mod tests {
             user: "example",
             dots: 0,
             waiting: false,
-            message: "Yggdrasil session \u{b7} F2 to change \u{b7} Up/Down: another user",
+            message: "Yggdrasil session \u{b7} F2 to change \u{b7} Up/Down: switch user",
             hint: true,
             time: "12:00".into(),
             date: "Wednesday, 2 December".into(),
@@ -342,7 +342,7 @@ mod tests {
             eprintln!("skipped: no fonts (fc-match)");
             return;
         };
-        let labels = ["Suspend", "Restart", "Shut down"];
+        let labels = ["Sleep", "Restart", "Shut down"];
         let power: Vec<design::PowerButton> =
             labels.iter().map(|label| design::PowerButton { label, question: "Shut down now?", focused: false, asking: false }).collect();
         let sessions: Vec<String> = ["Yggdrasil", "Plasma (Wayland)", "Sway", "A session with a long name"].map(String::from).to_vec();

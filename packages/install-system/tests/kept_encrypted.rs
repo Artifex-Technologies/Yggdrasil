@@ -130,7 +130,7 @@ fn an_encrypted_home_is_kept_by_its_password() {
         // no type by which systemd opens it a second time, and the label that says it is no system
         assert!(f.calls.iter().any(|(a, _)| a.join(" ") == "sfdisk --part-type /dev/vdy 3 linux"));
         assert!(written(&f).contains(&"config --label Example-home-crypt".to_string()));
-        assert!(said(&f, "INFO /home (/dev/vdy3): the key that an earlier system had for it was removed"), "{:?}", f.out);
+        assert!(said(&f, "INFO /home (/dev/vdy3): an earlier system's key for it was removed"), "{:?}", f.out);
         // the old key goes when all else is done
         let at = |what: &str| f.calls.iter().rposition(|(a, _)| a.iter().any(|x| x.contains(what))).unwrap();
         assert!(at("luksKillSlot") > at("mkinitcpio") && at("luksKillSlot") > at("efibootmgr"));
@@ -171,19 +171,19 @@ fn without_encryption_its_password_is_asked_for_at_each_start() {
 fn a_wrong_password_is_said_in_step_1_and_changes_nothing() {
     let (live, mut f) = computer(home(), true);
     assert_eq!(live.run(&mut f, &[], &plan("/home", &typed("something else"), true)), 1);
-    assert_eq!(f.out.last().unwrap(), "ERROR the password typed for /dev/vdy3 (/home) does not open it");
+    assert_eq!(f.out.last().unwrap(), "ERROR the password you entered for /dev/vdy3 (/home) doesn't unlock it");
     assert!(untouched(&f), "{:?}", f.calls);
     // the TPM would open it whatever is typed
     let (live, mut tpm) = computer(Luks { tokens: vec![token("0", "systemd-tpm2", &["0"])], ..home() }, true);
     assert_eq!(live.run(&mut tpm, &[], &plan("/home", &typed("something else"), true)), 1);
-    assert_eq!(tpm.out.last().unwrap(), "ERROR the password typed for /dev/vdy3 (/home) does not open it");
+    assert_eq!(tpm.out.last().unwrap(), "ERROR the password you entered for /dev/vdy3 (/home) doesn't unlock it");
     // the next try works without a restart
     let (live, mut f) = computer(home(), true);
     assert_eq!(live.run(&mut f, &[], &plan("/home", &typed("something else"), true)), 1);
     assert_eq!(live.run(&mut f, &[], &plan("/home", &typed(OLD_PW), true)), 0, "{:?}", f.out);
 }
 
-const UNFINISHED: &str = "/dev/vdy3 is being encrypted anew, and that is not finished. Nothing has been changed. Finish it first (cryptsetup reencrypt --resume-only /dev/vdy3), and remove none of its keys";
+const UNFINISHED: &str = "the re-encryption of /dev/vdy3 isn't finished. Nothing has been changed. Finish it first (cryptsetup reencrypt --resume-only /dev/vdy3), and don't remove any of its keys";
 
 /// In an encryption that is being made anew both keys are needed: it is found out before it is opened, and no advice costs a key.
 #[test]
@@ -225,20 +225,15 @@ fn what_cannot_be_kept_is_said_in_step_1() {
             lvm,
             typed(OLD_PW),
             "/home",
-            "/dev/vdy3 opens, but what is inside cannot be used as /home (LVM2_member): choose another partition",
+            "/dev/vdy3 was unlocked, but what's inside can't be used as /home (LVM2_member). Choose another partition",
         ),
-        (
-            unknown,
-            typed(OLD_PW),
-            "/home",
-            "/dev/vdy3 opens, but what is inside cannot be used as /home (no file system that is known here): ",
-        ),
-        (first_full, typed(OLD_PW), "/home", "/dev/vdy3 has no room for another key"),
-        (full, typed(OLD_PW), "/home", "/dev/vdy3 has no room for another key"),
+        (unknown, typed(OLD_PW), "/home", "/dev/vdy3 was unlocked, but what's inside can't be used as /home (no known file system). "),
+        (first_full, typed(OLD_PW), "/home", "/dev/vdy3 doesn't have room for another key"),
+        (full, typed(OLD_PW), "/home", "/dev/vdy3 doesn't have room for another key"),
         (Luks { unfinished: true, ..home() }, typed(OLD_PW), "/home", UNFINISHED),
-        (home(), String::new(), "/home", "/dev/vdy3 is encrypted: type its password to keep it as /home"),
+        (home(), String::new(), "/home", "/dev/vdy3 is encrypted. Enter its password to keep it as /home"),
         (home(), typed(""), "/home", "the password of the encrypted partition /dev/vdy3 is missing"),
-        (home(), typed(OLD_PW), "swap", "an encrypted partition cannot be kept as swap"),
+        (home(), typed(OLD_PW), "swap", "an encrypted partition can't be kept as swap"),
     ] {
         let (live, mut f) = computer(luks, true);
         assert_ne!(live.run(&mut f, &[], &plan(mount, &more, true)), 0, "{words}");
@@ -250,7 +245,7 @@ fn what_cannot_be_kept_is_said_in_step_1() {
     let (live, mut f) = computer(home(), true);
     f.disks[1].parts[2].fstype = "ext4".into();
     assert_eq!(live.run(&mut f, &[], &plan("/home", &typed(OLD_PW), true)), 1);
-    assert!(f.out.last().unwrap().contains("/dev/vdy3 is not encrypted, and a password was typed for it"), "{:?}", f.out.last());
+    assert!(f.out.last().unwrap().contains("/dev/vdy3 isn't encrypted, but a password was entered for it"), "{:?}", f.out.last());
 }
 
 /// Only a slot that is the installer's for certain goes. The password's never does, even when a mark names it.
@@ -303,9 +298,9 @@ fn other_keys_stay() {
         assert_eq!(left, stay, "{why}");
         assert_eq!(f.luks["/dev/vdy3"].slots.len(), stay.len() + 1, "{why}: the new system's key");
         let line = match why {
-            "a recovery key" => "the key that an earlier system had for it was removed",
-            "the password's slot marked" => "a key that an earlier system had for it may still open it",
-            _ => "none of its keys is an earlier system's for certain, so none was removed",
+            "a recovery key" => "an earlier system's key for it was removed",
+            "the password's slot marked" => "an earlier system's key may still unlock it",
+            _ => "none of its keys definitely belongs to an earlier system, so none were removed",
         };
         assert!(said(&f, &format!("INFO /home (/dev/vdy3): {line}")), "{why}: {:?}", f.out);
     }
@@ -315,8 +310,8 @@ fn other_keys_stay() {
 #[test]
 fn an_old_key_that_cannot_be_looked_at_or_removed_stays() {
     for (fails, line) in [
-        (["open", "--test-passphrase"], "INFO /home (/dev/vdy3): a key that an earlier system had for it may still open it"),
-        (["luksKillSlot", "--batch-mode"], "WARN the key that an earlier system had for /home (/dev/vdy3) could not be removed"),
+        (["open", "--test-passphrase"], "INFO /home (/dev/vdy3): an earlier system's key may still unlock it"),
+        (["luksKillSlot", "--batch-mode"], "WARN couldn't remove an earlier system's key for /home (/dev/vdy3)"),
     ] {
         let (live, mut f) = computer(home(), true);
         f.fail.push(["cryptsetup", fails[0], fails[1]].map(String::from).to_vec());
@@ -374,7 +369,7 @@ fn the_account_s_folder_on_a_kept_home_is_its_own_again() {
         let add = f.program_calls("useradd")[0].0.join(" ");
         assert_eq!(add.contains(&format!(" -u {number} ")), person && !taken, "{add}");
         let warned = f.out.iter().any(|l| {
-            l.starts_with(&format!("WARN /home/ada was there already and belongs to account number {number}, "))
+            l.starts_with(&format!("WARN /home/ada already existed and belongs to account number {number}, "))
                 && l.ends_with("as root: chown -R ada: /home/ada")
         });
         assert_eq!(warned, !person || taken, "{:?}", f.out);
@@ -393,7 +388,7 @@ fn another_account_s_folder_on_a_kept_home_stays_theirs() {
     assert_eq!(live.run(&mut f, &[], &plan("/home", "", false)), 0, "{:?}", f.out);
     let add = f.program_calls("useradd")[0].0.join(" ");
     assert!(add.contains(&format!(" -u {} ", if person { number + 1 } else { 1000 })), "{add}");
-    let warned = f.out.iter().any(|l| l.starts_with("WARN /home has folders of accounts from before, which do not belong to ada. "));
+    let warned = f.out.iter().any(|l| l.starts_with("WARN /home has folders from earlier accounts that don't belong to ada. "));
     assert_eq!(warned, person, "{:?}", f.out);
 }
 
@@ -431,8 +426,7 @@ fn two_folders_of_one_number_on_a_kept_home_are_named() {
     f.disks[1].parts[2].files = ["ada/letter", "grace/letter"].map(|file| (file.into(), "Dear".into())).to_vec();
     let number = std::fs::metadata(live.dir.path("")).unwrap().uid();
     assert_eq!(live.run(&mut f, &[], &plan("/home", "", false)), 0, "{:?}", f.out);
-    let warned =
-        f.out.iter().any(|l| l.starts_with("WARN /home has more that belongs to account number ") && l.contains(": \"grace\". If it is"));
+    let warned = f.out.iter().any(|l| l.starts_with("WARN \"grace\" in /home has the same account number as "));
     assert_eq!(warned, (1000..60000).contains(&number), "{:?}", f.out);
 }
 
@@ -446,7 +440,7 @@ fn a_home_that_cannot_be_looked_at_stops_the_install() {
         _ = std::fs::write(format!("{target}/home"), "");
     }));
     assert_eq!(live.run(&mut f, &[], &plan("/home", "", false)), 1, "{:?}", f.out);
-    assert!(f.out.iter().any(|l| l.starts_with("ERROR ") && l.contains("cannot be read")), "{:?}", f.out);
+    assert!(f.out.iter().any(|l| l.starts_with("ERROR ") && l.contains("couldn't be read")), "{:?}", f.out);
     assert!(f.program_calls("useradd").is_empty());
 }
 
@@ -468,7 +462,7 @@ fn a_link_in_the_place_of_the_account_s_folder_stays() {
         let add = &f.program_calls("useradd")[0].0;
         assert!(add.contains(&"-M".to_string()) && !add.contains(&"-m".to_string()), "{n}: {add:?}");
         let warned =
-            |l: &String| l.starts_with("WARN /home/ada was there already and is a link, ") && l.ends_with("chown -RH ada: /home/ada");
+            |l: &String| l.starts_with("WARN /home/ada already existed and is a link, ") && l.ends_with("chown -RH ada: /home/ada");
         assert!(f.out.iter().any(warned), "{n}: {:?}", f.out);
     }
 }

@@ -64,18 +64,18 @@ pub fn explain_failure(output: &str) -> String {
         return format!("The new password is too weak: {}.", reason.to_lowercase());
     }
     if lower.contains("do not match") {
-        return "The two new passwords do not match.".into();
+        return "The new passwords don't match.".into();
     }
     if lower.contains("authentication token manipulation error")
         || lower.contains("authentication failure")
         || lower.contains("incorrect password")
     {
-        return "The current password is not right.".into();
+        return "The current password is incorrect.".into();
     }
     if lower.contains("locked") {
-        return "Too many wrong tries; the account is locked for a few minutes.".into();
+        return "Too many incorrect attempts. The account is locked for a few minutes.".into();
     }
-    "The password was not changed.".into()
+    "Couldn't change the password.".into()
 }
 
 /// Runs `cmdline` (normally `passwd`) in a terminal of its own and answers its three questions (current, new, new again).
@@ -86,7 +86,7 @@ pub fn change_password_with(cmdline: &str, current: &str, new: &str) -> Result<(
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .spawn()
-        .map_err(|e| format!("cannot run passwd: {e}"))?;
+        .map_err(|e| format!("Couldn't run passwd: {e}"))?;
     let buf = Arc::new(Mutex::new(String::new()));
     let reader = {
         let (buf, mut out) = (buf.clone(), child.stdout.take().ok_or("no output")?);
@@ -106,7 +106,7 @@ pub fn change_password_with(cmdline: &str, current: &str, new: &str) -> Result<(
     let result = loop {
         if Instant::now() > deadline {
             let _ = child.kill();
-            break Err("passwd did not answer".to_string());
+            break Err("passwd isn't responding".to_string());
         }
         if let Ok(Some(status)) = child.try_wait() {
             let _ = reader.join();
@@ -276,10 +276,10 @@ fn answer(code: Option<i32>, err: &str, done: &str) -> Result<String, String> {
     let err = err.trim();
     match code {
         Some(0) => Ok(format!("{done} {err}").trim_end().to_string()),
-        Some(126) | Some(127) => Err("The administrator question was canceled or refused.".into()),
+        Some(126) | Some(127) => Err("Nothing was changed. The administrator prompt was canceled or denied.".into()),
         _ => {
             let msg: String = err.trim_start_matches("account: ").chars().take(300).collect();
-            Err(if msg.is_empty() { "That did not work.".to_string() } else { msg })
+            Err(if msg.is_empty() { "Couldn't make that change.".to_string() } else { msg })
         }
     }
 }
@@ -292,7 +292,7 @@ mod tests {
         assert_eq!(answer(Some(0), "\n", "sam was removed."), Ok("sam was removed.".into()));
         assert_eq!(answer(Some(0), "The number is free.\n", "sam was removed."), Ok("sam was removed. The number is free.".into()));
         assert_eq!(answer(Some(1), "account: no such account\n", "x"), Err("no such account".into()));
-        assert_eq!(answer(Some(1), "", "x"), Err("That did not work.".into()));
+        assert_eq!(answer(Some(1), "", "x"), Err("Couldn't make that change.".into()));
         assert!(answer(Some(126), "", "x").unwrap_err().contains("canceled"));
     }
 
@@ -329,9 +329,9 @@ mod tests {
     fn failures_are_explained_in_plain_words() {
         assert!(explain_failure("BAD PASSWORD: The password is shorter than 8 characters\n")
             .contains("too weak: the password is shorter than 8 characters"));
-        assert_eq!(explain_failure("passwd: Authentication token manipulation error"), "The current password is not right.");
-        assert_eq!(explain_failure("Sorry, passwords do not match."), "The two new passwords do not match.");
-        assert_eq!(explain_failure("something odd"), "The password was not changed.");
+        assert_eq!(explain_failure("passwd: Authentication token manipulation error"), "The current password is incorrect.");
+        assert_eq!(explain_failure("Sorry, passwords do not match."), "The new passwords don't match.");
+        assert_eq!(explain_failure("something odd"), "Couldn't change the password.");
     }
 
     #[test]
@@ -387,7 +387,7 @@ echo "passwd: password updated successfully"
         let f = fake_passwd();
         assert_eq!(
             change_password_with(f.0.to_str().unwrap(), "nope", "a-new-pass-1"),
-            Err("The current password is not right.".to_string())
+            Err("The current password is incorrect.".to_string())
         );
     }
 

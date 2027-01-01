@@ -35,10 +35,10 @@ impl Letters {
 
     pub fn label(self) -> &'static str {
         match self {
-            Letters::AsTheyAre => "As they are",
-            Letters::Small => "all small",
-            Letters::Capital => "ALL CAPITAL",
-            Letters::Words => "First Of Each Word",
+            Letters::AsTheyAre => "No change",
+            Letters::Small => "all lowercase",
+            Letters::Capital => "ALL UPPERCASE",
+            Letters::Words => "Capitalize Each Word",
         }
     }
 
@@ -183,12 +183,12 @@ pub enum Fault {
 impl Fault {
     pub fn said(self) -> &'static str {
         match self {
-            Fault::NoText => "its name cannot be read as text",
+            Fault::NoText => "its name can't be read as text",
             Fault::Empty => "no name",
-            Fault::Letter => "/ and \\ cannot be in a name",
+            Fault::Letter => "/ and \\ can't be used in a name",
             Fault::Long => "too long",
-            Fault::Twice => "more than one would have this name",
-            Fault::Taken => "already there",
+            Fault::Twice => "more than one item would have this name",
+            Fault::Taken => "already exists",
         }
     }
 }
@@ -333,11 +333,11 @@ impl Renamed {
         let name = |p: &Path| p.file_name().unwrap_or_default().to_string_lossy().into_owned();
         let now = aside.filter(|at| rename(at, &w.from).is_err());
         match (now, e.kind()) {
-            (Some(at), _) => self.failed.push(format!("{}: {e}. It is called {} now", name(&w.from), name(&at))),
+            (Some(at), _) => self.failed.push(format!("{}: {e}. It's now called {}", name(&w.from), name(&at))),
             (None, io::ErrorKind::AlreadyExists) => self.taken.push(w.clone()),
             (None, io::ErrorKind::NotFound) => {
                 self.gone += 1;
-                self.failed.push(format!("{} is not there any more", name(&w.from)));
+                self.failed.push(format!("{} is no longer there", name(&w.from)));
             }
             _ => self.failed.push(format!("{}: {e}", name(&w.from))),
         }
@@ -345,7 +345,7 @@ impl Renamed {
 
     /// What to say about those that kept their name.
     pub fn problems(&self) -> Vec<String> {
-        let taken = |w: &Pair| format!("something else is called {} by now", w.to.file_name().unwrap_or_default().to_string_lossy());
+        let taken = |w: &Pair| format!("something else is now called {}", w.to.file_name().unwrap_or_default().to_string_lossy());
         self.taken.iter().map(taken).chain(self.failed.iter().cloned()).collect()
     }
 
@@ -392,7 +392,7 @@ mod tests {
         assert_eq!(r.done.len(), 2);
         std::fs::write(t.0.join("e.md.mtzy"), "left over").unwrap();
         let r = rename_one(&t.0.join("d.md"), "e.md").unwrap();
-        assert_eq!((r.done.len(), r.problems()), (1, vec!["something else is called e.md.mtzy by now".to_string()]));
+        assert_eq!((r.done.len(), r.problems()), (1, vec!["something else is now called e.md.mtzy".to_string()]));
         assert!(t.0.join("d.md.mtzy").exists());
     }
 
@@ -546,7 +546,7 @@ mod tests {
         std::fs::remove_file(t.0.join("gone")).unwrap();
         let r = rename_all(&ways);
         // (3 cannot go, so 2 cannot, so 1 cannot; the others can)
-        assert_eq!((r.done.len(), r.taken.len(), r.gone, r.failed.as_slice()), (2, 3, 1, &["gone is not there any more".to_string()][..]));
+        assert_eq!((r.done.len(), r.taken.len(), r.gone, r.failed.as_slice()), (2, 3, 1, &["gone is no longer there".to_string()][..]));
         assert_eq!(r.taken[0].from, t.0.join("3"), "the one that is in the way of the others comes first");
         assert_eq!(t.files(), ["1=1", "2=2", "3=3", "a=b", "b=a", "new=new"]);
     }

@@ -235,7 +235,7 @@ impl App {
         match pic {
             Ok(pic) => {
                 if pic.made.cut {
-                    self.say("Only the beginning of it is shown: it is longer than there is memory for");
+                    self.say("Only the beginning is shown because there isn't enough memory for all of it");
                 }
                 self.shown = Some(Shown::new(path, pic, !theme::reduce_motion()));
             }
@@ -287,14 +287,14 @@ impl App {
         }
         if let Some((done, went_well)) = self.copying.as_ref().and_then(|(rx, says)| Some((rx.try_recv().ok()?, *says))) {
             self.copying = None;
-            self.say(done.map_or_else(|why| format!("Not copied: {why}"), |()| went_well.into()));
+            self.say(done.map_or_else(|why| format!("Couldn't copy: {why}"), |()| went_well.into()));
         }
         if let Some(text) = self.finding.as_ref().and_then(|f| f.done()) {
             self.finding = None;
             match text {
                 Ok(text) if text.is_empty() => self.say("No text was found in this picture"),
                 Ok(text) => self.text = Some(text),
-                Err(why) => self.say(format!("The text cannot be read: {why}")),
+                Err(why) => self.say(format!("Couldn't read the text: {why}")),
             }
         }
         if let Some(pic) = self.reading.as_ref().and_then(|(r, _)| r.done()) {
@@ -459,7 +459,7 @@ impl App {
         }
         let Some(s) = &mut self.shown else { return };
         let Some(reader) = &self.reader else {
-            return self.say("Text recognition is not installed. Agora has it.");
+            return self.say("Text recognition isn't installed. You can get it in Agora.");
         };
         s.plays = None;
         let again = ctx.clone();
@@ -495,7 +495,7 @@ impl App {
         let gone = minos_core::trash::to_trash(std::slice::from_ref(&at), &home);
         let Some(there) = gone.items.into_iter().next() else {
             let why = gone.failed.first().cloned().unwrap_or_else(|| "its drive has no trash".into());
-            self.say(format!("Not moved to the trash: {why}"));
+            self.say(format!("Couldn't move it to the trash: {why}"));
             return;
         };
         self.trashed.push(there);
@@ -508,7 +508,7 @@ impl App {
             Some(p) => self.go(p, ctx),
             None => ctx.send_viewport_cmd(egui::ViewportCommand::Title(NAME.into())),
         }
-        self.say(format!("{} is in the trash. Ctrl+Z brings it back.", name_of(&at)));
+        self.say(format!("Moved {} to the trash. Press Ctrl+Z to undo.", name_of(&at)));
     }
 
     fn undo(&mut self, ctx: &egui::Context) {
@@ -517,9 +517,9 @@ impl App {
         match picker::put_back(&there) {
             Ok(back) => {
                 self.open(back, ctx);
-                self.say(format!("{name} is back"));
+                self.say(format!("Restored {name}"));
             }
-            Err(why) => self.say(format!("{name} cannot be brought back: {why}")),
+            Err(why) => self.say(format!("Couldn't restore {name}: {why}")),
         }
     }
 
@@ -536,14 +536,14 @@ impl App {
         match open {
             // (it is waited for, or it would stay in the list of processes)
             Ok(mut c) => drop(std::thread::spawn(move || c.wait())),
-            Err(e) => self.say(format!("The folder cannot be opened: {e}")),
+            Err(e) => self.say(format!("Couldn't open the folder: {e}")),
         }
     }
 
     fn wallpaper(&mut self) {
         let Some(at) = self.shown.as_ref().map(|s| s.path.clone()) else { return };
-        let set = at.to_str().ok_or("its name has letters that cannot be written down".to_string()).and_then(yggdrasil_conf::set_wallpaper);
-        self.say(set.map_or_else(|why| format!("Not set as the wallpaper: {why}"), |()| "Set as the wallpaper".into()));
+        let set = at.to_str().ok_or("its name has characters that can't be used".to_string()).and_then(yggdrasil_conf::set_wallpaper);
+        self.say(set.map_or_else(|why| format!("Couldn't set it as the wallpaper: {why}"), |()| "Set as the wallpaper".into()));
     }
 
     /// The pointer and the fingers on the picture.
@@ -646,11 +646,11 @@ impl App {
             }
         };
         if let Some(t) = &self.text {
-            line(ui, if t.count() > 0 { "Copy the chosen text" } else { "Copy all text" }, "Ctrl+C", Do::Copy);
-            line(ui, "Choose all text", "Ctrl+A", Do::AllText);
-            line(ui, "Hide the text", "T", Do::Text);
+            line(ui, if t.count() > 0 { "Copy selected text" } else { "Copy all text" }, "Ctrl+C", Do::Copy);
+            line(ui, "Select all text", "Ctrl+A", Do::AllText);
+            line(ui, "Hide text", "T", Do::Text);
             ui.separator();
-            line(ui, "Copy the picture", "", Do::CopyPicture);
+            line(ui, "Copy picture", "", Do::CopyPicture);
         } else {
             line(ui, "Copy", "Ctrl+C", Do::Copy);
             if self.reader.is_some() {
@@ -658,12 +658,12 @@ impl App {
             }
         }
         line(ui, "Set as wallpaper", "", Do::Wallpaper);
-        line(ui, "Open its folder", "", Do::Folder);
+        line(ui, "Open containing folder", "", Do::Folder);
         ui.separator();
-        line(ui, "Whole picture", "0", Do::Whole);
-        line(ui, "Real size", "1", Do::Real);
-        line(ui, "Turn right", "R", Do::TurnRight);
-        line(ui, "Turn left", "Shift+R", Do::TurnLeft);
+        line(ui, "Fit to window", "0", Do::Whole);
+        line(ui, "Actual size", "1", Do::Real);
+        line(ui, "Rotate right", "R", Do::TurnRight);
+        line(ui, "Rotate left", "Shift+R", Do::TurnLeft);
         if s.moving() {
             line(ui, if s.plays.is_some() { "Stop" } else { "Play" }, "P", Do::Play);
         }
@@ -733,16 +733,16 @@ impl App {
             ui.add_space(10.0);
             // (in a narrow window the menu has it)
             if !narrow {
-                button(ui, pal, asks, (Icon::TurnLeft, "Turn left", "Turn left (Shift+R)"), there, Do::TurnLeft);
+                button(ui, pal, asks, (Icon::TurnLeft, "Rotate left", "Rotate left (Shift+R)"), there, Do::TurnLeft);
             }
-            button(ui, pal, asks, (Icon::TurnRight, "Turn right", "Turn right (R)"), there, Do::TurnRight);
+            button(ui, pal, asks, (Icon::TurnRight, "Rotate right", "Rotate right (R)"), there, Do::TurnRight);
             if let Some(s) = self.shown.as_ref().filter(|s| s.moving()) {
                 let (icon, name) = if s.plays.is_some() { (Icon::Stop, "Stop") } else { (Icon::Play, "Play") };
                 button(ui, pal, asks, (icon, name, &format!("{name} (P)")), true, Do::Play);
             }
             if self.reader.is_some() {
                 let on = self.with_text();
-                let name = if on { "Hide the text" } else { "Find text" };
+                let name = if on { "Hide text" } else { "Find text" };
                 button(ui, pal, asks, (Icon::Text, name, &format!("{name} (T)")), there, Do::Text);
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -753,32 +753,32 @@ impl App {
                     button(ui, pal, asks, (Icon::Full, "Full screen", "Full screen (F)"), true, Do::FullScreen);
                 }
                 ui.add_space(10.0);
-                button(ui, pal, asks, (Icon::Larger, "Larger", "Larger (+)"), there, Do::Larger);
+                button(ui, pal, asks, (Icon::Larger, "Zoom in", "Zoom in (+)"), there, Do::Larger);
                 if let Some(s) = &self.shown {
                     let k = s.view.scale(s.size(), self.room.size());
                     let says = format!("{:.0}%", k * 100.0);
-                    let (hint, what) = if s.view.whole() { ("Real size (1)", Do::Real) } else { ("Whole picture (0)", Do::Whole) };
+                    let (hint, what) = if s.view.whole() { ("Actual size (1)", Do::Real) } else { ("Fit to window (0)", Do::Whole) };
                     let b = egui::Button::new(RichText::new(says).color(pal.text)).frame(false).min_size(vec2(52.0, 28.0));
                     if ui.add(b).on_hover_text(hint).clicked() {
                         asks.push(what);
                     }
                 }
-                button(ui, pal, asks, (Icon::Smaller, "Smaller", "Smaller (-)"), there, Do::Smaller);
+                button(ui, pal, asks, (Icon::Smaller, "Zoom out", "Zoom out (-)"), there, Do::Smaller);
             });
         });
     }
 
     fn about(&self, s: &Shown) -> Vec<(&'static str, String)> {
         let m = &s.pic.made;
-        let mut v = vec![("Name", name_of(&s.path)), ("Size", format!("{} \u{d7} {}", m.w, m.h)), ("Kind", m.format.clone())];
+        let mut v = vec![("Name", name_of(&s.path)), ("Dimensions", format!("{} \u{d7} {}", m.w, m.h)), ("Type", m.format.clone())];
         if s.moving() {
             let long: u32 = m.frames.iter().map(|f| f.ms).sum();
-            v.push(("Moving", format!("{} pictures, {:.1} s", m.frames.len(), long as f32 / 1000.0)));
+            v.push(("Animation", format!("{} frames, {:.1} s", m.frames.len(), long as f32 / 1000.0)));
         }
         if let Ok(f) = std::fs::metadata(&s.path) {
-            v.push(("File", minos_core::listing::human_size(f.len())));
+            v.push(("Size", minos_core::listing::human_size(f.len())));
             if let Ok(t) = f.modified() {
-                v.push(("Changed", minos_core::fmt::local(t)));
+                v.push(("Modified", minos_core::fmt::local(t)));
             }
         }
         if let Some(d) = s.path.parent() {
@@ -813,7 +813,7 @@ impl App {
         if let Some((_, since)) = &self.reading {
             match PATIENT.checked_sub(since.elapsed()) {
                 Some(rest) => ctx.request_repaint_after(rest),
-                None => note(ui, pal, free, "Reading the picture"),
+                None => note(ui, pal, free, "Opening the picture"),
             }
         } else if let Some(f) = &self.finding {
             match PATIENT.checked_sub(f.since.elapsed()) {
@@ -856,8 +856,8 @@ impl App {
         let card = Rect::from_center_size(ui.max_rect().center(), vec2(ui.max_rect().width().min(460.0) - 24.0, 150.0));
         ui.scope_builder(egui::UiBuilder::new().max_rect(card).layout(Layout::top_down(Align::Center)), |ui| {
             let (head, text) = match &self.failed {
-                Some((p, why)) => (format!("{} cannot be shown", name_of(p)), format!("Because {why}.")),
-                None => ("No picture is open".into(), "Open one, or drop it on this window.".into()),
+                Some((p, why)) => (format!("Couldn't open {}", name_of(p)), format!("Because {why}.")),
+                None => ("No picture is open".into(), "Open one, or drop it here.".into()),
             };
             ui.label(RichText::new(head).size(18.0).strong().color(pal.text));
             ui.add_space(4.0);
@@ -945,7 +945,7 @@ fn card(ui: &mut egui::Ui, pal: &Palette, rect: Rect, t: &Text, asks: &mut Vec<D
     // (a click beside its buttons is not one on the picture under it)
     ui.interact(r, egui::Id::unique("words"), Sense::click_and_drag());
     // what a screen reader says by itself: that there are words, then each one that the choosing comes to
-    let now = t.last().map_or_else(|| format!("Text found: {says}"), |word| format!("{word}, {says} chosen"));
+    let now = t.last().map_or_else(|| format!("Text found: {says}"), |word| format!("{word}, {says} selected"));
     let heard = ui.interact(r.shrink(1.0), egui::Id::unique("words-heard"), Sense::hover());
     heard.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, &now));
     ui.ctx().accesskit_node_builder(heard.id, |n| n.set_live(egui::accesskit::Live::Polite));

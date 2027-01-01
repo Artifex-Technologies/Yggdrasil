@@ -578,8 +578,8 @@ impl From<Crash> for Stop {
 pub fn apply(fix: &Value, games: &BTreeMap<String, Game>) -> Result<(), Stop> {
     let (state, values) = status(fix, games)?;
     match state {
-        "no screen" => return Err(Stop::Exit("the screen size could not be read".into())),
-        "start once" => return Err(Stop::Exit("start the game once first (Proton makes its folders then)".into())),
+        "no screen" => return Err(Stop::Exit("couldn't read the screen size".into())),
+        "start once" => return Err(Stop::Exit("start the game once first so that Proton can create its folders".into())),
         _ => {}
     }
     for spec in files_of(fix)? {

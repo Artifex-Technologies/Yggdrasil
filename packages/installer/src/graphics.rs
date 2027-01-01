@@ -40,7 +40,7 @@ pub fn ask(argv: &[String]) -> Result<Graphics, String> {
         .stdin(Stdio::null())
         .stderr(Stdio::null())
         .output()
-        .map_err(|e| format!("it could not be started: {e}"))?;
+        .map_err(|e| format!("it couldn't be started: {e}"))?;
     if !out.status.success() {
         return Err(format!("it ended with {}", out.status));
     }
@@ -67,7 +67,7 @@ mod tests {
         let sh = |script: &str| ask(&["/bin/sh".into(), "-c".into(), script.into()]);
         assert_eq!(sh("echo 'AMD, driver Mesa'").unwrap().chips, ["AMD, driver Mesa"]);
         assert_eq!(sh("echo 'AMD, driver Mesa'; exit 3").unwrap_err(), "it ended with exit status: 3");
-        assert!(ask(&["/no/such/program".into()]).unwrap_err().starts_with("it could not be started: "));
+        assert!(ask(&["/no/such/program".into()]).unwrap_err().starts_with("it couldn't be started: "));
         assert!(ask(&[]).is_err());
     }
 }

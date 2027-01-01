@@ -101,7 +101,7 @@ impl Vault {
         // (whether it was saved before is seen when the note is read again: `text`)
         if let Some(d) = self.draft.as_mut().filter(|d| d.saving) {
             d.saving = false;
-            d.failed = Some("the connection to Sarina was lost before the answer came".into());
+            d.failed = Some("the connection to Sarina was lost before it was confirmed".into());
         }
     }
 

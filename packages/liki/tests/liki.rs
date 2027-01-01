@@ -328,7 +328,7 @@ fn a_pack_becomes_a_theme_for_the_installed_programs() {
     let (code, stdout, err) =
         run(env!("CARGO_BIN_EXE_liki-icon-import"), &d, &["Test Pack v1.2.3 (Patched).apk", "--out", out.to_str().unwrap()], &[]);
     assert_eq!(code, 0, "{err}");
-    assert!(stdout.starts_with("The pack lists 2 app(s), 1 of them with a usable PNG picture (1 PNG pictures in all).\n"), "{stdout}");
+    assert!(stdout.starts_with("The pack lists 2 app(s), 1 of them with a usable PNG picture (1 PNG pictures in total).\n"), "{stdout}");
     assert_eq!(std::fs::read(out.join("Test Pack/192x192/apps/vlc.png")).unwrap(), big);
     let index = std::fs::read_to_string(out.join("Test Pack/index.theme")).unwrap();
     assert!(index.contains("Directories=192x192/apps\n") && index.contains("Inherits=hicolor\n"));
@@ -339,7 +339,7 @@ fn junk_is_refused() {
     let d = scratch("junk");
     std::fs::write(d.join("x.apk"), zip(&[("readme.txt", b"no icons", false)])).unwrap();
     let (code, _, err) = run(env!("CARGO_BIN_EXE_liki-icon-import"), &d, &["x.apk", "--out", "o"], &[]);
-    assert_eq!((code, err.as_str()), (1, "No PNG pictures found in that file (is it an Android icon pack?).\n"));
+    assert_eq!((code, err.as_str()), (1, "No PNG pictures found in that file. Is it an Android icon pack?\n"));
     std::fs::write(d.join("y.apk"), b"not a zip").unwrap();
     let (code, _, err) = run(env!("CARGO_BIN_EXE_liki-icon-import"), &d, &["y.apk", "--out", "o"], &[]);
     assert_eq!((code, err.as_str()), (1, "error: that is not a zip/apk file\n"));

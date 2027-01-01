@@ -77,7 +77,7 @@ fn job(n: usize) -> install::Shared {
     j.log = vec![words(3), "done".into()];
     j.frac = Some(0.4);
     if status == Status::Done {
-        j.note = "what is new in the system was not installed and the apps from the AUR were not updated".into();
+        j.note = "the new software for the system wasn't installed and the apps from the AUR weren't updated".into();
     }
     if n == 1 {
         // it says nothing any more: Retry
@@ -111,7 +111,7 @@ fn places() -> Vec<(&'static str, Page, Setup)> {
         app.holes = [("mesa".to_string(), vec![hole])].into();
         app.after = after::tests::after(Some(("run0 a-made-up-repair --of everything", true)), true);
         app.updates_asked = Some(yggdrasil_updates::Asked::Answered);
-        app.aur_silent = Some("it did not answer".into());
+        app.aur_silent = Some("it didn't respond".into());
     }
     fn detail(app: &mut App, at: usize) {
         let e = &mut app.apps[at];
@@ -162,7 +162,7 @@ fn places() -> Vec<(&'static str, Page, Setup)> {
         }),
         ("empty", Page::History, |app| app.installs.clear()),
         ("", Page::Carry, |app| app.carry_news(carry_page::News::Saved(Ok(Some(words(2)))))),
-        ("at work", Page::Carry, |app| app.carry.busy = Some("Looking at what is installed...")),
+        ("at work", Page::Carry, |app| app.carry.busy = Some("Checking what's installed...")),
         ("a list", Page::Carry, |app| {
             let item = |source: Source| Item { name: String::new(), source };
             let pacman = |name: &str| item(Source::Pacman(vec![name.into()]));

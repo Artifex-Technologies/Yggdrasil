@@ -168,7 +168,7 @@ fn larger_smaller_and_turned() {
     w.tap(Key::Num0);
     assert!(w.says("50%"));
     // turned it is as high as the window: 612 points between the bars
-    w.click("Turn right");
+    w.click("Rotate right");
     assert!(w.says("31%"), "{:?}", w.words());
     w.press(Key::R, Modifiers::SHIFT);
     assert!(w.says("50%"));
@@ -193,8 +193,8 @@ fn one_that_cannot_be_shown_does_not_stop_the_way() {
     w.shows("a.png, 40 by 30");
     w.until(|w| w.says("1 of 3"));
     w.tap(Key::ArrowRight);
-    w.until(|w| w.says("b.png cannot be shown"));
-    assert!(w.says("Because this kind of picture is not known here."), "{:?}", w.words());
+    w.until(|w| w.says("Couldn't open b.png"));
+    assert!(w.says("Because this picture format isn't supported."), "{:?}", w.words());
     w.tap(Key::ArrowRight);
     w.shows("c.png, 50 by 50");
 }
@@ -229,7 +229,7 @@ fn a_moving_one_plays_and_stops() {
     w.tap(Key::P);
     assert!(w.says(if plays { "Play" } else { "Stop" }), "{:?}", w.words());
     w.tap(Key::I);
-    w.until(|w| w.says("3 pictures, 0.1 s") || w.says("3 pictures, 0.2 s"));
+    w.until(|w| w.says("3 frames, 0.1 s") || w.says("3 frames, 0.2 s"));
 }
 
 /// To the trash and back, in a home of the test's own: this program is started once more with it.
@@ -396,7 +396,7 @@ fn words_are_chosen_with_the_keyboard_alone() {
 fn a_turned_picture_is_read_as_it_is_shown() {
     let mut w = Window::open(folder("turned", &[("a.png", 1000, 500)]), Some("a.png")).with_reader();
     w.shows("a.png, 1000 by 500");
-    w.click("Turn right");
+    w.click("Rotate right");
     w.tap(Key::T);
     w.until(|w| w.said("1 word: upright"));
     // it stands 612 points high and 306 wide in the middle; the word is at 0.4 to 0.5 across and 0.2 to 0.4 down
@@ -417,7 +417,7 @@ fn without_a_reader_nothing_offers_it() {
     w.shows("a.png, 1000 by 500");
     assert!(!w.says("Find text"));
     w.tap(Key::T);
-    assert!(w.says("Text recognition is not installed. Agora has it."), "{:?}", w.words());
+    assert!(w.says("Text recognition isn't installed. You can get it in Agora."), "{:?}", w.words());
 }
 
 #[test]
@@ -473,9 +473,9 @@ fn asked_before_it_is_known_whether_it_can_be_read() {
     let mut w = Window::open(folder("early", &[("a.png", 300, 200)]), Some("a.png"));
     w.app.look_for_reader(&w.ctx);
     w.tap(Key::T);
-    assert!(!w.said("Text recognition is not") || yggdrasil_words::ready().is_none());
+    assert!(!w.said("Text recognition isn't") || yggdrasil_words::ready().is_none());
     // (on a computer with Tesseract the empty picture is read)
-    w.until(|w| w.said("Text recognition is not installed") || w.said("No text was found"));
+    w.until(|w| w.said("Text recognition isn't installed") || w.said("No text was found"));
 }
 
 #[test]
@@ -538,9 +538,9 @@ fn escape_closes_the_menu_and_keeps_the_words() {
     w.draw(vec![b(true)]);
     w.draw(vec![b(false)]);
     w.draw(vec![]);
-    assert!(w.said("Copy the chosen text"), "{:?}", w.words());
+    assert!(w.said("Copy selected text"), "{:?}", w.words());
     w.tap(Key::Escape);
-    assert!(!w.said("Copy the chosen text") && w.said("1 of 4 words: Lake"), "{:?}", w.words());
+    assert!(!w.said("Copy selected text") && w.said("1 of 4 words: Lake"), "{:?}", w.words());
     w.tap(Key::Escape);
     assert!(!w.said("1 of 4 words"));
 }
@@ -553,7 +553,7 @@ fn a_held_key_does_not_switch_to_and_fro() {
     w.draw(vec![k(false)]);
     for _ in 0..5 {
         w.draw(vec![k(true)]);
-        assert!(w.says("Hide the text"), "{:?}", w.words());
+        assert!(w.says("Hide text"), "{:?}", w.words());
     }
     w.until(|w| w.said("4 words"));
 }
@@ -565,7 +565,7 @@ fn enter_on_the_picture_keeps_what_is_chosen() {
     w.tap(Key::T);
     w.until(|w| w.says("Text found: 4 words"));
     w.press(Key::ArrowRight, Modifiers::SHIFT);
-    assert!(w.says("Lake, 1 of 4 words chosen"), "what a screen reader says: {:?}", w.words());
+    assert!(w.says("Lake, 1 of 4 words selected"), "what a screen reader says: {:?}", w.words());
     w.tap(Key::Tab);
     w.tap(Key::Enter);
     assert!(w.said("1 of 4 words: Lake"), "{:?}", w.words());
@@ -574,10 +574,10 @@ fn enter_on_the_picture_keeps_what_is_chosen() {
 #[test]
 fn a_clipboard_that_refuses_is_told() {
     let mut w = Window::open(folder("refused", &[("a.png", 1000, 500)]), Some("a.png")).with_reader();
-    w.app.reader.as_mut().unwrap().copy = Arc::new(|_| Err("the clipboard did not take it".into()));
+    w.app.reader.as_mut().unwrap().copy = Arc::new(|_| Err("the clipboard didn't accept it".into()));
     w.shows("a.png, 1000 by 500");
     w.tap(Key::T);
     w.until(|w| w.said("4 words"));
     w.press(Key::C, Modifiers::COMMAND);
-    w.until(|w| w.says("Not copied: the clipboard did not take it"));
+    w.until(|w| w.says("Couldn't copy: the clipboard didn't accept it"));
 }

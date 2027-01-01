@@ -277,7 +277,7 @@ fn a_new_account_never_gets_somebody_else_s_folder() {
     if !(1003..59000).contains(&number) {
         // (an account of this test's own list has the number of whoever runs it: it is that one's folder, and nobody's again)
         let r = w.run(&["add", "kim"], "longenough1\n", &[], &[]);
-        assert!(r.code == 1 && r.stderr.contains(&format!("homes/kim is there already and belongs to number {number}, ")), "{}", r.stderr);
+        assert!(r.code == 1 && r.stderr.contains(&format!("homes/kim already exists and belongs to user ID {number}, ")), "{}", r.stderr);
         assert_eq!(w.calls(), "");
         w.write("passwd", "robin:x:900:900::/home/robin:/bin/bash\n");
     }
@@ -345,7 +345,7 @@ fn a_deleted_account_s_numbers_are_not_given_again() {
     fs::create_dir(w.d.join("subgid")).unwrap();
     let r = w.run(&["add", "kim"], "longenough1\n", &[], &[]);
     assert!(
-        r.code == 1 && r.stderr.contains("subgid, which says what numbers containers have") && !w.calls().contains(" kim"),
+        r.code == 1 && r.stderr.contains("subgid, which lists the ID ranges for containers") && !w.calls().contains(" kim"),
         "{}",
         r.stderr
     );
@@ -358,7 +358,7 @@ fn a_deleted_account_s_numbers_are_not_given_again() {
     assert!(r.code == 1 && r.stderr.contains(".account-numbers") && !w.calls().contains(" kim"), "{}", r.stderr);
     w.write("passwd", &format!("{}sam:x:1002:1002:Sam Doe:/home/sam:/bin/bash\n", fs::read_to_string(w.d.join("passwd")).unwrap()));
     let r = w.run(&["remove", "sam"], "", &[], &[]);
-    assert!(r.code == 0 && r.stderr.starts_with("The account's number could not be written down as used"), "{}", r.stderr);
+    assert!(r.code == 0 && r.stderr.starts_with("Couldn't record the account's user ID as used"), "{}", r.stderr);
 }
 
 /// Without a look at /home no number is certain to be free: no account then.
@@ -368,7 +368,7 @@ fn no_account_when_home_cannot_be_read() {
     w.write("homes", "");
     let r = w.run(&["add", "example"], "longenough1\n", &[], &[]);
     assert!(
-        r.code == 1 && r.stderr.starts_with("account: could not create the account: ") && r.stderr.contains("cannot be read"),
+        r.code == 1 && r.stderr.starts_with("account: couldn't create the account: ") && r.stderr.contains("couldn't be read"),
         "{}",
         r.stderr
     );

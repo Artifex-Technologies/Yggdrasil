@@ -56,7 +56,7 @@ fn title(kind: Kind) -> &'static str {
         Kind::Trash => "Trash",
         Kind::Builds => "Build folders",
         Kind::Downloads => "Old downloads",
-        Kind::Big => "Big old files",
+        Kind::Big => "Large old files",
         Kind::Duplicates => "Duplicate files",
         Kind::OldPackages => "Old packages",
         Kind::Logs => "Old logs",
@@ -347,7 +347,7 @@ impl Panel {
                         self.result = (!o.is_empty()).then_some(o);
                         self.status = refused.unwrap_or_default();
                     }
-                    Err(_) => self.status = "Cleaning up ended before it was done.".into(),
+                    Err(_) => self.status = "The cleanup stopped before it finished.".into(),
                 }
                 self.recount(ctx);
             }
@@ -480,7 +480,9 @@ impl Panel {
     fn gained(&mut self, ui: &mut egui::Ui, pal: &Palette) {
         let chosen = self.chosen();
         let (head, line) = match &self.clean {
-            Some(_) => ("Cleaning up\u{2026}".to_string(), "You can leave this page. Keep Settings open until it is done.".to_string()),
+            Some(_) => {
+                ("Cleaning up\u{2026}".to_string(), "You can leave this page, but keep Settings open until it's finished.".to_string())
+            }
             None => gain(&chosen),
         };
         let mut ask = false;
@@ -507,7 +509,7 @@ impl Panel {
         let chosen = self.chosen();
         let mut lines = Vec::new();
         for (kind, items) in &chosen {
-            let how = if kind.to_trash() { "to the trash" } else { "deleted" };
+            let how = if kind.to_trash() { "moved to the trash" } else { "deleted" };
             let much = match items.first() {
                 Some(i) if *kind == Kind::RestorePoints => i.name(),
                 _ => amount(items.iter().copied()),
@@ -519,7 +521,7 @@ impl Panel {
         }
         let open = |k: Kind| self.items(k).iter().filter(move |i| i.open && self.is_ticked(k, i));
         let open: Vec<String> = [Kind::Caches, Kind::Shaders].into_iter().flat_map(open).map(Item::name).collect();
-        let left_out = (!open.is_empty()).then(|| format!("{} open and will be left out.", are(&open)));
+        let left_out = (!open.is_empty()).then(|| format!("Open apps will be skipped: {}.", listed(&open)));
         let gain = gain(&chosen).0;
         let chosen = chosen.into_iter().map(|(k, items)| (k, items.into_iter().cloned().collect())).collect();
         Ask { chosen, gain, lines, ends: Default::default(), left_out }
@@ -548,9 +550,9 @@ impl Panel {
         }
         let (mut flip, mut open) = (None, None);
         for (head, kinds) in [
-            ("Quick cleanup \u{b7} made again by itself when needed", &QUICK[..]),
-            ("Yours to decide \u{b7} nothing here is ticked for you", &YOURS[..]),
-            ("System files \u{b7} cleaning them asks for a password", &Kind::SYSTEM[..]),
+            ("Quick cleanup \u{b7} created again automatically when needed", &QUICK[..]),
+            ("Your choice \u{b7} nothing here is selected for you", &YOURS[..]),
+            ("System files \u{b7} you'll be asked for a password", &Kind::SYSTEM[..]),
         ] {
             let kinds: Vec<Kind> = kinds.iter().copied().filter(|k| !self.items(*k).is_empty()).collect();
             if kinds.is_empty() {
@@ -565,7 +567,7 @@ impl Panel {
                         name: title(kind),
                         about: about(kind, items),
                         size: match kind {
-                            Kind::RestorePoints => "Size not known".into(),
+                            Kind::RestorePoints => "Unknown size".into(),
                             _ => amount(items.iter().filter(|i| none || !i.open)),
                         },
                         link: match kind {
@@ -594,12 +596,12 @@ impl Panel {
         }
         if self.waits {
             ui.add_space(12.0);
-            ui.label(RichText::new("A game is running, so counting waits until it ends.").color(pal.dim));
+            ui.label(RichText::new("A game is running. Sizes will be calculated when it ends.").color(pal.dim));
         } else if self.count.is_some() {
-            waiting(ui, "Counting\u{2026}");
+            waiting(ui, "Calculating sizes\u{2026}");
         } else if self.found.values().all(|f| f.items.is_empty()) {
             ui.add_space(12.0);
-            ui.label("There is nothing to clean up here.");
+            ui.label("There's nothing to clean up.");
         }
         let refused: BTreeSet<&String> = self.found.values().flat_map(|f| &f.refused).collect();
         for line in refused {
@@ -621,7 +623,7 @@ impl Panel {
         let items = self.items(kind);
         if items.is_empty() {
             ui.add_space(12.0);
-            ui.label("There is nothing left here.");
+            ui.label("There's nothing left here.");
             return;
         }
         let (mut flip_all, mut flip, mut view) = (false, None, None);
@@ -630,22 +632,22 @@ impl Panel {
             if yours {
                 let mut about = about(kind, items);
                 if kind == Kind::Big {
-                    about += &format!(" Disc images and virtual machines' disks are here after {} days.", cleanup::IMAGE_DAYS);
+                    about += &format!(" Disk images and virtual machine disks are listed after {} days.", cleanup::IMAGE_DAYS);
                 }
                 // where the folder is the same for all of them, it is opened from here
                 let link = if all_over(kind) { "" } else { "View" };
-                let row = Row { name: "All of them", about, size: amount(items), link };
+                let row = Row { name: "All items", about, size: amount(items), link };
                 let (ticked, opened) = tick_row(ui, pal, true, &row, self.tick(kind));
                 flip_all = ticked;
                 view = opened.then(|| items[0].folder.clone());
             }
             for (i, item) in items.iter().take(self.drawn).enumerate() {
                 let about = match (&item.day, kind) {
-                    _ if item.open => "Open now, so it is left out".to_string(),
-                    (Some(d), Kind::Trash) => format!("Put in the trash on {}", day(d)),
+                    _ if item.open => "Open now, so it will be skipped".to_string(),
+                    (Some(d), Kind::Trash) => format!("Moved to the trash on {}", day(d)),
                     _ if kind == Kind::Duplicates => item.note.clone(),
-                    (Some(d), _) if item.note.is_empty() => format!("Not changed since {}", day(d)),
-                    (Some(d), _) => format!("{}. Not changed since {}", item.note, day(d)),
+                    (Some(d), _) if item.note.is_empty() => format!("Last changed {}", day(d)),
+                    (Some(d), _) => format!("{}. Last changed {}", item.note, day(d)),
                     (None, Kind::Trash) => String::new(),
                     (None, _) if item.parts => format!("Only the cache in {}", self.short(&item.folder)),
                     (None, _) => self.short(&item.folder),
@@ -696,7 +698,7 @@ impl Panel {
             ui.set_width(440.0_f32.min(screen.x - 60.0));
             ui.label(RichText::new("Clean up?").size(16.0).strong());
             ui.add_space(6.0);
-            ui.add(egui::Label::new(format!("{}. This is what goes:", ask.gain)).wrap());
+            ui.add(egui::Label::new(format!("{}. This will be cleaned up:", ask.gain)).wrap());
             ui.add_space(8.0);
             let list = egui::Frame::new().stroke(Stroke::new(1.0, pal.border)).corner_radius(CornerRadius::same(8));
             list.inner_margin(Margin::symmetric(10, 6)).show(ui, |ui| {
@@ -735,22 +737,22 @@ impl Panel {
             };
             let goes = |kind| ask.chosen.iter().any(|(k, _)| *k == kind);
             let for_good = match (goes(Kind::Trash), goes(Kind::RestorePoints)) {
-                (true, true) => "What is deleted from the trash and deleted restore points cannot be brought back.",
-                (true, false) => "What is deleted from the trash cannot be brought back.",
-                (false, true) => "Deleted restore points cannot be brought back.",
+                (true, true) => "Items deleted from the trash and deleted restore points can't be recovered.",
+                (true, false) => "Items deleted from the trash can't be recovered.",
+                (false, true) => "Deleted restore points can't be recovered.",
                 (false, false) => "",
             };
             if !for_good.is_empty() {
                 say(for_good);
             }
             if goes(Kind::Builds) {
-                say("Making a build folder again takes time, and often the internet.");
+                say("Rebuilding a build folder takes time and often needs the internet.");
             }
             if goes(Kind::CurrentPackages) {
-                say("Installing one of the current packages again then needs the internet.");
+                say("You'll need the internet to reinstall any of the current packages.");
             }
             if ask.chosen.iter().any(|(k, _)| of_system(*k)) {
-                say("The system files need an administrator's password.");
+                say("Cleaning system files needs an administrator's password.");
             }
             if let Some(l) = &ask.left_out {
                 say(l);
@@ -849,7 +851,7 @@ fn told(all: &[Outcome]) -> (String, Vec<String>, Vec<String>) {
     // what the head does not say
     let mut gone_line = gone.clone();
     let head = match (freed, to_trash) {
-        (0, None) => gone_line.take().unwrap_or_else(|| "Nothing was freed".to_string()),
+        (0, None) => gone_line.take().unwrap_or_else(|| "No space was freed".to_string()),
         (0, Some(to_trash)) => to_trash,
         (f, to_trash) => {
             lines.extend(to_trash.map(|t| t + "."));
@@ -858,21 +860,20 @@ fn told(all: &[Outcome]) -> (String, Vec<String>, Vec<String>) {
     };
     lines.extend(gone_line.map(|g| g + "."));
     if gone.is_some() {
-        lines.push("Their room comes back little by little over the next minutes.".into());
+        lines.push("The space will be freed gradually over the next few minutes.".into());
     }
     // none for a second name of a file whose first one stays where it is
     if trashed > 0 {
-        let they = if moved == 1 { "It gives" } else { "They give" };
-        lines.push(format!("{they} {} back when the trash is emptied.", human_size(trashed)));
+        lines.push(format!("Empty the trash to free {}.", human_size(trashed)));
     }
     let open: Vec<String> = all.iter().flat_map(|o| o.left_out.clone()).collect();
     if !open.is_empty() {
-        lines.push(format!("{} open, so {} left out.", are(&open), if open.len() == 1 { "its cache was" } else { "their caches were" }));
+        lines.push(format!("The caches of open apps were skipped: {}.", listed(&open)));
     }
     let count: u64 = all.iter().map(|o| o.failed_count).sum();
     let mut failed: Vec<String> = all.iter().flat_map(|o| o.failed.iter().cloned()).take(FAILED_SHOWN).collect();
     if count > 0 {
-        lines.push(format!("{} could not be removed:", things(count)));
+        lines.push(format!("{} couldn't be removed:", things(count)));
         let more = count - failed.len() as u64;
         if more > 0 {
             failed.push(format!("and {more} more"));
@@ -883,9 +884,9 @@ fn told(all: &[Outcome]) -> (String, Vec<String>, Vec<String>) {
 
 fn things(n: u64) -> String {
     if n == 1 {
-        "1 thing".into()
+        "1 item".into()
     } else {
-        format!("{n} things")
+        format!("{n} items")
     }
 }
 
@@ -893,20 +894,20 @@ fn things(n: u64) -> String {
 fn gain(chosen: &[(Kind, Vec<&Item>)]) -> (String, String) {
     let (trash, gone): (Vec<_>, Vec<_>) = chosen.iter().partition(|(k, _)| k.to_trash());
     let all = |of: &[&(Kind, Vec<&Item>)]| cleanup::sum(of.iter().flat_map(|(_, items)| items.iter().copied()));
-    let trashed = || format!("{} go to the trash", least(all(&trash)));
+    let trashed = || format!("{} will go to the trash", least(all(&trash)));
     let gained = || match all(&gone) {
-        (sum, false) => format!("You gain about {}", human_size(sum)),
-        _ if gone.iter().all(|(k, _)| *k == Kind::RestorePoints) => "The room you gain is not known yet".into(),
-        more => format!("You gain {}", least(more)),
+        (sum, false) => format!("You'll free about {}", human_size(sum)),
+        _ if gone.iter().all(|(k, _)| *k == Kind::RestorePoints) => "The space you'll free isn't known yet".into(),
+        more => format!("You'll free {}", least(more)),
     };
     let head = match (gone.is_empty(), trash.is_empty()) {
-        (true, true) => return ("Nothing is ticked".into(), "Tick what may go.".into()),
+        (true, true) => return ("Nothing selected".into(), "Select what you want to clean up.".into()),
         (true, false) => trashed(),
         (false, true) => gained(),
         (false, false) => format!("{}, and {}", gained(), trashed()),
     };
-    let kinds = if chosen.len() == 1 { "1 kind ticked".into() } else { format!("{} kinds ticked", chosen.len()) };
-    (head, format!("{kinds}. You see the list once more before anything is deleted."))
+    let kinds = if chosen.len() == 1 { "1 category selected".into() } else { format!("{} categories selected", chosen.len()) };
+    (head, format!("{kinds}. You'll see the full list before anything is deleted."))
 }
 
 /// What some items take together.
@@ -929,8 +930,8 @@ fn about(kind: Kind, items: &[Item]) -> String {
     let all_open = open.len() == items.len();
     let left = match (open, all_open) {
         (o, _) if o.is_empty() => String::new(),
-        (o, true) => format!("{} open: close {} to clear this.", are(&o), if o.len() == 1 { "it" } else { "them" }),
-        (o, false) => format!("{} open and will be left out.", are(&o)),
+        (o, true) => format!("Close {} to clear this.", listed(&o)),
+        (o, false) => format!("Open apps will be skipped: {}.", listed(&o)),
     };
     match kind {
         Kind::Caches if all_open => left,
@@ -938,54 +939,50 @@ fn about(kind: Kind, items: &[Item]) -> String {
             let all: Vec<String> = items.iter().map(Item::name).collect();
             format!("{}. {left}", listed(&all)).trim_end().to_string()
         }
-        Kind::Previews => "Drawn again when you open a folder".into(),
-        Kind::Shaders if left.is_empty() => "Games may stutter the first time after this".into(),
-        Kind::Shaders => format!("Games may stutter the first time after this. {left}"),
+        Kind::Previews => "Created again when you open a folder".into(),
+        Kind::Shaders if left.is_empty() => "Games may stutter the first time you play them again".into(),
+        Kind::Shaders => format!("Games may stutter the first time you play them again. {left}"),
         Kind::Trash => {
             let count = if items.len() == 1 { "1 item".into() } else { format!("{} items", items.len()) };
             match items.iter().filter_map(|i| i.day.as_ref()).min() {
                 Some(d) if items.len() == 1 => format!("{count}, from {}", day(d)),
-                Some(d) => format!("{count}, the oldest from {}", day(d)),
+                Some(d) => format!("{count}, oldest from {}", day(d)),
                 None => count,
             }
         }
-        Kind::Builds => format!("What a project's tools make again. Not changed for {} days", cleanup::BUILD_DAYS),
-        Kind::Downloads => format!("Not changed for {} days. They go to the trash first.", cleanup::OLD_DAYS),
+        Kind::Builds => format!("A project's tools can create these again. Not changed for {} days", cleanup::BUILD_DAYS),
+        Kind::Downloads => format!("Not changed for {} days. They'll go to the trash first.", cleanup::OLD_DAYS),
         Kind::Big => {
-            format!("Over {} GB, not changed for {} days. They go to the trash first.", cleanup::BIG >> 30, cleanup::OLD_DAYS)
+            format!("Over {} GB, not changed for {} days. They'll go to the trash first.", cleanup::BIG >> 30, cleanup::OLD_DAYS)
         }
-        Kind::Duplicates => "The same content is there twice. One of each stays, the others go to the trash first.".into(),
-        Kind::OldPackages => "Downloaded earlier. The newest version of each stays".into(),
-        Kind::Logs => format!("The last {} days stay", system::LOG_DAYS),
-        Kind::Crashes => "What was in memory when a program crashed".into(),
-        Kind::CurrentPackages => "Clears every downloaded package; your programs stay. Installing one again then needs the internet".into(),
+        Kind::Duplicates => "Files with the same content. One of each stays, and the others will go to the trash first.".into(),
+        Kind::OldPackages => "Downloaded earlier. The newest version of each is kept".into(),
+        Kind::Logs => format!("The last {} days are kept", system::LOG_DAYS),
+        Kind::Crashes => "What was in memory when an app crashed".into(),
+        Kind::CurrentPackages => "Clears every downloaded package. Your apps stay, but you'll need the internet to reinstall one".into(),
         Kind::RestorePoints => {
             let count = items.first().map(Item::name).unwrap_or_default();
-            format!("{count} that the system made by itself. The newest, those from before the last updates and your own stay")
+            format!("{count} created automatically. The newest, the ones from before the last updates, and your own are kept")
         }
     }
 }
 
-/// "A", "A and B", "A, B and C", "A, B, C and 4 more".
+/// "A", "A and B", "A, B, and C", "A, B, C, and 4 more".
 fn listed(names: &[String]) -> String {
     match names {
         [] => String::new(),
         [one] => one.clone(),
-        [first @ .., last] if first.len() < 3 => format!("{} and {last}", first.join(", ")),
-        _ => format!("{} and {} more", names[..3].join(", "), names.len() - 3),
+        [one, two] => format!("{one} and {two}"),
+        [first @ .., last] if first.len() < 3 => format!("{}, and {last}", first.join(", ")),
+        _ => format!("{}, and {} more", names[..3].join(", "), names.len() - 3),
     }
 }
 
-/// "A is", "A and B are".
-fn are(names: &[String]) -> String {
-    format!("{} {}", listed(names), if names.len() == 1 { "is" } else { "are" })
-}
-
-/// "2026-12-03" as "3 December", with the year when it is another one than now.
+/// "2026-12-03" as "December 3", with the year when it is another one than now.
 fn day(d: &str) -> String {
     let Ok(date) = d.parse::<jiff::civil::Date>() else { return d.to_string() };
     let this = jiff::Zoned::now().year() == date.year();
-    date.strftime(if this { "%-d %B" } else { "%-d %B %Y" }).to_string()
+    date.strftime(if this { "%B %-d" } else { "%B %-d, %Y" }).to_string()
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1231,44 +1228,44 @@ mod tests {
         let mut r = Rig::made_up(whole());
         let t = r.frame(vec![]);
         for text in [
-            "Quick cleanup \u{b7} made again by itself when needed",
+            "Quick cleanup \u{b7} created again automatically when needed",
             "Browser and app caches",
-            "Vivaldi, VS Code, Firefox and 4 more. Vivaldi is open and will be left out.",
+            "Vivaldi, VS Code, Firefox, and 4 more. Open apps will be skipped: Vivaldi.",
             "10.6 GB",
             "Picture previews",
             "202 MB",
             "Game shaders",
-            "Games may stutter the first time after this",
-            "Yours to decide \u{b7} nothing here is ticked for you",
+            "Games may stutter the first time you play them again",
+            "Your choice \u{b7} nothing here is selected for you",
             "Trash",
-            "6 items, the oldest from 3 December",
+            "6 items, oldest from December 3",
             "13.4 GB",
             "Build folders",
-            "What a project's tools make again. Not changed for 7 days",
+            "A project's tools can create these again. Not changed for 7 days",
             "17.5 GB",
             "Old downloads",
-            "Not changed for 90 days. They go to the trash first.",
-            "Big old files",
-            "Over 1 GB, not changed for 90 days. They go to the trash first.",
+            "Not changed for 90 days. They'll go to the trash first.",
+            "Large old files",
+            "Over 1 GB, not changed for 90 days. They'll go to the trash first.",
             "92.1 GB",
             "Duplicate files",
-            "The same content is there twice. One of each stays, the others go to the trash first.",
-            "System files \u{b7} cleaning them asks for a password",
+            "Files with the same content. One of each stays, and the others will go to the trash first.",
+            "System files \u{b7} you'll be asked for a password",
             "Old packages",
             "2.1 GB",
             "Old logs",
-            "The last 14 days stay",
+            "The last 14 days are kept",
             "Crash reports",
             "Current packages",
             "Old restore points",
-            "29 that the system made by itself. The newest, those from before the last updates and your own stay",
-            "Size not known",
-            "You gain about 14.8 GB",
-            "5 kinds ticked. You see the list once more before anything is deleted.",
+            "29 created automatically. The newest, the ones from before the last updates, and your own are kept",
+            "Unknown size",
+            "You'll free about 14.8 GB",
+            "5 categories selected. You'll see the full list before anything is deleted.",
         ] {
             assert!(has(&t, text) || text.contains("December") && t.iter().any(|(x, _)| x.starts_with(text)), "{text}: {t:?}");
         }
-        assert!(!has(&t, "Counting\u{2026}") && !has(&t, "There is nothing to clean up here."));
+        assert!(!has(&t, "Calculating sizes\u{2026}") && !has(&t, "There's nothing to clean up."));
         // ticked from the start: what makes itself again, but not the shaders, and nothing that is the person's own
         let ticks = Kind::ALL.map(|k| r.panel.tick(k));
         let home = [Tick::On, Tick::On, Tick::Off, Tick::Off, Tick::Off, Tick::Off, Tick::Off, Tick::Off];
@@ -1281,17 +1278,14 @@ mod tests {
         let mut r = Rig::made_up(without(&[Kind::Trash, Kind::Builds, Kind::Downloads, Kind::Big, Kind::Duplicates, Kind::Shaders]));
         let t = r.frame(vec![]);
         assert!(has(&t, "Picture previews"));
-        for gone in ["Trash", "Old downloads", "Game shaders", "Yours to decide \u{b7} nothing here is ticked for you"] {
+        for gone in ["Trash", "Old downloads", "Game shaders", "Your choice \u{b7} nothing here is selected for you"] {
             assert!(!has(&t, gone), "{gone}");
         }
         // what is not there is not hinted at
         assert!(!t.iter().any(|(x, _)| ["Crash", "System", "Build", "Big", "Duplicate"].iter().any(|w| x.contains(w))), "{t:?}");
-        let mut empty = Found { kind: Kind::Caches, items: vec![], refused: vec!["~/.cache is left alone: why".into()] };
+        let mut empty = Found { kind: Kind::Caches, items: vec![], refused: vec!["~/.cache was skipped: why".into()] };
         let t = Rig::made_up(vec![empty.clone()]).frame(vec![]);
-        assert_eq!(
-            t.iter().map(|(x, _)| x.as_str()).collect::<Vec<_>>(),
-            ["There is nothing to clean up here.", "~/.cache is left alone: why"]
-        );
+        assert_eq!(t.iter().map(|(x, _)| x.as_str()).collect::<Vec<_>>(), ["There's nothing to clean up.", "~/.cache was skipped: why"]);
         empty.refused.clear();
         assert_eq!(Rig::made_up(vec![empty]).frame(vec![]).len(), 1, "one sentence, no bar, no button");
     }
@@ -1301,13 +1295,13 @@ mod tests {
         let mut r = Rig::made_up(example());
         r.panel.flip(Kind::Downloads);
         let t = r.frame(vec![]);
-        assert!(has(&t, "You gain about 10.8 GB, and 1.1 GB go to the trash"), "{t:?}");
+        assert!(has(&t, "You'll free about 10.8 GB, and 1.1 GB will go to the trash"), "{t:?}");
         r.panel.flip(Kind::Caches);
         r.panel.flip(Kind::Previews);
-        assert!(has(&r.frame(vec![]), "1.1 GB go to the trash"));
+        assert!(has(&r.frame(vec![]), "1.1 GB will go to the trash"));
         r.panel.flip(Kind::Downloads);
         let t = r.frame(vec![]);
-        assert!(has(&t, "Nothing is ticked"));
+        assert!(has(&t, "Nothing selected"));
         // with nothing ticked the button does nothing
         r.click(at(&t, "Clean up"));
         assert!(r.panel.ask.is_none());
@@ -1316,14 +1310,14 @@ mod tests {
         let (tx, look) = channel();
         tx.send(BTreeSet::new()).unwrap();
         r.panel.look = Some(look);
-        assert!(has(&r.frame(vec![]), "You gain about 15.4 GB"));
+        assert!(has(&r.frame(vec![]), "You'll free about 15.4 GB"));
         // and an app opened meanwhile does not
         let (tx, look) = channel();
         tx.send(["Vivaldi", "VS Code", "Firefox", "yay", "npm", "pip", "Discord"].into()).unwrap();
         r.panel.look = Some(look);
         let t = r.frame(vec![]);
-        assert!(has(&t, "Vivaldi, VS Code, Firefox and 4 more are open: close them to clear this."), "{t:?}");
-        assert!(has(&t, "Nothing is ticked") && r.panel.tick(Kind::Caches) == Tick::Never);
+        assert!(has(&t, "Close Vivaldi, VS Code, Firefox, and 4 more to clear this."), "{t:?}");
+        assert!(has(&t, "Nothing selected") && r.panel.tick(Kind::Caches) == Tick::Never);
     }
 
     #[test]
@@ -1341,8 +1335,8 @@ mod tests {
             "Picture previews, deleted: 202 MB",
             "Trash, deleted: 13.4 GB",
             "Holiday video, first cut.mkv",
-            "What is deleted from the trash cannot be brought back.",
-            "Vivaldi is open and will be left out.",
+            "Items deleted from the trash can't be recovered.",
+            "Open apps will be skipped: Vivaldi.",
         ] {
             assert!(has(&t, text), "{text}: {t:?}");
         }
@@ -1351,7 +1345,7 @@ mod tests {
         r.press(egui::Key::PageDown);
         // it glides there
         let t = (0..60).map(|_| r.frame(vec![])).last().unwrap();
-        assert!(has(&t, "Old downloads, to the trash: 1.1 GB") && has(&t, "Manual.pdf"), "the keyboard scrolls the list: {t:?}");
+        assert!(has(&t, "Old downloads, moved to the trash: 1.1 GB") && has(&t, "Manual.pdf"), "the keyboard scrolls the list: {t:?}");
         r.press(egui::Key::Enter);
         assert!(r.panel.ask.is_some(), "Enter does not delete");
         r.press(egui::Key::Tab);
@@ -1386,20 +1380,20 @@ mod tests {
         r.click(at(&t, "Choose \u{203a}"));
         assert_eq!(r.panel.open_label().as_deref(), Some("Trash"));
         let t = r.frame(vec![]);
-        assert!(t.iter().any(|(x, _)| x.starts_with("Put in the trash on 9 December")), "{t:?}");
+        assert!(t.iter().any(|(x, _)| x.starts_with("Moved to the trash on December 9")), "{t:?}");
         r.click(at(&t, "Screen recording.mp4"));
         assert_eq!(r.panel.tick(Kind::Trash), Tick::Some);
         assert_eq!(r.panel.chosen().iter().find(|c| c.0 == Kind::Trash).unwrap().1.len(), 1);
-        r.click(at(&t, "All of them"));
+        r.click(at(&t, "All items"));
         assert_eq!(r.panel.tick(Kind::Trash), Tick::On);
-        r.click(at(&t, "All of them"));
+        r.click(at(&t, "All items"));
         assert_eq!(r.panel.tick(Kind::Trash), Tick::Off);
         assert!(r.panel.close_list() && !r.panel.close_list());
         // an open app has no tick; the others are ticked one by one
         r.panel.open = Some(Kind::Caches);
         let t = r.frame(vec![]);
         assert!(
-            has(&t, "Open now, so it is left out")
+            has(&t, "Open now, so it will be skipped")
                 && has(&t, "Only the cache in ~/.config/Code")
                 && has(&t, "Only the cache in ~/.cache/yay")
         );
@@ -1407,7 +1401,7 @@ mod tests {
         assert_eq!(r.panel.tick(Kind::Caches), Tick::On);
         r.click(at(&t, "Firefox"));
         assert_eq!(r.panel.tick(Kind::Caches), Tick::Some);
-        assert!(has(&r.frame(vec![]), "You gain about 7.2 GB"));
+        assert!(has(&r.frame(vec![]), "You'll free about 7.2 GB"));
     }
 
     #[test]
@@ -1432,8 +1426,7 @@ mod tests {
         r.panel.open = Some(Kind::Builds);
         let t = r.frame(vec![]);
         assert!(
-            has(&t, "Projects/example-app/target")
-                && t.iter().any(|(x, _)| x.starts_with("Cargo builds it again. Not changed since 21 Nov")),
+            has(&t, "Projects/example-app/target") && t.iter().any(|(x, _)| x.starts_with("Cargo rebuilds it. Last changed November 21")),
             "{t:?}"
         );
         let named = |r: &mut Rig, what: &str| r.tree().into_iter().filter(|n| n.0 == Role::Button && n.1.starts_with(what)).count();
@@ -1441,28 +1434,28 @@ mod tests {
         r.click(at(&t, "Projects/example-app/target"));
         r.panel.open = Some(Kind::Big);
         let t = r.frame(vec![]);
-        assert!(t.iter().any(|(x, _)| x.starts_with("A virtual machine's disk. Not changed since")), "{t:?}");
-        assert!(t.iter().any(|(x, _)| x.starts_with("Not changed since 17 May")), "{t:?}");
+        assert!(t.iter().any(|(x, _)| x.starts_with("A virtual machine's disk. Last changed")), "{t:?}");
+        assert!(t.iter().any(|(x, _)| x.starts_with("Last changed May 17")), "{t:?}");
         r.click(at(&t, "Virtual machines/windows-11.qcow2"));
         r.panel.open = Some(Kind::Duplicates);
         let t = r.frame(vec![]);
-        assert!(has(&t, "The same as Pictures/2026/coast.jpg, which stays"), "{t:?}");
+        assert!(has(&t, "Same as Pictures/2026/coast.jpg, which is kept"), "{t:?}");
         r.panel.open = None;
         assert_eq!([Kind::Builds, Kind::Big, Kind::Duplicates].map(|k| r.panel.tick(k)), [Tick::Some, Tick::Some, Tick::Off]);
         let t = r.frame(vec![]);
-        assert!(has(&t, "You gain about 27.6 GB, and 68.9 GB go to the trash"), "{t:?}");
+        assert!(has(&t, "You'll free about 27.6 GB, and 68.9 GB will go to the trash"), "{t:?}");
         r.click(at(&t, "Clean up"));
         let t = r.frame(vec![]);
         for line in [
             "Build folders, deleted: 16.8 GB",
             "Projects/example-app/target",
-            "Big old files, to the trash: 68.9 GB",
+            "Large old files, moved to the trash: 68.9 GB",
             "Virtual machines/windows-11.qcow2",
-            "Making a build folder again takes time, and often the internet.",
+            "Rebuilding a build folder takes time and often needs the internet.",
         ] {
             assert!(has(&t, line), "{line}: {t:?}");
         }
-        assert!(!t.iter().any(|(x, _)| x.contains("cannot be brought back")), "{t:?}");
+        assert!(!t.iter().any(|(x, _)| x.contains("can't be recovered")), "{t:?}");
     }
 
     #[test]
@@ -1472,11 +1465,11 @@ mod tests {
         let mut boxes: Vec<_> = r.tree().into_iter().filter(|n| n.0 == Role::CheckBox).map(|n| (n.1, n.3)).collect();
         boxes.sort_by(|a, b| a.0.cmp(&b.0));
         let want = [
-            ("Big old files", Toggled::False),
             ("Browser and app caches", Toggled::True),
             ("Build folders", Toggled::False),
             ("Duplicate files", Toggled::False),
             ("Game shaders", Toggled::False),
+            ("Large old files", Toggled::False),
             ("Old downloads", Toggled::False),
             ("Picture previews", Toggled::True),
             ("Trash", Toggled::Mixed),
@@ -1484,7 +1477,7 @@ mod tests {
         assert_eq!(boxes, want.map(|(n, t)| (n.to_string(), Some(t))));
         let tree = r.tree();
         let previews = tree.iter().find(|n| n.1 == "Picture previews").unwrap();
-        assert_eq!(previews.2, "Drawn again when you open a folder 202 MB");
+        assert_eq!(previews.2, "Created again when you open a folder 202 MB");
         let buttons: Vec<_> = tree.iter().filter(|n| n.0 == Role::Button).map(|n| n.1.as_str()).collect();
         for b in [
             "Clean up",
@@ -1506,7 +1499,7 @@ mod tests {
             r.tree().into_iter().find(|n| n.1 == "Vivaldi").unwrap()
         };
         let (_, _, about, ticked, _) = vivaldi(&mut r);
-        assert_eq!((about.as_str(), ticked), ("Open now, so it is left out 4.7 GB", Some(Toggled::False)));
+        assert_eq!((about.as_str(), ticked), ("Open now, so it will be skipped 4.7 GB", Some(Toggled::False)));
         r.panel.result = Some(vec![Outcome { freed: 1_000_000, ..Outcome::new(Kind::Previews) }]);
         r.panel.open = None;
         assert!(r.tree().iter().any(|n| n.0 == Role::Button && n.1 == "Done"));
@@ -1622,7 +1615,7 @@ mod tests {
         let t = r.until(|p| p.count.is_none());
         assert!(has(&t, "Picture previews") && has(&t, "Trash"), "{t:?}");
         // (whether a folder takes room of its own depends on the file system)
-        let told = t.iter().find_map(|(x, _)| x.strip_prefix("You gain about ")).expect("what is gained");
+        let told = t.iter().find_map(|(x, _)| x.strip_prefix("You'll free about ")).expect("what is gained");
         let freed = format!("{told} freed");
         r.click(at(&t, "Clean up"));
         let t = r.frame(vec![]);
@@ -1630,7 +1623,7 @@ mod tests {
         r.click(confirm(&t));
         let t = r.until(|p| p.result.is_some() && p.count.is_none());
         assert!(!home.has(".cache/thumbnails/large") && home.has(".local/share/Trash/files/old") && home.has("Documents/keep"));
-        assert!(has(&t, &freed) && !has(&t, "Drawn again when you open a folder") && has(&t, "Nothing is ticked"), "{t:?}");
+        assert!(has(&t, &freed) && !has(&t, "Created again when you open a folder") && has(&t, "Nothing selected"), "{t:?}");
         assert!(has(&t, "Past cleanups") && has(&t, "Picture previews"), "{t:?}");
         assert!(r.panel.cleaned);
         r.click(at(&t, "Done"));
@@ -1643,7 +1636,7 @@ mod tests {
         let t = r.frame(vec![]);
         r.click(confirm(&t));
         let t = r.until(|p| p.result.is_some() && p.count.is_none());
-        assert!(!home.has(".local/share/Trash/files/old") && has(&t, "There is nothing to clean up here."), "{t:?}");
+        assert!(!home.has(".local/share/Trash/files/old") && has(&t, "There's nothing to clean up."), "{t:?}");
     }
 
     fn confirmed(r: &mut Rig) -> Texts {
@@ -1685,7 +1678,7 @@ mod tests {
         assert!(r.panel.chosen().iter().any(|(k, items)| *k == Kind::Trash && items.len() == 5), "all are ticked now");
         confirmed(&mut r);
         let failed: Vec<_> = r.panel.result.as_ref().unwrap().iter().flat_map(|o| o.failed.clone()).collect();
-        assert_eq!(failed, ["swapped: it changed since it was shown, so it stays"; 2]);
+        assert_eq!(failed, ["swapped: it changed after it was shown, so it was kept"; 2]);
         let there = |dir: &str| {
             let names = std::fs::read_dir(home.0.join("home").join(dir)).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap());
             names.collect::<BTreeSet<String>>()
@@ -1743,12 +1736,12 @@ mod tests {
         let t = r.until(|p| p.count.is_none());
         assert!(has(&t, "12.0 KB"), "the trash as a whole: {t:?}");
         r.panel.flip(Kind::Trash);
-        assert!(has(&r.frame(vec![]), "You gain about 12.0 KB"));
+        assert!(has(&r.frame(vec![]), "You'll free about 12.0 KB"));
         r.panel.open = Some(Kind::Trash);
         let t = r.frame(vec![]);
         assert_eq!(t.iter().filter(|(x, _)| x == "at least 0 B").count(), 2, "{t:?}");
         r.click(at(&t, "a"));
-        assert!(has(&r.frame(vec![]), "You gain at least 0 B"));
+        assert!(has(&r.frame(vec![]), "You'll free at least 0 B"));
         r.click(at(&t, "a"));
         r.click(at(&t, "Clean up"));
         assert!(has(&confirmed(&mut r), "12.0 KB freed"));
@@ -1757,9 +1750,9 @@ mod tests {
         part.partial = true;
         let whole = Item::new("whole", 5_000_000, "/");
         let head = |of: &[(Kind, Vec<&Item>)]| gain(of).0;
-        assert_eq!(head(&[(Kind::Caches, vec![&part, &whole])]), "You gain at least 24.8 MB");
+        assert_eq!(head(&[(Kind::Caches, vec![&part, &whole])]), "You'll free at least 24.8 MB");
         let both = [(Kind::Previews, vec![&whole]), (Kind::Downloads, vec![&part])];
-        assert_eq!(head(&both), "You gain about 4.8 MB, and at least 20.0 MB go to the trash");
+        assert_eq!(head(&both), "You'll free about 4.8 MB, and at least 20.0 MB will go to the trash");
     }
 
     /// Asked in every frame, so with thousands of things in the trash nothing is copied for it.
@@ -1791,7 +1784,7 @@ mod tests {
             std::thread::sleep(Duration::from_millis(5));
         }
         let mut r = Rig { panel: app.cleanup.take().unwrap(), ctx: ctx.clone(), width: 800.0 };
-        assert!(has(&r.frame(vec![]), "A game is running, so counting waits until it ends."));
+        assert!(has(&r.frame(vec![]), "A game is running. Sizes will be calculated when it ends."));
         app.cleanup = Some(r.panel);
         assert!(app.back(), "Back");
         app.keep_cleanup(&ctx);
@@ -1814,7 +1807,7 @@ mod tests {
         app.keep_cleanup(&ctx);
         // closing the window would end it half way
         let mut r = Rig { panel: app.cleanup.take().unwrap(), ctx: ctx.clone(), width: 800.0 };
-        assert!(has(&r.frame(vec![]), "You can leave this page. Keep Settings open until it is done."));
+        assert!(has(&r.frame(vec![]), "You can leave this page, but keep Settings open until it's finished."));
         app.cleanup = Some(r.panel);
         tx.send((vec![Outcome { freed: 5_000_000, ..Outcome::new(Kind::Previews) }], None)).unwrap();
         app.keep_cleanup(&ctx);
@@ -1851,27 +1844,29 @@ mod tests {
         let t = r.frame(vec![]);
         r.click(at(&t, "Clean up"));
         let t = r.frame(vec![]);
-        for text in ["Old packages, deleted: 2.1 GB", "Old logs, deleted: 1.8 GB", "The system files need an administrator's password."] {
+        for text in
+            ["Old packages, deleted: 2.1 GB", "Old logs, deleted: 1.8 GB", "Cleaning system files needs an administrator's password."]
+        {
             assert!(has(&t, text), "{text}: {t:?}");
         }
-        assert!(!t.iter().any(|(x, _)| x.contains("cannot be brought back") || x.contains("internet.")), "{t:?}");
+        assert!(!t.iter().any(|(x, _)| x.contains("can't be recovered") || x.contains("of the current packages")), "{t:?}");
         r.click(at(&t, "Cancel"));
         r.panel.flip(Kind::CurrentPackages);
         r.panel.flip(Kind::RestorePoints);
         let t = r.frame(vec![]);
-        assert!(has(&t, "You gain at least 9.2 GB"), "{t:?}");
+        assert!(has(&t, "You'll free at least 9.2 GB"), "{t:?}");
         r.click(at(&t, "Clean up"));
         let t = r.frame(vec![]);
         for text in [
             "Old restore points, deleted: 29",
-            "Deleted restore points cannot be brought back.",
-            "Installing one of the current packages again then needs the internet.",
+            "Deleted restore points can't be recovered.",
+            "You'll need the internet to reinstall any of the current packages.",
         ] {
             assert!(has(&t, text), "{text}: {t:?}");
         }
         let mut r = Rig::made_up(whole().into_iter().filter(|f| f.kind == Kind::RestorePoints).collect());
         r.panel.flip(Kind::RestorePoints);
-        assert!(has(&r.frame(vec![]), "The room you gain is not known yet"));
+        assert!(has(&r.frame(vec![]), "The space you'll free isn't known yet"));
     }
 
     /// A made-up system beside the made-up home: what is asked of the helper, and what the page makes of its answer.
@@ -1896,7 +1891,10 @@ mod tests {
         let t = r.until(|p| p.count.is_none());
         r.click(at(&t, "Clean up"));
         let t = confirmed(&mut r);
-        assert!(has(&t, "The system files stay: the password was not given.") && has(&t, "Old packages"), "{t:?}");
+        assert!(
+            has(&t, "The system files weren't cleaned up because administrator permission wasn't given.") && has(&t, "Old packages"),
+            "{t:?}"
+        );
         assert!(!home.has(".cache/thumbnails/large"), "the person's own went");
         assert_eq!(cleanup_past::load(&home.its().past)[0].kinds, [Kind::Previews]);
 
@@ -1907,7 +1905,10 @@ mod tests {
         let t = r.frame(vec![]);
         r.click(confirm(&t));
         let t = r.until(|p| p.clean.is_none() && p.count.is_none());
-        assert!(r.panel.result.is_none() && has(&t, "The system files stay: the password was not given."), "{t:?}");
+        assert!(
+            r.panel.result.is_none() && has(&t, "The system files weren't cleaned up because administrator permission wasn't given."),
+            "{t:?}"
+        );
 
         let mut r = Rig::new(here(clean));
         r.until(|p| p.count.is_none());
@@ -1916,7 +1917,7 @@ mod tests {
         r.click(at(&t, "Clean up"));
         let t = confirmed(&mut r);
         assert!(has(&t, "11.4 MB freed"), "{t:?}");
-        assert!(t.iter().any(|(x, _)| x.starts_with("2 restore points deleted. Their room comes back")), "{t:?}");
+        assert!(t.iter().any(|(x, _)| x.starts_with("2 restore points deleted. The space will be freed")), "{t:?}");
         assert!(has(&t, "Past cleanups") && has(&t, "Old packages, Old logs, Old restore points"), "{t:?}");
         let ticks = [Kind::OldPackages, Kind::Logs, Kind::RestorePoints].map(|k| r.panel.tick(k));
         assert_eq!(ticks, [Tick::On, Tick::On, Tick::Off], "what cannot be undone is ticked anew each time");
@@ -1930,45 +1931,41 @@ mod tests {
         assert_eq!(head, "1.9 GB freed");
         assert_eq!(
             lines,
-            [
-                "3 things moved to the trash.",
-                "They give 1.1 GB back when the trash is emptied.",
-                "Vivaldi is open, so its cache was left out."
-            ]
+            ["3 items moved to the trash.", "Empty the trash to free 1.1 GB.", "The caches of open apps were skipped: Vivaldi."]
         );
         assert!(failed.is_empty());
         // there may be more in the trash: this is the room of what was moved
         for (moved, head, line) in [
-            (3, "3 things moved to the trash", "They give 1.1 GB back when the trash is emptied."),
-            (1, "1 thing moved to the trash", "It gives 1.1 GB back when the trash is emptied."),
+            (3, "3 items moved to the trash", "Empty the trash to free 1.1 GB."),
+            (1, "1 item moved to the trash", "Empty the trash to free 1.1 GB."),
         ] {
             assert_eq!(told(&[Outcome { moved, ..downloads.clone() }]), (head.into(), vec![line.into()], vec![]));
         }
         // a second name of a file that stays where it is takes no room of its own, but it was moved
         let link = Outcome { moved: 1, ..Outcome::new(Kind::Downloads) };
-        assert_eq!(told(std::slice::from_ref(&link)), ("1 thing moved to the trash".into(), vec![], vec![]));
-        assert_eq!(told(&[caches.clone(), link]).1[0], "1 thing moved to the trash.");
+        assert_eq!(told(std::slice::from_ref(&link)), ("1 item moved to the trash".into(), vec![], vec![]));
+        assert_eq!(told(&[caches.clone(), link]).1[0], "1 item moved to the trash.");
         caches.failed = (0..60).map(|i| format!("~/.cache/a/{i}: it belongs to root")).collect();
         caches.failed_count = 75;
         let (_, lines, failed) = told(&[caches]);
-        assert_eq!(lines.last().unwrap(), "75 things could not be removed:");
+        assert_eq!(lines.last().unwrap(), "75 items couldn't be removed:");
         assert_eq!((failed.len(), failed[0].as_str(), failed[50].as_str()), (51, "~/.cache/a/0: it belongs to root", "and 25 more"));
-        assert_eq!(told(&[Outcome::new(Kind::Caches)]).0, "Nothing was freed");
+        assert_eq!(told(&[Outcome::new(Kind::Caches)]).0, "No space was freed");
     }
 
     #[test]
     fn names_and_days_read_as_people_say_them() {
         let l = |n: &[&str]| listed(&n.iter().map(|s| s.to_string()).collect::<Vec<_>>());
-        assert_eq!([l(&["A"]), l(&["A", "B"]), l(&["A", "B", "C"])], ["A", "A and B", "A, B and C"]);
-        assert_eq!(l(&["A", "B", "C", "D"]), "A, B, C and 1 more");
-        assert_eq!(day("2019-02-01"), "1 February 2019");
+        assert_eq!([l(&["A"]), l(&["A", "B"]), l(&["A", "B", "C"])], ["A", "A and B", "A, B, and C"]);
+        assert_eq!(l(&["A", "B", "C", "D"]), "A, B, C, and 1 more");
+        assert_eq!(day("2019-02-01"), "February 1, 2019");
         let year = jiff::Zoned::now().year();
-        assert_eq!(day(&format!("{year}-12-03")), "3 December");
+        assert_eq!(day(&format!("{year}-12-03")), "December 3");
         assert_eq!(day("not a day"), "not a day");
         let mut one = Item::new("a", 5000, "/");
         (one.day, one.partial) = (Some("2019-02-01".into()), true);
         let one = [one];
-        assert_eq!((about(Kind::Trash, &one), amount(&one)), ("1 item, from 1 February 2019".into(), "at least 4.9 KB".into()));
+        assert_eq!((about(Kind::Trash, &one), amount(&one)), ("1 item, from February 1, 2019".into(), "at least 4.9 KB".into()));
     }
 
     #[test]

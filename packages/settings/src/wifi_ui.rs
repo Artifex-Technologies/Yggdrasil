@@ -69,10 +69,10 @@ pub(crate) fn history(n: &sys::Network) -> Vec<&netconf::Profile> {
 }
 
 /// Under a network not heard in the last scan (faded in the list until it is forgotten, two minutes on).
-const NOT_HEARD: &str = "Not heard just now";
+const NOT_HEARD: &str = "Not seen in the last scan";
 /// A saved network's name heard only from routers it was never joined through (YGG-221): a café or a neighbour that uses the
 /// same name, not this network.
-const STRANGER: &str = "Same name, from a router this computer has never joined";
+const STRANGER: &str = "Same name, but from a router your computer has never joined";
 
 /// Whether a saved network's name is heard only from routers this computer has never joined it through: every access point
 /// heard with the name is new to the profile. Unknown (no addresses heard, or none remembered) is not a stranger.
@@ -170,16 +170,16 @@ pub(crate) fn password_window(ctx: &egui::Context, pal: &Palette, r: &mut Reques
 /// each network a private address, the choice of this computer's real one instead.
 pub(crate) fn address_choice(ui: &mut egui::Ui, pal: &Palette, r: &mut Request, n: &sys::Network) {
     if n.private_wifi {
-        ui.checkbox(&mut r.real_address, "Use this computer's real address (for networks that reserve or allow addresses)");
+        ui.checkbox(&mut r.real_address, "Use your computer's real address (for networks that reserve or allow specific addresses)");
     }
     let seen = yggdrasil_netjoin::mac::seen_by_network(&n.addresses, n.private_wifi, r.real_address);
     let many = seen.len() > 1;
     for (label, mac) in seen {
         let what = match &mac {
             Some(m) if many => format!("{label}: address (MAC) {m}"),
-            Some(m) => format!("This computer's Wi-Fi address (MAC): {m}"),
-            None if many => format!("{label}: a private address of its own for this network"),
-            None => "A private address of its own for this network (made as it joins)".to_string(),
+            Some(m) => format!("Your computer's Wi-Fi address (MAC): {m}"),
+            None if many => format!("{label}: a private address just for this network"),
+            None => "A private address just for this network (created when you join)".to_string(),
         };
         ui::line(ui, |ui| {
             ui::words(ui, RichText::new(what).color(pal.dim));
@@ -201,7 +201,7 @@ pub fn internet_line(through: Option<&str>, links: &[(String, String)]) -> Optio
     let (_, main) = links.iter().find(|(d, _)| Some(d.as_str()) == through)?;
     let others: Vec<&str> = links.iter().filter(|(d, _)| Some(d.as_str()) != through).map(|(_, t)| t.as_str()).collect();
     let verb = if others.len() == 1 { "is" } else { "are" };
-    Some((format!("Internet through {main}"), format!("{} {verb} connected too, standing by", others.join(" and "))))
+    Some((format!("Internet through {main}"), format!("{} {verb} also connected, on standby", others.join(" and "))))
 }
 
 impl App {
@@ -277,7 +277,7 @@ impl App {
                 for (i, (d, phone)) in list.iter().enumerate() {
                     let on = d.state.starts_with("connected");
                     let sub = match (on, phone.is_some()) {
-                        (true, _) if standing_by(&d.device) => "Connected, standing by".to_string(),
+                        (true, _) if standing_by(&d.device) => "Connected, on standby".to_string(),
                         (true, true) => "Connected through the phone".to_string(),
                         (true, false) => "Connected".to_string(),
                         (false, true) => "Plugged in, not connected (is the phone sharing its connection?)".to_string(),
@@ -315,7 +315,7 @@ impl App {
                 }
             });
             if let Some(w) = parts.connected.filter(|_| listing) {
-                let sub = wifi_dev.filter(|d| standing_by(&d.device)).map(|_| "Connected, standing by");
+                let sub = wifi_dev.filter(|d| standing_by(&d.device)).map(|_| "Connected, on standby");
                 if ui::net_row(ui, pal, false, true, &w.ssid, sub, w.secured, Some(w.signal)) != ui::NetClick::None {
                     match saved_for(&w.ssid) {
                         Some(p) => open = Some(p.uuid.clone()),
@@ -331,7 +331,7 @@ impl App {
                 // a name heard only from routers never joined is asked about first (YGG-221)
                 let asking = self.wifi_confirm.clone();
                 let mut ask: Option<Option<String>> = None;
-                ui::group(ui, pal, Some("Known Networks"), |ui| {
+                ui::group(ui, pal, Some("Known networks"), |ui| {
                     for (i, (w, p, faded)) in known.iter().enumerate() {
                         let new_router = stranger(w, p);
                         let sub = if *faded { Some(NOT_HEARD) } else { new_router.then_some(STRANGER) };
@@ -342,15 +342,22 @@ impl App {
                             ui::NetClick::None => {}
                         }
                         if asking.as_deref() == Some(p.uuid.as_str()) && new_router {
-                            ui::row(ui, pal, false, "Join it anyway?", Some("Its password is sent to this router."), |ui| {
-                                if ui::quiet(ui, pal, "Cancel").clicked() {
-                                    ask = Some(None);
-                                }
-                                if ui::action(ui, pal, "Join anyway").clicked() {
-                                    join = Some(p.uuid.clone());
-                                    ask = Some(None);
-                                }
-                            });
+                            ui::row(
+                                ui,
+                                pal,
+                                false,
+                                "Join this network anyway?",
+                                Some("Your saved password will be sent to this router."),
+                                |ui| {
+                                    if ui::quiet(ui, pal, "Cancel").clicked() {
+                                        ask = Some(None);
+                                    }
+                                    if ui::action(ui, pal, "Join anyway").clicked() {
+                                        join = Some(p.uuid.clone());
+                                        ask = Some(None);
+                                    }
+                                },
+                            );
                         }
                     }
                 });
@@ -359,7 +366,7 @@ impl App {
                 }
             }
             // Other Networks: the rest in range, then the ones that hide their name
-            ui::group(ui, pal, Some("Other Networks"), |ui| {
+            ui::group(ui, pal, Some("Other networks"), |ui| {
                 if other.is_empty() && hidden.is_empty() {
                     ui::row(ui, pal, true, if known.is_empty() { "No networks found" } else { "No other networks found" }, None, |_| {});
                 }
@@ -386,7 +393,7 @@ impl App {
                     }
                 }
                 // one that hides its name is joined by its name: typed here, with its security and password
-                if ui::nav_row(ui, pal, false, "Hidden network…", Some("Join a network that does not broadcast its name"), |_| {}) {
+                if ui::nav_row(ui, pal, false, "Hidden network…", Some("Join a network that doesn't broadcast its name"), |_| {}) {
                     join_hidden = true;
                 }
             });
@@ -412,7 +419,7 @@ impl App {
         let mut history = false;
         if saved_wifi > 0 {
             ui::group(ui, pal, None, |ui| {
-                let sub = format!("{saved_wifi} saved, the most recent first");
+                let sub = format!("{saved_wifi} saved, most recent first");
                 history = ui::nav_row(ui, pal, true, "Previously connected networks", Some(&sub), |_| {});
             });
         }
@@ -420,7 +427,7 @@ impl App {
         let mut multilink = false;
         if crate::multilink_ui::installed() {
             ui::group(ui, pal, None, |ui| {
-                let sub = "Wi-Fi, Ethernet and a phone together, for more speed";
+                let sub = "Use Wi-Fi, Ethernet, and a phone together for more speed";
                 multilink = ui::nav_row(ui, pal, true, "Several connections at once", Some(sub), |_| {});
             });
         }
@@ -432,8 +439,9 @@ impl App {
         if let Some(mut before) = n.connect_before_signin {
             let mut changed = false;
             ui::group(ui, pal, None, |ui| {
-                let sub = "Saved networks connect when the computer starts. Off: no network until someone signs in, and none \
-                           once the last person has signed out. Changing it asks for the administrator's password";
+                let sub =
+                    "Saved networks connect when your computer starts. When off, there's no network before someone signs in or after the \
+                     last person logs out. Changing this needs an administrator's password";
                 ui::row(ui, pal, true, "Connect before sign-in", Some(sub), |ui| {
                     changed = ui::switch(ui, pal, &mut before).changed();
                 });
@@ -475,7 +483,7 @@ impl App {
     /// Previously connected networks: every saved Wi-Fi network, newest connection first, each with its security and when it
     /// was last joined; the (i) opens its page.
     fn history_page(&mut self, ui: &mut egui::Ui, pal: &Palette, n: &sys::Network) {
-        header(ui, pal, "Every saved Wi-Fi network, the most recent first");
+        header(ui, pal, "All saved Wi-Fi networks, most recent first");
         let now = sys::unix_now();
         let list = history(n);
         let mut open: Option<String> = None;
@@ -523,8 +531,7 @@ impl App {
             None => n.air_for(&k.ssid),
         };
         let listed = n.networks.iter().find(|w| !k.ssid.is_empty() && w.ssid == k.ssid);
-        let state =
-            if listed.is_some() || net.is_some() { "Wi-Fi · Not saved · in range" } else { "Wi-Fi · Not saved · not heard now" };
+        let state = if listed.is_some() || net.is_some() { "Wi-Fi · Not saved · in range" } else { "Wi-Fi · Not saved · not in range" };
         header(ui, pal, state);
         if let Some(w) = listed {
             if ui::action(ui, pal, "Join this network").clicked() {
@@ -536,14 +543,14 @@ impl App {
                 }
             }
         }
-        note(ui, pal, "Its IP addresses, router and DNS servers are known only after joining: a network does not broadcast them.");
+        note(ui, pal, "Its IP addresses, router, and DNS servers are known only after you join. Networks don't broadcast them.");
         match net {
             Some(a) => air_sections(ui, pal, n, a),
-            None if !n.air_error.is_empty() => note(ui, pal, &format!("What it broadcasts could not be read: {}.", n.air_error)),
+            None if !n.air_error.is_empty() => note(ui, pal, &format!("Couldn't read what it broadcasts: {}.", n.air_error)),
             None => note(
                 ui,
                 pal,
-                "Not heard in the last scan. Settings keeps looking while this page is open: move closer, and it shows up here.",
+                "Not found in the last scan. Settings keeps looking while this page is open. Move closer and it will appear here.",
             ),
         }
     }
@@ -594,12 +601,16 @@ impl App {
                     self.net_forget = true;
                 }
             } else {
-                let goes = if saved.wifi { "Its password and settings go; joining again needs the password." } else { "Its settings go." };
+                let goes = if saved.wifi {
+                    "Its password and settings will be deleted. You'll need the password to join again."
+                } else {
+                    "Its settings will be deleted."
+                };
                 ui::words(ui, RichText::new(goes));
                 if ui.button(RichText::new("Delete").color(pal.red)).clicked() {
                     forget = true;
                 }
-                if ui::quiet(ui, pal, "Keep it").clicked() {
+                if ui::quiet(ui, pal, "Keep").clicked() {
                     self.net_forget = false;
                 }
             }
@@ -617,12 +628,12 @@ impl App {
                     let ends = l
                         .lease_ends
                         .filter(|e| *e > now)
-                        .map(|e| format!(", renewed by itself (ends in {})", span((e - now) as u64)))
+                        .map(|e| format!(", renews automatically (ends in {})", span((e - now) as u64)))
                         .unwrap_or_default();
                     fact(ui, pal, &mut first, "Lease", &format!("{}{from}{ends}", span(secs)), None);
                 }
                 fact(ui, pal, &mut first, "Domain", &l.domain, None);
-                fact(ui, pal, &mut first, "Hardware address", &l.hw, Some("This computer's, as this network sees it"));
+                fact(ui, pal, &mut first, "Hardware address", &l.hw, Some("Your computer's address, as this network sees it"));
                 if saved.wifi {
                     fact(ui, pal, &mut first, "Security", netconf::key_mgmt_label(&saved.key_mgmt), Some("As saved"));
                 }
@@ -644,11 +655,23 @@ impl App {
                         let from = if l.dhcp_server.is_empty() { String::new() } else { format!(" from {}", l.dhcp_server) };
                         fact(ui, pal, &mut first, "Lease", &format!("{}{from}", span(secs)), None);
                     }
-                    fact(ui, pal, &mut first, "Noted", &devices::ago(now, l.time), Some("When Settings last saw this network connected"));
+                    fact(
+                        ui,
+                        pal,
+                        &mut first,
+                        "Recorded",
+                        &devices::ago(now, l.time),
+                        Some("When Settings last saw this network connected"),
+                    );
                 }
             });
             if lease.is_none() {
-                note(ui, pal, "NetworkManager keeps the last lease (address, router, DNS) where only the system can read it. Settings shows it here once it has seen this network connected.");
+                note(
+                    ui,
+                    pal,
+                    "Only the system can read the last lease (address, router, DNS) that NetworkManager saved. Settings shows it here once \
+                     it has seen this network connected.",
+                );
             }
         }
         ui.add_space(8.0);
@@ -662,7 +685,7 @@ impl App {
                 let sub = crate::lan_summary(&l, now);
                 let mut go = false;
                 let mut check = false;
-                ui::group(ui, pal, Some("This Network"), |ui| {
+                ui::group(ui, pal, Some("This network"), |ui| {
                     go = ui::nav_row(ui, pal, true, "Devices on this network", Some(&sub), |_| {});
                     if saved.wifi && wifihealth::available() {
                         check = ui::nav_row(
@@ -670,7 +693,7 @@ impl App {
                             pal,
                             false,
                             "Wi-Fi checks",
-                            Some("Why is it slow? Signal, channel, other devices, the internet"),
+                            Some("Find out why it's slow: signal, channel, other devices, or the internet"),
                             |_| {},
                         );
                     }
@@ -687,13 +710,13 @@ impl App {
                 ui.add_space(8.0);
             } else if saved.wifi && wifihealth::available() {
                 let mut check = false;
-                ui::group(ui, pal, Some("This Network"), |ui| {
+                ui::group(ui, pal, Some("This network"), |ui| {
                     check = ui::nav_row(
                         ui,
                         pal,
                         true,
                         "Wi-Fi checks",
-                        Some("Why is it slow? Signal, channel, other devices, the internet"),
+                        Some("Find out why it's slow: signal, channel, other devices, or the internet"),
                         |_| {},
                     );
                 });
@@ -706,7 +729,7 @@ impl App {
         }
         ui::group(ui, pal, None, |ui| {
             let (t, sub) = if saved.wifi {
-                ("Auto-Join", "Join this network by itself when it is in range")
+                ("Join automatically", "Join this network when it's in range")
             } else {
                 ("Connect automatically", "When the cable is plugged in")
             };
@@ -732,7 +755,7 @@ impl App {
             match air {
                 Some(a) => air_sections(ui, pal, n, a),
                 None => {
-                    note(ui, pal, "Not in range now: what it broadcasts shows here when it is.");
+                    note(ui, pal, "Not in range. What it broadcasts appears here when it is.");
                     seen_before(ui, pal, n, &saved, now);
                 }
             }
@@ -740,17 +763,17 @@ impl App {
         }
         ui::group(ui, pal, Some("Private address"), |ui| {
             let (idx, sub) = match &d.mac {
-                sys::MacMode::Private => (0, "A random hardware address of its own for this network, the same every time"),
-                sys::MacMode::Random => (1, "A new random hardware address every time it joins"),
+                sys::MacMode::Private => (0, "A random hardware address used only for this network, the same every time"),
+                sys::MacMode::Random => (1, "A new random hardware address each time you join"),
                 sys::MacMode::Real => (
                     2,
                     if saved.wifi {
-                        "This computer's real hardware address (used only on networks you trust)"
+                        "Your computer's real hardware address (used only on networks you trust)"
                     } else {
-                        "This computer's real hardware address"
+                        "Your computer's real hardware address"
                     },
                 ),
-                sys::MacMode::Custom(_) => (3, "A hardware address you type in"),
+                sys::MacMode::Custom(_) => (3, "A hardware address you enter"),
             };
             ui::row(ui, pal, true, "Address", Some(sub), |ui| {
                 if let Some(k) = ui::segmented(ui, pal, &["Private", "New each time", "Real", "Custom"], idx) {
@@ -764,7 +787,7 @@ impl App {
             });
             if let sys::MacMode::Custom(a) = &mut d.mac {
                 ui::row(ui, pal, false, "Custom address", None, |ui| {
-                    if ui::quiet(ui, pal, "Random").on_hover_text("Make up an address, like macchanger -r").clicked() {
+                    if ui::quiet(ui, pal, "Random").on_hover_text("Generate a random address, as macchanger -r does").clicked() {
                         *a = sys::random_mac();
                     }
                     ui::field(ui, pal, a, "02:1A:2B:3C:4D:5E", 170.0, false);
@@ -782,9 +805,9 @@ impl App {
                     netconf::IpMethod::Off => 2,
                 };
                 let sub = match ip.method {
-                    netconf::IpMethod::Auto => "The router gives the address",
-                    netconf::IpMethod::Manual => "An address you type in",
-                    netconf::IpMethod::Off => "IPv6 is not used on this network",
+                    netconf::IpMethod::Auto => "The router assigns the address",
+                    netconf::IpMethod::Manual => "An address you enter",
+                    netconf::IpMethod::Off => "IPv6 isn't used on this network",
                 };
                 ui::row(ui, pal, true, "Configure", Some(sub), |ui| {
                     if let Some(k) = ui::segmented(ui, pal, opts, idx) {
@@ -793,7 +816,7 @@ impl App {
                 });
                 if ip.method == netconf::IpMethod::Manual {
                     let (ah, rh) = if six { ("2001:db8::20/64", "2001:db8::1") } else { ("192.168.1.20/24", "192.168.1.1") };
-                    ui::row(ui, pal, false, "Address", Some("With its prefix length after a slash"), |ui| {
+                    ui::row(ui, pal, false, "Address", Some("Include the prefix length after a slash"), |ui| {
                         ui::field(ui, pal, &mut ip.address, ah, 200.0, false);
                     });
                     ui::row(ui, pal, false, "Router", None, |ui| {
@@ -807,9 +830,9 @@ impl App {
                         false,
                         "DNS servers",
                         Some(if six {
-                            "Separated by commas, like 2606:4700:4700::1111"
+                            "Separate them with commas, such as 2606:4700:4700::1111"
                         } else {
-                            "Separated by commas, like 1.1.1.1, 9.9.9.9"
+                            "Separate them with commas, such as 1.1.1.1, 9.9.9.9"
                         }),
                         |ui| {
                             ui::field(ui, pal, &mut ip.dns, "From the router", 200.0, false);
@@ -825,13 +848,13 @@ impl App {
                 netconf::ProxyMode::Manual => 1,
                 netconf::ProxyMode::Auto => 2,
             };
-            ui::row(ui, pal, true, "Proxy", Some("For programs that ask the system for its proxy"), |ui| {
+            ui::row(ui, pal, true, "Proxy", Some("For apps that use the system's proxy"), |ui| {
                 if let Some(k) = ui::segmented(ui, pal, &["Off", "Manual", "Automatic"], idx) {
                     d.proxy = [netconf::ProxyMode::Off, netconf::ProxyMode::Manual, netconf::ProxyMode::Auto][k];
                 }
             });
             match d.proxy {
-                netconf::ProxyMode::Manual => ui::row(ui, pal, false, "Server", Some("Name or address, a colon, the port"), |ui| {
+                netconf::ProxyMode::Manual => ui::row(ui, pal, false, "Server", Some("Name or address, a colon, and the port"), |ui| {
                     ui::field(ui, pal, &mut d.proxy_server, "proxy.example.com:8080", 200.0, false);
                 }),
                 netconf::ProxyMode::Auto => ui::row(ui, pal, false, "Configuration", Some("The proxy file's web address (PAC)"), |ui| {
@@ -858,9 +881,9 @@ impl App {
             });
             ui.label(
                 RichText::new(if live.is_some() {
-                    "Saved changes are used the next time it connects, or now with Save and reconnect."
+                    "Saved changes take effect the next time it connects. To use them now, choose Save and reconnect."
                 } else {
-                    "Saved changes are used the next time it connects."
+                    "Saved changes take effect the next time it connects."
                 })
                 .color(pal.dim),
             );
@@ -920,7 +943,7 @@ impl App {
         ui::group(ui, pal, Some("Heimdall"), |ui| {
             let Some(t) = &fresh else {
                 ui::row(ui, pal, true, wifitrust::DISC_TITLE, Some(wifitrust::DISC_ABOUT), |ui| {
-                    ui.label(RichText::new("Reading...").color(pal.dim));
+                    ui.label(RichText::new("Loading…").color(pal.dim));
                 });
                 return;
             };
@@ -939,7 +962,7 @@ impl App {
                         want = Some(on);
                     }
                     if busy {
-                        ui.label(RichText::new("Waiting...").color(pal.dim));
+                        ui.label(RichText::new("Waiting…").color(pal.dim));
                     }
                 }
                 Err(_) => {
@@ -958,7 +981,7 @@ impl App {
                     _ => None,
                 };
                 if busy {
-                    ui.label(RichText::new("Waiting...").color(pal.dim));
+                    ui.label(RichText::new("Waiting…").color(pal.dim));
                 }
                 ui.add_enabled_ui(cur.is_some() && !busy, |ui| {
                     egui::ComboBox::from_id_salt(("net-kind", &t.uuid))
@@ -1020,7 +1043,7 @@ impl App {
         ui::group(ui, pal, Some("Heimdall"), |ui| {
             let Some(w) = &fresh else {
                 ui::row(ui, pal, true, wifitrust::WIRED_HOME_TITLE, None, |ui| {
-                    ui.label(RichText::new("Reading...").color(pal.dim));
+                    ui.label(RichText::new("Loading…").color(pal.dim));
                 });
                 return;
             };
@@ -1035,18 +1058,21 @@ impl App {
             if st.home {
                 ui::row(ui, pal, true, "Home network", Some(wifitrust::WIRED_HOME_ABOUT), |ui| {
                     if busy {
-                        ui.label(RichText::new("Waiting...").color(pal.dim));
-                    } else if ui::quiet(ui, pal, "Forget").on_hover_text("Untrusted again: an address of its own, no name sent").clicked() {
+                        ui.label(RichText::new("Waiting…").color(pal.dim));
+                    } else if ui::quiet(ui, pal, "Forget")
+                        .on_hover_text("Make it untrusted again. Your computer will use a separate address and won't send its name")
+                        .clicked()
+                    {
                         want = Some((false, false));
                     }
                 });
                 if let Some(own) = st.own_address {
                     let (t, sub) = if own {
-                        ("One of its own", "From the next connection on, if you chose the real one")
+                        ("Separate address", "If you chose your real address, it's used from the next connection")
                     } else {
-                        ("The real one", "The router sees this computer as itself")
+                        ("Real address", "The router sees your computer's real address")
                     };
-                    ui::row(ui, pal, false, "Hardware address here", Some(sub), |ui| {
+                    ui::row(ui, pal, false, "Hardware address on this network", Some(sub), |ui| {
                         ui.label(RichText::new(t).color(pal.dim));
                     });
                 }
@@ -1054,7 +1080,7 @@ impl App {
             }
             ui::row(ui, pal, true, wifitrust::WIRED_HOME_TITLE, Some(wifitrust::WIRED_UNTRUSTED_ABOUT), |ui| {
                 if busy {
-                    ui.label(RichText::new("Waiting...").color(pal.dim));
+                    ui.label(RichText::new("Waiting…").color(pal.dim));
                 } else if ui.add_enabled_ui(connected, |ui| ui::action(ui, pal, "Make it home")).inner.clicked() {
                     want = Some((true, self.wired_real));
                 }
@@ -1113,12 +1139,12 @@ fn seen_before(ui: &mut egui::Ui, pal: &Palette, n: &sys::Network, saved: &netco
     if aps.is_empty() {
         return;
     }
-    ui::group(ui, pal, Some(&format!("Access points seen for it ({})", aps.len())), |ui| {
+    ui::group(ui, pal, Some(&format!("Access points seen ({})", aps.len())), |ui| {
         for (i, m) in aps.iter().enumerate() {
             let text = scan::mac_text(m);
             let mut sub = vec![maker_text(m)];
             if let Some((_, last)) = n.memory.heard(&text) {
-                sub.push(format!("last heard {}", devices::ago(now, last)));
+                sub.push(format!("last seen {}", devices::ago(now, last)));
             }
             ui::row(ui, pal, i == 0, &text, Some(&sub.join(" · ")), |_| {});
         }
@@ -1128,10 +1154,10 @@ fn seen_before(ui: &mut egui::Ui, pal: &Palette, n: &sys::Network, saved: &netco
 /// Who made an access point, or why that is not known.
 fn maker_text(m: &[u8; 6]) -> String {
     if heimdall_macvendor::is_local(m) {
-        return "Made-up address (often a second network on the same router)".into();
+        return "Locally assigned address (often a second network on the same router)".into();
     }
     match sys::maker(m) {
-        "" => "Maker not in the list".into(),
+        "" => "Unknown manufacturer".into(),
         s => s.to_string(),
     }
 }
@@ -1146,7 +1172,7 @@ fn air_sections(ui: &mut egui::Ui, pal: &Palette, n: &sys::Network, a: &scan::Ne
     ui::group(ui, pal, Some("What it broadcasts"), |ui| {
         let mut first = true;
         let name = if a.hidden() { "Not broadcast".to_string() } else { a.name() };
-        fact(ui, pal, &mut first, "Name", &name, best.beacon_hidden.then_some("Hidden: its beacons leave the name out"));
+        fact(ui, pal, &mut first, "Name", &name, best.beacon_hidden.then_some("Hidden: its beacons leave out the name"));
         let mut detail = Vec::new();
         if !sec.akms.is_empty() {
             detail.push(format!("Key management: {}", sec.akms.join(", ")));
@@ -1155,7 +1181,7 @@ fn air_sections(ui: &mut egui::Ui, pal: &Palette, n: &sys::Network, a: &scan::Ne
             detail.push(format!("Encryption: {}", sec.ciphers.join(", ")));
         }
         if sec.owe_twin {
-            detail.push("It names an Enhanced Open twin that encrypts".into());
+            detail.push("It announces an encrypted Enhanced Open counterpart".into());
         }
         let detail = detail.join(" · ");
         fact(ui, pal, &mut first, "Security", sec.kind.short(), Some(if detail.is_empty() { sec.kind.label() } else { &detail }));
@@ -1165,21 +1191,28 @@ fn air_sections(ui: &mut egui::Ui, pal: &Palette, n: &sys::Network, a: &scan::Ne
                 scan::Pmf::Optional => "Optional",
                 scan::Pmf::Off => "Off",
             };
-            fact(ui, pal, &mut first, "Protected management frames", pmf, Some("Stops anyone nearby from knocking devices off it"));
+            fact(
+                ui,
+                pal,
+                &mut first,
+                "Protected management frames",
+                pmf,
+                Some("Stops people nearby from knocking devices off the network"),
+            );
         }
         let gen_sub = info.multi_link.then_some("Multi-link: one device on several bands at once");
         fact(ui, pal, &mut first, "Wi-Fi generation", a.generation().label(), gen_sub);
         let (wps, wps_sub) = match &info.wps {
             None => ("Off".to_string(), "Not announced"),
             Some(w) if w.selected_registrar => {
-                ("On, pairing now".to_string(), "Someone started a WPS pairing on the router (the button or a PIN) and it is open now")
+                ("On, pairing now".to_string(), "Someone started WPS pairing on the router (with the button or a PIN), and it's open now")
             }
             Some(w) if w.locked => {
-                ("On, locked".to_string(), "Joining by button or PIN; the router has locked PIN pairing after failed tries")
+                ("On, locked".to_string(), "Join by button or PIN. The router has locked PIN pairing after failed attempts")
             }
             Some(w) => (
                 if w.state == Some(1) { "On, not set up".to_string() } else { "On".to_string() },
-                "Joining by button or PIN. A PIN is a known weak spot on many routers; it can be turned off in the router's settings",
+                "Join by button or PIN. The PIN is a known weak spot on many routers. You can turn it off in the router's settings",
             ),
         };
         fact(ui, pal, &mut first, "WPS", &wps, Some(wps_sub));
@@ -1194,7 +1227,7 @@ fn air_sections(ui: &mut egui::Ui, pal: &Palette, n: &sys::Network, a: &scan::Ne
             roam.push("802.11r fast roaming");
         }
         let roam = if roam.is_empty() { "None announced".to_string() } else { roam.join(", ") };
-        fact(ui, pal, &mut first, "Roaming help", &roam, Some("How devices move between its access points"));
+        fact(ui, pal, &mut first, "Roaming support", &roam, Some("Helps devices move between its access points"));
         if let Some(c) = info.country.as_ref().filter(|c| !c.code.is_empty()) {
             let env = match c.environment {
                 scan::ie::Environment::Indoor => " (indoors)",
@@ -1202,7 +1235,7 @@ fn air_sections(ui: &mut egui::Ui, pal: &Palette, n: &sys::Network, a: &scan::Ne
                 scan::ie::Environment::Any => " (indoors and outdoors)",
                 _ => "",
             };
-            fact(ui, pal, &mut first, "Country", &format!("{}{env}", c.code), Some("Whose radio rules it follows"));
+            fact(ui, pal, &mut first, "Country", &format!("{}{env}", c.code), Some("The country whose radio rules it follows"));
         }
         if let Some(l) = info.bss_load {
             let busy = (u32::from(l.utilization) * 100 + 127) / 255;
@@ -1212,12 +1245,12 @@ fn air_sections(ui: &mut egui::Ui, pal: &Palette, n: &sys::Network, a: &scan::Ne
                 &mut first,
                 "Load",
                 &format!("{} devices · channel busy {busy} %", l.stations),
-                Some("On the access point this describes"),
+                Some("For the access point described here"),
             );
         }
         let first_heard = a.aps.iter().filter_map(|ap| n.memory.heard(&scan::mac_text(&ap.bss.bssid)).map(|h| h.0)).min();
         if let Some(t) = first_heard {
-            fact(ui, pal, &mut first, "First seen", &devices::ago(now, t), Some("By this computer (Settings keeps 30 days)"));
+            fact(ui, pal, &mut first, "First seen", &devices::ago(now, t), Some("By your computer (Settings keeps 30 days)"));
         }
         let last = a.aps.iter().filter_map(|ap| ap.bss.seen_ms_ago).min();
         if let Some(ms) = last {
@@ -1225,7 +1258,12 @@ fn air_sections(ui: &mut egui::Ui, pal: &Palette, n: &sys::Network, a: &scan::Ne
         }
     });
     if a.mixed_security() {
-        note(ui, pal, "Not every access point with this name uses the same security. A guest radio can explain it; otherwise one of them could be pretending to be this network.");
+        note(
+            ui,
+            pal,
+            "Not every access point with this name uses the same security. A guest network can explain it. Otherwise, one of them could be \
+             pretending to be this network.",
+        );
     }
     if let Some(w) =
         info.wps.as_ref().filter(|w| [&w.manufacturer, &w.model, &w.model_number, &w.serial, &w.device_name].iter().any(|s| !s.is_empty()))
@@ -1254,7 +1292,7 @@ fn air_sections(ui: &mut egui::Ui, pal: &Palette, n: &sys::Network, a: &scan::Ne
         ui.add_space(2.0);
         ui.label(
             RichText::new(
-                "The router announces these to everyone nearby, through WPS. Turning WPS off in the router's settings usually stops it.",
+                "The router announces these to everyone nearby through WPS. Turning off WPS in the router's settings usually stops this.",
             )
             .size(12.0)
             .color(pal.dim),
@@ -1284,14 +1322,14 @@ fn air_sections(ui: &mut egui::Ui, pal: &Palette, n: &sys::Network, a: &scan::Ne
                 ui::signal_bars(ui, pal, ap.quality());
                 if ap.bss.associated {
                     ui.add_space(8.0);
-                    ui.label(RichText::new("This computer is on it").color(pal.accent));
+                    ui.label(RichText::new("Your computer is using this one").color(pal.accent));
                 }
             });
         }
     });
     if count > 1 {
         ui.add_space(2.0);
-        ui.label(RichText::new("Several access points with one name: a mesh, or a router with extenders.").size(12.0).color(pal.dim));
+        ui.label(RichText::new("Several access points share this name: a mesh, or a router with extenders.").size(12.0).color(pal.dim));
     }
     // the vendor extras it names: recognised ones by what they are, others by whose they are
     let mut extras: Vec<String> = Vec::new();
@@ -1322,7 +1360,9 @@ fn air_sections(ui: &mut egui::Ui, pal: &Palette, n: &sys::Network, a: &scan::Ne
     }
     if info.truncated {
         ui.add_space(2.0);
-        ui.label(RichText::new("Part of what it sent did not read (cut short or malformed) and was left out.").size(12.0).color(pal.amber));
+        ui.label(
+            RichText::new("Some of what it sent couldn't be read (cut short or malformed) and was left out.").size(12.0).color(pal.amber),
+        );
     }
 }
 
@@ -1368,7 +1408,7 @@ mod tests {
         let links = vec![("usb0".to_string(), "Tether (Rover), over USB".to_string()), ("wlan0".to_string(), "Cafe (Wi-Fi)".to_string())];
         assert_eq!(
             super::internet_line(Some("usb0"), &links),
-            Some(("Internet through Tether (Rover), over USB".to_string(), "Cafe (Wi-Fi) is connected too, standing by".to_string()))
+            Some(("Internet through Tether (Rover), over USB".to_string(), "Cafe (Wi-Fi) is also connected, on standby".to_string()))
         );
         assert_eq!(
             super::internet_line(Some("wlan0"), &links).unwrap().0,
@@ -1379,7 +1419,7 @@ mod tests {
         three.push(("eth0".to_string(), "Ethernet (eth0)".to_string()));
         assert_eq!(
             super::internet_line(Some("eth0"), &three).unwrap().1,
-            "Tether (Rover), over USB and Cafe (Wi-Fi) are connected too, standing by"
+            "Tether (Rover), over USB and Cafe (Wi-Fi) are also connected, on standby"
         );
         // one connection says enough by itself; a route through none of them (a VPN only) is not guessed
         assert_eq!(super::internet_line(Some("usb0"), &links[..1]), None);

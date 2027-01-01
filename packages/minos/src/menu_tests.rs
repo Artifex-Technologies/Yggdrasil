@@ -49,12 +49,12 @@ fn what_is_typed_finds_an_action() {
         // what is typed is for the menu alone, and a new one starts empty
         menu_of(&mut w, "b.txt");
         write(&mut w, "no such thing");
-        assert!(w.tells("Nothing here is called that"));
+        assert!(w.tells("No matching actions"));
         w.tap(egui::Key::Enter, Default::default());
         w.tap(egui::Key::Delete, Default::default());
         assert!(w.home.join("Documents/b.txt").exists());
         w.tap(egui::Key::Escape, Default::default());
-        assert!(!w.tells("Nothing here is called that"));
+        assert!(!w.tells("No matching actions"));
         menu_of(&mut w, "b.txt");
     });
 }
@@ -69,9 +69,9 @@ fn a_file_says_which_programs_have_it_open() {
         w.until("the list is there", |w| w.says("report.odt"));
         let mut writes =
             std::process::Command::new("/usr/bin/sleep").arg("100").stdin(std::fs::File::open(&file).unwrap()).spawn().unwrap();
-        for (name, words) in [("report.odt", "Has report.odt open"), ("other.odt", "None of your programs uses it.")] {
+        for (name, words) in [("report.odt", "Has report.odt open"), ("other.odt", "None of your apps are using it.")] {
             menu_of(&mut w, name);
-            w.click("Programs using it");
+            w.click("Apps using it");
             w.until("it has looked", |w| w.tells(words));
             assert_eq!(w.tells("sleep"), name == "report.odt");
             w.tap(egui::Key::Escape, Default::default());
@@ -91,14 +91,14 @@ fn an_action_of_ones_own_gets_the_files() {
         w.until("the list is there", |w| w.says("b.txt") && w.says("c.png"));
 
         w.act(vec![Action::OpenSettings]);
-        w.click("Your own actions in the right-click menu...");
-        w.click("Add an action");
+        w.click("Custom right-click actions...");
+        w.click("Add action");
         w.click("Name");
         write(&mut w, "Keep one");
-        w.click("Program");
+        w.click("Command");
         w.draw(Default::default(), vec![egui::Event::Text("/no/cp %F ../Other".into())]);
-        assert!(w.tells("there is no program /no/cp"));
-        w.click("Kinds");
+        assert!(w.tells("the command /no/cp can't be found"));
+        w.click("File types");
         write(&mut w, "txt");
         w.app.settings_win = None;
 

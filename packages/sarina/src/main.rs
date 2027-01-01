@@ -264,7 +264,7 @@ impl App {
                 ui.add_space(6.0);
                 ui.label(RichText::new(preview).color(pal.dim));
                 ui.add_space(6.0);
-                ui.label("Sarina's saved copy and its notes are deleted. This cannot be undone.");
+                ui.label("Sarina's saved copy and its notes will be deleted. This can't be undone.");
                 ui.add_space(10.0);
                 ui.horizontal(|ui| {
                     let delete = egui::Button::new(RichText::new("Delete").color(pal.on(pal.red_fill)))
@@ -319,7 +319,7 @@ impl App {
                 ui.painter().circle_filled(rect.center(), 5.0, dot);
                 resp.on_hover_text(what);
                 if let Some(t) = self.model.access_tier {
-                    ui.label(RichText::new(format!("tier {t}")).color(pal.dim)).on_hover_text("The access tier in force");
+                    ui.label(RichText::new(format!("tier {t}")).color(pal.dim)).on_hover_text("Current access tier");
                 }
             });
             chrome::window_controls(ui, pal);
@@ -353,7 +353,7 @@ impl App {
         egui::ScrollArea::vertical().max_height((ui.available_height() - nav_h).max(60.0)).auto_shrink([false, false]).show(ui, |ui| {
             if up && self.model.sessions.is_empty() {
                 ui.label(
-                    RichText::new(if self.search.trim().is_empty() { "No conversations yet." } else { "No conversation matches." })
+                    RichText::new(if self.search.trim().is_empty() { "No conversations yet." } else { "No matching conversations." })
                         .color(pal.dim),
                 );
             }
@@ -426,7 +426,7 @@ impl App {
             ui.add_space(6.0);
             if self.model.items.is_empty() {
                 ui.add_space(40.0);
-                ui.vertical_centered(|ui| ui.label(RichText::new("Say something to Sarina below.").color(pal.dim)));
+                ui.vertical_centered(|ui| ui.label(RichText::new("Send Sarina a message to get started.").color(pal.dim)));
             }
             // room for a frame's margins and line, and the scroll bar
             let width = (ui.available_width() - 40.0).min(820.0);
@@ -498,13 +498,13 @@ impl App {
 
     /// What Sarina proposes to remember; beside the notes when Sarina has any (`notes_page.rs`).
     fn review(&mut self, ui: &mut egui::Ui, pal: &Palette, acts: &mut Vec<Act>) {
-        ui.label(RichText::new("What Sarina proposes to remember. Nothing is kept until you keep it.").color(pal.dim));
+        ui.label(RichText::new("Things Sarina wants to remember. Nothing is saved until you choose Keep.").color(pal.dim));
         ui.add_space(8.0);
         if let Some(e) = &self.model.memory_error {
-            ui.label(RichText::new(format!("The review queue could not be read: {}", vis(e))).color(pal.amber));
+            ui.label(RichText::new(format!("Couldn't load the review queue: {}", vis(e))).color(pal.amber));
         }
         if self.model.memory.is_empty() && self.model.memory_error.is_none() {
-            ui.label("Nothing is waiting for review.");
+            ui.label("Nothing to review.");
         }
         let review = self.model.offers(proto::OP_MEMORY_REVIEW);
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
@@ -543,7 +543,7 @@ impl App {
                             if ui.button("Keep").accessible_name(format!("Keep: {short}")).clicked() {
                                 acts.push(Act::Review(m.id.clone(), true));
                             }
-                            if ui.button("Drop").accessible_name(format!("Drop: {short}")).clicked() {
+                            if ui.button("Discard").accessible_name(format!("Discard: {short}")).clicked() {
                                 acts.push(Act::Review(m.id.clone(), false));
                             }
                         });
@@ -558,9 +558,9 @@ impl App {
         let yes = |b: bool| if b { "yes" } else { "no" };
         match m.access_tier {
             Some(t) => {
-                ui.label(format!("Access tier in force: {t}. Change files: {}. Run commands: {}.", yes(m.may_write), yes(m.may_shell)))
+                ui.label(format!("Current access tier: {t}. Change files: {}. Run commands: {}.", yes(m.may_write), yes(m.may_shell)))
             }
-            None => ui.label("The access tier in force is not known."),
+            None => ui.label("The current access tier isn't known."),
         };
         ui.label(RichText::new("Sarina gains access through training, not from this window.").color(pal.dim));
         if !m.model_name.is_empty() {
@@ -568,11 +568,11 @@ impl App {
         }
         ui.add_space(10.0);
         let Some(t) = &m.tiers else {
-            ui.label(RichText::new("Reading…").color(pal.dim));
+            ui.label(RichText::new("Loading…").color(pal.dim));
             return;
         };
         if let Some(e) = &t.error {
-            ui.label(RichText::new(format!("The tiers could not be read: {}", vis(e))).color(pal.amber));
+            ui.label(RichText::new(format!("Couldn't load the tiers: {}", vis(e))).color(pal.amber));
         }
         for w in &t.warnings {
             ui.label(RichText::new(vis(w)).color(pal.amber));
@@ -584,7 +584,7 @@ impl App {
             ui.label("Only the local model is set up.");
         }
         egui::Grid::new("tiers").num_columns(4).spacing([24.0, 8.0]).striped(true).show(ui, |ui| {
-            for h in ["Tier", "Model", "State", "Data it may see"] {
+            for h in ["Tier", "Model", "State", "Data it can see"] {
                 ui.label(RichText::new(h).size(11.5).color(pal.dim));
             }
             ui.end_row();
@@ -617,21 +617,21 @@ fn down(ui: &mut egui::Ui, pal: &Palette, why: &Down, acts: &mut Vec<Act>) {
             Down::Contained(r) => (
                 contained.as_str(),
                 format!(
-                    "Why: {}.\nSarina stays stopped, also after a restart, until you release it in Settings > Security.\n\
-                     This window connects when Sarina is back.",
+                    "Reason: {}.\nSarina stays stopped, even after a restart, until you release it in Settings > Security.\n\
+                     This window will reconnect when Sarina is back.",
                     vis(r)
                 ),
             ),
             Down::Missing => {
-                ("Sarina isn't running", "This window connects when Sarina starts. Your conversations are kept by Sarina.".to_owned())
+                ("Sarina isn't running", "This window will connect when Sarina starts. Sarina keeps your conversations.".to_owned())
             }
-            Down::Refused(r) => ("This window and Sarina do not match", vis(r)),
-            Down::Turned(r) => ("Sarina did not let this window in", format!("{}. This window tries again in a while.", vis(r))),
-            Down::Unsafe(r) => ("Sarina's socket is not this account's", format!("{}. Nothing was sent to it.", vis(r))),
-            Down::Lost(r) => ("The connection to Sarina was lost", format!("{}. This window connects again when Sarina is back.", vis(r))),
+            Down::Refused(r) => ("This window can't work with Sarina", vis(r)),
+            Down::Turned(r) => ("Sarina refused the connection", format!("{}. This window will try again in a while.", vis(r))),
+            Down::Unsafe(r) => ("Sarina's socket doesn't belong to your account", format!("{}. Nothing was sent to it.", vis(r))),
+            Down::Lost(r) => ("Lost the connection to Sarina", format!("{}. This window will reconnect when Sarina is back.", vis(r))),
             Down::Overlong => (
-                "Connecting to Sarina again",
-                "Sarina sent more at once than this window reads. It connects again and goes on past it.".to_owned(),
+                "Reconnecting to Sarina",
+                "Sarina sent more at once than this window can read. It's reconnecting and will skip that part.".to_owned(),
             ),
         };
         ui.label(RichText::new(head).size(18.0));
@@ -664,7 +664,8 @@ fn nav(ui: &mut egui::Ui, pal: &Palette, selected: bool, name: &str) -> egui::Re
 }
 
 /// Said after the folder when no file change there can be allowed for the rest of a task.
-const ASKED_THERE: &str = " Every change to a file is asked: a lasting yes there would also cover your keys and settings.";
+const ASKED_THERE: &str = " You'll be asked about every file change, because a lasting permission there would also cover your keys and \
+                           settings.";
 
 /// The line about the folder Sarina works in, and whether every file change there is asked: Sarina's host offers no lasting
 /// yes in the home folder or above it. None while the folder is not known.
@@ -680,7 +681,7 @@ fn place_words(workspace: &str, home: &Path) -> Option<(String, bool)> {
     let (ws, own) = (real(at), real(home));
     if own.starts_with(&ws) {
         let name = if ws == own { "your home folder".to_owned() } else { workspace.to_owned() };
-        let usual = "The usual folder is ~/Documents/Sarina; when that one cannot be used, the log of sarina-app-host says why.";
+        let usual = "The usual folder is ~/Documents/Sarina. If it can't be used, the sarina-app-host log says why.";
         return Some((format!("Sarina works in {name}. {usual}"), true));
     }
     let short = at.strip_prefix(home).map_or_else(|_| workspace.to_owned(), |rest| format!("~/{}", rest.display()));
@@ -821,7 +822,7 @@ fn tool(ui: &mut egui::Ui, pal: &Palette, id: &str, name: &str, effect: Option<E
         _ => None,
     };
     let body_empty = match state {
-        ToolState::Waiting => "(not run yet: it waits for your answer)",
+        ToolState::Waiting => "(not run yet, waiting for your answer)",
         ToolState::Running => "(no output yet)",
         ToolState::Done(_) => "(no output)",
     };
@@ -835,7 +836,7 @@ fn tool(ui: &mut egui::Ui, pal: &Palette, id: &str, name: &str, effect: Option<E
                 Effect::Read => "reads",
                 Effect::Write => "changes files",
                 Effect::Shell => "runs a command",
-                Effect::Other => "changes state or leaves the computer",
+                Effect::Other => "changes something or connects outside your computer",
             };
             ui.label(RichText::new(kind).size(11.5).color(pal.dim));
         }
@@ -893,7 +894,7 @@ fn card(ui: &mut egui::Ui, pal: &Palette, c: &Card, reason: &mut String, width: 
             if a.strings().iter().any(|s| visible::has_hidden(s)) {
                 ui.label(
                     RichText::new(
-                        "This text holds hidden characters. They are written out above (\\u{…}), so nothing in it is hidden from you.",
+                        "This text has hidden characters. They're written out above (\\u{…}), so nothing in it is hidden from you.",
                     )
                     .color(pal.amber),
                 );
@@ -911,10 +912,10 @@ fn card(ui: &mut egui::Ui, pal: &Palette, c: &Card, reason: &mut String, width: 
                     ui.label(RichText::new(answer_words(d).1).color(pal.dim));
                 }
                 Some((d, false)) if d == "answered" => {
-                    ui.label(RichText::new("Answered elsewhere, or the time ran out.").color(pal.dim));
+                    ui.label(RichText::new("Answered somewhere else, or timed out.").color(pal.dim));
                 }
                 Some(_) => {
-                    ui.label(RichText::new("Denied: no answer in time, or the run stopped.").color(pal.dim));
+                    ui.label(RichText::new("Denied because there was no answer in time or the task was stopped.").color(pal.dim));
                 }
                 None if c.sending => {
                     ui.label(RichText::new("Sending your answer…").color(pal.dim));
@@ -949,7 +950,7 @@ fn card(ui: &mut egui::Ui, pal: &Palette, c: &Card, reason: &mut String, width: 
                         let mins = (a.timeout_seconds + 59) / 60;
                         ui.label(
                             RichText::new(format!(
-                                "Without an answer this is denied after {mins} minute{}.",
+                                "If you don't answer, this will be denied after {mins} minute{}.",
                                 if mins == 1 { "" } else { "s" }
                             ))
                             .size(11.5)
@@ -1220,14 +1221,14 @@ mod tests {
             "Memory (2)",
             "Tiers",
             "Keep: Prefers the exact commands to run in an answer.",
-            "Drop: Prefers the exact commands to run in an answer.",
+            "Discard: Prefers the exact commands to run in an answer.",
             "Minimize",
             "Map",
             "List",
             "To review (2)",
-            "Search the notes",
+            "Search notes",
             "Larger",
-            "Whole tree",
+            "Show all",
         ] {
             assert!(names.contains(want), "{want} missing from {names:?}");
         }
@@ -1463,7 +1464,7 @@ mod tests {
             app.view = View::Memory;
             let got = names(&ctx, &mut app);
             assert_eq!(got.contains("Keep: likes tea"), keep, "{ops:?}: {got:?}");
-            assert_eq!(got.contains("Drop: likes tea"), keep, "{ops:?}: {got:?}");
+            assert_eq!(got.contains("Discard: likes tea"), keep, "{ops:?}: {got:?}");
         }
     }
 
@@ -1686,7 +1687,7 @@ mod tests {
         app.model.link = Link::Down(Down::Contained("It read a key it was not asked to read".into()));
         let got = names(&ctx, &mut app);
         assert!(got.iter().any(|n| n.ends_with("has contained Sarina")), "{got:?}");
-        assert!(got.iter().any(|n| n.starts_with("Why: It read a key it was not asked to read.")), "{got:?}");
+        assert!(got.iter().any(|n| n.starts_with("Reason: It read a key it was not asked to read.")), "{got:?}");
         assert!(got.contains("Open Settings > Security") && !got.contains("Try again"), "{got:?}");
     }
 
@@ -1694,7 +1695,7 @@ mod tests {
     #[test]
     fn no_socket_of_this_accounts_means_no_link() {
         let ctx = context();
-        let mut app = App::new(&ctx, Err("XDG_RUNTIME_DIR is not set".into()));
+        let mut app = App::new(&ctx, Err("XDG_RUNTIME_DIR isn't set".into()));
         assert!(app.client.is_none());
         let got = names(&ctx, &mut app);
         assert!(matches!(&app.model.link, Link::Down(Down::Unsafe(w)) if w.contains("XDG_RUNTIME_DIR")));
