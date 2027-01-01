@@ -8,7 +8,16 @@ on:
 permissions:
   contents: read
 jobs:
+  # Every crate, in three parts side by side: one after the other they took 70 minutes, and every merge waited for it (YGG-90).
+  # The programs with windows share the toolkit's build, so they are two parts by name; `others` has all that is left, with
+  # screencast beside the compositor and the portal it runs. Which part a crate is in is worked out below: a new one needs no
+  # line here.
   rust:
+    name: rust (${{ matrix.part }})
+    strategy:
+      fail-fast: false # each part says what did not pass
+      matrix:
+        part: [windows-1, windows-2, others]
     runs-on: ubuntu-latest
     container:
       image: archlinux:latest
@@ -21,13 +30,12 @@ jobs:
         # pipewire and clang: yggdrasil-screencast (PipeWire's headers through bindgen, and a PipeWire of its own in its test);
         # ntfsprogs and ntfs-3g: install-system's shrink of Windows' partition, on image files (tests/ntfs_images.rs);
         # 7zip: Minos's archives
-        run: pacman -Syu --noconfirm --needed git rust base-devel pkgconf wayland libxkbcommon fontconfig pam dbus libxcrypt libinput mesa libvlc pixman seatd xorg-xwayland pipewire clang ntfsprogs ntfs-3g 7zip wl-clipboard
+        run: pacman -Syu --noconfirm --needed git rust base-devel pkgconf wayland libxkbcommon fontconfig pam dbus libxcrypt libinput mesa libvlc pixman seatd xorg-xwayland pipewire clang ntfsprogs ntfs-3g 7zip wl-clipboard cargo-audit
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0, pinned by commit
         with:
           persist-credentials: false
       - name: Format, lint, test and audit every crate
         run: |
-          cargo install cargo-audit --locked
           # every crate is checked, tested and audited; the job fails at the end, naming each one that did not pass
           failed=""
           # likewise yggdrasil-screencast's stream test (packages/screencast/tests/stream.rs): the compositor and PipeWire are here
@@ -51,8 +59,16 @@ jobs:
             [ "$try" = 3 ] || sleep 20
           done
           [ -d "$db/.git" ] || failed="$failed advisory-db(fetch)"
+          checked=0
           for d in packages/*/; do
             [ -f "$d/Cargo.toml" ] || continue
+            part=others
+            if grep -qx 'name = "egui"' "$d/Cargo.lock"; then
+              case "$(basename "$d")" in [a-m]*) part=windows-1 ;; *) part=windows-2 ;; esac
+            fi
+            [ "$part" = "${{ matrix.part }}" ] || continue
+            echo "== $d"
+            checked=$((checked + 1))
             # formatting (rustfmt.toml at the top) and lints: the debt cleared on 2026-11-11 must not come back
             (cd "$d" && cargo fmt --check) || failed="$failed $d(fmt)"
             (cd "$d" && cargo clippy --quiet --all-targets -- -D warnings) || failed="$failed $d(clippy)"
@@ -61,8 +77,10 @@ jobs:
             # 0.7, the newest, in the compositor; nothing here calls swap_columns. Revisit when smithay drops cgmath.
             # RUSTSEC-2026-0543: chrono is unmaintained (no vulnerability); it comes with `trash` 5.2 in Minos (moving files to
             # the trash). Revisit when trash drops chrono, or write Minos's own trash (the freedesktop spec is small).
-            if [ -d "$db/.git" ]; then (cd "$d" && ~/.cargo/bin/cargo-audit audit --db "$db" --no-fetch -D warnings --ignore RUSTSEC-2024-0436 --ignore RUSTSEC-2026-0192 --ignore RUSTSEC-2026-0370 --ignore RUSTSEC-2026-0371 --ignore RUSTSEC-2026-0372 --ignore RUSTSEC-2026-0196 --ignore RUSTSEC-2026-0197 --ignore RUSTSEC-2026-0543) || failed="$failed $d(audit)"; fi
+            if [ -d "$db/.git" ]; then (cd "$d" && cargo-audit audit --db "$db" --no-fetch -D warnings --ignore RUSTSEC-2024-0436 --ignore RUSTSEC-2026-0192 --ignore RUSTSEC-2026-0370 --ignore RUSTSEC-2026-0371 --ignore RUSTSEC-2026-0372 --ignore RUSTSEC-2026-0196 --ignore RUSTSEC-2026-0197 --ignore RUSTSEC-2026-0543) || failed="$failed $d(audit)"; fi
           done
+          echo "$checked crates"
+          [ "$checked" -gt 0 ] || failed="$failed nothing-was-checked"
           [ -z "$failed" ] || { echo "failed:$failed"; exit 1; }
   # The panel in a headless sway, building new pictures over and over (pop-ups, toasts, the screen changing size): the buffers it
   # leaves with the compositor must not pile up. Fails on a buffer that is dropped without being destroyed (the 4 GB of 2026-11-09).
