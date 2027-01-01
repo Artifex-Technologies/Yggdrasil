@@ -2,7 +2,12 @@
 //! tab and selection, and green / amber / red drive-usage bars. The light palette is a plain
 //! counterpart, not a design of its own.
 
-use eframe::egui::{self, Color32, CornerRadius};
+use eframe::egui::{
+    self,
+    theme::{DefaultStyle, StyleProvider},
+    widget_style::{StyleArgs, TextEditStyle, WidgetState},
+    Color32, CornerRadius,
+};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use yggdrasil_conf::scheme::{Scheme, SCHEMES};
 
@@ -341,6 +346,25 @@ pub fn edges(ui: &mut egui::Ui) {
     }
 }
 
+/// A text box as egui draws it, but with the accent around it while it is in use: egui takes that line from the same setting as the
+/// letters of selected text (YGG-830).
+struct TextBox {
+    text: Color32,
+    accent: Color32,
+}
+
+impl StyleProvider<TextEditStyle> for TextBox {
+    fn style(&mut self, args: &StyleArgs<'_>) -> TextEditStyle {
+        let mut style: TextEditStyle = DefaultStyle.style(args);
+        let line = &mut style.atom_layout.frame.stroke;
+        // (not where a page has its own colours for what is selected)
+        if args.state == WidgetState::Active && *line == args.style.visuals.selection.stroke && line.color == self.text {
+            line.color = self.accent;
+        }
+        style
+    }
+}
+
 pub fn apply(ctx: &egui::Context, dark: bool, accent: Option<[u8; 3]>) {
     apply_opacity(ctx, dark, accent, 100)
 }
@@ -352,6 +376,7 @@ pub fn apply_opacity(ctx: &egui::Context, dark: bool, accent: Option<[u8; 3]>, p
     ctx.data_mut(|d| d.insert_temp(egui::Id::unique(LOOK_ID), (dark, accent, pct)));
     let p = palette_for(dark, accent).translucent(pct);
     ctx.set_theme(if dark { egui::Theme::Dark } else { egui::Theme::Light });
+    ctx.replace_widget_theme::<TextEditStyle>(TextBox { text: p.text, accent: p.accent });
     ctx.all_styles_mut(|style| {
         let v = &mut style.visuals;
         // egui's own marks and lines first: this is done again when the look is changed, and the other look's would stay
@@ -370,7 +395,8 @@ pub fn apply_opacity(ctx: &egui::Context, dark: bool, accent: Option<[u8; 3]>, p
         v.faint_bg_color = p.row_alt;
         v.window_stroke = egui::Stroke::new(1.0, p.border);
         v.selection.bg_fill = p.select;
-        v.selection.stroke = egui::Stroke::new(1.0, p.accent);
+        // (the letters of selected text. The accent is no colour for them: the selection is mixed from it)
+        v.selection.stroke = egui::Stroke::new(1.0, p.text);
         v.override_text_color = Some(p.text);
         let r = CornerRadius::same(7);
         for w in
@@ -672,6 +698,65 @@ mod tests {
                 assert!(line.width >= 1.0 && line.color != v.window_fill && line.color != v.extreme_bg_color);
             });
             out.textures_delta.clear();
+        }
+    }
+
+    /// YGG-830: selected text had the accent's colour on a ground mixed from the accent, 2.6:1 for the usual one. The line around the
+    /// text box in use has the accent still.
+    #[test]
+    fn selected_text_reads_and_its_box_keeps_the_accent() {
+        use super::*;
+        // (those that Settings offers, and a few more)
+        let offered = [
+            [124, 84, 214],
+            [0x74, 0x53, 0x99],
+            [61, 132, 245],
+            [38, 162, 158],
+            [52, 168, 83],
+            [0x00, 0x7b, 0x43],
+            [230, 176, 30],
+            [240, 120, 40],
+            [0xeb, 0x61, 0x01],
+            [224, 60, 70],
+            [0xb7, 0x28, 0x2e],
+            [101, 0, 11],
+            [220, 90, 160],
+            [255, 255, 255],
+        ];
+        let accents =
+            offered.map(Some).into_iter().chain([None, Some([255; 3]), Some([128; 3]), Some([255, 230, 0]), Some([0x65, 0, 0x0b])]);
+        for (dark, accent) in accents.flat_map(|a| [(true, a), (false, a)]) {
+            let ctx = egui::Context::default();
+            apply(&ctx, dark, accent);
+            let p = palette_for(dark, accent);
+            let (id, mut text) = (egui::Id::unique("box"), "selected".to_string());
+            let mut shapes = vec![];
+            for _ in 0..3 {
+                let mut out = ctx.run_ui(Default::default(), |ui| {
+                    ui.memory_mut(|m| m.request_focus(id));
+                    let mut state = egui::TextEdit::load_state(ui.ctx(), id).unwrap_or_default();
+                    let all = egui::text::CCursorRange::two(egui::text::CCursor::new(0), egui::text::CCursor::new(8));
+                    state.cursor.set_char_range(Some(all));
+                    state.store(ui.ctx(), id);
+                    ui.add(egui::TextEdit::singleline(&mut text).id(id));
+                });
+                out.textures_delta.clear();
+                shapes = out.shapes;
+            }
+            let (mut letters, mut line) = (None, None);
+            for s in &shapes {
+                match &s.shape {
+                    egui::Shape::Text(t) => {
+                        let v = &t.galley.rows[0].visuals;
+                        letters = Some(v.mesh.vertices[v.glyph_vertex_range.start].color);
+                    }
+                    egui::Shape::Rect(r) if r.stroke.width > 0.0 => line = Some(r.stroke.color),
+                    _ => {}
+                }
+            }
+            assert_eq!((letters, line), (Some(p.text), Some(p.accent)), "{accent:?}, dark {dark}");
+            let r = contrast(p.text, p.select);
+            assert!(r >= yggdrasil_conf::contrast::STATUS, "{accent:?}, dark {dark}: {r:.2}:1");
         }
     }
 
