@@ -3,6 +3,7 @@
 
 use std::collections::HashSet;
 
+use crate::plan::{BOOT_ROLE, ESP_ROLE};
 use crate::py::{decode, universal, Fail, R};
 
 pub const INTEGRATION_DIRS: [&str; 2] = ["/usr/share/yggdrasil/integrations", "/etc/yggdrasil/integrations"];
@@ -149,6 +150,9 @@ pub struct Os {
     pub secure_boot: bool,
     /// `boot_loader = systemd-boot`: systemd-boot instead of GRUB.
     pub boot_loader: Loader,
+    /// `on_root`: the mount points (of those a plan may name, `plan::MOUNTS`) that get no partition of their own, since the OS's snapshots of /
+    /// or its package database count on what is in them.
+    pub on_root: Vec<String>,
     /// `updates = yes`: the updates since the medium was made are fetched while the install goes on (updates.rs).
     pub updates: bool,
 }
@@ -189,6 +193,7 @@ impl Default for Os {
             .collect(),
             secure_boot: false,
             boot_loader: Loader::Grub,
+            on_root: vec![],
             updates: false,
         }
     }
@@ -255,6 +260,8 @@ pub fn configure(conf: &Conf, release: &Conf, env_sfs: Option<&str>, env_target:
     os.grub_defaults.push(("GRUB_DISTRIBUTOR".into(), os.name.clone()));
     os.secure_boot = conf.get("secure_boot") == Some("yes");
     os.updates = conf.get("updates") == Some("yes");
+    let optional = |mount: &&str| crate::plan::formats_of(mount).is_some() && !["/", ESP_ROLE, BOOT_ROLE, "swap"].contains(mount);
+    os.on_root = pycompat::split(conf.text("on_root")).into_iter().filter(optional).map(str::to_string).collect();
     if conf.get("boot_loader") == Some("systemd-boot") {
         os.boot_loader = Loader::SystemdBoot;
     }
@@ -317,6 +324,7 @@ mod tests {
             ("first_login", "/var/lib/n/first.json"),
             ("base_packages", "/usr/share/n/packages.base"),
             ("boot_files_from_medium", "memtest86+-efi ../x Bad"),
+            ("on_root", "/var /opt / /boot/efi /boot swap /usr var"),
         ]);
         let os = configure(&conf, &release, None, None).unwrap();
         assert_eq!((os.name.as_str(), os.id.as_str()), ("LykanOS", "lykanos"));
@@ -331,6 +339,7 @@ mod tests {
         assert_eq!(os.first_login_file.as_deref(), Some("/var/lib/n/first.json"));
         assert_eq!(os.base_packages_file.as_deref(), Some("/usr/share/n/packages.base"));
         assert_eq!(os.boot_files_from_medium, ["memtest86+-efi"], "package names only");
+        assert_eq!(os.on_root, ["/var", "/opt"], "mount points that a plan may name and that no system needs");
         assert_eq!(os.grub_defaults.last().unwrap(), &("GRUB_DISTRIBUTOR".to_string(), "LykanOS".to_string()));
         let os = configure(&Conf::default(), &Conf::from_pairs(&[("NAME", "Labyrinth OS"), ("ID", "labyrinth")]), None, None).unwrap();
         assert_eq!(os.name, "Labyrinth", "os-release's name without the ' OS'");
@@ -375,7 +384,7 @@ mod tests {
         assert_eq!((os.name.as_str(), os.id.as_str()), ("Linux", "linux"));
         assert_eq!(os.cleanup, None);
         assert_eq!(os.browsers_file, None);
-        assert!(os.boot_files_from_medium.is_empty());
+        assert!(os.boot_files_from_medium.is_empty() && os.on_root.is_empty());
         assert!(!os.secure_boot, "no Secure Boot set-up unless the OS asks");
         assert_eq!(
             configure(&Conf::from_pairs(&[("min_size_gb", "\u{b2}")]), &Conf::default(), None, None),

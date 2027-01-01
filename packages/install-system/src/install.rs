@@ -80,8 +80,8 @@ pub struct Host {
     pub cmdline: String,
     /// the live system's package keyring (/etc/pacman.d/gnupg), which archiso's pacman-init.service makes at each start
     pub pacman_gnupg: String,
-    /// a root-only folder in memory that holds an encrypted disk's install key: with GRUB until the new system has it (step
-    /// 6), with systemd-boot until its key slot is removed (the end of step 9); or until the install stops
+    /// a root-only folder in memory that holds the key files of an encrypted system's partitions: that of / with GRUB until the new system has
+    /// it (step 6), with systemd-boot until its key slot is removed (the end of step 9), the others' until then or the install's end
     pub keys: String,
     /// the live system's /etc/mkinitcpio.conf, the medium's own: whether its start-up images are built with systemd (step 1)
     pub mkinitcpio_conf: String,
@@ -190,14 +190,17 @@ pub struct Ctx<'a> {
     pub layout: Layout,
     /// Whether the live system's /dev or /run/udev has been bound into the new system (unmount_all() then takes care).
     pub bound: bool,
-    /// Whether the new system's encryption was opened (unmount_all() then says when it could not close it).
-    pub opened: bool,
+    /// What the install encrypted and opened: the name under /dev/mapper and the partition, that of / among them (unmount_all() closes
+    /// them, and says which it could not close).
+    pub opened: Vec<(String, String)>,
     /// Where the new system's own file systems were mounted (its /, then each partition of its own under it): what
     /// unmount_all() writes to the disks before it unmounts.
     pub mounted: Vec<String>,
     /// The disks of a plan with more than one (YGG-310), and those of them that were changed: for the words of a failure (`on_disk`).
     disks: Vec<String>,
     changed: Vec<String>,
+    /// The plan's disks that have a GPT, as step 1 found them (`types_of_kept`).
+    gpt: Vec<String>,
     /// The clock from the program's start, and what each step took (timing.rs).
     pub timing: Timing,
     /// How far the step is, while it is the followed one (progress.rs).
@@ -563,6 +566,38 @@ pub fn console_keymap(layout: &str, variant: &str, root: &str) -> R<String> {
 /// A partition's use in the install: its device (a node sfdisk named, or the plan's own), mount point and file system to make.
 type Use = (Py, String, Option<String>);
 
+/// The name that each partition of a plan is opened by when the system is encrypted (`uses`: its role, and whether it is formatted), or
+/// None: every one that is formatted is encrypted, but for the EFI partition and the boot partition, which the firmware or systemd-boot
+/// reads (YGG-785). `mapper`: that of /. The first swap partition is <id>-swap, the next <id>-swap2.
+fn crypt_names<'a>(id: &str, mapper: &str, uses: impl Iterator<Item = (&'a str, bool)>) -> Vec<Option<String>> {
+    let mut swaps = 0;
+    uses.map(|(role, formatted)| match role {
+        _ if !formatted => None,
+        ESP_ROLE | BOOT_ROLE => None,
+        "/" => Some(mapper.to_string()),
+        "swap" => {
+            swaps += 1;
+            Some(if swaps == 1 { format!("{id}-swap") } else { format!("{id}-swap{swaps}") })
+        }
+        _ => Some(format!("{id}{}", role.replace('/', "-"))),
+    })
+    .collect()
+}
+
+/// Whether an opened encryption's NAME is one that `crypt_names` gives.
+fn is_crypt_name(id: &str, mapper: &str, name: &str) -> bool {
+    let role = name.strip_prefix(id).and_then(|role| role.strip_prefix('-')).unwrap_or("");
+    let swap = role.strip_prefix("swap").is_some_and(|n| n.bytes().all(|b| b.is_ascii_digit()));
+    name == mapper || swap || ["home", "var", "srv", "opt"].contains(&role)
+}
+
+/// Where an opened encryption is, by its name.
+const MAPPER: &str = "/dev/mapper/";
+/// Where the new system keeps the key files of its encrypted partitions beside /.
+const CRYPT_KEYS: &str = "/etc/cryptsetup-keys.d";
+/// The LUKS2 token that marks slot 0 of such a partition as its key file's (docs/CONTRACTS.md).
+const KEY_FILE_MARK: &str = r#"{"type":"yggdrasil-keyfile","keyslots":["0"]}"#;
+
 /// How long `timeout` lets the look at a FAT file system take, in seconds, and its exit code when it ended it. A sound EFI partition takes
 /// a few milliseconds, a sound one of 32 GB half a second.
 const FAT_LOOK: &str = "60";
@@ -590,10 +625,11 @@ impl<'a> Ctx<'a> {
             sys,
             layout,
             bound: false,
-            opened: false,
+            opened: vec![],
             mounted: vec![],
             disks: vec![],
             changed: vec![],
+            gpt: vec![],
             timing,
             progress: None,
             said: Default::default(),
@@ -974,9 +1010,9 @@ impl<'a> Ctx<'a> {
             .then(|| format!("this computer started without UEFI; {} installs on UEFI computers only (turn off Legacy/CSM)", self.os.name))
     }
 
-    /// Step 1's checks, which change nothing: UEFI, the image, the medium's check, the disk (it exists, big enough, nothing of it
-    /// mounted, a manual layout that fits, Windows' partition readable). `install` runs them as its first step, and
-    /// `--preflight` before the window asks its question about the disk.
+    /// Step 1's checks, which change nothing on a disk (`close_left_open` closes what an earlier try left open): UEFI, the image, the
+    /// medium's check, the disk (it exists, big enough, nothing of it mounted, a manual layout that fits, Windows' partition readable).
+    /// `install` runs them as its first step, and `--preflight` before the window asks its question about the disk.
     pub(crate) fn preflight(&mut self, p: &Py) -> R<()> {
         let name = self.os.name.clone();
         if let Some(problem) = self.uefi_problem() {
@@ -1019,6 +1055,8 @@ impl<'a> Ctx<'a> {
                 ));
             }
         }
+        self.gpt = chosen.iter().filter(|d| d.table.as_str() == Some("gpt")).map(|d| d.path.py_str()).collect();
+        self.close_left_open(p)?;
         if !chosen[0].big_enough {
             return stop(format!("{disk} is too small: {name} needs at least {} GB", floor_div(self.os.min_bytes, GIB)?));
         }
@@ -1026,6 +1064,9 @@ impl<'a> Ctx<'a> {
             let mounted = self.capture(&["lsblk", "-nr", "-o", "MOUNTPOINTS", &disk], true)?;
             if !pycompat::split(&mounted).is_empty() {
                 return stop(format!("something on {disk} is in use (mounted); close it first"));
+            }
+            if self.sys.held(&disk) {
+                return stop(in_use(&disk));
             }
         } else {
             // Windows' partition to be shrunk (YGG-309): read again as root now, before anything on the disk changes
@@ -1060,9 +1101,7 @@ impl<'a> Ctx<'a> {
             // what something holds refuses its change, and by then others could have been changed
             for dev in to_be_free(p, &chosen) {
                 if self.sys.held(&dev) {
-                    return stop(format!(
-                        "{dev} is in use (something on it is open: an encrypted partition, an LVM or a RAID, say); nothing was changed"
-                    ));
+                    return stop(in_use(&dev));
                 }
             }
             self.kept_fat_can_be_checked(p, &chosen)?;
@@ -1070,6 +1109,28 @@ impl<'a> Ctx<'a> {
         // Secure Boot's state, for the log (YGG-266): reported only, the install does the same either way
         let secure_boot = yggdrasil_conf::secure_boot::state(std::path::Path::new(&format!("{}/efivars", self.host.efi)));
         self.say("INFO", secure_boot.words())
+    }
+
+    /// Closes what an earlier try of this installer left open (one that was killed, say): it holds its disk, which cannot be changed then, or
+    /// a name that the new system needs. One that is in use stays open: that stops the install here when the plan P needs its name, and
+    /// when it is on a disk that P changes the look at those does (`held`).
+    fn close_left_open(&mut self, p: &Py) -> R<()> {
+        let mut open = py::listdir(&format!("{}/mapper", self.host.dev)).unwrap_or_default();
+        open.retain(|name| is_crypt_name(&self.os.id, &self.os.mapper, name));
+        open.sort();
+        let uses = p.at("use").as_list().unwrap_or(&[]).iter();
+        let uses = uses.map(|u| (u.at("mount").as_str().unwrap_or(""), u.at("format").truthy()));
+        let needed = crypt_names(&self.os.id, &self.os.mapper, uses.chain([("/", p.at("mode").as_str() == Some("erase"))]));
+        for name in open {
+            if self.run(&strings(&["cryptsetup", "close", &name]), None, false)?.code == 0 {
+                self.say("INFO", &format!("closed {name}, an encrypted partition that was still open"))?;
+            } else if p.at("encrypt").truthy() && needed.contains(&Some(name.clone())) {
+                return stop(format!(
+                    "an encrypted partition is open and in use as {name}, a name that the new system needs; nothing was changed. Close what uses it, or restart the computer, and install again"
+                ));
+            }
+        }
+        Ok(())
     }
 
     /// Whether the check that `format_and_mount` gives each FAT file system the plan keeps on its DISKS comes to its end. On one kind of
@@ -1132,8 +1193,9 @@ impl<'a> Ctx<'a> {
         Ok(crate::disks::Mbr { sector, extended_end })
     }
 
-    /// Which disk of a plan with more than one `dev` is, or is on (the encrypted / is on the first). None with one disk.
+    /// Which disk of a plan with more than one `dev` is, or is on, also when it is an opened encryption's name. None with one disk.
     fn disk_with(&self, dev: &str) -> Option<String> {
+        let dev = self.opened.iter().find(|(name, _)| dev.strip_prefix(MAPPER) == Some(name)).map_or(dev, |(_, part)| part);
         let disks: Vec<&str> = self.disks.iter().map(String::as_str).collect();
         let on = disks.iter().copied().find(|d| *d == dev).or_else(|| disk_of(dev, &disks));
         on.or(disks.first().copied()).map(str::to_string)
@@ -1182,7 +1244,7 @@ impl<'a> Ctx<'a> {
         }
         let mut made = vec![];
         for (changes, disk) in on_disks(p).zip(paths.iter().copied()) {
-            let done = self.change_table(changes, disk, &mut made);
+            let done = self.change_table(changes, disk, p.at("encrypt").truthy(), &mut made);
             if self.on_disk(disk, done)? {
                 self.was_changed(disk);
             }
@@ -1224,7 +1286,7 @@ impl<'a> Ctx<'a> {
 
     /// The partition table of DISK changed as the plan's `changes` there say: made new, or partitions deleted, then the new partitions,
     /// which go to `made`. Whether anything was changed.
-    fn change_table(&mut self, changes: &Py, disk: &str, made: &mut Vec<(String, Py)>) -> R<bool> {
+    fn change_table(&mut self, changes: &Py, disk: &str, encrypt: bool, made: &mut Vec<(String, Py)>) -> R<bool> {
         // a number given twice is deleted once
         let mut numbers: Vec<Int> = changes
             .at("delete")
@@ -1256,7 +1318,8 @@ impl<'a> Ctx<'a> {
             let kind = match c.at("kind").as_str() {
                 Some("efi") => "uefi",
                 Some("xbootldr") => crate::disks::XBOOTLDR,
-                Some("swap") => "swap",
+                // (an encrypted one has the plain type: `types_of_kept`)
+                Some("swap") if !encrypt => "swap",
                 _ => "linux",
             };
             let size = floor_div(c.at("size").whole().unwrap_or(0), ss)?;
@@ -1292,6 +1355,11 @@ impl<'a> Ctx<'a> {
             let kind = match mount {
                 Some(ESP_ROLE) => "uefi",
                 Some(BOOT_ROLE) => crate::disks::XBOOTLDR,
+                // to be encrypted: with the type of a home, server data or swap partition, systemd would open it by itself as well,
+                // under a name of its own and with a question for its password (systemd-gpt-auto-generator, which looks at a GPT only)
+                Some(_) if p.at("encrypt").truthy() && disk_of(&partname, paths).is_some_and(|d| self.gpt.iter().any(|g| g == d)) => {
+                    "linux"
+                }
                 _ => continue,
             };
             if index(u, "format")?.truthy() && !partname.starts_with("new:") {
@@ -1299,7 +1367,7 @@ impl<'a> Ctx<'a> {
                     return stop(format!("{partname} has no partition number"));
                 };
                 let argv = strings(&["sfdisk", "--part-type", disk, number_of(&partname), kind]);
-                let done = self.run(&argv, None, kind == crate::disks::XBOOTLDR);
+                let done = self.run(&argv, None, kind != "uefi");
                 self.on_disk(disk, done)?;
                 self.was_changed(disk);
             }
@@ -1307,15 +1375,17 @@ impl<'a> Ctx<'a> {
         Ok(())
     }
 
-    fn encrypt(&mut self, dev: &str, password: &str) -> R<String> {
+    /// Encrypts the partition `dev` and opens it as `name`: its key file, and the disk's `password` as a second way in. Returns the
+    /// opened device.
+    fn encrypt(&mut self, dev: &str, name: &str, password: Option<&str>) -> R<String> {
         // The old contents first: luksFormat writes only its header, and mkfs's TRIM inside the encryption does not reach
         // the drive, so whatever was on the partition before stayed readable on the raw disk. A drive without discard (a
         // hard disk) keeps it; that is said, and the install goes on.
         let r = self.run(&strings(&["blkdiscard", "-f", dev]), None, false)?;
         if r.code == 0 {
-            self.say("INFO", "the partition's old contents discarded before encrypting")?;
+            self.say("INFO", &format!("the old contents of {dev} discarded before encrypting"))?;
         } else {
-            self.say("INFO", "the drive does not discard: the partition's old contents stay under the encryption")?;
+            self.say("INFO", &format!("the drive does not discard: the old contents of {dev} stay under the encryption"))?;
         }
         // LUKS2, two key slots, the key file's first. Slot 0 opens with a random key file: 32768 random bits, so PBKDF2 at its
         // minimum of 1000 rounds (made in 0.05 s, opened at once). No guessing cost helps a key nobody can guess. Slot 1 is the
@@ -1330,8 +1400,14 @@ impl<'a> Ctx<'a> {
         // systemd-boot: only the start-up image asks for the password (sd-encrypt, from /etc/crypttab), so its slot has
         // cryptsetup's own threads and memory (up to four and 1 GiB). The key file is the install's own: it opens the disk
         // until the end of step 9, when its slot is removed (`remove_install_key`), and never goes into the new system.
-        let key = self.new_key_file()?;
-        let label = format!("{}-crypt", self.os.name.replace(' ', "_"));
+        // Every other partition is opened by its key file at each start, from the opened / (`encryption_setup`): slot 0 stays. The
+        // password's slot there opens it when / is lost or another system is installed, never at a start, so it has cryptsetup's own
+        // threads and memory with either boot loader. Swap has none: nothing on it is worth opening elsewhere.
+        let system = name == self.os.mapper;
+        let key = self.new_key_file(name)?;
+        let os_name = self.os.name.replace(' ', "_");
+        let role = name.strip_prefix(&self.os.id).filter(|_| !system).unwrap_or("");
+        let label = format!("{os_name}{role}-crypt");
         self.run(
             &strings(&[
                 "cryptsetup",
@@ -1352,26 +1428,32 @@ impl<'a> Ctx<'a> {
             None,
             true,
         )?;
-        let mut add = strings(&["cryptsetup", "luksAddKey", "--batch-mode", "--pbkdf", "argon2id"]);
-        if self.os.boot_loader == Loader::Grub {
-            add.extend(strings(&["--pbkdf-parallel", "1", "--pbkdf-memory", "524288"]));
+        if !system {
+            // The slot's mark, since a key file's slot looks like others (systemd-cryptenroll makes a recovery key's with 1000 rounds of
+            // PBKDF2 too): an install that keeps the partition may remove the slots marked so, whose keys went with the old /, and no other.
+            self.run(&strings(&["cryptsetup", "token", "import", dev]), Some(KEY_FILE_MARK), true)?;
         }
-        add.extend(strings(&["--iter-time", "2000", "--key-file", &key, dev, "-"]));
-        self.run(&add, Some(password), true)?;
-        let mapper = self.os.mapper.clone();
-        self.run(&strings(&["cryptsetup", "open", "--key-file", &key, dev, &mapper]), None, true)?;
-        self.opened = true;
-        Ok(format!("/dev/mapper/{mapper}"))
+        if let Some(password) = password {
+            let mut add = strings(&["cryptsetup", "luksAddKey", "--batch-mode", "--pbkdf", "argon2id"]);
+            if system && self.os.boot_loader == Loader::Grub {
+                add.extend(strings(&["--pbkdf-parallel", "1", "--pbkdf-memory", "524288"]));
+            }
+            add.extend(strings(&["--iter-time", "2000", "--key-file", &key, dev, "-"]));
+            self.run(&add, Some(password), true)?;
+        }
+        self.run(&strings(&["cryptsetup", "open", "--key-file", &key, dev, name]), None, true)?;
+        self.opened.push((name.to_string(), dev.to_string()));
+        Ok(format!("{MAPPER}{name}"))
     }
 
     pub(crate) fn uuid_of(&mut self, dev: &str) -> R<String> {
         Ok(pycompat::strip(&self.capture(&["blkid", "-s", "UUID", "-o", "value", dev], true)?).to_string())
     }
 
-    /// How /etc/fstab names the file system on DEV. The encrypted disk goes by its name once it is opened, which nothing else has: a
+    /// How /etc/fstab names the file system on DEV. An encrypted partition goes by its name once it is opened, which nothing else has: a
     /// UUID can be given to a USB stick as well, and udev's link of that name then leads to whichever of the two it saw last.
     fn in_fstab(&mut self, dev: &str) -> R<String> {
-        if self.opened && dev == format!("/dev/mapper/{}", self.os.mapper) {
+        if self.opened.iter().any(|(name, _)| dev.strip_prefix(MAPPER) == Some(name)) {
             return Ok(dev.to_string());
         }
         Ok(format!("UUID={}", self.uuid_of(dev)?))
@@ -1458,13 +1540,13 @@ impl<'a> Ctx<'a> {
             } else {
                 "noatime"
             };
-            let u = self.uuid_of(&dev)?;
-            fstab.push(format!("UUID={u} {mount} {fs} {opts} 0 {}", if fs == "btrfs" { 0 } else { 2 }));
+            let named = self.in_fstab(&dev)?;
+            fstab.push(format!("{named} {mount} {fs} {opts} 0 {}", if fs == "btrfs" { 0 } else { 2 }));
         }
         for (dev, mount, _) in uses {
             if mount == "swap" {
-                let u = self.uuid_of(&arg(dev)?)?;
-                fstab.push(format!("UUID={u} none swap defaults 0 0"));
+                let named = self.in_fstab(&arg(dev)?)?;
+                fstab.push(format!("{named} none swap defaults 0 0"));
             }
         }
         Ok(fstab)
@@ -2112,16 +2194,24 @@ impl<'a> Ctx<'a> {
         Ok(Some((comps, plan)))
     }
 
-    /// The install key's path: an encrypted disk's key file, in a root-only folder in memory.
+    /// The install key's path: the key file of the encrypted /, in a root-only folder in memory.
     fn key_file(&self) -> String {
-        py::join(&self.host.keys, "crypto_keyfile.bin")
+        self.key_file_of(&self.os.mapper)
     }
 
-    /// An encrypted disk's key file, made before the disk: 4096 random bytes in a root-only folder in memory.
-    fn new_key_file(&mut self) -> R<String> {
+    /// The path in memory of the key file of the partition that is opened as `name`.
+    fn key_file_of(&self, name: &str) -> String {
+        if name == self.os.mapper {
+            return py::join(&self.host.keys, "crypto_keyfile.bin");
+        }
+        py::join(&self.host.keys, &format!("{name}.key"))
+    }
+
+    /// The key file of the partition that is opened as `name`, made before its encryption: 4096 random bytes in a root-only folder in memory.
+    fn new_key_file(&mut self, name: &str) -> R<String> {
         py::makedirs(&self.host.keys)?;
         py::chmod(&self.host.keys, 0o700)?;
-        let key = self.key_file();
+        let key = self.key_file_of(name);
         let bytes = self.sys.random(4096);
         std::fs::write(&key, bytes).map_err(|e| py::oserror(&e, &key))?;
         py::chmod(&key, 0o400)?;
@@ -2133,26 +2223,47 @@ impl<'a> Ctx<'a> {
     /// start-up image asks for the password itself, for the disk /etc/crypttab names (`luks`, by its LUKS UUID; sd-encrypt
     /// copies the lines marked x-initrd.attach into every image); no key goes into the new system, and the install key stays
     /// in memory until its slot is removed (`remove_install_key`).
+    /// The partitions beside / are opened after it, from /etc/crypttab with their key files on it: without x-initrd.attach, so neither
+    /// their lines nor their keys get into a start-up image.
     fn encryption_setup(&mut self, luks: &str) -> R<()> {
+        let mut lines = vec![];
+        if self.os.boot_loader == Loader::SystemdBoot {
+            let uuid = self.uuid_of(luks)?;
+            lines.push(format!("{} UUID={uuid} none x-initrd.attach", self.os.mapper));
+        }
+        let beside: Vec<_> = self.opened.iter().filter(|(name, _)| *name != self.os.mapper).cloned().collect();
+        if !beside.is_empty() {
+            let keys = self.t(CRYPT_KEYS);
+            py::makedirs(&keys)?;
+            py::chmod(&keys, 0o700)?;
+        }
+        for (name, part) in beside {
+            let (from, key) = (self.key_file_of(&name), format!("{CRYPT_KEYS}/{name}.key"));
+            let to = self.t(&key);
+            write_bytes(&to, &std::fs::read(&from).map_err(|e| py::oserror(&e, &from))?)?;
+            py::chmod(&to, 0o400)?;
+            // swap has no password: without `headless` a start that finds its key file gone would ask for one, and wait for ever
+            let options = if name.starts_with(&format!("{}-swap", self.os.id)) { " headless" } else { "" };
+            lines.push(format!("{name} UUID={} {key}{options}", self.uuid_of(&part)?));
+        }
+        if !lines.is_empty() {
+            let path = self.t("/etc/crypttab");
+            let head = "# Written by yggdrasil-install-system. <name> <device> <key file> <options>";
+            write_bytes(&path, format!("{head}\n{}\n", lines.join("\n")).as_bytes())?;
+            py::chmod(&path, 0o600)?;
+        }
         match self.os.boot_loader {
             Loader::Grub => {
                 let from = self.key_file();
                 let key = self.t("/crypto_keyfile.bin");
                 std::fs::copy(&from, &key).map_err(|e| py::oserror(&e, &key))?;
                 py::chmod(&key, 0o000)?;
-                self.forget_key_file();
+                // the others' stay in memory: the system may have to be made a second time (`updates_broke_off`)
+                let _ = std::fs::remove_file(&from);
+                let _ = std::fs::remove_dir(&self.host.keys);
                 Ok(())
             }
-            Loader::SystemdBoot => {
-                let uuid = self.uuid_of(luks)?;
-                let line = format!("{} UUID={uuid} none x-initrd.attach", self.os.mapper);
-                let path = self.t("/etc/crypttab");
-                write_bytes(
-                    &path,
-                    format!("# Written by yggdrasil-install-system. <name> <device> <key file> <options>\n{line}\n").as_bytes(),
-                )?;
-                py::chmod(&path, 0o600)
-            }
+            Loader::SystemdBoot => Ok(()),
         }
     }
 
@@ -2162,7 +2273,7 @@ impl<'a> Ctx<'a> {
     fn remove_install_key(&mut self, luks: &str) -> R<()> {
         let key = self.key_file();
         let r = self.run(&strings(&["cryptsetup", "luksRemoveKey", "--batch-mode", "--key-file", &key, luks]), None, false)?;
-        self.forget_key_file();
+        self.forget_key_files();
         if r.code != 0 {
             let said = if r.stderr.is_empty() { &r.stdout } else { &r.stderr };
             return stop(format!(
@@ -2173,9 +2284,9 @@ impl<'a> Ctx<'a> {
         self.say("INFO", "the install's own key removed from the encrypted disk: only the password opens it")
     }
 
-    /// The live system's copy of the key file goes once the new system has it (GRUB), once its slot is removed
-    /// (systemd-boot), or once the install stopped.
-    fn forget_key_file(&mut self) {
+    /// The live system's copies of the key files go once the install key's slot is removed (systemd-boot), and when the install ends or
+    /// stops.
+    fn forget_key_files(&mut self) {
         let _ = std::fs::remove_dir_all(&self.host.keys);
     }
 
@@ -2296,6 +2407,10 @@ fi
                     format!("root=/dev/mapper/{mapper}"),
                 ]);
             }
+        }
+        // systemd would hibernate into an encrypted swap partition, but the start-up image has no key for it: nothing could resume
+        if self.opened.iter().any(|(name, _)| name.strip_prefix(&self.os.id).is_some_and(|role| role.starts_with("-swap"))) {
+            options.push("noresume".to_string());
         }
         let mut values = self.os.grub_defaults.clone();
         values.push(("GRUB_CMDLINE_LINUX_DEFAULT".into(), format!("'{}'", options.join(" "))));
@@ -2595,7 +2710,7 @@ fi
     /// key still in memory (an install that stopped) is forgotten.
     pub fn unmount_all(&mut self) -> R<Option<String>> {
         self.end_updates();
-        self.forget_key_file();
+        self.forget_key_files();
         // an install that stopped in the followed step is no longer getting anywhere
         self.progress = None;
         let target = self.os.target.clone();
@@ -2605,16 +2720,24 @@ fi
             argv.extend(self.mounted.iter().cloned());
             self.run(&argv, None, false)?;
         }
-        let mapper = self.os.mapper.clone();
-        let left_open = format!("the new system's encryption ({mapper}) stays open until the computer restarts");
+        let left_open = |names: &[String]| {
+            (!names.is_empty())
+                .then(|| format!("the new system's encryption ({}) stays open until the computer restarts", names.join(", ")))
+        };
+        let opened: Vec<String> = self.opened.iter().map(|(name, _)| name.clone()).collect();
         if self.bound && self.run(&strings(&["mount", "--make-rslave", &target]), None, false)?.code != 0 {
-            return Ok(self.opened.then_some(left_open));
+            return Ok(left_open(&opened));
         }
         if self.run(&strings(&["umount", "-R", &target]), None, false)?.code != 0 {
             self.run(&strings(&["umount", "-R", "-l", &target]), None, false)?;
         }
-        let closed = self.run(&strings(&["cryptsetup", "close", &mapper]), None, false)?.code == 0;
-        Ok((self.opened && !closed).then_some(left_open))
+        let mut left = vec![];
+        for name in opened.iter().rev() {
+            if self.run(&strings(&["cryptsetup", "close", name]), None, false)?.code != 0 {
+                left.push(name.clone());
+            }
+        }
+        Ok(left_open(&left))
     }
 
     /// Steps 4 to 7: the disk formatted and mounted, the system copied, set up, and able to start; whether Secure Boot is set up
@@ -2750,20 +2873,24 @@ fi
         self.step(3)?;
         let encrypted = p.at("encrypt").truthy();
         let password = p.at("encrypt_password").as_str().unwrap_or("").to_string();
-        let mut root = root_part.clone();
         if encrypted {
-            let dev = arg(&root_part)?;
-            self.was_changed(&dev);
-            let done = self.encrypt(&dev, &password);
-            root = s(&self.on_disk(&dev, done)?);
-            for u in plan.iter_mut() {
-                if u.1 == "/" {
-                    u.0 = root.clone();
-                }
+            let names = crypt_names(&self.os.id, &self.os.mapper, plan.iter().map(|u| (u.1.as_str(), u.2.is_some())));
+            for (u, name) in plan.iter_mut().zip(names) {
+                let dev = arg(&u.0)?;
+                let Some(name) = name else {
+                    if u.2.is_none() && u.1 != ESP_ROLE && u.1 != BOOT_ROLE {
+                        self.say("INFO", &format!("{} ({dev}) is kept as it is and not encrypted", u.1))?;
+                    }
+                    continue;
+                };
+                self.was_changed(&dev);
+                let done = self.encrypt(&dev, &name, (u.1 != "swap").then_some(password.as_str()));
+                u.0 = s(&self.on_disk(&dev, done)?);
             }
         } else {
             self.say("INFO", "not encrypted (as chosen)")?;
         }
+        let root = plan.iter().find(|u| u.1 == "/").map_or(root_part.clone(), |u| u.0.clone());
         let work = Work { uses: plan, root, root_part, encrypted };
         let esp_formatted = work.esp_formatted();
         let secure_boot = self.new_system(p, &work, None)?;
@@ -2877,6 +3004,11 @@ fn checked(argv: &[String], r: Output) -> R<Output> {
         return stop(format!("{head} failed: {}", tail_chars(pycompat::strip(said), 400)));
     }
     Ok(r)
+}
+
+/// Why a disk or a partition that something holds stops the install.
+fn in_use(dev: &str) -> String {
+    format!("{dev} is in use (something on it is open: an encrypted partition, an LVM or a RAID, say); nothing was changed. Close it, or restart the computer, and install again")
 }
 
 /// What nothing may hold open when a manual plan's changes begin: each of its `disks` whose table is written anew or gets partitions, and
@@ -3071,7 +3203,13 @@ pub fn manual_fits(p: &Py, disks: &[Disk], loader: Loader) -> R<Option<String>> 
                 }
             }
             BOOT_ROLE => boot_on = Some(place),
-            _ => {}
+            _ => {
+                let made = index(u, "format")?.as_str();
+                let small = made.and_then(|format| crate::disks::small_problem(&mount, format, size, p.at("encrypt").truthy()));
+                if small.is_some() {
+                    return Ok(small);
+                }
+            }
         }
         let holds_boot = mount == BOOT_ROLE || (mount == ESP_ROLE && esp_holds_boot);
         if let Some(problem) = crate::esp::boot_problem(size, mount == ESP_ROLE).filter(|_| holds_boot) {
