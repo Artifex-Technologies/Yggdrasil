@@ -2214,8 +2214,11 @@ impl App {
                 Some(partitions::Beside::Fits { size, after, .. }) => partitions::beside_line(&self.os, *size, *after),
                 Some(partitions::Beside::Shrink { from, to, size, .. }) => partitions::shrink_line(&self.os, *from, *to, *size),
                 Some(partitions::Beside::TooSmall { needs, largest, refused }) => {
-                    let mut what =
-                        format!("Needs {} of free space; the largest on this disk is {}", whole_gb(*needs), human_size(*largest));
+                    let mut what = format!(
+                        "Needs {} of free space; the largest on this disk is {}",
+                        whole_gb(*needs),
+                        partitions::less_than(*largest, *needs)
+                    );
                     if self.probing(&d.path) {
                         what.push_str(". Checking whether Windows' C: can be shrunk to make room");
                     } else if let Some(why) = refused {
@@ -6101,7 +6104,7 @@ mod tests {
             "Make room in Windows first. The largest free space on this disk is 5.0 GB, and installing beside Windows needs 30 GB in \
              one piece. In Windows, turn off Fast Startup (Control Panel > Power Options > Choose what the power buttons do) and \
              hibernation (powercfg /h off, as administrator), so Windows closes its disk fully. Then open Disk Management, \
-             right-click C:, choose Shrink Volume and enter at least 30720 MB. Start from this USB stick again afterwards."
+             right-click C:, choose Shrink Volume and enter at least 30800 MB. Start from this USB stick again afterwards."
         );
     }
 

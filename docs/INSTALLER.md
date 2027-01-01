@@ -226,7 +226,8 @@ manager is on the EFI partition.
 needed and how much there is, Next waits ("Installing beside Windows needs 30 GB of free space: make room in Windows first"),
 and a panel on the page says how to make room in Windows first: turn off Fast Startup (Control Panel > Power Options > Choose
 what the power buttons do) and hibernation (`powercfg /h off`, as administrator), so Windows closes its disk fully; then in
-Disk Management right-click C:, choose Shrink Volume and enter at least the size needed in MB (30720 MB for 30 GB); then start
+Disk Management right-click C:, choose Shrink Volume and enter at least the number of MB it names (30800 for 30 GB: a little more than
+needed, since the free space is counted from one whole MB to another); then start
 from the USB stick again. The panel shows also with Choose partitions, and not once Erase the disk is chosen. Where the
 installer can shrink Windows itself (next paragraph) it does that instead; the panel stays for BitLocker, for a Windows it
 refuses to shrink (the reason above the steps) and while Windows' partition has not been read. `--demo disk-beside-full` and
