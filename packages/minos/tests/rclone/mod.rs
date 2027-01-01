@@ -29,6 +29,9 @@ pub struct Rclone {
     /// The changes that the mount still has to upload, and those of them that are on their way.
     pub queue: Vec<String>,
     pub uploading: Vec<String>,
+    /// How often each of them failed, and those that are up by now.
+    pub tries: u64,
+    pub up: Vec<String>,
     /// When they were let go up, one after the other: the name, and in how many seconds.
     pub expiry: Vec<(String, String)>,
     /// How often an upload is not finished yet when it is asked for, and the files that nothing is said of (or the whole "work:").
@@ -72,8 +75,10 @@ impl Rclone {
         match call {
             "vfs/queue" => {
                 let size = |name: &String| fs::metadata(self.drive.join(name)).map_or(0, |m| m.len());
-                let item = |(i, name): (usize, &String)| json!({"name": name, "id": i + 1, "size": size(name), "uploading": self.uploading.contains(name)});
-                Ok(json!({"queue": self.queue.iter().enumerate().map(item).collect::<Vec<_>>()}))
+                let item = |(i, name): (usize, &String)| json!({"name": name, "id": i + 1, "size": size(name), "tries": self.tries, "uploading": self.uploading.contains(name)});
+                Ok(
+                    json!({"queue": self.queue.iter().enumerate().filter(|(_, name)| !self.up.contains(name)).map(item).collect::<Vec<_>>()}),
+                )
             }
             "vfs/queue-set-expiry" => {
                 let (id, time) = (with["id"].to_str().unwrap().parse::<usize>().unwrap(), with["expiry"].to_str().unwrap());

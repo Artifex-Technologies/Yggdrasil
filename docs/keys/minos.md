@@ -280,7 +280,8 @@ list says so.
   reports no errors, and it can wait for a network folder that does not answer: Cancel ends the wait, and the originals stay.
 - **To a network folder** nothing is flushed, as that could wait for the network: the server has a file when closing it went
   well, and an error there (such as a full quota) counts as a failed copy. **To a cloud folder** (rclone) the copy to be sure of
-  is the one in rclone's cache on this computer; the upload goes on after that.
+  is the one in rclone's cache on this computer; the upload goes on after that. When the disk with that cache is full, the list says
+  so, and the half copy is removed again.
 - **Cancel** stops copying, and what is copied already is still written out, so no file is lost. Cancel again, or while it already
   waits for another job or for the drive to write, ends the wait: the originals of a move stay ("Copied, and the original is
   still there"), a copy says "Maybe not written to the drive yet", and one that was still to replace a file is removed again
@@ -320,8 +321,11 @@ Cloud Storage (packages/clouddrives). Whether Proton Drive was added is read fro
 file at start and when Settings changes something, never on the frame. A mounted drive, or a sync app's folder that is there, opens on a click; a drive that is not mounted is
 greyed and mounts on a click or with right-click > Mount (and opens once it is up); right-click > Unmount, and Manage cloud
 drives opens the Settings page. A green dot is a mounted drive, a red one an error (the tooltip says which). The list follows
-Settings without a restart; whether a drive is mounted is read from the mount table every few seconds on a thread. Once rclone
-has the `proton` remote, only its mount counts as Proton Drive: files that lie in `~/ProtonDrive` while it is off are on this
+Settings without a restart; whether a drive is mounted is read from the mount table every few seconds on a thread. When Proton
+Drive does not start on Connect, Minos says what kept it off: there is no connection, its files are in the way, or its service is
+not installed. It asks for the sign-in again only when none of that is known to be the reason. In the gallery a picture of a cloud
+drive is shown once all of it is on this computer. Until then it has the icon of its kind, since a small picture would have to
+download the whole file. Once rclone has the `proton` remote, only its mount counts as Proton Drive: files that lie in `~/ProtonDrive` while it is off are on this
 computer only, so the row still offers to connect and none of them has a cloud mark. Without that remote, files in the folder are
 a copy that another program keeps, and the row opens it. Code: `src/cloudside.rs`, `proton_place` in `src/places.rs`.
 
@@ -348,8 +352,9 @@ and on its page in Settings:
 - The folder is not empty, and nobody knows for whom its files are. That is so when the folder was deleted and made anew or came
   from another disk with the home folder, and always on a disk that does not keep when a folder was made (NTFS by ntfs-3g). The
   files have to be moved to another folder.
-- It is also the folder of another drive, one of the two is inside the other, or another disk is mounted in it. (Settings adds no
-  drive on the folder of another one, nor on a folder that has something in it.)
+- It is also the folder of another drive, one of the two is inside the other, or another disk is mounted in it. (The disk is a
+  reason in `~/ProtonDrive` too: its files would go into the cloud. Settings adds no drive on the folder of another one, nor on a
+  folder that has something in it.)
 - What waits cannot be set aside: the disk is full, or a permission is missing.
 
 **A drive that was changed by hand** gets none of this: one whose unit has another command than Settings writes or a drop-in of
@@ -395,6 +400,12 @@ data file is moved, the cache record dropped), and goes in beside what the cloud
   has the drive look again. The uploads wait for it: 5 seconds as always, and longer when the cloud answered slowly. A file that
   is saved in the drive waits as long then, until the next start. The small ones go up first, so that no letter waits behind the
   films.
+- **Asked once more.** `resume-uploads` has rclone hold these uploads back, and lets them go a few at a time. Right before that it
+  asks the cloud about each one again. When another computer has saved the file by then, that file is first copied to "name
+  (conflict from ...).ext" in the cloud, and the upload goes up after the copy is known to be there. As long as the cloud gives no
+  answer, or the copy does not arrive, the upload keeps waiting, and it is tried again after longer and longer pauses, five minutes
+  at most. An upload that failed is asked about again before the next try, and so is one that has not begun a minute after it was
+  let go, because other files are before it. What still waits when the drive goes off is asked about at the next start like any other.
 
 **Where they wait.** Nothing is ever copied to be set aside, so what comes from another disk waits on that disk:
 
@@ -410,10 +421,14 @@ along. The same goes for an upload that stays with rclone, as for every save in 
 cloud has it. An earlier version kept uploads to Proton Drive in `~/.cache/minos-parked-uploads`; the next start moves what is
 there.
 
-**When a drive is removed** in Settings, what waits for it is moved to `~/Cloud/NAME (not uploaded)`, so that it does not go into
-the next drive that gets the name. This is a rename too: what is on another disk gets a folder of that name beside the drive's
-folder, or in `~/.cache/rclone`. Settings says how many files these are and where they go. When a drive is added, the same is done
-with what is left of an earlier one of its name.
+**When a drive is removed** in Settings, what waits for it is moved to `~/Cloud/NAME (not uploaded)`, so that it does not go
+into the next drive that gets the name. This is a rename too: what is on another disk gets a folder of that name beside the
+drive's folder, or in `~/.cache/rclone`. Settings says how many files these are and where they go. When a drive is added, the
+same is done with what is left of an earlier one of its name. What rclone's cache still has of a removed drive is deleted after
+that, but only copies of what the cloud has, those whose record says that nothing in them waits. They stay when a program has
+one of them open, and when the drive shares its place in the cache with another one. A drive does that when it is an alias into
+the other one's folder. While that one is on and uploads wait there, Settings does not remove the alias and says which drive to
+unmount first.
 
 **How they get into the drive.** Once the drive is on, `minos-cloud resume-uploads` sends what was set aside straight into the
 cloud. It does not copy the files into the mounted folder: it asks the rclone that runs the mount, by its control connection
@@ -462,7 +477,9 @@ can.
   it. A cloud that shows a new file only after a while is asked again for three minutes before that is said. (What is saved in the
   drive while it is on goes up by rclone alone, and rclone sends it to such a cloud again and again.)
 - **Capitals** (OneDrive, Dropbox, Box): "Notes.txt" and "notes.txt" are one file there, and so Minos takes them for one. A file
-  goes in with the capitals that the cloud has.
+  goes in with the capitals that the cloud has. A copy, a move or a new name in such a drive also counts "Notes.txt" as there when
+  it is asked for "notes.txt", so Minos asks before it replaces it, and what would go there out of the trash stays in the trash.
+  (Other programs do not know this, and neither does the drive's own trash: of two such names in it one replaces the other.)
 - **Documents of the cloud's own** (Google's) have no length. No file replaces them.
 - **Names with control characters** (a Mac's folder icon ends in one): rclone writes a symbol for each of them, and the file is
   shown under that name. It uses the sign ‛ to quote such symbols, so a ‛ that quotes nothing is there twice.
@@ -474,10 +491,12 @@ can.
   there under the same name meanwhile, on another computer or by moving it inside the drive, is replaced when it has an older
   date. When its date is newer, because the clock of the other computer is ahead, the save goes in beside it.
 - Dates are compared in whole seconds. In a cloud without checksums, a change that keeps the length and the date is not seen.
-- The cloud is asked about the uploads that stay with rclone right before the drive goes on, and not again before each one goes
-  up. What another computer saves in such a file from then until its upload is replaced, and nobody is told. That is a few seconds
-  as a rule. It is longer when many or big files wait, and while the cloud refuses uploads. The same goes for every save in the
-  drive.
+- The cloud is asked about an upload that stayed with rclone right before it is let go, and not after that. What another
+  computer saves in such a file in those seconds (a minute at most until it begins), or while it goes up, is replaced, and nobody is
+  told. Nor is the cloud asked when you choose "Retry sync" on such an upload: it goes up at once. A file that is saved in the drive while it is on
+  goes up by rclone alone: the cloud is not asked about it at all.
+- Two drives of which one is an alias into the other share their files in rclone's cache. rclone's manual says that two of it
+  should not run on the same files, and that data can be damaged. Have only one of them on at a time.
 - Proton keeps what was replaced among the earlier versions of the file. Another cloud may keep none.
 - A program that has the old version open and saves later replaces the new one, as it would after a change on any other computer.
   A file deleted from the drive before its waiting change is in comes back.

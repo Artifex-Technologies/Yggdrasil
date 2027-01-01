@@ -8,9 +8,12 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
+use crate::cloud;
+use crate::drives;
 use crate::flush::{self, Drive, Kind, What};
 use crate::hidden;
 use crate::notes;
+use crate::places;
 use crate::tagged;
 use crate::undo::{self, Pair};
 
@@ -38,6 +41,44 @@ pub(crate) fn there(p: &Path) -> io::Result<Option<Metadata>> {
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
         Err(e) => Err(e),
     }
+}
+
+/// What has the name of `p` but for its capitals, in a cloud that has one file for both. The drive calls such a name free, and what gets
+/// it goes over that one in the cloud.
+pub(crate) fn other_capitals(p: &Path) -> io::Result<Option<PathBuf>> {
+    if folds(folder(p)) {
+        like(p)
+    } else {
+        Ok(None)
+    }
+}
+
+/// Whether the folder `dir` is in such a cloud.
+fn folds(dir: &Path) -> bool {
+    #[cfg(test)]
+    if tests::FOLDS.get() {
+        return true;
+    }
+    drives::fold(&yggdrasil_conf::dirs::state(), &places::mountinfo(), dir)
+}
+
+/// Something else in the folder of `p` that has its name but for the capitals, when nothing has the name as it is.
+fn like(p: &Path) -> io::Result<Option<PathBuf>> {
+    if there(p)?.is_some() {
+        return Ok(None);
+    }
+    let (dir, name) = (folder(p), any_case(Path::new(p.file_name().unwrap_or_default())));
+    let names = match std::fs::read_dir(dir) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        names => names?,
+    };
+    for e in names {
+        let other = e?.file_name();
+        if any_case(Path::new(&other)) == name {
+            return Ok(Some(dir.join(other)));
+        }
+    }
+    Ok(None)
 }
 
 /// The folder that the name `p` is in.
@@ -74,7 +115,7 @@ pub fn unique_path(dir: &Path, name: &str) -> io::Result<PathBuf> {
 /// The first of `names` that nothing has now.
 pub(crate) fn free_now(names: impl Iterator<Item = PathBuf>) -> io::Result<PathBuf> {
     for p in names {
-        if there(&p)?.is_none() {
+        if there(&p)?.is_none() && other_capitals(&p)?.is_none() {
             return Ok(p);
         }
     }
@@ -84,6 +125,9 @@ pub(crate) fn free_now(names: impl Iterator<Item = PathBuf>) -> io::Result<PathB
 /// Makes something new at the first of `names` that is free. `make` fails with `AlreadyExists` where something is.
 fn first_free(names: impl Iterator<Item = PathBuf>, make: impl Fn(&Path) -> io::Result<()>) -> io::Result<PathBuf> {
     for p in names {
+        if other_capitals(&p)?.is_some() {
+            continue;
+        }
         match make(&p) {
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
             r => return r.map(|()| p),
@@ -873,6 +917,21 @@ fn shares() -> bool {
     true
 }
 
+/// Whether the disk is full on which rclone keeps what goes into the folder of `dst` until it is uploaded. All that its mount says then
+/// is "Input/output error".
+fn cache_is_full(dst: &Path) -> bool {
+    #[cfg(test)]
+    if tests::LIKE_A_CLOUD.get() {
+        return tests::CACHE_FULL.get();
+    }
+    let real = folder(dst).canonicalize();
+    let rclone = real.is_ok_and(|dir| places::mount_of(&places::mountinfo(), &dir).is_some_and(|m| m.fstype == "fuse.rclone"));
+    // what is left is less than a piece, and others write there too
+    rclone && cloud::cache_root().and_then(|c| places::space(&c)).is_some_and(|(_, free)| free < 4 << 20)
+}
+
+const CACHE_FULL: &str = "The disk of this computer is full. What goes into a cloud drive is kept there until it is uploaded";
+
 /// Copy one file (or link) in 1 MiB pieces, counting them into `prog` and stopping if it is cancelled. `wrote` hears of the copy
 /// and how much came to it after each. Whatever stops it, the half-written copy is removed, or the error says so. The modified time is kept so a later
 /// transfer can tell it is the same; one that is not `sure` before a flush has the time of [`unsure`] until then.
@@ -950,11 +1009,17 @@ fn copy_file(
             Ok(Copied { was: was.with(text), now: now.with(text), file: Some(w), late })
         }
         Err(e) => {
+            let full = e.raw_os_error() == Some(libc::EIO) && cache_is_full(dst);
+            let e = if full { io::Error::new(io::ErrorKind::StorageFull, CACHE_FULL) } else { e };
             let told = || hidden::mine(dst) || !answers_by_name(&w);
             // a full drive takes a part of a piece
             let half = (&*w).stream_position().unwrap_or(written);
+            // rclone keeps one even of what it says it did not take
+            let more = std::fs::symlink_metadata(dst).map_or(0, |m| m.len()).checked_sub(half);
+            let more = more.filter(|more| (1..=1 << 20).contains(more) && answers_by_name(&w));
+            let half = half + more.unwrap_or(0);
             let stays = match prog.turn_to_clear(dst) {
-                Ok(_) if !still_at(&w, dst) => "",
+                Ok(_) if more.is_none() && !still_at(&w, dst) => "",
                 Ok(_turn) if !told() && !same_pieces(src, dst, half).unwrap_or(false) => ANOTHER,
                 Ok(_turn) if std::fs::remove_file(dst).is_ok() => "",
                 _ => ". Part of the copy is still there",
@@ -1045,6 +1110,8 @@ impl Pace {
 /// A file system that things are put on.
 struct Target {
     dev: u64,
+    /// Whether names that differ only in their capitals are one there, and the drive does not say so ([`other_capitals`]).
+    folds: bool,
     place: flush::Place,
     pace: Pace,
     /// What it was given since the last flush, that has to be on it before something counts as done.
@@ -1365,7 +1432,7 @@ impl<'a> Run<'a> {
     /// now. Which one.
     fn under_free_name(&mut self, src: &Path, parent: &Path, name: &str, sm: &Metadata, state: FileState, t: usize) -> io::Result<PathBuf> {
         for dst in candidates(parent, name) {
-            if there(&dst)?.is_some() {
+            if there(&dst)?.is_some() || self.targets[t].folds && like(&dst)?.is_some() {
                 continue;
             }
             let brought = if sm.is_dir() { self.folder(src, &dst, sm, t) } else { self.put(src, &dst, sm.len(), state.clone(), None, t) };
@@ -1431,7 +1498,7 @@ impl<'a> Run<'a> {
         let dev = std::fs::metadata(dir).map_or(0, |m| m.dev());
         self.targets.iter().position(|t| t.dev == dev).unwrap_or_else(|| {
             let place = self.drive.place(dir);
-            self.targets.push(Target { dev, pace: Pace::of(place.kind), place, given: 0 });
+            self.targets.push(Target { dev, folds: folds(dir), pace: Pace::of(place.kind), place, given: 0 });
             self.targets.len() - 1
         })
     }
@@ -1459,6 +1526,18 @@ impl<'a> Run<'a> {
                 return Err(err);
             }
         };
+        if self.targets[t].folds {
+            match like(dst) {
+                // its own name with other capitals is free for it
+                Ok(Some(other)) if other != src => return self.merge(src, &other, t),
+                Ok(_) => {}
+                Err(err) => {
+                    prog.begin(src, dst, sm.is_dir(), 0);
+                    prog.end_err(src, &err);
+                    return Err(err);
+                }
+            }
+        }
         let parent = folder(dst);
         let name = dst.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         if sm.is_dir() {
@@ -2003,7 +2082,11 @@ pub fn rename(path: &Path, new_name: &str) -> io::Result<PathBuf> {
     }
     let dst = path.with_file_name(new_name);
     let turn = Turn::at(folder(path))?;
-    match rename_in(&turn, path, &dst) {
+    let done = match other_capitals(&dst)? {
+        Some(other) if other != path => Err(io::ErrorKind::AlreadyExists.into()),
+        _ => rename_in(&turn, path, &dst),
+    };
+    match done {
         Err(e) if e.kind() == io::ErrorKind::AlreadyExists && other_case(path, &dst) => change_case(&turn, path, &dst),
         r => r,
     }
@@ -2509,6 +2592,9 @@ fn restore(root: &Path, items: &[PathBuf], drives: &dyn Drive) -> Restored {
             }
             let from = trashinfo_path(&text).ok_or("its record names no place")?;
             let dest = original_place(&top, from)?;
+            if other_capitals(&dest).map_err(|e| format!("{}: {}", dest.display(), why(&e)))?.is_some() {
+                return Err(taken(&dest));
+            }
             if let Some((dir, top)) = &drive {
                 // the record may be from whoever had the drive before: it leads nowhere else, by a link neither
                 let to = dest.strip_prefix(top).map_err(|_| "its record names a place on another drive")?;
@@ -5221,6 +5307,10 @@ mod tests {
     thread_local! {
         /// The drives of this test do not know when a file was made, and are folders that a program keeps.
         pub(super) static LIKE_A_CLOUD: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+        /// The disk with rclone's cache is full in this test, whose drives are [`LIKE_A_CLOUD`].
+        pub(super) static CACHE_FULL: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+        /// In this test capitals do not count in the cloud, and the folder does not say so.
+        pub(super) static FOLDS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
         /// This test's copies share their room, where the disk it runs on can do that.
         pub(super) static SHARES: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
         /// How long this test waits for a turn.
@@ -5444,6 +5534,69 @@ mod tests {
             });
             assert_eq!((half.err().unwrap().kind(), dst.exists()), (io::ErrorKind::StorageFull, false), "{part} bytes more");
         }
+    }
+
+    /// OneDrive, Dropbox and Box have one file for both names, and rclone's folder shows them as two.
+    #[test]
+    fn in_a_cloud_without_regard_to_capitals_no_file_takes_the_name_of_another() {
+        FOLDS.set(true);
+        let d = scratch("capitals");
+        let (from, to) = (d.join("from"), d.join("to"));
+        let srcs = [write(&from.join("notes.txt"), "ours"), write(&from.join("docs/a.txt"), "ours").parent().unwrap().to_path_buf()];
+        let theirs = [write(&to.join("Notes.txt"), "theirs"), write(&to.join("Docs/A.txt"), "theirs")];
+        for (mv, decision) in [(false, Decision::Skip), (true, Decision::Skip), (false, Decision::KeepBoth)] {
+            let mut asked = vec![];
+            let mut ask = |_: &Path, there: &Path| {
+                asked.push(there.to_path_buf());
+                Some(decision)
+            };
+            super::transfer(&srcs, &to, mv, &mut ask, &Progress::default(), within_one_drive(Kind::Far));
+            assert_eq!(asked, theirs, "{mv} {decision:?}");
+            assert!(theirs.iter().all(|p| std::fs::read_to_string(p).unwrap() == "theirs"));
+        }
+        assert_eq!(files_in(&to), ["A (2).txt", "A.txt", "Notes (2).txt", "Notes.txt"]);
+        super::transfer(&srcs[..1], &to, true, &mut |_, _| Some(Decision::Replace), &Progress::default(), within_one_drive(Kind::Far));
+        assert_eq!((files_in(&to).len(), std::fs::read_to_string(&theirs[0]).unwrap()), (4, "ours".into()), "under the name it has there");
+
+        // a new name, and one that is free
+        assert_eq!(rename(&to.join("Notes (2).txt"), "NOTES.txt").unwrap_err().kind(), io::ErrorKind::AlreadyExists);
+        assert_eq!(unique_path(&to, "NOTES.txt").unwrap(), to.join("NOTES (2).txt").with_file_name("NOTES (3).txt"));
+        write(&to.join("new FILE"), "theirs");
+        assert_eq!(new_file(&to).unwrap(), to.join("New file (2)"));
+        // out of this drive's own trash, and out of the one in the home folder
+        let drive = yggdrasil_trash::drive_roots(&to)[1].clone();
+        for (root, place) in [(drive, "new file".to_string()), (d.join("Trash"), to.join("new file").display().to_string())] {
+            let item = write(&root.join("files/new file"), "ours");
+            write(&root.join("info/new file.trashinfo"), format!("[Trash Info]\nPath={}\n", place.replace(' ', "%20")));
+            std::fs::set_permissions(&root, std::os::unix::fs::PermissionsExt::from_mode(0o700)).unwrap();
+            let failed = restore_from_trash(&root, std::slice::from_ref(&item)).failed;
+            assert!(failed.len() == 1 && failed[0].contains("already exists") && item.exists(), "{failed:?}");
+        }
+        // only the capitals of one file are to change
+        assert_eq!(rename(&theirs[0], "notes.txt").unwrap(), to.join("notes.txt"));
+        assert!(!theirs[0].exists());
+    }
+
+    /// rclone says only "Input/output error" when the disk with its cache is full, and the file is longer by then than it told.
+    #[test]
+    fn in_a_cloud_folder_the_half_copy_goes_when_the_cache_of_rclone_is_full() {
+        LIKE_A_CLOUD.set(true);
+        let d = scratch("unborn-cache");
+        let (src, dst) = (write(&d.join("a"), vec![b'x'; (1 << 20) + 5]), d.join("b"));
+        let fail = |full: bool, more: &[u8]| {
+            CACHE_FULL.set(full);
+            let half = copy_file(&src, &dst, &Progress::default(), true, &mut |_, _| {
+                File::options().append(true).open(&dst).unwrap().write_all(more).unwrap();
+                broken()
+            });
+            (half.err().unwrap().to_string(), std::fs::remove_file(&dst).is_ok())
+        };
+        assert_eq!(fail(true, b"xxx"), (super::CACHE_FULL.into(), false));
+        let error = reason(&broken().unwrap_err());
+        let (says, stays) = fail(false, b"xxx");
+        assert!(says.starts_with(&error) && !stays, "{says}");
+        // not what this copy wrote
+        assert_eq!(fail(false, b"xyz"), (format!("{error}{ANOTHER}"), true));
     }
 
     #[test]

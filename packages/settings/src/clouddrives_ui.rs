@@ -79,6 +79,8 @@ enum Msg {
     Loaded { drives: Vec<Shown>, remotes: Option<Result<Vec<Remote>, String>>, rclone: bool },
     /// Before a drive is removed: what is not in it yet, when that is known.
     Ask(u64, Drive, Option<Left>),
+    /// Whether the folder of a drive that is being added can be its own; with the provider when there is a sign-in to come.
+    Folder(u64, Drive, Option<&'static Provider>, Result<(), String>),
     /// A change finished: what to say.
     Done(u64, Result<String, String>),
 }
@@ -119,6 +121,8 @@ struct AddForm {
     folder: String,
     folder_edited: bool,
     run: Option<SignInRun>,
+    /// Its folder is being looked at; the answer comes with this number. One on a share that is away takes as long as it takes.
+    looks: Option<u64>,
     error: String,
 }
 
@@ -142,6 +146,8 @@ pub struct Panel {
     open: Option<String>,
 }
 
+const ADDED: &str = "added: it is in Minos under Cloud Storage";
+
 /// The drives with their states, read on a thread. rclone's remotes are asked for when `cached` has none (the page opened, a
 /// change was made, a sign-in is awaited); in between the last answer is used, so the quick reads start no rclone.
 fn load(cached: Option<Result<Vec<Remote>, String>>) -> Msg {
@@ -153,7 +159,7 @@ fn load(cached: Option<Result<Vec<Remote>, String>>) -> Msg {
     let known: Vec<Remote> = remotes.cloned().unwrap_or_default();
     let drives = cd::with_proton(&cd::load(&paths), &known, &paths.home);
     let units = cd::units(&sys, &drives);
-    let mounts = cd::mount_points(&sys.mountinfo());
+    let mounts = cd::mounted(&sys.mountinfo(), &drives);
     let shown = drives
         .into_iter()
         .map(|d| {
@@ -307,6 +313,19 @@ impl Panel {
                         self.confirm_remove = Some((d, left));
                     }
                 }
+                Msg::Folder(id, d, provider, ok) => {
+                    // (the form may have been closed meanwhile)
+                    let Some(f) = self.add.as_mut().filter(|f| f.looks == Some(id)) else { continue };
+                    f.looks = None;
+                    match (ok, provider) {
+                        (Err(e), _) => f.error = e,
+                        (Ok(()), Some(p)) => self.start_sign_in(ctx, p, d.name.clone(), d.path().to_path_buf()),
+                        (Ok(()), None) => {
+                            self.add = None;
+                            self.add_drive(ctx, d, ADDED);
+                        }
+                    }
+                }
                 Msg::Done(id, r) => {
                     if let Some(drive) = self.over(id) {
                         self.status.insert(drive, r);
@@ -401,6 +420,7 @@ impl Panel {
                         folder: String::new(),
                         folder_edited: false,
                         run: None,
+                        looks: None,
                         error: String::new(),
                     });
                     self.refresh(ctx, true);
@@ -555,12 +575,13 @@ impl Panel {
         let rclone = self.rclone;
         let Some(f) = self.add.as_mut() else { return };
         let mut close = false;
-        let mut start: Option<(&'static Provider, String, PathBuf)> = None;
+        // a remote to be added, with the provider when it has to be signed in to first
+        let mut remote: Option<(Drive, Option<&'static Provider>)> = None;
         let mut add_now: Option<Drive> = None;
         ui::group(ui, pal, Some("Add a cloud drive"), |ui| {
             ui.add_space(8.0);
             // what to add, as a drop-down: the providers, an rclone remote set up before, or a sync app's folder
-            let running = f.run.is_some();
+            let running = f.run.is_some() || f.looks.is_some();
             const EXISTING: &str = "An existing rclone remote";
             const FOLDER: &str = "A folder a sync app keeps";
             let current = match &f.choice {
@@ -640,7 +661,6 @@ impl Panel {
             } else if !f.folder_edited {
                 f.folder = short(&home, &cd::default_mount(&home, &f.name));
             }
-            let running = f.run.is_some();
             if let Choice::Existing(cur) = &choice {
                 let mut pick = cur.clone();
                 ui.horizontal(|ui| {
@@ -687,6 +707,7 @@ impl Panel {
             let folder = expand(&home, &f.folder);
             ui.horizontal(|ui| {
                 let label = match &choice {
+                    _ if f.looks.is_some() => "Looking at the folder...",
                     Choice::Provider(_) if running => "Signing in...",
                     Choice::Provider(_) => "Sign in",
                     _ => "Add",
@@ -695,15 +716,7 @@ impl Panel {
                 if ui.add_enabled_ui(ok, |ui| ui::action(ui, pal, label)).inner.clicked() {
                     f.error.clear();
                     let name = f.name.trim().to_string();
-                    let remote = |name: &str, provider| {
-                        let d = Drive { name: name.into(), kind: Kind::Remote { provider, mount: folder.clone() } };
-                        // Proton Drive's folder is always its own
-                        if d.is_proton() {
-                            Ok(d)
-                        } else {
-                            cd::check_folder(&SettingsSys, &cd::Paths::user(), &d).map(|()| d)
-                        }
-                    };
+                    let drive = |name: &str, provider| Drive { name: name.into(), kind: Kind::Remote { provider, mount: folder.clone() } };
                     match &choice {
                         Choice::Folder => {
                             if name.is_empty() || name.chars().any(char::is_control) || taken.contains(&name) {
@@ -723,10 +736,7 @@ impl Panel {
                             } else if !cd::valid_path(&folder) {
                                 f.error = "Give the folder as a full path (~/ for your home folder)".into();
                             } else {
-                                match remote(r, provider) {
-                                    Ok(d) => add_now = Some(d),
-                                    Err(e) => f.error = e,
-                                }
+                                remote = Some((drive(r, provider), None));
                             }
                         }
                         Choice::Provider(p) => {
@@ -735,10 +745,7 @@ impl Panel {
                             } else if !cd::valid_path(&folder) {
                                 f.error = "Give the folder as a full path (~/ for your home folder)".into();
                             } else {
-                                match remote(&name, p.kind.into()) {
-                                    Ok(_) => start = Some((p, name, folder.clone())),
-                                    Err(e) => f.error = e,
-                                }
+                                remote = Some((drive(&name, p.kind.into()), Some(p)));
                             }
                         }
                     }
@@ -774,11 +781,24 @@ impl Panel {
             ui.add_space(8.0);
         });
         if let Some(d) = add_now {
-            self.add_drive(ctx, d, "added: it is in Minos under Cloud Storage");
+            self.add_drive(ctx, d, ADDED);
             close = true;
         }
-        if let Some((p, name, mount)) = start {
-            self.start_sign_in(ctx, p, name, mount);
+        match remote {
+            // Proton Drive's folder is always its own
+            Some((d, Some(p))) if d.is_proton() => self.start_sign_in(ctx, p, d.name.clone(), d.path().to_path_buf()),
+            Some((d, provider)) => {
+                self.works += 1;
+                let id = self.works;
+                if let Some(f) = self.add.as_mut() {
+                    f.looks = Some(id);
+                }
+                self.thread(ctx, move || {
+                    let ok = cd::check_folder(&SettingsSys, &cd::Paths::user(), &d);
+                    Msg::Folder(id, d, provider, ok)
+                });
+            }
+            None => {}
         }
         if close {
             if let Some(mut run) = self.add.take().and_then(|f| f.run) {
@@ -992,6 +1012,7 @@ mod tests {
             folder: folder.display().to_string(),
             folder_edited: true,
             run: None,
+            looks: None,
             error: String::new(),
         }
     }
@@ -1051,6 +1072,19 @@ mod tests {
                 return texts;
             }
             assert!(asked.elapsed() < Duration::from_secs(20), "{label:?} not drawn: {texts:?}");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    /// Draws until something on the page begins with these words. Nothing is read again meanwhile.
+    fn wait_for(frame: &mut impl FnMut(Vec<egui::Event>) -> Vec<(String, egui::Rect)>, words: &str) {
+        let asked = Instant::now();
+        loop {
+            let texts = frame(vec![]);
+            if texts.iter().any(|(t, _)| t.starts_with(words)) {
+                return;
+            }
+            assert!(asked.elapsed() < Duration::from_secs(20), "{words:?} not drawn: {texts:?}");
             std::thread::sleep(Duration::from_millis(5));
         }
     }
@@ -1174,6 +1208,37 @@ mod tests {
         });
     }
 
+    /// A share that is away says nothing for minutes, and the window goes on.
+    #[test]
+    fn a_folder_that_does_not_answer_holds_up_nothing() {
+        with_programs(&[("rclone", "exit 1")], |home| {
+            // what is read to look at the folder: it is there once somebody writes it
+            let list = cd::Paths::user().list;
+            std::fs::create_dir_all(list.parent().unwrap()).unwrap();
+            assert!(Command::new("mkfifo").arg(&list).status().unwrap().success());
+            std::fs::write(home.join("file"), "").unwrap();
+            let (go, answer) = channel();
+            let share = std::thread::spawn(move || {
+                let told = answer.recv_timeout(Duration::from_secs(10)).is_ok();
+                std::fs::write(list, "").unwrap();
+                told
+            });
+            let mut p = panel(true);
+            p.drives = Some(vec![]);
+            p.remotes = Some(Ok(vec![Remote { name: "work".into(), provider: "drive".into(), signed_in: true }]));
+            p.add = Some(form(Choice::Existing("work".into()), "work", &home.join("file")));
+            let (ctx, pal) = (egui::Context::default(), yggdrasil_ui::theme::palette(true));
+            let mut frame = |events| headless::frame(&ctx, events, |ui| p.show(ui, &pal, &ctx));
+            let at = headless::at(&frame(vec![]), "Add");
+            headless::click(at).into_iter().for_each(|e| _ = frame(e));
+            let said = frame(vec![]);
+            assert!(said.iter().any(|(t, _)| t == "Looking at the folder..."), "{said:?}");
+            go.send(()).unwrap();
+            assert!(share.join().unwrap(), "the window waited for it");
+            wait_for(&mut frame, "That is a file.");
+        });
+    }
+
     /// rclone mounts none with such a name.
     #[test]
     fn a_name_that_ends_in_a_dash_is_refused() {
@@ -1234,17 +1299,17 @@ mod tests {
         let folder = std::env::temp_dir().join(format!("yggdrasil-settings-cloud-{}", std::process::id()));
         std::fs::create_dir_all(folder.join("mine")).unwrap();
         let mut p = panel(true);
+        p.drives = Some(vec![]);
         p.remotes = Some(Ok(vec![Remote { name: "work".into(), provider: "drive".into(), signed_in: true }]));
         p.add = Some(form(Choice::Existing("work".into()), "work", &folder));
         // (another drive that is being mounted keeps nobody from adding one)
         p.begin("OneDrive", "Mounting OneDrive".into(), true);
         let (ctx, pal) = (egui::Context::default(), yggdrasil_ui::theme::palette(true));
-        let mut frame = |events| headless::frame(&ctx, events, |ui| p.add_form(ui, &pal, &ctx));
+        let mut frame = |events| headless::frame(&ctx, events, |ui| p.show(ui, &pal, &ctx));
         let add = headless::at(&frame(vec![]), "Add");
         headless::click(add).into_iter().for_each(|e| _ = frame(e));
-        let said = frame(vec![]);
+        wait_for(&mut frame, "That folder has something in it.");
         let _ = std::fs::remove_dir_all(&folder);
-        assert!(said.iter().any(|(t, _)| t.starts_with("That folder has something in it.")), "{said:?}");
         assert_eq!(p.busy.len(), 1, "nothing is done");
     }
 

@@ -37,6 +37,8 @@ struct Found {
     why: Option<String>,
     /// The files that are not in it yet.
     not_in: held::NotIn,
+    /// Where rclone's cache has its files, and where their records.
+    cache: Option<(PathBuf, PathBuf)>,
 }
 
 /// What the watcher looks at.
@@ -87,7 +89,7 @@ impl CloudDrives {
         };
         c.reload_list();
         c.watch_proton(proton_added);
-        c.mounted = cd::mount_points(&cd::Real.mountinfo()).into_iter().filter(|m| c.list.iter().any(|d| d.path() == m)).collect();
+        c.mounted = cd::mounted(&cd::Real.mountinfo(), &c.list);
         c
     }
 
@@ -154,10 +156,7 @@ impl CloudDrives {
                     match res {
                         Ok(()) => {
                             self.errors.remove(&name);
-                            self.mounted = cd::mount_points(&cd::Real.mountinfo())
-                                .into_iter()
-                                .filter(|m| self.list.iter().any(|d| d.path() == m))
-                                .collect();
+                            self.mounted = cd::mounted(&cd::Real.mountinfo(), &self.list);
                             if let Some(d) = self.list.iter().find(|d| d.name == name) {
                                 let up = self.mounted.iter().any(|m| m == d.path());
                                 if wants_open && up {
@@ -210,6 +209,14 @@ impl CloudDrives {
         self.found.get(label).map(|f| &f.not_in).filter(|n| n.files > 0)
     }
 
+    /// How much of a file of a mounted drive is on this computer: none, as long as that is not known. None for a file of no such drive.
+    pub(crate) fn avail(&self, path: &Path, size: u64) -> Option<cloud::Avail> {
+        let on = self.list.iter().filter(|d| matches!(d.kind, Kind::Remote { .. }) && self.mounted.iter().any(|m| m == d.path()));
+        let (drive, rel) = on.filter_map(|d| Some((d, path.strip_prefix(d.path()).ok()?))).next()?;
+        let cache = self.found.get(drive.label()).and_then(|f| f.cache.as_ref());
+        Some(cache.map_or(cloud::Avail::Cloud, |cache| cloud::cached_state(cache, rel, size)))
+    }
+
     pub(crate) fn state(&self, d: &Drive) -> cd::State {
         cd::state_of(d, &self.mounted, None, None, &places::folder)
     }
@@ -227,7 +234,7 @@ impl CloudDrives {
             let res = if up {
                 cd::mount(&sys, &cd::Paths::user(), &d).and_then(|()| {
                     for _ in 0..40 {
-                        if cd::mount_points(&sys.mountinfo()).iter().any(|m| m == d.path()) {
+                        if !cd::mounted(&sys.mountinfo(), [&d]).is_empty() {
                             return Ok(());
                         }
                         std::thread::sleep(Duration::from_millis(500));
@@ -280,8 +287,7 @@ impl Watch {
         }
         if !w.drives.is_empty() {
             let info = places::mountinfo();
-            let mut now = cd::mount_points(&info);
-            now.retain(|m| w.drives.iter().any(|d| d.path() == m));
+            let now = cd::mounted(&info, &w.drives);
             if now != self.mounted {
                 self.mounted.clone_from(&now);
                 news.push(Msg::Mounted(now));
@@ -320,6 +326,7 @@ impl DriveWatch {
         found.why = if self.mount.is_none() { cd::why(&cd::Paths::user(), &self.drive) } else { None };
         if self.count_at.is_none_or(|t| Instant::now() >= t) {
             found.not_in = self.count(added)?;
+            found.cache = CloudDrive::new(self.drive.clone()).and_then(|d| d.cache());
         }
         (self.found.as_ref() != Some(&found)).then(|| {
             self.found = Some(found.clone());

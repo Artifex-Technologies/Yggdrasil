@@ -50,6 +50,12 @@ esac
 exit 0
 "#;
 
+/// Says what a file of its name holds, and fails when there is one.
+const SAYS: &str = r#"#!/bin/bash
+case "$1 $2" in "--user enable"|"-q "*) ;; "--user -u") cat "$STANDIN_LOG/journal"; exit ;; *) exit 0 ;; esac
+[ ! -e "$STANDIN_LOG/fails" ] || { cat "$STANDIN_LOG/fails" >&2; exit 1; }
+"#;
+
 const OTHER: &str = r#"#!/bin/bash
 { printf '%s' "$(basename "$0")"; for a in "$@"; do printf ' [%s]' "$a"; done; printf '\n'; } >> "$STANDIN_LOG/argv"
 env >> "$STANDIN_LOG/env"
@@ -186,6 +192,36 @@ fn an_encrypted_config_is_left_alone() {
     assert_eq!(fs::read_to_string(&w.conf).unwrap(), enc);
     // the password was never handed to rclone at all
     assert_eq!(w.log("stdin"), "");
+}
+
+/// Connect, with a sign-in that was saved: only when nothing else is known to be in the way is the person asked for it again.
+#[test]
+fn connect_says_what_kept_the_drive_off() {
+    let _g = ENV.lock().unwrap_or_else(|e| e.into_inner());
+    let w = World::new("why");
+    for prog in ["systemctl", "mountpoint", "journalctl"] {
+        write_script(&w.dir.join("bin").join(prog), SAYS);
+    }
+    let run = w.dir.join("run");
+    fs::create_dir_all(&run).unwrap();
+    std::env::set_var("XDG_RUNTIME_DIR", &run);
+    let says = |fails: &str, journal: &str| {
+        fs::write(w.dir.join("log/fails"), fails).unwrap();
+        fs::write(w.dir.join("log/journal"), journal).unwrap();
+        cloud::reconnect_proton().unwrap_err()
+    };
+    let job = "Job for proton-drive.service failed because the control process exited with error code.";
+    let offline = "Proton could not be reached. Try again once this computer is online.";
+    let lookup = "CRITICAL: Failed to create file system: dial tcp: lookup example.invalid: no such host";
+    assert!(says(job, lookup).ends_with(offline));
+    assert!(says(job, "uploads that wait: the cloud does not answer. The drive stays off until the next try").ends_with(offline));
+    assert!(says(job, "CRITICAL: Failed to create file system: 422 Incorrect login credentials").starts_with(cloud::SIGN_IN_AGAIN));
+    assert_eq!(says("Failed to connect to bus", ""), "could not start the mount: Failed to connect to bus");
+    fs::write(run.join("proton-drive.why"), "The files cannot be set aside: No space left on device.\n").unwrap();
+    assert_eq!(says(job, ""), "The files cannot be set aside: No space left on device.");
+    fs::remove_file(w.dir.join("log/fails")).unwrap();
+    assert_eq!(cloud::reconnect_proton(), Ok(()));
+    std::env::remove_var("XDG_RUNTIME_DIR");
 }
 
 /// Writes an executable script with `install -m 755`, a program of its own, so that no thread of this test process ever holds
