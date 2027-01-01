@@ -628,7 +628,7 @@ impl State {
             });
             let mut rate = conf.repeat_rate.unwrap_or(input::DEFAULT_REPEAT_RATE) as f32;
             ui::row(ui, pal, false, "Repeat rate", Some("Characters per second while a key repeats"), |ui| {
-                let r = ui::slider_range(ui, pal, &mut rate, 5.0..=60.0, " per second");
+                let r = ui::slider_range(ui, pal, &mut rate, 5.0..=60.0, "/s");
                 if released(&r) {
                     conf.repeat_rate = Some(rate.round() as u32);
                     commit = true;
