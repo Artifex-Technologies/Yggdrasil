@@ -311,8 +311,6 @@ impl Bar<'_> {
                 let px = (ICON * s) as u32;
                 if let Some(ic) = self.icons.get_tinted(name, px, lk.text) {
                     paint::draw_pixmap(self.pix, ic, (x + (wd - px as f32) / 2.0) as i32, (cy - px as f32 / 2.0).round() as i32);
-                } else {
-                    crate::quick::glyph(self.pix, s, name, ((x + wd / 2.0) / s, cy / s), ICON / 18.0, lk.text);
                 }
                 if net {
                     Action::Network

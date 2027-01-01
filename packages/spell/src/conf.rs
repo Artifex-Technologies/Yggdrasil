@@ -99,7 +99,12 @@ impl SpellConf {
             return vec![];
         }
         let installed: Vec<String> = crate::dicts::installed().into_iter().map(|i| i.code).collect();
-        let chosen: Vec<String> = self.languages.iter().filter(|c| installed.contains(c)).cloned().collect();
+        let mut chosen: Vec<String> = vec![];
+        for c in self.languages.iter().filter_map(|c| crate::dicts::meant(c, &installed)) {
+            if !chosen.iter().any(|x| x == c) {
+                chosen.push(c.to_string());
+            }
+        }
         if !chosen.is_empty() {
             return chosen;
         }

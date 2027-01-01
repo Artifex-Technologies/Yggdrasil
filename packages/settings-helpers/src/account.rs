@@ -5,6 +5,8 @@
 //!     (/etc/yggdrasil/protected-accounts: a name per line, `name*` for every name starting so);
 //!   - only accounts from uid 1000 up to 59999 are touched, never one the operating system keeps, never the caller's own
 //!     (PKEXEC_UID, else SUDO_UID) where that matters, never one that is logged in, never the last administrator;
+//!   - a new account never gets a number that something in /home has (a folder that stayed when its account was deleted), unless
+//!     it is the folder of this very name (yggdrasil_conf::account_number);
 //!   - a password only ever goes to chpasswd on its standard input, never on a command line;
 //!   - the only groups switched are the optional ones this system has (OPTIONAL_GROUPS).
 //!
@@ -15,6 +17,7 @@ use std::fs;
 use std::os::unix::fs::PermissionsExt;
 
 use pycompat::json::{self, Map, Value};
+use yggdrasil_conf::account_number::{self, Before};
 
 use crate::py::{self, Crash, R};
 
@@ -41,6 +44,7 @@ struct Env {
     group: String,
     protected_file: String,
     sudoers_d: String,
+    homes: String,
     /// tests: no root needed, no visudo check
     test: bool,
 }
@@ -52,6 +56,7 @@ impl Env {
             group: py::env_or("YGGDRASIL_GROUP", "/etc/group"),
             protected_file: py::env_or("YGGDRASIL_PROTECTED_ACCOUNTS", "/etc/yggdrasil/protected-accounts"),
             sudoers_d: py::env_or("YGGDRASIL_SUDOERS_D", "/etc/sudoers.d"),
+            homes: py::env_or("YGGDRASIL_HOMES", "/home"),
             test: py::env_set("YGGDRASIL_ACCOUNT_TEST"),
         }
     }
@@ -307,7 +312,31 @@ fn cmd_add(env: &Env, argv: &[String]) -> R<i32> {
     }
     let groups = existing_groups(env, &want)?;
     let comment = if full.is_empty() { name.clone() } else { full };
-    let mut cmd: Vec<String> = vec!["useradd".into(), "-m".into(), "-s".into(), "/bin/bash".into(), "-c".into(), comment];
+    let homes = std::path::Path::new(&env.homes);
+    let (passwd, group) = (py::read_text(&env.passwd)?.unwrap_or_default(), py::read_text(&env.group)?.unwrap_or_default());
+    let before = account_number::before(homes, name, &passwd, &group);
+    let number = match &before {
+        Ok(Some(Before::Own(number))) => match account_number::shared(homes, name, *number) {
+            Ok(None) => Ok(*number),
+            Ok(Some(other)) => Err(format!(
+                "{}/{name} is there already and belongs to number {number}, as {other:?} does, which {name} would get too: take another name, or move one of them first",
+                env.homes
+            )),
+            Err(e) => Err(e),
+        },
+        Ok(Some(Before::Other(number))) => Err(format!(
+            "{}/{name} is there already and belongs to number {number}, which {name} cannot have: take another name, or move that folder first",
+            env.homes
+        )),
+        Ok(_) => account_number::next(homes, &passwd, &group),
+        Err(e) => Err(e.clone()),
+    };
+    let number = match number {
+        Ok(number) => number.to_string(),
+        Err(e) => return fail(&format!("could not create the account: {e}"), 1),
+    };
+    let mut cmd: Vec<String> =
+        vec!["useradd".into(), "-m".into(), "-u".into(), number, "-s".into(), "/bin/bash".into(), "-c".into(), comment];
     if !groups.is_empty() {
         cmd.push("-G".into());
         cmd.push(groups.join(","));
@@ -319,7 +348,11 @@ fn cmd_add(env: &Env, argv: &[String]) -> R<i32> {
     }
     let r = py::run(&["chpasswd"], Some(&format!("{name}:{pw}\n")))?;
     if r.code != 0 {
-        py::run(&["userdel", "-r", name.as_str()], None)?;
+        // (a folder that was there before the account stays)
+        match before {
+            Ok(None) => py::run(&["userdel", "-r", name.as_str()], None)?,
+            _ => py::run(&["userdel", name.as_str()], None)?,
+        };
         return fail(&format!("could not set the password (the account was not kept): {}", err_or(&r, "chpasswd failed")), 1);
     }
     println!("created {name}");

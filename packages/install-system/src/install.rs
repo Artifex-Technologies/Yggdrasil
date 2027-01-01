@@ -14,6 +14,7 @@ use crate::pyjson::{dict, loads, s, Int, Py, OTHER_NESTING};
 use crate::secure_boot::{self, Decision};
 use crate::sys::{Job, Output, System};
 use crate::timing::{self, Timing};
+use yggdrasil_conf::account_number::{self, Before};
 use yggdrasil_conf::needs::Need;
 
 /// Steps 1 to 7 need only what the pages up to the Disk page chose, so a two-part plan runs them while the person answers
@@ -573,15 +574,6 @@ struct Kept {
     name: String,
     password: String,
     slot: String,
-}
-
-/// What there was as the new account's folder on a /home that is kept.
-#[derive(Debug, PartialEq)]
-enum Before {
-    /// of the account with this number, and whether the new account can have it: then the folder is its own, as before
-    Folder(u32, bool),
-    /// it may lead out of the new system, so nothing follows it here
-    Link,
 }
 
 /// The name that each partition of a plan is opened by (`uses`: its role, and whether it will be encrypted or is and stays so), or
@@ -1934,19 +1926,35 @@ impl<'a> Ctx<'a> {
             }
         }
         let name = u.get("name").and_then(Py::as_str).unwrap_or("").to_string();
-        let before = self.home_before(&login)?;
+        // its number: that of the folder which it has on a /home that was kept, else one that nothing in /home has
+        let homes = std::path::PathBuf::from(self.t("/home"));
+        let (accounts, all_groups) = (self.plain_text("/etc/passwd")?, self.plain_text("/etc/group")?);
+        let before = account_number::before(&homes, &login, &accounts, &all_groups).map_err(Fail::Stop)?;
+        let number = match before {
+            Some(Before::Own(number)) => number,
+            _ => account_number::next(&homes, &accounts, &all_groups).map_err(Fail::Stop)?,
+        };
+        let strangers = before.is_none() && account_number::left_behind(&homes, &accounts).map_err(Fail::Stop)?;
         // (useradd cannot make a folder where a link leads to none)
         let make = if before == Some(Before::Link) { "-M" } else { "-m" };
-        let mut add = strings(&["useradd", make, "-G", &groups.join(","), "-s", "/bin/bash", "-c", &name]);
-        if let Some(Before::Folder(number, true)) = before {
-            add.extend(strings(&["-u", &number.to_string()]));
-        }
-        add.push(login.clone());
-        self.inside(&add, None, true)?;
+        self.inside(
+            &strings(&["useradd", make, "-G", &groups.join(","), "-s", "/bin/bash", "-c", &name, "-u", &number.to_string(), &login]),
+            None,
+            true,
+        )?;
         match before {
-            Some(Before::Folder(number, false)) => self.say("WARN", &format!("/home/{login} was there already and belongs to account number {number}, which the new account cannot have. To give it to the new one, as root: chown -R {login}: /home/{login}"))?,
+            Some(Before::Other(number)) => self.say("WARN", &format!("/home/{login} was there already and belongs to account number {number}, which the new account cannot have. To give it to the new one, as root: chown -R {login}: /home/{login}"))?,
             Some(Before::Link) => self.say("WARN", &format!("/home/{login} was there already and is a link, which stays as it is. The folder that it leads to may be missing, or belong to another account. To give it to the new one, as root: chown -RH {login}: /home/{login}"))?,
-            _ => {}
+            Some(Before::Own(number)) => {
+                if let Some(other) = account_number::shared(&homes, &login, number).map_err(Fail::Stop)? {
+                    let name = other.file_name().unwrap_or_default();
+                    self.say("WARN", &format!("/home has more that belongs to account number {number}, as /home/{login} does, and so to {login} now: {name:?}. If it is another person's, give it to an account of theirs, as root: chown -R NAME: /home/FOLDER"))?;
+                }
+            }
+            None => {}
+        }
+        if strangers {
+            self.say("WARN", &format!("/home has folders of accounts from before, which do not belong to {login}. To give one to {login}, as root: chown -R {login}: /home/NAME"))?;
         }
         let password = u.at("password").as_str().unwrap_or("");
         self.inside(&strings(&["chpasswd"]), Some(&format!("{login}:{password}\n")), true)?;
@@ -1966,17 +1974,14 @@ impl<'a> Ctx<'a> {
         Ok(())
     }
 
-    /// What a /home that is kept has as /home/`login`. useradd itself gives the account the next number and leaves the folder as it is.
-    fn home_before(&mut self, login: &str) -> R<Option<Before>> {
-        use std::os::unix::fs::MetadataExt;
-        let Ok(folder) = std::fs::symlink_metadata(self.t(&format!("/home/{login}"))) else { return Ok(None) };
-        if folder.file_type().is_symlink() {
-            return Ok(Some(Before::Link));
+    /// A file of the new system that has to be a plain one: its text, nothing when it is missing.
+    fn plain_text(&self, path: &str) -> R<String> {
+        match read_plain(std::path::Path::new(&self.t(path))) {
+            Ok(Some(bytes)) => Ok(String::from_utf8_lossy(&bytes).into_owned()),
+            Ok(None) => stop(format!("{path} in the new system is not a plain file")),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(String::new()),
+            Err(e) => stop(format!("{path} in the new system cannot be read ({})", why(&e))),
         }
-        // (a person's numbers, as login.defs has them)
-        let person = (1000..=60000).contains(&folder.uid());
-        let free = person && self.inside_code(&["getent", "passwd", &folder.uid().to_string()])? != 0;
-        Ok(Some(Before::Folder(folder.uid(), free)))
     }
 
     /// The desktop's layout chosen on the Appearance page: the Windows-style one goes into the new account's
