@@ -23,6 +23,8 @@ pub fn stroke(pal: &Palette) -> Stroke {
 struct State {
     /// What the page last moved to: moved to once, so that it can still be scrolled away from.
     followed: Option<Id>,
+    /// What a row in it last moved sideways to (`beside`).
+    aside: Option<Id>,
     /// What had the keyboard at the end of the last frame, where that was, and the window's size, in points.
     had: Option<Id>,
     place: Option<Rect>,
@@ -95,9 +97,13 @@ pub fn show(ui: &egui::Ui) {
     }
 }
 
-/// The same in a row that goes sideways and fades out at its ends: `clear` points beside the control are in sight too.
+/// The same in a row that goes sideways: `clear` points beside the control are in sight too, where it fades out at its ends. A page
+/// that the row is in moves up or down to it by its own `follow`.
 pub fn beside(ui: &egui::Ui, clear: f32) {
-    if let Some(at) = arrived(ui) {
+    let ctx = ui.ctx();
+    let focused = ctx.memory(|m| m.focused()).filter(|id| state(ctx, |s| s.aside != Some(*id) || s.again));
+    if let Some((id, at)) = focused.and_then(|id| Some((id, place(ui, id)?))) {
+        state(ctx, |s| s.aside = Some(id));
         ui.scroll_to_rect(at.expand2(vec2(clear, 0.0)), None);
     }
 }
@@ -126,13 +132,18 @@ fn bring(ui: &egui::Ui, r: Rect) {
 fn arrived(ui: &egui::Ui) -> Option<Rect> {
     let ctx = ui.ctx();
     let id = ctx.memory(|m| m.focused()).filter(|id| state(ctx, |s| s.followed != Some(*id) || s.again))?;
-    let at = ctx.viewport(|v| {
+    let at = place(ui, id)?;
+    state(ctx, |s| (s.followed, s.again) = (Some(id), false));
+    Some(at)
+}
+
+/// Where the control `id` is, with its ring, when it was drawn in `ui`.
+fn place(ui: &egui::Ui, id: Id) -> Option<Rect> {
+    ui.ctx().viewport(|v| {
         let widgets = &v.this_pass.widgets;
         let ((layer, start), (its_layer, place)) = (widgets.order(ui.unique_id())?, widgets.order(id)?);
-        (its_layer == layer && place > start).then(|| widgets.get(id).map(|w| w.rect))?
-    })?;
-    state(ctx, |s| (s.followed, s.again) = (Some(id), false));
-    Some(at.expand(GAP + WIDTH))
+        (its_layer == layer && place > start).then(|| widgets.get(id).map(|w| w.rect.expand(GAP + WIDTH)))?
+    })
 }
 
 /// A list that scrolls by itself (`area`) within a page that may scroll too. It moves to the line that has just got the keyboard,
@@ -191,8 +202,9 @@ pub fn watch(ctx: &egui::Context) {
         let looking = s.still < STILL && place.is_some();
         if looking {
             s.still = if s.place == place { s.still + 1 } else { 0 };
-            s.again = s.still == STILL;
         }
+        s.again = looking && s.still == STILL;
+        s.aside = s.aside.filter(|_| s.aside == focused);
         s.place = place;
         (went && !s.mouse, looking)
     });

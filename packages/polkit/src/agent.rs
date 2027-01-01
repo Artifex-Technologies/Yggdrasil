@@ -2,13 +2,16 @@
 
 use std::collections::HashMap;
 use std::sync::mpsc::Sender;
+use std::sync::Arc;
 
-use zbus::blocking::{Connection, Proxy};
+use zbus::blocking::Connection;
 use zbus::zvariant::{OwnedValue, Value};
 
 use crate::helper::{self, Outcome, Ui};
+use crate::service::{Question, Service};
 
-pub const OBJECT_PATH: &str = "/org/yggdrasil/PolicyKit1/AuthenticationAgent";
+const OBJECT_PATH: &str = "/org/yggdrasil/PolicyKit1/AuthenticationAgent";
+const POLKIT: &str = "org.freedesktop.PolicyKit1";
 
 /// What the dialog is asked to do.
 pub enum UiMsg {
@@ -41,10 +44,9 @@ pub enum UiMsg {
     Done,
 }
 
-pub struct Agent {
-    pub uid: u32,
-    /// The password-box process of the request being answered (its pid), so a cancel from polkit can close it.
-    pub child: std::sync::Arc<std::sync::Mutex<Option<u32>>>,
+struct Agent {
+    uid: u32,
+    polkit: Arc<Service>,
 }
 
 /// The user name for a uid.
@@ -73,15 +75,16 @@ pub fn choose_identity(identities: &[(String, HashMap<String, OwnedValue>)], own
 /// The password box runs as its own process, one per request (`yggdrasil-polkit --dialog`), talking JSON lines on its pipes:
 /// requests go to its stdin, the typed answers come back on its stdout. When the request is over the process ends and its
 /// window goes with it.
-pub struct Bridge {
+pub struct Bridge<'a> {
+    question: &'a Question,
     child: std::process::Child,
     stdin: std::process::ChildStdin,
     stdout: std::io::BufReader<std::process::ChildStdout>,
 }
 
-impl Bridge {
-    /// Opens a box (a process of its own) and records its pid in `slot`, so a cancel can close it.
-    pub fn open(slot: &std::sync::Arc<std::sync::Mutex<Option<u32>>>) -> std::io::Result<Bridge> {
+impl Bridge<'_> {
+    /// Opens the question's box (a process of its own), which is closed when the service cancels the question or goes.
+    pub fn open(question: &Question) -> std::io::Result<Bridge<'_>> {
         // the running program itself (/proc/self/exe), not its path: after a package update the path is a newer program (or, while
         // pacman replaces it, nothing), and a box opened from it must still speak this agent's protocol. It opened from the path
         // before, and an update left every administrator request failing without a password box.
@@ -90,23 +93,20 @@ impl Bridge {
         } else {
             std::env::current_exe()?
         };
-        let mut child = std::process::Command::new(exe)
-            .arg("--dialog")
-            .stdin(std::process::Stdio::piped())
-            .stdout(std::process::Stdio::piped())
-            .spawn()?;
-        *slot.lock().unwrap() = Some(child.id());
+        let mut child = question.open(
+            std::process::Command::new(exe).arg("--dialog").stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()),
+        )?;
         let stdin = child.stdin.take().ok_or_else(|| std::io::Error::other("no stdin"))?;
         let stdout = std::io::BufReader::new(child.stdout.take().ok_or_else(|| std::io::Error::other("no stdout"))?);
-        Ok(Bridge { child, stdin, stdout })
+        Ok(Bridge { question, child, stdin, stdout })
     }
 
     /// Ends the box and forgets its pid.
-    pub fn close(mut self, slot: &std::sync::Arc<std::sync::Mutex<Option<u32>>>) {
+    pub fn close(mut self) {
         self.send(serde_json::json!({"t": "done"}));
         drop(self.stdin);
         let _ = self.child.wait();
-        *slot.lock().unwrap() = None;
+        self.question.closed(self.child.id());
     }
 
     /// Asks a yes-or-no question; false when cancelled or when the box was closed.
@@ -127,7 +127,7 @@ impl Bridge {
     }
 }
 
-impl Ui for Bridge {
+impl Ui for Bridge<'_> {
     fn prompt(&mut self, text: &str, echo: bool) -> Option<String> {
         use std::io::BufRead;
         self.send(serde_json::json!({"t": "prompt", "text": text, "echo": echo}));
@@ -153,26 +153,26 @@ impl Agent {
         details: HashMap<String, String>,
         cookie: String,
         identities: Vec<(String, HashMap<String, OwnedValue>)>,
+        #[zbus(header)] hdr: zbus::message::Header<'_>,
     ) -> zbus::fdo::Result<()> {
-        let (me, slot) = (self.uid, self.child.clone());
+        let question = self.polkit.question(&hdr).ok_or_else(|| zbus::fdo::Error::AccessDenied("only polkit may ask".into()))?;
+        let me = self.uid;
         // for pkexec, polkit's details name the program that will run (resolved by pkexec itself) and its command line
         let program = details.get("program").cloned().unwrap_or_default();
         let command_line = details.get("command_line").cloned().unwrap_or_default();
-        blocking::unblock(move || authenticate(me, slot, action_id, message, program, command_line, cookie, identities)).await
+        blocking::unblock(move || authenticate(me, &question, action_id, message, program, command_line, cookie, identities)).await
     }
 
     /// polkit gave up on the request (the program asking ended): close the box.
     fn cancel_authentication(&self, _cookie: String) {
-        if let Some(pid) = self.child.lock().unwrap().take() {
-            unsafe { kill(pid as i32, 15) };
-        }
+        self.polkit.cancel();
     }
 }
 
 #[allow(clippy::too_many_arguments)]
 fn authenticate(
     self_uid: u32,
-    child_slot: std::sync::Arc<std::sync::Mutex<Option<u32>>>,
+    question: &Question,
     action_id: String,
     message: String,
     program: String,
@@ -185,7 +185,7 @@ fn authenticate(
             return Err(zbus::fdo::Error::Failed("no user to authenticate as".into()));
         };
         let user = user_name(uid).ok_or_else(|| zbus::fdo::Error::Failed("unknown user".into()))?;
-        let mut ui = Bridge::open(&child_slot).map_err(|e| {
+        let mut ui = Bridge::open(question).map_err(|e| {
             eprintln!("yggdrasil-polkit: cannot open the password box for {action_id}: {e}");
             zbus::fdo::Error::Failed(format!("cannot open the password box: {e}"))
         })?;
@@ -197,7 +197,7 @@ fn authenticate(
                 Ok(r) => r,
                 Err(e) => {
                     eprintln!("yggdrasil-polkit: the password check for {action_id} failed: {e}");
-                    ui.close(&child_slot);
+                    ui.close();
                     return Err(zbus::fdo::Error::Failed(e.to_string()));
                 }
             };
@@ -208,17 +208,13 @@ fn authenticate(
                 ui.message("Wrong password, try again.", true);
             }
         }
-        ui.close(&child_slot);
+        ui.close();
         match result {
             Outcome::Authenticated => Ok(()),
             Outcome::Cancelled => Err(zbus::fdo::Error::Failed("org.freedesktop.PolicyKit1.Error.Cancelled".into())),
             Outcome::Failed => Err(zbus::fdo::Error::AuthFailed("authentication failed".into())),
         }
     }
-}
-
-extern "C" {
-    fn kill(pid: i32, sig: i32) -> i32;
 }
 
 /// Which session or process the agent serves.
@@ -234,23 +230,29 @@ fn process_start_time(pid: u32) -> Option<u64> {
     after.split_whitespace().nth(19)?.parse().ok()
 }
 
-/// Exports the agent on the system bus and registers it with polkit. Keeps the connection alive for the caller.
-pub fn register(agent: Agent, subject: Subject) -> Result<Connection, String> {
-    let conn = Connection::system().map_err(|e| e.to_string())?;
-    conn.object_server().at(OBJECT_PATH, agent).map_err(|e| e.to_string())?;
-    let (kind, mut details): (&str, HashMap<&str, Value>) = match subject {
+/// Exports the agent on the system bus, for polkit to ask about this session or process.
+pub fn service(conn: &Connection, subject: Subject) -> zbus::Result<Arc<Service>> {
+    let (kind, details): (&str, HashMap<&str, Value>) = match subject {
         Subject::Session(id) => ("unix-session", HashMap::from([("session-id", Value::from(id))])),
         Subject::Process(pid) => {
-            let start = process_start_time(pid).ok_or("cannot read that process's start time")?;
+            let start = process_start_time(pid).ok_or_else(|| zbus::Error::Failure("cannot read that process's start time".into()))?;
             ("unix-process", HashMap::from([("pid", Value::from(pid)), ("start-time", Value::from(start))]))
         }
     };
-    let _ = &mut details;
-    let proxy =
-        Proxy::new(&conn, "org.freedesktop.PolicyKit1", "/org/freedesktop/PolicyKit1/Authority", "org.freedesktop.PolicyKit1.Authority")
-            .map_err(|e| e.to_string())?;
-    proxy.call::<_, _, ()>("RegisterAuthenticationAgent", &((kind, details), "en_US.UTF-8", OBJECT_PATH)).map_err(|e| e.to_string())?;
-    Ok(conn)
+    let sign_up = move |conn: &Connection, polkit: &str| {
+        let (path, authority) = ("/org/freedesktop/PolicyKit1/Authority", "org.freedesktop.PolicyKit1.Authority");
+        let agent = ((kind, &details), "en_US.UTF-8", OBJECT_PATH);
+        match conn.call_method(Some(polkit), path, Some(authority), "RegisterAuthenticationAgent", &agent) {
+            Ok(_) => Ok(true),
+            // another desktop's agent already answers password requests: not a failure; the other questions are still ours
+            Err(e) if e.to_string().contains("already exists") => Ok(false),
+            Err(e) => Err(e),
+        }
+    };
+    let polkit = Service::new(POLKIT, "authentication agent", Box::new(sign_up));
+    // SAFETY: getuid cannot fail
+    conn.object_server().at(OBJECT_PATH, Agent { uid: unsafe { libc::getuid() }, polkit: polkit.clone() })?;
+    Ok(polkit)
 }
 
 #[cfg(test)]

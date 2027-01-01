@@ -2,14 +2,15 @@
 //! as the other questions (one process per question). Only BlueZ itself may ask: a call from any other program is refused.
 //! Already paired devices may use their services without asking; anything else is asked about.
 
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use zbus::blocking::Connection;
-use zbus::zvariant::OwnedObjectPath;
+use zbus::zvariant::{ObjectPath, OwnedObjectPath};
 
 use crate::agent::Bridge;
+use crate::service::{Question, Service};
 
-pub const OBJECT_PATH: &str = "/org/yggdrasil/BluetoothAgent";
+const OBJECT_PATH: &str = "/org/yggdrasil/BluetoothAgent";
 const BLUEZ: &str = "org.bluez";
 
 #[derive(Debug, zbus::DBusError)]
@@ -31,9 +32,13 @@ pub fn valid_pin(s: &str) -> bool {
     (1..=16).contains(&s.chars().count()) && s.chars().all(|c| c.is_ascii_alphanumeric())
 }
 
-pub struct BtAgent {
-    /// The box being shown (its pid), so BlueZ's Cancel can close it.
-    child: Arc<Mutex<Option<u32>>>,
+struct BtAgent(Arc<Service>);
+
+impl BtAgent {
+    /// Only BlueZ may ask.
+    fn question(&self, hdr: &zbus::message::Header<'_>) -> Result<Question, BtError> {
+        self.0.question(hdr).ok_or_else(|| BtError::Rejected("only BlueZ may ask".into()))
+    }
 }
 
 #[zbus::interface(name = "org.bluez.Agent1")]
@@ -46,12 +51,11 @@ impl BtAgent {
         #[zbus(header)] hdr: zbus::message::Header<'_>,
         #[zbus(connection)] conn: &zbus::Connection,
     ) -> Result<String, BtError> {
-        check(conn, &hdr).await?;
+        let question = self.question(&hdr)?;
         let name = device_name(conn, &device).await;
-        let slot = self.child.clone();
         let pin = blocking::unblock(move || {
             ask_text(
-                &slot,
+                &question,
                 &format!("Pairing with “{name}”"),
                 "Type the PIN shown on the device, or the one in its manual (often 0000).",
                 "PIN",
@@ -68,10 +72,9 @@ impl BtAgent {
         #[zbus(header)] hdr: zbus::message::Header<'_>,
         #[zbus(connection)] conn: &zbus::Connection,
     ) -> Result<(), BtError> {
-        check(conn, &hdr).await?;
+        let question = self.question(&hdr)?;
         let name = device_name(conn, &device).await;
-        let slot = self.child.clone();
-        blocking::unblock(move || show(&slot, &format!("Pairing with “{name}”"), &format!("Type {pincode} on “{name}”, then Enter.")))
+        blocking::unblock(move || show(&question, &format!("Pairing with “{name}”"), &format!("Type {pincode} on “{name}”, then Enter.")))
             .await;
         Ok(())
     }
@@ -82,11 +85,10 @@ impl BtAgent {
         #[zbus(header)] hdr: zbus::message::Header<'_>,
         #[zbus(connection)] conn: &zbus::Connection,
     ) -> Result<u32, BtError> {
-        check(conn, &hdr).await?;
+        let question = self.question(&hdr)?;
         let name = device_name(conn, &device).await;
-        let slot = self.child.clone();
         let t = blocking::unblock(move || {
-            ask_text(&slot, &format!("Pairing with “{name}”"), "Type the six-digit code shown on the device.", "Code")
+            ask_text(&question, &format!("Pairing with “{name}”"), "Type the six-digit code shown on the device.", "Code")
         })
         .await;
         t.and_then(|t| t.trim().parse::<u32>().ok()).filter(|n| *n <= 999_999).ok_or_else(|| BtError::Rejected("no code".into()))
@@ -100,13 +102,12 @@ impl BtAgent {
         #[zbus(header)] hdr: zbus::message::Header<'_>,
         #[zbus(connection)] conn: &zbus::Connection,
     ) -> Result<(), BtError> {
-        check(conn, &hdr).await?;
+        let question = self.question(&hdr)?;
         // called again for every key typed on the device; the box is shown once
         if entered == 0 {
             let name = device_name(conn, &device).await;
-            let slot = self.child.clone();
             let code = passkey_text(passkey);
-            blocking::unblock(move || show(&slot, &format!("Pairing with “{name}”"), &format!("Type {code} on “{name}”, then Enter.")))
+            blocking::unblock(move || show(&question, &format!("Pairing with “{name}”"), &format!("Type {code} on “{name}”, then Enter.")))
                 .await;
         }
         Ok(())
@@ -119,12 +120,11 @@ impl BtAgent {
         #[zbus(header)] hdr: zbus::message::Header<'_>,
         #[zbus(connection)] conn: &zbus::Connection,
     ) -> Result<(), BtError> {
-        check(conn, &hdr).await?;
+        let question = self.question(&hdr)?;
         let name = device_name(conn, &device).await;
-        let slot = self.child.clone();
         let code = passkey_text(passkey);
         let yes = blocking::unblock(move || {
-            confirm(&slot, &format!("Pair with “{name}”?"), &format!("Check that “{name}” shows {code}."), "Pair")
+            confirm(&question, &format!("Pair with “{name}”?"), &format!("Check that “{name}” shows {code}."), "Pair")
         })
         .await;
         if yes {
@@ -140,11 +140,10 @@ impl BtAgent {
         #[zbus(header)] hdr: zbus::message::Header<'_>,
         #[zbus(connection)] conn: &zbus::Connection,
     ) -> Result<(), BtError> {
-        check(conn, &hdr).await?;
+        let question = self.question(&hdr)?;
         let name = device_name(conn, &device).await;
-        let slot = self.child.clone();
         let yes = blocking::unblock(move || {
-            confirm(&slot, &format!("Pair with “{name}”?"), &format!("“{name}” wants to pair with this computer."), "Pair")
+            confirm(&question, &format!("Pair with “{name}”?"), &format!("“{name}” wants to pair with this computer."), "Pair")
         })
         .await;
         if yes {
@@ -161,16 +160,15 @@ impl BtAgent {
         #[zbus(header)] hdr: zbus::message::Header<'_>,
         #[zbus(connection)] conn: &zbus::Connection,
     ) -> Result<(), BtError> {
-        check(conn, &hdr).await?;
+        let question = self.question(&hdr)?;
         // a device you paired (or marked trusted) may use its services; anything else is asked about
         if device_flag(conn, &device, "Paired").await || device_flag(conn, &device, "Trusted").await {
             return Ok(());
         }
         let name = device_name(conn, &device).await;
-        let slot = self.child.clone();
         let yes = blocking::unblock(move || {
             confirm(
-                &slot,
+                &question,
                 &format!("Allow “{name}”?"),
                 &format!("“{name}”, which is not paired, wants to connect to this computer."),
                 "Allow",
@@ -185,24 +183,7 @@ impl BtAgent {
     }
 
     fn cancel(&self) {
-        if let Some(pid) = self.child.lock().unwrap().take() {
-            unsafe { libc::kill(pid as i32, 15) };
-        }
-    }
-}
-
-/// Only BlueZ (the owner of org.bluez on the system bus) may ask.
-async fn check(conn: &zbus::Connection, hdr: &zbus::message::Header<'_>) -> Result<(), BtError> {
-    let ok = async {
-        let sender = hdr.sender()?;
-        let dbus = zbus::fdo::DBusProxy::new(conn).await.ok()?;
-        let owner = dbus.get_name_owner(zbus::names::BusName::try_from(BLUEZ).ok()?).await.ok()?;
-        Some(owner.as_str() == sender.as_str())
-    };
-    if ok.await == Some(true) {
-        Ok(())
-    } else {
-        Err(BtError::Rejected("only BlueZ may ask".into()))
+        self.0.cancel();
     }
 }
 
@@ -225,39 +206,41 @@ async fn device_flag(conn: &zbus::Connection, device: &OwnedObjectPath, prop: &s
     device_prop(conn, device, prop).await.and_then(|v| bool::try_from(v).ok()).unwrap_or(false)
 }
 
-fn ask_text(slot: &Arc<Mutex<Option<u32>>>, title: &str, text: &str, label: &str) -> Option<String> {
-    let mut b = Bridge::open(slot).ok()?;
+fn ask_text(question: &Question, title: &str, text: &str, label: &str) -> Option<String> {
+    let mut b = Bridge::open(question).ok()?;
     b.send(serde_json::json!({"t": "begin", "kind": "bluetooth", "title": title, "message": text, "action_id": "", "user": ""}));
     let a = crate::helper::Ui::prompt(&mut b, label, true);
-    b.close(slot);
+    b.close();
     a
 }
 
-fn confirm(slot: &Arc<Mutex<Option<u32>>>, title: &str, text: &str, button: &str) -> bool {
-    let Ok(mut b) = Bridge::open(slot) else { return false };
+fn confirm(question: &Question, title: &str, text: &str, button: &str) -> bool {
+    let Ok(mut b) = Bridge::open(question) else { return false };
     b.send(serde_json::json!({"t": "begin", "kind": "bluetooth", "title": title, "message": text, "action_id": "", "user": ""}));
     let yes = b.confirm(button);
-    b.close(slot);
+    b.close();
     yes
 }
 
 /// Shows a code until BlueZ cancels (pairing finished or failed) or the person closes the box.
-fn show(slot: &Arc<Mutex<Option<u32>>>, title: &str, text: &str) {
-    let Ok(mut b) = Bridge::open(slot) else { return };
+fn show(question: &Question, title: &str, text: &str) {
+    let Ok(mut b) = Bridge::open(question) else { return };
     b.send(serde_json::json!({"t": "begin", "kind": "bluetooth", "title": title, "message": text, "action_id": "", "user": ""}));
     b.confirm("Close");
-    b.close(slot);
+    b.close();
 }
 
-/// Exports the agent on the system bus and makes it BlueZ's default agent. Keeps the connection alive for the caller.
-pub fn register() -> Result<Connection, String> {
-    let conn = Connection::system().map_err(|e| e.to_string())?;
-    conn.object_server().at(OBJECT_PATH, BtAgent { child: Arc::new(Mutex::new(None)) }).map_err(|e| e.to_string())?;
-    let p = zbus::blocking::Proxy::new(&conn, BLUEZ, "/org/bluez", "org.bluez.AgentManager1").map_err(|e| e.to_string())?;
-    let path = zbus::zvariant::ObjectPath::try_from(OBJECT_PATH).map_err(|e| e.to_string())?;
-    p.call::<_, _, ()>("RegisterAgent", &(&path, "KeyboardDisplay")).map_err(|e| e.to_string())?;
-    let _ = p.call::<_, _, ()>("RequestDefaultAgent", &(&path,));
-    Ok(conn)
+/// Exports the agent on the system bus, as the one BlueZ asks first.
+pub fn service(conn: &Connection) -> zbus::Result<Arc<Service>> {
+    let sign_up = |conn: &Connection, bluez: &str| {
+        let (manager, path) = (Some("org.bluez.AgentManager1"), ObjectPath::try_from(OBJECT_PATH)?);
+        conn.call_method(Some(bluez), "/org/bluez", manager, "RegisterAgent", &(&path, "KeyboardDisplay"))?;
+        let _ = conn.call_method(Some(bluez), "/org/bluez", manager, "RequestDefaultAgent", &path);
+        Ok(true)
+    };
+    let bluez = Service::new(BLUEZ, "Bluetooth pairing agent", Box::new(sign_up));
+    conn.object_server().at(OBJECT_PATH, BtAgent(bluez.clone()))?;
+    Ok(bluez)
 }
 
 #[cfg(test)]

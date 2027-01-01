@@ -23,6 +23,8 @@ yggdrasil-ui = { path = "../yggdrasil-ui" }
 yggdrasil-conf = { path = "../yggdrasil-conf" }
 
 [dev-dependencies]
+# a bus made up by a test
+zbus = { version = "5", features = ["p2p"] }
 yggdrasil-ui = { path = "../yggdrasil-ui", features = ["testing"] }
 
 [profile.release]

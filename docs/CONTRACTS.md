@@ -447,7 +447,7 @@ Used by: Minos, Saga (Notes; its own repository, by git URL pinned to a commit).
 
 ### The `yggdrasil-ui` crate (a git dependency)
 
-The egui apps' shared look: palette and accent, widgets, small windows (`smallwin`), the system font, accessibility (`theme::apply_accessibility`),
+The egui apps' shared look: palette and accent, widgets, small windows (`smallwin`), tabs and rows that go sideways (`sideways`), the system font, accessibility (`theme::apply_accessibility`),
 drop-downs (`packages/yggdrasil-ui`). Programs outside this repository depend on it by git URL pinned to a commit, so a change
 to its public functions reaches them only when they move their pin. Its functions take eframe's and egui's types, those of
 eframe/egui 0.38, so a program moving its pin to a commit with 0.38 moves to eframe 0.38 with it
