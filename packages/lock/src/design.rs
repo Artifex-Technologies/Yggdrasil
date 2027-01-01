@@ -823,16 +823,23 @@ fn power_buttons(pix: &mut Pixmap, s: &Scene, height: f32) {
     let ink = ink(s);
     let a = ink.accent;
     let k = power_scale(&s.look);
-    for (b, (x, y, w, h)) in s.power.iter().zip(power_layout(s.fonts, pix.width() as f32, height, &labels, k)) {
+    let places = power_layout(s.fonts, pix.width() as f32, height, &labels, k);
+    const VEIL: u8 = 26;
+    // (over a bright picture as dark as their words need, all of them the same)
+    let shade = |r: &Area| readable::shade_for(pix, *r, ink.text, VEIL, SMALL);
+    let dark = if ink.hc { 0 } else { places.iter().map(shade).max().unwrap_or(0) };
+    for (b, (x, y, w, h)) in s.power.iter().zip(places) {
         let fill = match (b.asking, ink.hc) {
             (true, false) => (a.0, a.1, a.2, 235),
             (true, true) => a,
-            (false, false) => (255, 255, 255, 26),
+            (false, false) => (255, 255, 255, VEIL),
             (false, true) => BLACK,
         };
         if s.characters.is_some() {
             // (or the characters behind it run into its word)
             fill_rounded(pix, x, y, w, h, h / 2.0, QUIET);
+        } else if dark > 0 {
+            fill_rounded(pix, x, y, w, h, h / 2.0, (0, 0, 0, dark));
         }
         fill_rounded(pix, x, y, w, h, h / 2.0, fill);
         if ink.hc && !b.asking {
@@ -2323,6 +2330,32 @@ mod tests {
         PowerButton { label: "Restart", question: "Restart now?", focused: false, asking: false },
         PowerButton { label: "Shut down", question: "Shut down now?", focused: false, asking: false },
     ];
+
+    /// The labels were white on next to nothing where the picture is white.
+    #[test]
+    fn the_power_buttons_read_over_a_bright_picture() {
+        let Some(fonts) = Fonts::load() else {
+            eprintln!("skipped: no fonts (fc-match)");
+            return;
+        };
+        for (name, bright) in [("white", (255, 255, 255)), ("a blue sky", (150, 190, 230)), ("dark", (24, 28, 52))] {
+            let mut wall = Pixmap::new(1280, 720).unwrap();
+            wall.fill(Color::from_rgba8(bright.0, bright.1, bright.2, 255));
+            let blurred = blur(&wall).unwrap();
+            for (design, d) in ALL {
+                for text in [1.0, 1.5] {
+                    let look = Look { text, ..Look::default() };
+                    let scene = Scene { wall: Some(&wall), blurred: Some(&blurred), power: &POWER, ..usual(&fonts, look) };
+                    readable::tests::UNDER.take();
+                    paint_all(d, &mut wall.clone(), &scene, &osk::Keyboard::default());
+                    for said in readable::tests::UNDER.take().iter().filter(|said| POWER.iter().any(|b| b.label == said.0)) {
+                        let ratio = readable::tests::reads(said);
+                        assert!(ratio >= SMALL, "{design}, {} over {name}, text {text}: {ratio:.2}:1", said.0);
+                    }
+                }
+            }
+        }
+    }
 
     /// Mist, on the lock and on the login screen: the field, its button and the message stay in the picture, apart from each other and from
     /// the power buttons.
