@@ -16,7 +16,7 @@ use std::sync::{mpsc, Arc};
 use std::time::{Duration, Instant};
 
 use zbus::blocking::{connection, Connection, MessageIterator};
-use zbus::message::Type;
+use zbus::message::{Message, Type};
 use zbus::zvariant::{ObjectPath, OwnedValue, Value};
 
 const BUS: &str = "org.freedesktop.DBus";
@@ -90,15 +90,19 @@ impl World {
     }
 
     fn start(&mut self) {
-        let agent = program(env!("CARGO_BIN_EXE_yggdrasil-polkit"))
+        self.agent = Some(self.starts());
+    }
+
+    fn starts(&self) -> Child {
+        program(env!("CARGO_BIN_EXE_yggdrasil-polkit"))
             .env("HOME", &self.dir)
             .env("XDG_RUNTIME_DIR", &self.dir)
             .env("WAYLAND_DISPLAY", "wayland-test")
             .env("XDG_SESSION_ID", "test")
             .env("DBUS_SYSTEM_BUS_ADDRESS", format!("unix:path={}", self.dir.join("bus").display()))
             .stderr(std::fs::File::create(self.dir.join("journal")).unwrap())
-            .spawn();
-        self.agent = Some(agent.unwrap());
+            .spawn()
+            .unwrap()
     }
 
     fn journal(&self) -> String {
@@ -224,34 +228,88 @@ impl Stand {
     }
 }
 
+const WIFI: &str = "802-11-wireless-security";
+
+/// A call of the agent's method for this service.
+fn call<'a>(agent: &'a str, service: &str, method: &'a str) -> zbus::message::Builder<'a> {
+    let (path, interface) = match service {
+        NM => ("/org/freedesktop/NetworkManager/SecretAgent", "org.freedesktop.NetworkManager.SecretAgent"),
+        BLUEZ => ("/org/yggdrasil/BluetoothAgent", "org.bluez.Agent1"),
+        _ => ("/org/yggdrasil/PolicyKit1/AuthenticationAgent", "org.freedesktop.PolicyKit1.AuthenticationAgent"),
+    };
+    Message::method_call(path, method).unwrap().destination(agent).unwrap().interface(interface).unwrap()
+}
+
+/// The question of this service about this connection or device.
+fn question(agent: &str, service: &str, about: &str) -> Message {
+    let path = ObjectPath::try_from(about).unwrap();
+    match service {
+        NM => {
+            let network = HashMap::from([("connection", HashMap::from([("id", Value::from("Home"))]))]);
+            call(agent, NM, "GetSecrets").build(&(network, path, WIFI, Vec::<String>::new(), 1u32))
+        }
+        BLUEZ => call(agent, BLUEZ, "RequestConfirmation").build(&(path, 123_456u32)),
+        _ => {
+            // (nobody to be: it is refused before a box opens)
+            let nobody = Vec::<(String, HashMap<String, OwnedValue>)>::new();
+            let details = HashMap::<String, String>::new();
+            call(agent, POLKIT, "BeginAuthentication").build(&("action", "message", "icon", details, about, nobody))
+        }
+    }
+    .unwrap()
+}
+
+/// The service takes that question back.
+fn cancel(agent: &str, service: &str, about: &str) -> Message {
+    match service {
+        NM => call(agent, NM, "CancelGetSecrets").build(&(ObjectPath::try_from(about).unwrap(), WIFI)),
+        BLUEZ => call(agent, BLUEZ, "Cancel").build(&()),
+        _ => call(agent, POLKIT, "CancelAuthentication").build(&about),
+    }
+    .unwrap()
+}
+
+/// Sends these one right behind the other; the answer to each, in their order.
+fn sends<const N: usize>(conn: &Connection, calls: [Message; N]) -> [mpsc::Receiver<String>; N] {
+    let replies = MessageIterator::from(conn);
+    let (answers, mut waiting): (Vec<_>, Vec<_>) = calls
+        .iter()
+        .map(|call| {
+            let (tx, answer) = mpsc::channel();
+            (answer, (call.primary_header().serial_num(), tx))
+        })
+        .unzip();
+    for call in &calls {
+        conn.send(call).unwrap();
+    }
+    std::thread::spawn(move || {
+        for reply in replies.map_while(Result::ok) {
+            let to = reply.header().reply_serial();
+            if let Some(i) = waiting.iter().position(|(serial, _)| Some(*serial) == to) {
+                let answer = match reply.message_type() {
+                    Type::Error => zbus::Error::from(reply).to_string(),
+                    _ => "answered".into(),
+                };
+                let _ = waiting.remove(i).1.send(answer);
+            }
+            if waiting.is_empty() {
+                return;
+            }
+        }
+    });
+    answers.try_into().unwrap()
+}
+
 /// The question of this service, asked over this connection. Its answer comes when the box is closed.
 fn asks(conn: &Connection, agent: &str, service: &str) -> mpsc::Receiver<String> {
-    let (conn, agent, service) = (conn.clone(), agent.to_string(), service.to_string());
-    let (tx, answer) = mpsc::channel();
-    std::thread::spawn(move || {
-        let to = Some(agent.as_str());
-        let end = match service.as_str() {
-            NM => {
-                let network = HashMap::from([("connection", HashMap::from([("id", Value::from("Home"))]))]);
-                let question = (network, ObjectPath::try_from("/1").unwrap(), "802-11-wireless-security", Vec::<String>::new(), 1u32);
-                let interface = Some("org.freedesktop.NetworkManager.SecretAgent");
-                conn.call_method(to, "/org/freedesktop/NetworkManager/SecretAgent", interface, "GetSecrets", &question)
-            }
-            BLUEZ => {
-                let question = (ObjectPath::try_from("/1").unwrap(), 123_456u32);
-                conn.call_method(to, "/org/yggdrasil/BluetoothAgent", Some("org.bluez.Agent1"), "RequestConfirmation", &question)
-            }
-            _ => {
-                // (nobody to be: it is refused before a box opens)
-                let nobody = Vec::<(String, HashMap<String, OwnedValue>)>::new();
-                let question = ("action", "message", "icon", HashMap::<String, String>::new(), "cookie", nobody);
-                let interface = Some("org.freedesktop.PolicyKit1.AuthenticationAgent");
-                conn.call_method(to, "/org/yggdrasil/PolicyKit1/AuthenticationAgent", interface, "BeginAuthentication", &question)
-            }
-        };
-        let _ = tx.send(end.map_or_else(|e| e.to_string(), |_| "answered".into()));
-    });
+    let [answer] = sends(conn, [question(agent, service, "/1")]);
     answer
+}
+
+/// What the agent says to a question that is taken back.
+fn takes_back(conn: &Connection, agent: &str, service: &str, about: &str) -> String {
+    let [answer] = sends(conn, [cancel(agent, service, about)]);
+    answer.recv_timeout(LONG).unwrap()
 }
 
 /// What is said to somebody who is not the service.
@@ -350,10 +408,95 @@ fn a_question_is_closed_when_its_service_goes_and_no_other() {
     let _network = asks(&nm.conn, &agent, NM);
     let network = w.next_box(&[device]);
     // BlueZ takes its own back, as it always could
-    let cancel = bluez.conn.call_method(Some(agent.as_str()), "/org/yggdrasil/BluetoothAgent", Some("org.bluez.Agent1"), "Cancel", &());
-    cancel.unwrap();
+    assert_eq!(takes_back(&bluez.conn, &agent, BLUEZ, ""), "answered");
     assert!(pairing.recv_timeout(LONG).unwrap().contains("not confirmed"));
     assert_eq!(w.boxes(), [network]);
+}
+
+/// Two connections want their password, and the older one gives up.
+#[test]
+fn the_box_of_the_question_that_is_taken_back_closes_and_no_other() {
+    let Some(mut w) = World::new() else { return };
+    let nm = Stand::new(&w, NM);
+    w.start();
+    let agent = nm.agent();
+    let [older] = sends(&nm.conn, [question(&agent, NM, "/1")]);
+    let first = w.next_box(&[]);
+    let [newer] = sends(&nm.conn, [question(&agent, NM, "/2")]);
+    let second = w.next_box(&[first]);
+    // a connection that asks nothing, and another password of one that does
+    assert_eq!(takes_back(&nm.conn, &agent, NM, "/3"), "answered");
+    let [other] = sends(&nm.conn, [call(&agent, NM, "CancelGetSecrets").build(&(ObjectPath::try_from("/1").unwrap(), "802-1x")).unwrap()]);
+    assert_eq!(other.recv_timeout(LONG).unwrap(), "answered");
+    assert_eq!(w.boxes().len(), 2);
+    // (a second time, when it is not open any more)
+    for _ in 0..2 {
+        assert_eq!(takes_back(&nm.conn, &agent, NM, "/1"), "answered");
+        waits("the first box to close", || !w.boxes().contains(&first));
+        assert_eq!(w.boxes(), [second]);
+    }
+    assert!(older.recv_timeout(LONG).unwrap().contains("cancelled"));
+    assert!(newer.try_recv().is_err());
+    assert_eq!(takes_back(&nm.conn, &agent, NM, "/2"), "answered");
+    assert!(newer.recv_timeout(LONG).unwrap().contains("cancelled"));
+    assert_eq!(w.boxes(), []);
+}
+
+/// A service can ask as soon as it knows its agent, while the program still signs up with the others. Many programs at once, as
+/// at a login: on a computer that is not busy the question hardly ever comes too early.
+#[test]
+fn a_question_right_after_the_sign_up_is_answered() {
+    let Some(w) = World::new() else { return };
+    let polkit = Stand::new(&w, POLKIT);
+    for _ in 0..16 {
+        let mut programs: Vec<Child> = (0..40).map(|_| w.starts()).collect();
+        let answers: Vec<_> = programs.iter().map(|_| asks(&polkit.conn, &polkit.agent(), POLKIT)).collect();
+        let lost = answers.iter().filter(|a| a.recv_timeout(LONG / 6).is_err()).count();
+        for program in &mut programs {
+            program.kill().unwrap();
+            program.wait().unwrap();
+        }
+        assert_eq!(lost, 0);
+    }
+}
+
+/// BlueZ waits for no answer to DisplayPasskey: what it takes back is the question it waits for, though that one is older.
+#[test]
+fn bluez_takes_back_what_it_asked_before_a_code_it_only_shows() {
+    let Some(mut w) = World::new() else { return };
+    let bluez = Stand::new(&w, BLUEZ);
+    w.start();
+    let agent = bluez.agent();
+    let pairing = asks(&bluez.conn, &agent, BLUEZ);
+    let asked = w.next_box(&[]);
+    let code = call(&agent, BLUEZ, "DisplayPasskey").build(&(ObjectPath::try_from("/2").unwrap(), 123_456u32, 0u16)).unwrap();
+    let [code] = sends(&bluez.conn, [code]);
+    let shown = w.next_box(&[asked]);
+    assert_eq!(takes_back(&bluez.conn, &agent, BLUEZ, ""), "answered");
+    waits("a box to close", || w.boxes().len() == 1);
+    assert_eq!(w.boxes(), [shown]);
+    assert!(pairing.recv_timeout(LONG).unwrap().contains("not confirmed"));
+    assert_eq!(takes_back(&bluez.conn, &agent, BLUEZ, ""), "answered");
+    assert_eq!(code.recv_timeout(LONG).unwrap(), "answered");
+    assert_eq!(w.boxes(), []);
+}
+
+/// A cancel can be right behind its question, before there is a box: none stays open then.
+#[test]
+fn a_question_that_is_taken_back_at_once_leaves_no_box() {
+    let Some(mut w) = World::new() else { return };
+    let stands = [NM, BLUEZ].map(|name| (name, Stand::new(&w, name)));
+    w.start();
+    let [agent, _] = stands.each_ref().map(|(_, s)| s.agent());
+    for (name, stand) in &stands {
+        for _ in 0..20 {
+            let [end, back] = sends(&stand.conn, [question(&agent, name, "/1"), cancel(&agent, name, "/1")]);
+            assert_eq!(back.recv_timeout(LONG).unwrap(), "answered");
+            let end = end.recv_timeout(LONG).expect("the question is still open");
+            assert!(end.contains("cancelled") || end.contains("not confirmed"), "{end}");
+            assert_eq!(w.boxes(), []);
+        }
+    }
 }
 
 #[test]
@@ -364,7 +507,10 @@ fn only_who_has_the_name_now_may_ask() {
     let agent = old[0].agent();
     let stranger = w.connect();
     for (i, name) in ALL.into_iter().enumerate() {
-        let refused = |conn| asks(conn, &agent, name).recv_timeout(LONG).unwrap().contains(refusal(name));
+        let refused = |conn| {
+            let back = takes_back(conn, &agent, name, "/1");
+            asks(conn, &agent, name).recv_timeout(LONG).unwrap().contains(refusal(name)) && back.contains(refusal(name))
+        };
         assert!(refused(&stranger), "{name}");
         // the old one goes on without the name
         old[i].conn.call_method(Some(BUS), "/org/freedesktop/DBus", Some(BUS), "ReleaseName", &name).unwrap();
@@ -377,6 +523,8 @@ fn only_who_has_the_name_now_may_ask() {
             assert!(answer.recv_timeout(LONG).unwrap().contains("no user to authenticate as"));
         } else {
             let open = w.next_box(&[]);
+            assert!(refused(&stranger));
+            assert_eq!(w.boxes(), [open], "{name}: somebody else took its question back");
             new.goes();
             waits("the box to close", || !w.boxes().contains(&open));
         }
@@ -424,9 +572,10 @@ fn a_flood_of_signals_does_not_keep_it_from_signing_up() {
             });
         }
         w.start();
-        let signed = nm.signed.recv_timeout(LONG);
+        // (it ends: as long as it goes on, each answer stands in line behind all of it, which can take a minute)
+        let signed = nm.signed.recv_timeout(Duration::from_secs(1));
         over.store(true, Ordering::SeqCst);
-        signed
+        signed.or_else(|_| nm.signed.recv_timeout(LONG))
     });
     assert_eq!(signed.as_ref(), Ok(&agent));
 }
