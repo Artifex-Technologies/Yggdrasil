@@ -2766,11 +2766,7 @@ fn a_partition_that_something_holds_is_found_in_step_1() {
 #[test]
 fn a_kept_partition_that_cannot_serve_is_found_in_step_1() {
     for (fstype, mount, said) in [
-        (
-            "crypto_LUKS",
-            "/srv",
-            "/dev/vdy3 is encrypted, and an encrypted partition cannot be kept as /srv: leave it out here, and add it to the new system by hand afterwards",
-        ),
+        ("crypto_LUKS", "/srv", "/dev/vdy3 is encrypted: type its password to keep it as /srv"),
         (
             "LVM2_member",
             "/home",
@@ -4306,6 +4302,7 @@ fn every_partition_of_an_encrypted_system_is_encrypted() {
             let limits = if grub && name == "root" { "--pbkdf-parallel 1 --pbkdf-memory 524288 " } else { "" };
             let mut calls = vec![format!("cryptsetup luksFormat --batch-mode --type luks2 --pbkdf pbkdf2 --pbkdf-force-iterations 1000 --label {label} --key-file KEYS/{key} {dev}")];
             if name != "root" {
+                calls.push(format!("cryptsetup luksDump --dump-json-metadata {dev}"));
                 calls.push(format!("cryptsetup token import {dev}"));
             }
             if !name.starts_with("swap") {
@@ -4331,7 +4328,9 @@ fn every_partition_of_an_encrypted_system_is_encrypted() {
         assert_eq!(crypt_calls(&live, &f), want);
         // the slot of each key file that stays is marked as the installer's, so that a later install can tell it from a person's own
         let marks: Vec<_> = f.program_calls("cryptsetup").iter().filter(|(a, _)| a[1] == "token").map(|(_, stdin)| stdin.clone()).collect();
-        assert_eq!(marks, vec![Some(r#"{"type":"yggdrasil-keyfile","keyslots":["0"]}"#.to_string()); 4]);
+        let mark =
+            |dev: &&str| Some(format!(r#"{{"type":"yggdrasil-keyfile","keyslots":["0"],"salt":"{}"}}"#, fake::salt_of(dev.as_bytes())));
+        assert_eq!(marks, ["/dev/vdz3", "/dev/vdy1", "/dev/vdy2", "/dev/vdy3"].iter().map(mark).collect::<Vec<_>>());
         // none has a type by which systemd would open it by itself
         let typed: Vec<_> =
             f.program_calls("sfdisk").iter().filter_map(|(_, stdin)| stdin.clone()).filter(|s| s.contains("type=swap")).collect();

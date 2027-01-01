@@ -19,6 +19,8 @@
 //!  "use": [{"part": "/dev/nvme0n1p1", "mount": "/boot/efi", "format": null},                  (an existing EFI partition, kept)
 //!          {"part": "new:a", "mount": "/", "format": "btrfs"}],
 //!  "encrypt": true, "encrypt_password": "...", ...}    (/ and every other partition that is formatted, but for /boot/efi and /boot)
+//! An encrypted partition is kept as /home, /var, /srv or /opt with its password (src/key_slots.rs: what becomes of its keys):
+//!          {"part": "/dev/sda1", "mount": "/home", "format": null, "password": "..."}
 //! On systemd-boot (the OS's `boot_loader`) a plan may add a boot partition, always formatted, at least 1 GiB, and needed
 //! beside a kept EFI partition: {"part": "new:b", "mount": "/boot", "format": "vfat"} with a new partition of kind xbootldr.
 //! The EFI partition ("/boot/efi" in the plan) is then mounted at /efi, or at /boot without one (install.rs, `Layout`;
@@ -76,6 +78,7 @@ pub mod disks;
 pub mod esp;
 pub mod failure;
 pub mod install;
+pub mod key_slots;
 pub mod lock;
 pub mod medium;
 pub mod ntfs;

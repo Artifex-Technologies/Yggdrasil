@@ -566,13 +566,31 @@ pub fn console_keymap(layout: &str, variant: &str, root: &str) -> R<String> {
 /// A partition's use in the install: its device (a node sfdisk named, or the plan's own), mount point and file system to make.
 type Use = (Py, String, Option<String>);
 
-/// The name that each partition of a plan is opened by when the system is encrypted (`uses`: its role, and whether it is formatted), or
-/// None: every one that is formatted is encrypted, but for the EFI partition and the boot partition, which the firmware or systemd-boot
+/// An encrypted partition that is kept: where it is, the password typed for it, and the slot of the key file it was given (empty: none).
+struct Kept {
+    role: String,
+    dev: String,
+    name: String,
+    password: String,
+    slot: String,
+}
+
+/// What there was as the new account's folder on a /home that is kept.
+#[derive(Debug, PartialEq)]
+enum Before {
+    /// of the account with this number, and whether the new account can have it: then the folder is its own, as before
+    Folder(u32, bool),
+    /// it may lead out of the new system, so nothing follows it here
+    Link,
+}
+
+/// The name that each partition of a plan is opened by (`uses`: its role, and whether it will be encrypted or is and stays so), or
+/// None. In an encrypted system every one that is formatted is encrypted, but for the EFI partition and the boot partition, which the firmware or systemd-boot
 /// reads (YGG-785). `mapper`: that of /. The first swap partition is <id>-swap, the next <id>-swap2.
 fn crypt_names<'a>(id: &str, mapper: &str, uses: impl Iterator<Item = (&'a str, bool)>) -> Vec<Option<String>> {
     let mut swaps = 0;
-    uses.map(|(role, formatted)| match role {
-        _ if !formatted => None,
+    uses.map(|(role, encrypted)| match role {
+        _ if !encrypted => None,
         ESP_ROLE | BOOT_ROLE => None,
         "/" => Some(mapper.to_string()),
         "swap" => {
@@ -595,12 +613,12 @@ fn is_crypt_name(id: &str, mapper: &str, name: &str) -> bool {
 const MAPPER: &str = "/dev/mapper/";
 /// Where the new system keeps the key files of its encrypted partitions beside /.
 const CRYPT_KEYS: &str = "/etc/cryptsetup-keys.d";
-/// The LUKS2 token that marks slot 0 of such a partition as its key file's (docs/CONTRACTS.md).
-const KEY_FILE_MARK: &str = r#"{"type":"yggdrasil-keyfile","keyslots":["0"]}"#;
 
 /// How long `timeout` lets the look at a FAT file system take, in seconds, and its exit code when it ended it. A sound EFI partition takes
 /// a few milliseconds, a sound one of 32 GB half a second.
 const FAT_LOOK: &str = "60";
+/// cryptsetup's exit code when no key slot opens with what it was given.
+const WRONG_PASSWORD: i32 = 2;
 const TIMED_OUT: i32 = 124;
 
 const MKFS: [(&str, &[&str]); 5] = [
@@ -1095,6 +1113,7 @@ impl<'a> Ctx<'a> {
                     _ => {}
                 }
             }
+            self.look_into_kept(p, &mut chosen)?;
             if let Some(problem) = manual_fits(p, &chosen, self.os.boot_loader)? {
                 return stop(problem);
             }
@@ -1119,18 +1138,181 @@ impl<'a> Ctx<'a> {
         open.retain(|name| is_crypt_name(&self.os.id, &self.os.mapper, name));
         open.sort();
         let uses = p.at("use").as_list().unwrap_or(&[]).iter();
-        let uses = uses.map(|u| (u.at("mount").as_str().unwrap_or(""), u.at("format").truthy()));
-        let needed = crypt_names(&self.os.id, &self.os.mapper, uses.chain([("/", p.at("mode").as_str() == Some("erase"))]));
+        let encrypt = p.at("encrypt").truthy();
+        let opened = |u: &Py| (encrypt && u.at("format").truthy()) || crate::plan::kept_password(u).is_some();
+        let uses = uses.map(|u| (u.at("mount").as_str().unwrap_or(""), opened(u)));
+        let needed = crypt_names(&self.os.id, &self.os.mapper, uses.chain([("/", encrypt && p.at("mode").as_str() == Some("erase"))]));
         for name in open {
             if self.run(&strings(&["cryptsetup", "close", &name]), None, false)?.code == 0 {
                 self.say("INFO", &format!("closed {name}, an encrypted partition that was still open"))?;
-            } else if p.at("encrypt").truthy() && needed.contains(&Some(name.clone())) {
+            } else if needed.contains(&Some(name.clone())) {
                 return stop(format!(
                     "an encrypted partition is open and in use as {name}, a name that the new system needs; nothing was changed. Close what uses it, or restart the computer, and install again"
                 ));
             }
         }
         Ok(())
+    }
+
+    /// Opens each encrypted partition that the plan keeps with the password typed for it, without writing, and looks what is inside: `disks` has
+    /// that afterwards, so that the plan is judged by it. Then it is closed again. A wrong password stops the install here.
+    fn look_into_kept(&mut self, p: &Py, disks: &mut [Disk]) -> R<()> {
+        for u in p.at("use").as_list().unwrap_or(&[]) {
+            let Some(password) = crate::plan::kept_password(u) else { continue };
+            let (dev, role) = (u.at("part").as_str().unwrap_or(""), u.at("mount").as_str().unwrap_or(""));
+            // (one that is not there, or is mounted: `manual_fits` says so)
+            let part = disks.iter_mut().flat_map(|d| d.partitions.iter_mut().rev()).find(|q| q.path.as_str() == Some(dev));
+            let Some(part) = part.filter(|q| !q.mounted) else { continue };
+            if part.fstype.as_str() != Some("crypto_LUKS") {
+                return stop(format!("{dev} is not encrypted, and a password was typed for it: look at the disks again"));
+            }
+            if self.sys.held(dev) {
+                return stop(in_use(dev));
+            }
+            let slots = self.key_slots(dev)?;
+            if slots.as_ref().is_some_and(crate::key_slots::Header::unfinished) {
+                return stop(format!(
+                    "{dev} is being encrypted anew, and that is not finished. Nothing has been changed. Finish it first (cryptsetup reencrypt --resume-only {dev}), and remove none of its keys before that; then install again"
+                ));
+            }
+            if p.at("encrypt").truthy() && !self.has_room(dev, slots)? {
+                return stop(format!(
+                    "{dev} has no room for another key: remove a key or a token that is not needed (cryptsetup luksKillSlot, cryptsetup token remove) to keep it as {role}"
+                ));
+            }
+            let Some(name) = crypt_names(&self.os.id, &self.os.mapper, [(role, true)].into_iter()).remove(0) else { continue };
+            self.open_kept(dev, role, &name, password, &["--readonly"])?;
+            let inside = self.capture(&["blkid", "-s", "TYPE", "-o", "value", &format!("{MAPPER}{name}")], false);
+            self.run(&strings(&["cryptsetup", "close", &name]), None, true)?;
+            let inside = pycompat::strip(&inside?).to_string();
+            // (no advice to format it: it opened, so somebody's files are in there)
+            if crate::disks::kept_problem(dev, &inside, role).is_some() {
+                let what = if inside.is_empty() { "no file system that is known here" } else { &inside };
+                return stop(format!("{dev} opens, but what is inside cannot be used as {role} ({what}): choose another partition"));
+            }
+            part.fstype = s(&inside);
+        }
+        Ok(())
+    }
+
+    /// Opens the encrypted partition `dev`, kept as `role`, with the password typed for it. (`--key-file -`: all of standard input is the
+    /// password, as it is. `--disable-external-tokens`: the TPM or a security key could open it whatever was typed.)
+    fn open_kept(&mut self, dev: &str, role: &str, name: &str, password: &str, how: &[&str]) -> R<()> {
+        let argv = [&["cryptsetup", "open", "--disable-external-tokens"], how, &["--key-file", "-", dev, name]].concat();
+        let r = self.run(&strings(&argv), Some(password), false)?;
+        match r.code {
+            0 => Ok(()),
+            WRONG_PASSWORD => stop(format!("the password typed for {dev} ({role}) does not open it")),
+            _ => stop(format!("{dev} ({role}) could not be opened: {}", tail_chars(pycompat::strip(&r.stderr), 400))),
+        }
+    }
+
+    /// The key slots and tokens of the encrypted partition `dev`; None for LUKS1, which has no tokens.
+    fn key_slots(&mut self, dev: &str) -> R<Option<crate::key_slots::Header>> {
+        let r = self.run(&strings(&["cryptsetup", "luksDump", "--dump-json-metadata", dev]), None, false)?;
+        Ok(crate::key_slots::Header::read(&r.stdout).filter(|_| r.code == 0))
+    }
+
+    /// Marks `slot` of the encrypted partition `dev` as a key file's, with the key that is in it now. Nothing else tells it from others
+    /// (systemd-cryptenroll makes a recovery key's with 1000 rounds of PBKDF2 too): a later install that keeps the partition may remove the
+    /// slots marked so, whose keys went with the old /, and no other.
+    fn mark_slot(&mut self, dev: &str, slot: &str) -> R<()> {
+        let slots = self.key_slots(dev)?;
+        let Some(salt) = slots.as_ref().and_then(|slots| slots.salt(slot)) else {
+            return stop(format!("the key made for {dev} cannot be found in its header"));
+        };
+        self.run(&strings(&["cryptsetup", "token", "import", dev]), Some(&crate::key_slots::mark(slot, salt)), true)?;
+        Ok(())
+    }
+
+    /// Whether the encrypted partition `dev` with these `slots` (None: LUKS1) has room for another key.
+    fn has_room(&mut self, dev: &str, slots: Option<crate::key_slots::Header>) -> R<bool> {
+        if let Some(slots) = slots {
+            return Ok(slots.free().is_some());
+        }
+        // LUKS1: eight slots, each "Key Slot 0: ENABLED" or DISABLED
+        let dump = self.capture(&["cryptsetup", "luksDump", dev], false)?;
+        Ok(dump.lines().filter(|l| l.starts_with("Key Slot ") && l.ends_with(": ENABLED")).count() < 8)
+    }
+
+    /// Opens an encrypted partition that is kept, and when the new system is encrypted (`with_key`) gives it a key file of this system in a
+    /// slot of its own. In one that is not encrypted anyone with the disk could read such a file: there each start asks for the password.
+    fn keep_encrypted(&mut self, dev: &str, role: &str, name: &str, password: &str, with_key: bool) -> R<Kept> {
+        self.open_kept(dev, role, name, password, &[])?;
+        self.opened.push((name.to_string(), dev.to_string()));
+        let mut slot = String::new();
+        if with_key {
+            let key = self.new_key_file(name)?;
+            let free = self.key_slots(dev)?.and_then(|slots| slots.free());
+            let mut add = strings(&["cryptsetup", "luksAddKey", "--batch-mode", "--pbkdf", "pbkdf2", "--pbkdf-force-iterations", "1000"]);
+            if let Some(free) = &free {
+                add.extend(strings(&["--new-key-slot", free]));
+            }
+            add.extend(strings(&["--key-file", "-", dev, &key]));
+            self.was_changed(dev);
+            self.run(&add, Some(password), true)?;
+            if let Some(free) = free {
+                let marked = self.mark_slot(dev, &free);
+                if marked.is_err() {
+                    // a slot without its mark would stay for good: no later install could tell whose it is
+                    self.run(&strings(&["cryptsetup", "luksRemoveKey", "--batch-mode", "--key-file", &key, dev]), None, false)?;
+                    marked?;
+                }
+                slot = free;
+            }
+        }
+        self.say("INFO", &format!("{role} ({dev}) is kept as it is: it was encrypted before"))?;
+        Ok(Kept { role: role.into(), dev: dev.into(), name: name.into(), password: password.into(), slot })
+    }
+
+    /// The end of step 10: the keys that earlier systems had for the partitions kept go, as they went with the old /, and no one has them. Only
+    /// a slot that an install marked as its key file's, with the same key in it, and only when the typed password does not open it, so that this
+    /// is always left. The system is complete by now: what fails here is said, and stops nothing.
+    fn old_keys_go(&mut self, kept: &[Kept]) -> R<()> {
+        for k in kept {
+            // (a label that is not an installer's is somebody's own: another system may find the partition by it)
+            let label = self.crypt_label(&k.name);
+            let has = self.capture(&["blkid", "-s", "LABEL", "-o", "value", &k.dev], false)?;
+            let has = pycompat::strip(&has);
+            let slots = self.key_slots(&k.dev)?;
+            // (LUKS1 has no label)
+            if slots.is_some() && has != label && (has.is_empty() || has.ends_with("-crypt")) {
+                self.run(&strings(&["cryptsetup", "config", "--label", &label, &k.dev]), None, false)?;
+            }
+            let marked = slots.map(|slots| slots.marked(&k.slot)).unwrap_or_default();
+            let (mut gone, mut left) = (0, 0);
+            for old in &marked {
+                if let Some(slot) = &old.slot {
+                    let how = ["--test-passphrase", "--disable-external-tokens", "--key-slot", slot, "--key-file", "-", &k.dev];
+                    let test = strings(&[&["cryptsetup", "open"], &how[..]].concat());
+                    if self.run(&test, Some(&k.password), false)?.code != WRONG_PASSWORD {
+                        left += 1;
+                        continue;
+                    }
+                    let kill = strings(&["cryptsetup", "luksKillSlot", "--batch-mode", "--key-file", "-", &k.dev, slot]);
+                    if self.run(&kill, Some(&k.password), false)?.code != 0 {
+                        self.say("WARN", &format!("the key that an earlier system had for {} ({}) could not be removed", k.role, k.dev))?;
+                        left += 1;
+                        continue;
+                    }
+                    gone += 1;
+                }
+                self.run(&strings(&["cryptsetup", "token", "remove", "--token-id", &old.token, &k.dev]), None, false)?;
+            }
+            let said = match (gone, left) {
+                (0, 0) => "none of its keys is an earlier system's for certain, so none was removed",
+                (_, 0) => "the key that an earlier system had for it was removed",
+                _ => "a key that an earlier system had for it may still open it",
+            };
+            self.say("INFO", &format!("{} ({}): {said}", k.role, k.dev))?;
+        }
+        Ok(())
+    }
+
+    /// The LUKS label of the partition opened as `name`: the system's name, and what it is for when it is not /.
+    fn crypt_label(&self, name: &str) -> String {
+        let role = name.strip_prefix(&self.os.id).filter(|_| name != self.os.mapper).unwrap_or("");
+        format!("{}{role}-crypt", self.os.name.replace(' ', "_"))
     }
 
     /// Whether the check that `format_and_mount` gives each FAT file system the plan keeps on its DISKS comes to its end. On one kind of
@@ -1352,17 +1534,21 @@ impl<'a> Ctx<'a> {
         for u in p.at("use").as_list().unwrap_or(&[]) {
             let partname = index(u, "part")?.as_str().unwrap_or("").to_string();
             let mount = index(u, "mount")?.as_str();
+            let typed = crate::plan::kept_password(u).is_some();
             let kind = match mount {
                 Some(ESP_ROLE) => "uefi",
                 Some(BOOT_ROLE) => crate::disks::XBOOTLDR,
-                // to be encrypted: with the type of a home, server data or swap partition, systemd would open it by itself as well,
+                // to be encrypted, or encrypted and kept: with the type of a home, server data or swap partition, systemd would open it by itself as well,
                 // under a name of its own and with a question for its password (systemd-gpt-auto-generator, which looks at a GPT only)
-                Some(_) if p.at("encrypt").truthy() && disk_of(&partname, paths).is_some_and(|d| self.gpt.iter().any(|g| g == d)) => {
+                Some(_)
+                    if (p.at("encrypt").truthy() || typed)
+                        && disk_of(&partname, paths).is_some_and(|d| self.gpt.iter().any(|g| g == d)) =>
+                {
                     "linux"
                 }
                 _ => continue,
             };
-            if index(u, "format")?.truthy() && !partname.starts_with("new:") {
+            if (index(u, "format")?.truthy() || typed) && !partname.starts_with("new:") {
                 let Some(disk) = disk_of(&partname, paths) else {
                     return stop(format!("{partname} has no partition number"));
                 };
@@ -1405,9 +1591,7 @@ impl<'a> Ctx<'a> {
         // threads and memory with either boot loader. Swap has none: nothing on it is worth opening elsewhere.
         let system = name == self.os.mapper;
         let key = self.new_key_file(name)?;
-        let os_name = self.os.name.replace(' ', "_");
-        let role = name.strip_prefix(&self.os.id).filter(|_| !system).unwrap_or("");
-        let label = format!("{os_name}{role}-crypt");
+        let label = self.crypt_label(name);
         self.run(
             &strings(&[
                 "cryptsetup",
@@ -1429,9 +1613,7 @@ impl<'a> Ctx<'a> {
             true,
         )?;
         if !system {
-            // The slot's mark, since a key file's slot looks like others (systemd-cryptenroll makes a recovery key's with 1000 rounds of
-            // PBKDF2 too): an install that keeps the partition may remove the slots marked so, whose keys went with the old /, and no other.
-            self.run(&strings(&["cryptsetup", "token", "import", dev]), Some(KEY_FILE_MARK), true)?;
+            self.mark_slot(dev, "0")?;
         }
         if let Some(password) = password {
             let mut add = strings(&["cryptsetup", "luksAddKey", "--batch-mode", "--pbkdf", "argon2id"]);
@@ -1752,7 +1934,20 @@ impl<'a> Ctx<'a> {
             }
         }
         let name = u.get("name").and_then(Py::as_str).unwrap_or("").to_string();
-        self.inside(&strings(&["useradd", "-m", "-G", &groups.join(","), "-s", "/bin/bash", "-c", &name, &login]), None, true)?;
+        let before = self.home_before(&login)?;
+        // (useradd cannot make a folder where a link leads to none)
+        let make = if before == Some(Before::Link) { "-M" } else { "-m" };
+        let mut add = strings(&["useradd", make, "-G", &groups.join(","), "-s", "/bin/bash", "-c", &name]);
+        if let Some(Before::Folder(number, true)) = before {
+            add.extend(strings(&["-u", &number.to_string()]));
+        }
+        add.push(login.clone());
+        self.inside(&add, None, true)?;
+        match before {
+            Some(Before::Folder(number, false)) => self.say("WARN", &format!("/home/{login} was there already and belongs to account number {number}, which the new account cannot have. To give it to the new one, as root: chown -R {login}: /home/{login}"))?,
+            Some(Before::Link) => self.say("WARN", &format!("/home/{login} was there already and is a link, which stays as it is. The folder that it leads to may be missing, or belong to another account. To give it to the new one, as root: chown -RH {login}: /home/{login}"))?,
+            _ => {}
+        }
         let password = u.at("password").as_str().unwrap_or("");
         self.inside(&strings(&["chpasswd"]), Some(&format!("{login}:{password}\n")), true)?;
         self.inside(&strings(&["passwd", "-l", "root"]), None, false)?;
@@ -1769,6 +1964,19 @@ impl<'a> Ctx<'a> {
         }
         self.inside(&strings(&["systemctl", "enable", "-f", "greetd.service"]), None, true)?;
         Ok(())
+    }
+
+    /// What a /home that is kept has as /home/`login`. useradd itself gives the account the next number and leaves the folder as it is.
+    fn home_before(&mut self, login: &str) -> R<Option<Before>> {
+        use std::os::unix::fs::MetadataExt;
+        let Ok(folder) = std::fs::symlink_metadata(self.t(&format!("/home/{login}"))) else { return Ok(None) };
+        if folder.file_type().is_symlink() {
+            return Ok(Some(Before::Link));
+        }
+        // (a person's numbers, as login.defs has them)
+        let person = (1000..=60000).contains(&folder.uid());
+        let free = person && self.inside_code(&["getent", "passwd", &folder.uid().to_string()])? != 0;
+        Ok(Some(Before::Folder(folder.uid(), free)))
     }
 
     /// The desktop's layout chosen on the Appearance page: the Windows-style one goes into the new account's
@@ -2225,19 +2433,24 @@ impl<'a> Ctx<'a> {
     /// in memory until its slot is removed (`remove_install_key`).
     /// The partitions beside / are opened after it, from /etc/crypttab with their key files on it: without x-initrd.attach, so neither
     /// their lines nor their keys get into a start-up image.
-    fn encryption_setup(&mut self, luks: &str) -> R<()> {
+    /// One that is kept in a system that is not encrypted (`luks`: None) has no key file: its password is asked for at each start.
+    fn encryption_setup(&mut self, luks: Option<&str>) -> R<()> {
         let mut lines = vec![];
-        if self.os.boot_loader == Loader::SystemdBoot {
+        if let Some(luks) = luks.filter(|_| self.os.boot_loader == Loader::SystemdBoot) {
             let uuid = self.uuid_of(luks)?;
             lines.push(format!("{} UUID={uuid} none x-initrd.attach", self.os.mapper));
         }
         let beside: Vec<_> = self.opened.iter().filter(|(name, _)| *name != self.os.mapper).cloned().collect();
-        if !beside.is_empty() {
+        if !beside.is_empty() && luks.is_some() {
             let keys = self.t(CRYPT_KEYS);
             py::makedirs(&keys)?;
             py::chmod(&keys, 0o700)?;
         }
         for (name, part) in beside {
+            if luks.is_none() {
+                lines.push(format!("{name} UUID={} none", self.uuid_of(&part)?));
+                continue;
+            }
             let (from, key) = (self.key_file_of(&name), format!("{CRYPT_KEYS}/{name}.key"));
             let to = self.t(&key);
             write_bytes(&to, &std::fs::read(&from).map_err(|e| py::oserror(&e, &from))?)?;
@@ -2253,7 +2466,7 @@ impl<'a> Ctx<'a> {
             py::chmod(&path, 0o600)?;
         }
         match self.os.boot_loader {
-            Loader::Grub => {
+            Loader::Grub if luks.is_some() => {
                 let from = self.key_file();
                 let key = self.t("/crypto_keyfile.bin");
                 std::fs::copy(&from, &key).map_err(|e| py::oserror(&e, &key))?;
@@ -2263,7 +2476,7 @@ impl<'a> Ctx<'a> {
                 let _ = std::fs::remove_dir(&self.host.keys);
                 Ok(())
             }
-            Loader::SystemdBoot => Ok(()),
+            _ => Ok(()),
         }
     }
 
@@ -2764,8 +2977,9 @@ fi
             self.kernel_cmdline(&arg(&work.root)?, btrfs, work.encrypted)?;
         }
         self.set_up_system(p)?;
-        if work.encrypted {
-            self.encryption_setup(&arg(&work.root_part)?)?;
+        if work.encrypted || !self.opened.is_empty() {
+            let root_part = arg(&work.root_part)?;
+            self.encryption_setup(work.encrypted.then_some(root_part.as_str()))?;
         }
         self.updates_system_whole();
         step(self, 7)?;
@@ -2873,21 +3087,36 @@ fi
         self.step(3)?;
         let encrypted = p.at("encrypt").truthy();
         let password = p.at("encrypt_password").as_str().unwrap_or("").to_string();
-        if encrypted {
-            let names = crypt_names(&self.os.id, &self.os.mapper, plan.iter().map(|u| (u.1.as_str(), u.2.is_some())));
-            for (u, name) in plan.iter_mut().zip(names) {
+        // the passwords typed for encrypted partitions that are kept, in the order of `plan`
+        let typed = |part: &Py| {
+            let u = p.at("use").as_list().unwrap_or(&[]).iter().find(|u| u.at("part") == part);
+            u.and_then(crate::plan::kept_password).map(str::to_string)
+        };
+        let typed: Vec<Option<String>> = plan.iter().map(|u| typed(&u.0)).collect();
+        let mut kept = vec![];
+        if encrypted || typed.iter().any(Option::is_some) {
+            let uses = plan.iter().zip(&typed).map(|(u, typed)| (u.1.as_str(), (encrypted && u.2.is_some()) || typed.is_some()));
+            let names = crypt_names(&self.os.id, &self.os.mapper, uses);
+            for ((u, name), typed) in plan.iter_mut().zip(names).zip(typed) {
                 let dev = arg(&u.0)?;
                 let Some(name) = name else {
-                    if u.2.is_none() && u.1 != ESP_ROLE && u.1 != BOOT_ROLE {
+                    if encrypted && u.2.is_none() && u.1 != ESP_ROLE && u.1 != BOOT_ROLE {
                         self.say("INFO", &format!("{} ({dev}) is kept as it is and not encrypted", u.1))?;
                     }
                     continue;
                 };
+                if let Some(typed) = typed {
+                    let done = self.keep_encrypted(&dev, &u.1, &name, &typed, encrypted);
+                    kept.push(self.on_disk(&dev, done)?);
+                    u.0 = s(&format!("{MAPPER}{name}"));
+                    continue;
+                }
                 self.was_changed(&dev);
                 let done = self.encrypt(&dev, &name, (u.1 != "swap").then_some(password.as_str()));
                 u.0 = s(&self.on_disk(&dev, done)?);
             }
-        } else {
+        }
+        if !encrypted {
             self.say("INFO", "not encrypted (as chosen)")?;
         }
         let root = plan.iter().find(|u| u.1 == "/").map_or(root_part.clone(), |u| u.0.clone());
@@ -2967,6 +3196,7 @@ fi
                 self.secure_boot_arm(files)?;
             }
         }
+        self.old_keys_go(&kept)?;
         self.write_timing()?;
         self.write_log()?;
         if let Some(left) = self.unmount_all()? {

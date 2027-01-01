@@ -371,9 +371,7 @@ pub fn kept_problem(dev: &str, fstype: &str, mount: &str) -> Option<String> {
     }
     // (no advice to format it: its files would be gone)
     if fstype == "crypto_LUKS" {
-        return Some(format!(
-            "{dev} is encrypted, and an encrypted partition cannot be kept as {mount}: leave it out here, and add it to the new system by hand afterwards"
-        ));
+        return Some(format!("{dev} is encrypted: type its password to keep it as {mount}"));
     }
     if fstype.is_empty() {
         return Some(format!("{dev} has no file system to keep: format it"));
