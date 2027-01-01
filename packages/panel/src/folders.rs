@@ -15,12 +15,25 @@ pub struct FolderWatch {
     targets: Vec<PathBuf>,
     /// The folders watched now: their watch and its mask.
     watched: BTreeMap<PathBuf, (i32, WatchFlags)>,
+    /// What a test does between the look at the folders and the watch on them.
+    #[cfg(test)]
+    between: Option<Box<dyn FnMut() + Send>>,
 }
+
+/// How often the folders are looked at again right after the watches were set, while more of them are still being made.
+const ROUNDS: usize = 8;
 
 impl FolderWatch {
     pub fn new(targets: Vec<PathBuf>, mask: WatchFlags) -> std::io::Result<FolderWatch> {
         let fd = inotify::init(CreateFlags::CLOEXEC | CreateFlags::NONBLOCK)?;
-        let mut w = FolderWatch { fd, mask, targets, watched: BTreeMap::new() };
+        let mut w = FolderWatch {
+            fd,
+            mask,
+            targets,
+            watched: BTreeMap::new(),
+            #[cfg(test)]
+            between: None,
+        };
         w.aim()?;
         Ok(w)
     }
@@ -42,8 +55,28 @@ impl FolderWatch {
         }
     }
 
-    /// Watch each target folder, or the nearest folder above it that is there.
+    /// Watch each target folder, or the nearest folder above it that is there. A folder made after the look at what is there and
+    /// before the watch on the folder it is in tells nobody: so it is looked at again once the watches are set, until nothing new
+    /// is there.
     fn aim(&mut self) -> std::io::Result<()> {
+        let mut want = self.wanted();
+        for _ in 0..ROUNDS {
+            #[cfg(test)]
+            if let Some(f) = self.between.as_mut() {
+                f();
+            }
+            let set = self.watch_these(&want);
+            let now = self.wanted();
+            if now == want {
+                return set;
+            }
+            want = now;
+        }
+        self.watch_these(&want)
+    }
+
+    /// The folders to watch as things are now, each with its mask.
+    fn wanted(&self) -> BTreeMap<PathBuf, WatchFlags> {
         let gone = WatchFlags::DELETE_SELF | WatchFlags::MOVE_SELF | WatchFlags::ONLYDIR;
         let mut want: BTreeMap<PathBuf, WatchFlags> = BTreeMap::new();
         for t in &self.targets {
@@ -53,6 +86,10 @@ impl FolderWatch {
                 *want.entry(a.to_path_buf()).or_insert(gone) |= WatchFlags::CREATE | WatchFlags::MOVED_TO;
             }
         }
+        want
+    }
+
+    fn watch_these(&mut self, want: &BTreeMap<PathBuf, WatchFlags>) -> std::io::Result<()> {
         let stale: Vec<PathBuf> = self.watched.keys().filter(|d| !want.contains_key(*d)).cloned().collect();
         for d in stale {
             if let Some((wd, _)) = self.watched.remove(&d) {
@@ -64,12 +101,12 @@ impl FolderWatch {
         }
         let mut first_err = None;
         for (d, m) in want {
-            if self.watched.get(&d).is_some_and(|(_, had)| *had == m) {
+            if self.watched.get(d).is_some_and(|(_, had)| had == m) {
                 continue;
             }
-            match inotify::add_watch(&self.fd, &d, m) {
+            match inotify::add_watch(&self.fd, d, *m) {
                 Ok(wd) => {
-                    self.watched.insert(d, (wd, m));
+                    self.watched.insert(d.clone(), (wd, *m));
                 }
                 Err(e) => {
                     first_err.get_or_insert(e);
@@ -82,8 +119,8 @@ impl FolderWatch {
         }
     }
 
-    /// Takes what the watch saw (it does not block): the watched folders where something happened. The watch follows folders
-    /// made or removed meanwhile.
+    /// Takes what the watch saw (it does not block): the watched folders where something happened, and those watched from now on
+    /// (a file may have come into one before its watch did). The watch follows folders made or removed meanwhile.
     pub fn changed(&mut self) -> Vec<PathBuf> {
         let mut buf = [std::mem::MaybeUninit::<u8>::uninit(); 4096];
         let mut reader = inotify::Reader::new(&self.fd, &mut buf);
@@ -98,12 +135,18 @@ impl FolderWatch {
                 wds.push(wd);
             }
         }
-        let dirs: Vec<PathBuf> = self.watched.iter().filter(|(_, (wd, _))| wds.contains(wd)).map(|(d, _)| d.clone()).collect();
+        let mut dirs: Vec<PathBuf> = self.watched.iter().filter(|(_, (wd, _))| wds.contains(wd)).map(|(d, _)| d.clone()).collect();
         if !gone.is_empty() {
             self.watched.retain(|_, (wd, _)| !gone.contains(wd));
         }
         if !wds.is_empty() {
+            let had: Vec<PathBuf> = self.targets.iter().filter(|t| self.watched.contains_key(*t)).cloned().collect();
             let _ = self.aim();
+            for t in self.targets.iter().filter(|t| self.watched.contains_key(*t) && !had.contains(t)) {
+                if !dirs.contains(t) {
+                    dirs.push(t.clone());
+                }
+            }
         }
         dirs
     }
@@ -203,6 +246,27 @@ mod tests {
             }
         }
         assert!(w.watches(&target), "made again: watched again");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// The folders below are made right between the look at what is there and the watch.
+    #[test]
+    fn a_folder_made_while_the_watch_is_set_is_not_missed() {
+        let d = scratch("between");
+        let target = d.join("share/Trash/files");
+        let mut w = FolderWatch::new(vec![target.clone()], WatchFlags::CREATE | WatchFlags::DELETE).unwrap();
+        let (t, mut times) = (target.clone(), 0);
+        w.between = Some(Box::new(move || {
+            times += 1;
+            if times == 1 {
+                std::fs::create_dir_all(&t).unwrap();
+                std::fs::write(t.join("old.txt"), "x").unwrap();
+            }
+        }));
+        std::fs::create_dir(d.join("share")).unwrap();
+        assert!(ready(&w));
+        assert_eq!(w.changed(), vec![d.clone(), target.clone()], "the folder that is watched now counts: it has a file already");
+        assert!(w.watches(&target));
         let _ = std::fs::remove_dir_all(&d);
     }
 }
