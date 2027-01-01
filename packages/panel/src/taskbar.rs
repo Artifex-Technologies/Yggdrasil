@@ -340,8 +340,6 @@ pub fn paint(
                     if let Some(ic) = icons.get_tinted(name, isz, lk.text) {
                         let half = STATUS_ICON / 2.0;
                         paint::draw_pixmap(pix, ic, ((ix - half) * s).round() as i32, ((iy - half) * s).round() as i32);
-                    } else {
-                        crate::quick::glyph(pix, s, name, (ix, iy), STATUS_ICON / 18.0, lk.text);
                     }
                     a += STATUS_SLOT;
                 }

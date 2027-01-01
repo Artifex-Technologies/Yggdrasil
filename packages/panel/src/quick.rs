@@ -517,90 +517,29 @@ pub fn size(m: &Model, st: &QState) -> (f32, f32) {
     (CARD_W, media + card_h(m, st))
 }
 
-/// An icon from the icon pack in `c`, centred on (cx, cy); for the few the desktop's own pack lacks, a picture drawn here.
-#[allow(clippy::too_many_arguments)] // drawing: the pixmap, scale, fonts and icons, then what to draw and where
+/// An icon from the icon pack in `c`, centred on (cx, cy). False when neither the chosen pack nor Liki has it.
 pub fn icon(pix: &mut Pixmap, s: f32, icons: &mut Icons, name: &str, (cx, cy): (f32, f32), size: f32, c: Rgba) -> bool {
-    if let Some(ic) = icons.get_tinted(name, (size * s) as u32, c) {
-        paint::draw_pixmap(pix, ic, ((cx - size / 2.0) * s).round() as i32, ((cy - size / 2.0) * s).round() as i32);
-        return true;
-    }
-    glyph(pix, s, name, (cx, cy), size / 18.0, c)
+    let Some(ic) = icons.get_tinted(name, (size * s) as u32, c) else { return false };
+    paint::draw_pixmap(pix, ic, ((cx - size / 2.0) * s).round() as i32, ((cy - size / 2.0) * s).round() as i32);
+    true
 }
 
-/// The pictures drawn here, in an 18-unit box scaled by `k`: an airplane, a person (accessibility), a leaf (the energy saver), the
-/// sun over still water (calm mode),
-/// the circling arrow of a fresh look, a plus, a phone (the bar's network icon while a phone shares its connection, YGG-474) and a
-/// screen that goes out (the sign of a shared screen, yggdrasil_conf::signs). False for a name it does not draw.
+/// The sign of a shared screen (yggdrasil_conf::signs), drawn here in an 18-unit box scaled by `k`, so no icon pack changes or hides
+/// it: a screen that goes out. False for another name.
 pub fn glyph(pix: &mut Pixmap, s: f32, name: &str, (cx, cy): (f32, f32), k: f32, c: Rgba) -> bool {
+    if name != "screen-shared-symbolic" {
+        return false;
+    }
     let at = |x: f32, y: f32| ((cx + x * k) * s, (cy + y * k) * s);
     let line = |pix: &mut Pixmap, pts: &[(f32, f32)], w: f32| {
         let v: Vec<(f32, f32)> = pts.iter().map(|&(x, y)| at(x, y)).collect();
         paint::stroke_lines(pix, &v, w * k * s, c);
     };
-    let poly = |pix: &mut Pixmap, pts: &[(f32, f32)]| {
-        let v: Vec<(f32, f32)> = pts.iter().map(|&(x, y)| at(x, y)).collect();
-        paint::fill_polygon(pix, &v, c);
-    };
-    match name {
-        "airplane-mode-symbolic" => {
-            poly(pix, &[(-1.2, -6.5), (0.0, -8.0), (1.2, -6.5), (1.2, 6.0), (-1.2, 6.0)]);
-            poly(pix, &[(0.0, -2.5), (8.0, 2.5), (8.0, 4.2), (0.0, 1.8), (-8.0, 4.2), (-8.0, 2.5)]);
-            poly(pix, &[(0.0, 5.0), (3.8, 7.4), (3.8, 8.6), (0.0, 7.4), (-3.8, 8.6), (-3.8, 7.4)]);
-        }
-        "preferences-desktop-accessibility-symbolic" => {
-            let (hx, hy) = at(0.0, -6.0);
-            paint::fill_circle(pix, hx, hy, 2.0 * k * s, c);
-            line(pix, &[(-6.5, -2.5), (6.5, -2.5)], 1.7);
-            line(pix, &[(0.0, -2.5), (0.0, 3.0)], 1.9);
-            line(pix, &[(-3.5, 8.0), (0.0, 3.0), (3.5, 8.0)], 1.7);
-        }
-        "calm-mode-symbolic" => {
-            // the sun over still water
-            let half: Vec<(f32, f32)> =
-                (0..=16).map(|i| std::f32::consts::PI * i as f32 / 16.0).map(|a| (-a.cos() * 4.6, 0.6 - a.sin() * 4.6)).collect();
-            poly(pix, &half);
-            line(pix, &[(-8.0, 3.2), (8.0, 3.2)], 1.6);
-            line(pix, &[(-4.5, 6.6), (4.5, 6.6)], 1.6);
-        }
-        "power-profile-power-saver-symbolic" => {
-            // a leaf on a slant, and its vein
-            let mut pts = vec![];
-            for i in 0..=12 {
-                let t = i as f32 / 12.0;
-                pts.push((-6.0 + 12.0 * t, -(std::f32::consts::PI * t).sin() * 4.2));
-            }
-            for i in (0..=12).rev() {
-                let t = i as f32 / 12.0;
-                pts.push((-6.0 + 12.0 * t, (std::f32::consts::PI * t).sin() * 2.2));
-            }
-            let (sn, cs) = (-std::f32::consts::FRAC_PI_4).sin_cos();
-            let turned: Vec<(f32, f32)> = pts.iter().map(|&(x, y)| (x * cs - y * sn, x * sn + y * cs)).collect();
-            poly(pix, &turned);
-            line(pix, &[(-7.5, 7.5), (-3.5, 3.5)], 1.6);
-        }
-        "view-refresh-symbolic" => {
-            let (ox, oy) = at(0.0, 0.0);
-            paint::stroke_arc(pix, ox, oy, 6.0 * k * s, 1.6 * k * s, 0.8, c);
-            poly(pix, &[(4.0, -8.0), (8.5, -5.5), (4.0, -2.5)]);
-        }
-        "list-add-symbolic" => {
-            line(pix, &[(-6.0, 0.0), (6.0, 0.0)], 1.7);
-            line(pix, &[(0.0, -6.0), (0.0, 6.0)], 1.7);
-        }
-        "phone-symbolic" => {
-            let ((x, y), (hx, hy)) = (at(-4.5, -7.5), at(0.0, 4.6));
-            paint::stroke_rounded(pix, x, y, 9.0 * k * s, 15.0 * k * s, 1.8 * k * s, 1.6 * k * s, c);
-            paint::fill_circle(pix, hx, hy, 1.0 * k * s, c);
-        }
-        "screen-shared-symbolic" => {
-            let (x, y) = at(-8.0, -7.0);
-            paint::stroke_rounded(pix, x, y, 16.0 * k * s, 11.5 * k * s, 2.0 * k * s, 1.7 * k * s, c);
-            line(pix, &[(-4.0, 7.5), (4.0, 7.5)], 1.7);
-            line(pix, &[(0.0, 1.8), (0.0, -3.6)], 1.7);
-            line(pix, &[(-2.6, -1.4), (0.0, -4.0), (2.6, -1.4)], 1.7);
-        }
-        _ => return false,
-    }
+    let (x, y) = at(-8.0, -7.0);
+    paint::stroke_rounded(pix, x, y, 16.0 * k * s, 11.5 * k * s, 2.0 * k * s, 1.7 * k * s, c);
+    line(pix, &[(-4.0, 7.5), (4.0, 7.5)], 1.7);
+    line(pix, &[(0.0, 1.8), (0.0, -3.6)], 1.7);
+    line(pix, &[(-2.6, -1.4), (0.0, -4.0), (2.6, -1.4)], 1.7);
     true
 }
 
@@ -1189,15 +1128,15 @@ mod tests {
         }
     }
 
-    /// Every symbolic icon the panel's code names is in Liki or drawn by the panel (glyph), so no pack leaves an empty slot in
-    /// the bar (YGG-474: a phone's shared connection showed nothing). The battery's own levels (`battery-level-...`) are
-    /// never looked up: the panel draws the battery (shell::draw_battery).
+    /// Every symbolic icon the panel's code names is in Liki, so no pack leaves an empty slot in the bar (YGG-474: a phone's shared
+    /// connection showed nothing). The battery's own levels (`battery-level-...`) are never looked up: the panel draws the battery
+    /// (shell::draw_battery).
     #[test]
-    fn every_symbolic_icon_named_here_is_in_liki_or_drawn_here() {
+    fn every_symbolic_icon_named_here_is_in_liki() {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
         let liki = root.join("../liki/share/symbolic");
         let mut named = std::collections::BTreeSet::new();
-        // the programs beside the panel send names in notifications, where glyph draws nothing: Liki must have those
+        // the programs beside the panel send names in notifications
         for dir in [root.join("src/bin"), root.join("src")] {
             for f in std::fs::read_dir(&dir).unwrap().flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|e| e == "rs")) {
                 let text = std::fs::read_to_string(f).unwrap();
@@ -1207,30 +1146,10 @@ mod tests {
                         .map(str::to_string),
                 );
             }
-            if dir.ends_with("bin") {
-                let lacking: Vec<&String> = named.iter().filter(|n: &&String| !liki.join(format!("{n}.svg")).is_file()).collect();
-                assert!(!named.is_empty() && lacking.is_empty(), "not in Liki: {lacking:?}");
-            }
         }
         assert!(named.len() > 30 && named.contains(crate::status::Net::Phone.icon()), "the names are read: {named:?}");
-        assert!(liki.join("phone-symbolic.svg").is_file(), "Liki has the phone; the one drawn here is for an older Liki");
-        let mut pix = Pixmap::new(18, 18).unwrap();
-        named.retain(|n| {
-            !n.starts_with("battery-level-")
-                && !liki.join(format!("{n}.svg")).is_file()
-                && !glyph(&mut pix, 1.0, n, (9.0, 9.0), 1.0, (255, 255, 255, 255))
-        });
-        assert!(named.is_empty(), "in neither: {named:?}");
-    }
-
-    /// The phone the bar draws when the pack in use has none puts ink on the bar, within its box.
-    #[test]
-    fn the_phone_is_drawn_without_a_pack() {
-        let mut pix = Pixmap::new(18, 18).unwrap();
-        assert!(glyph(&mut pix, 1.0, "phone-symbolic", (9.0, 9.0), 1.0, (255, 255, 255, 255)));
-        let ink = |x: u32, y: u32| pix.pixel(x, y).unwrap().alpha() > 100;
-        assert!(ink(4, 9) && ink(13, 9), "its two sides");
-        assert!(!ink(9, 9) && !ink(1, 9), "empty inside and beside it");
+        named.retain(|n| !n.starts_with("battery-level-") && !liki.join(format!("{n}.svg")).is_file());
+        assert!(named.is_empty(), "not in Liki: {named:?}");
     }
 
     #[test]

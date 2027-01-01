@@ -6,6 +6,8 @@
 // The apps' look (yggdrasil-ui) is also built for Windows, for a program of mine that runs there. It gets the built-in settings: there
 // are no files of the desktop's to read (conffile.rs, integrations.rs), and the modules that need its system are left out.
 
+#[cfg(unix)]
+pub mod account_number;
 pub mod appearance;
 pub mod apps;
 pub mod bar_hidden;

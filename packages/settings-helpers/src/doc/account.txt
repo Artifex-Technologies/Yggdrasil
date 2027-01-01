@@ -15,4 +15,6 @@ account: add, remove and change accounts for Settings > Users (run with pkexec; 
 Rules it enforces, whatever the caller says: names are lowercase letters, digits, '-' and '_' (at most 31, starting with a letter);
 only accounts from uid 1000 up are touched; never the account that asked (PKEXEC_UID), never an account the operating system keeps
 for itself (/etc/yggdrasil/protected-accounts: one name per line, `name*` for every name starting so; an OS lists its service or
-assistant accounts there), never an account that is logged in, and the last administrator cannot be demoted or removed. A password never appears in a command line: it goes to `chpasswd` on standard input.
+assistant accounts there), never an account that is logged in, and the last administrator cannot be demoted or removed. A new account never gets a number that
+something in /home still has; a folder there with the new account's own name becomes its folder again, when nothing else there has its
+number. A password never appears in a command line: it goes to `chpasswd` on standard input.

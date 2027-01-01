@@ -357,6 +357,7 @@ impl Dispatch<ZwlrOutputConfigurationV1, Mutex<Config>> for App {
                         return;
                     };
                     let now = h.now();
+                    let drawn = h.output.current_scale().fractional_scale();
                     let want = match set {
                         // a copy of another screen is listed as off (it is no part of the desktop) and stays a copy
                         None if h.copies().is_some() => now,
@@ -370,7 +371,9 @@ impl Dispatch<ZwlrOutputConfigurationV1, Mutex<Config>> for App {
                             Want {
                                 enabled: true,
                                 mode: s.mode.unwrap_or(now.mode),
-                                scale: s.scale.unwrap_or(now.scale),
+                                // (the one it was told, sent back with another change as wlr-randr does, is no wish for it: it may
+                                // have been moved a little from the one asked for, and comes in 256ths)
+                                scale: s.scale.filter(|s| (s - drawn).abs() > 1.0 / 256.0).unwrap_or(now.scale),
                                 at: s.at.or(now.at),
                                 transform: s.transform.and_then(crate::outputs::transform_from).or(now.transform),
                                 // (asked for by name, a copy becomes a screen of its own)

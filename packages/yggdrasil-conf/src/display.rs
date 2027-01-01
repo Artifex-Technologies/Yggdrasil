@@ -38,6 +38,38 @@ pub struct Seen<'a> {
     pub y: i32,
 }
 
+/// The most a scale is moved to cover a screen (`covering_scale`), in 120ths: half a step of those Settings offers, so the moved one
+/// is still nearest to the one chosen.
+const SCALE_MOVES: i32 = 15;
+
+/// The scale a screen of `size` pixels is drawn at when `asked` is chosen for it. Programs are told a screen's size in whole points
+/// and a scale in 120ths: at 1.75 a screen 1280 pixels wide is 731 points, and 731 points are 1279 pixels, so its last column
+/// belonged to nobody. Where that is so, the nearest 120th at which the points cover every pixel both ways (212/120 for 1280x720);
+/// everywhere else, and where none is near, `asked` itself.
+pub fn covering_scale(asked: f64, size: (i32, i32)) -> f64 {
+    let covers = |s: f64| [size.0, size.1].iter().all(|&px| ((px as f64 / s).round() * s).round() >= px as f64);
+    if !asked.is_finite() || asked <= 0.0 || covers(asked) {
+        return asked;
+    }
+    let near = (asked * 120.0).round() as i32;
+    (near - SCALE_MOVES..=near + SCALE_MOVES)
+        .map(|n| n as f64 / 120.0)
+        .filter(|s| *s > 0.0 && covers(*s))
+        .min_by(|a, b| (a - asked).abs().total_cmp(&(b - asked).abs()))
+        .unwrap_or(asked)
+}
+
+/// The scale chosen for a screen of `size` pixels that is drawn at `scale`: the quarter step that `covering_scale` moved there (1.75
+/// for 212/120 at 1280x720), else `scale` itself. Settings names and saves this one.
+pub fn chosen_scale(scale: f64, size: (i32, i32)) -> f64 {
+    let step = (scale * 4.0).round() / 4.0;
+    if (covering_scale(step, size) - scale).abs() < 1e-6 {
+        step
+    } else {
+        scale
+    }
+}
+
 /// The file's name in the config folder (the panel watches the folder for it).
 pub const FILE: &str = "display.conf";
 
@@ -264,6 +296,75 @@ pub(crate) fn read_trusted(path: &std::path::Path, owner: u32, max: usize) -> Op
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The screens people have: laptops', monitors', televisions', and turned ones.
+    const SIZES: [(i32, i32); 32] = [
+        (800, 600),
+        (1024, 768),
+        (1280, 720),
+        (1280, 800),
+        (800, 1280),
+        (1280, 1024),
+        (1366, 768),
+        (1440, 900),
+        (1600, 900),
+        (1600, 1200),
+        (1680, 1050),
+        (1920, 1080),
+        (1080, 1920),
+        (1920, 1200),
+        (1920, 1280),
+        (2160, 1440),
+        (2240, 1400),
+        (2256, 1504),
+        (2560, 1080),
+        (2560, 1440),
+        (2560, 1600),
+        (2560, 2880),
+        (2880, 1800),
+        (2880, 1920),
+        (3000, 2000),
+        (3072, 1920),
+        (3440, 1440),
+        (3840, 1600),
+        (3840, 2160),
+        (3840, 2400),
+        (5120, 1440),
+        (5120, 2880),
+    ];
+
+    #[test]
+    fn whole_points_cover_every_pixel_at_every_scale() {
+        // what Settings offers, and the larger ones a small sharp screen starts with
+        for step in 4..=12 {
+            let chosen = f64::from(step) / 4.0;
+            for size in SIZES {
+                let drawn = covering_scale(chosen, size);
+                for px in [size.0, size.1] {
+                    let points = (f64::from(px) / drawn).round();
+                    assert!((points * drawn).round() >= f64::from(px), "{chosen} on {size:?}: {points} points at {drawn}");
+                }
+                // it stays near, is one that programs can be told, and is known again for the one chosen
+                assert!(drawn == chosen || (drawn * 120.0 - (drawn * 120.0).round()).abs() < 1e-9, "{chosen} on {size:?}: {drawn}");
+                assert!((drawn - chosen).abs() < if chosen > 2.0 { 0.1 } else { 0.02 }, "{chosen} on {size:?}: {drawn}");
+                assert_eq!(chosen_scale(drawn, size), chosen, "{size:?}");
+                assert_eq!(covering_scale(drawn, size), drawn, "{size:?}: not moved again");
+            }
+        }
+        // the four sizes it was seen on; nothing else of what Settings offers moves there
+        let moved = [((1280, 720), 212), ((1280, 800), 211), ((2256, 1504), 208), ((3840, 2400), 209)];
+        for (size, n) in moved {
+            assert_eq!(covering_scale(1.75, size), f64::from(n) / 120.0);
+            assert!([1.0, 1.25, 1.5, 2.0].iter().all(|s| covering_scale(*s, size) == *s));
+        }
+        assert_eq!(covering_scale(1.75, (1920, 1080)), 1.75);
+        // one that a program or a hand-written file asked for keeps its own name, and nonsense stays nonsense
+        assert_eq!(chosen_scale(1.1, (1920, 1080)), 1.1);
+        assert_eq!(chosen_scale(1.75, (1280, 720)), 1.75, "a compositor that does not move it");
+        assert_eq!((covering_scale(0.0, (1280, 720)), covering_scale(-1.0, (1280, 720))), (0.0, -1.0));
+        assert!(covering_scale(f64::NAN, (1280, 720)).is_nan());
+        assert_eq!(covering_scale(1.75, (0, 0)), 1.75);
+    }
 
     #[test]
     fn tearing_is_allowed_unless_the_file_switches_it_off() {
