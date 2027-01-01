@@ -21,7 +21,9 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant};
 
+use minos_core::drives::CloudDrive;
 use minos_core::fmt::{datetime, seconds};
+use minos_core::uploads;
 use rclone::Rclone;
 use yggdrasil_clouddrives::{self as cd, Drive, Kind};
 
@@ -358,7 +360,9 @@ impl World {
             let mut rclone = self.rclone();
             let cache = [format!("vfs/{}/", self.drive.name), format!("{OWN}/vfs/{SHARED}/")];
             let queued = |f: &String| cache.iter().find_map(|c| f.strip_prefix(c)).map(String::from);
-            rclone.queue = self.cached().iter().filter_map(queued).collect();
+            if rclone.queue.is_empty() {
+                rclone.queue = self.cached().iter().filter_map(queued).collect();
+            }
             let asked = self.standin("asked");
             std::thread::spawn(move || {
                 for s in socket.incoming() {
@@ -1019,8 +1023,8 @@ fn the_uploads_of_another_drive_are_asked_about_first() {
     assert_eq!(fs::read_to_string(w.standin("settings")).unwrap(), "5s 0\n");
     assert!(w.told(1)[0].contains(r#"1 file got "conflict" in the name"#));
     assert!(w.has("beside.txt", "the text of another computer"));
-    // (the locks of the disks are for all of Minos)
-    let left: Vec<String> = tree(&w.dir.join("run")).into_iter().filter(|f| !f.starts_with("minos-")).collect();
+    // (the locks of the disks are for all of Minos, and the one that looks after them may be listening by now)
+    let left = tree(&w.dir.join("run")).into_iter().filter(|f| !f.starts_with("minos-") && !f.ends_with(".wanted")).collect::<Vec<_>>();
     let ours = ["yggdrasil-cloud-a_b-c.env", "yggdrasil-cloud-a_b-c.sock", "yggdrasil-cloud-a_b-c.stay"];
     assert_eq!(left, ours, "nothing is left of the one that asked");
 }
@@ -1583,6 +1587,203 @@ fn proton_drive_is_removed_the_same_way() {
     assert_eq!(cd::remove(&w, &w.paths(), &w.drive), Ok(Some(left.clone())));
     assert_eq!(moved_out(&left.to[0]), ["saved/a.txt", "uploads/b.txt"]);
     assert!(w.cache_is_empty() && !w.folder().exists());
+}
+
+// ---- the list of what waits (uploads.rs)
+
+/// Runs inside of a [`World`], with its home folder and programs: this test, called by [`World::uploads`].
+#[test]
+fn in_a_world() {
+    let Some(what) = std::env::var_os("MINOS_TEST_UPLOADS").map(|w| w.into_string().unwrap()) else { return };
+    let drive = if std::env::var_os("MINOS_TEST_PROTON").is_some() {
+        CloudDrive::proton().unwrap()
+    } else {
+        CloudDrive::new(cd::load(&cd::Paths::user()).remove(0)).unwrap()
+    };
+    let list = uploads::list(&drive, true);
+    let said = match what.split_once(' ') {
+        None => {
+            let can = |u: &uploads::Upload| {
+                [u.retry.then_some("retry"), u.keep.as_ref().map(|_| "keep")].into_iter().flatten().collect::<Vec<_>>()
+            };
+            let line = |u: &uploads::Upload| format!("{} {} {:?} {:?}", u.name.display(), u.size, u.state, can(u));
+            assert!(list.uploads.iter().all(|u| u.since.is_some()), "{list:?}");
+            list.uploads.iter().map(line).collect::<Vec<_>>().join("\n")
+        }
+        Some(("retry", name)) => format!("{:?}", uploads::retry(&drive, &[name.into()])),
+        Some((_, name)) => {
+            let upload = list.uploads.iter().find(|u| u.name == Path::new(name)).unwrap();
+            let at = if what.starts_with("keep-cached") { uploads::At::Cache } else { upload.at.clone() };
+            format!("{:?}", uploads::keep_here(&drive, &uploads::Upload { at, ..upload.clone() }))
+        }
+    };
+    fs::write(std::env::var_os("MINOS_TEST_SAID").unwrap(), said).unwrap();
+}
+
+impl World {
+    /// What the window shows ("list"), and what its buttons do: "retry NAME", "keep NAME".
+    fn uploads(&self, what: &str) -> String {
+        let said = self.dir.join("said");
+        let _ = fs::remove_file(&said);
+        let mut c = self.command(std::env::current_exe().unwrap().to_str().unwrap());
+        c.args(["in_a_world", "--exact"]).env("MINOS_TEST_UPLOADS", what).env("MINOS_TEST_SAID", &said);
+        if self.drive.is_proton() {
+            c.env("MINOS_TEST_PROTON", "1");
+        }
+        let out = c.output().unwrap();
+        fs::read_to_string(&said).unwrap_or_else(|_| panic!("{}", String::from_utf8_lossy(&out.stdout)))
+    }
+
+    fn until(&self, what: &str, done: impl Fn() -> bool) {
+        let t = Instant::now();
+        while !done() {
+            assert!(t.elapsed() < Duration::from_secs(20), "{what}: {}", self.uploads("list"));
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+
+    fn asked(&self, call: &str) -> usize {
+        fs::read_to_string(self.standin("asked")).unwrap_or_default().lines().filter(|l| *l == call).count()
+    }
+}
+
+/// YGG-330: they were seen nowhere, and "Retry sync" said that the time was over.
+#[test]
+fn a_refused_upload_is_listed_with_its_cause_and_goes_up_again_at_once() {
+    let mut w = World::new("listed");
+    w.can = |r| {
+        r.queue = vec!["Docs/b.txt".into()];
+        (r.tries, r.ended) = (3, vec![("Docs/b.txt", "a draft exist - usually this means a file is being uploaded at another client")]);
+    };
+    assert!(w.start());
+    w.unsent("Docs/b.txt", "old", "text");
+    assert_eq!(w.uploads("list"), r#"Docs/b.txt 0 Failed(Draft) ["retry"]"#, "it cannot be taken from a running rclone");
+    assert_eq!(w.uploads("retry Docs/b.txt"), "Ok(1)");
+    assert_eq!(w.asked("vfs/queue-set-expiry"), 1);
+    assert!(w.uploads("retry Docs/c.txt").contains("nothing waits there any more"));
+    // also when the window did not see yet that the drive is on
+    let before = w.cached();
+    assert!(w.uploads("keep-cached Docs/b.txt").contains("Nothing was changed: Proton Drive is on"));
+    assert_eq!(w.cached(), before);
+}
+
+#[test]
+fn what_was_set_aside_is_sent_again_by_the_one_who_asks_the_cloud_first() {
+    let w = World::other("again", STANDARD, |r| r.refuses = Some("insufficient_space"));
+    assert!(w.start());
+    w.stop();
+    w.save("Docs/a.txt", "my work");
+    assert!(w.start());
+    w.until("the cloud refuses it", || w.uploads("list").contains("Failed"));
+    assert_eq!(w.uploads("list"), r#"Docs/a.txt 7 Failed(Full) ["retry", "keep"]"#);
+    let sent = w.asked("operations/copyfile");
+    assert_eq!(w.uploads("retry Docs/a.txt"), "Ok(1)");
+    // by itself it would be tried after half a minute
+    let t = Instant::now();
+    w.until("it is sent again", || w.asked("operations/copyfile") > sent);
+    assert!(t.elapsed() < Duration::from_secs(15), "{:?}", t.elapsed());
+
+    let out = w.home().join("Cloud/a_b-c (not uploaded)/Docs/a.txt");
+    assert_eq!(w.uploads("keep Docs/a.txt"), format!("Ok({out:?})"));
+    assert_eq!((fs::read_to_string(&out).unwrap(), w.uploads("list")), ("my work".into(), String::new()));
+    w.stop();
+    // nobody is there who would ask
+    fs::create_dir_all(w.home().join(".local/share/minos/cloud-waiting/a_b-c/saved 2026-12-20 10-00-00")).unwrap();
+    fs::write(w.home().join(".local/share/minos/cloud-waiting/a_b-c/saved 2026-12-20 10-00-00/b.txt"), "b").unwrap();
+    assert!(w.uploads("retry b.txt").starts_with("Err("));
+}
+
+#[test]
+fn an_upload_is_taken_out_of_rclones_cache_only_while_the_drive_is_off() {
+    let w = World::other("keepcached", STANDARD, |_| {});
+    assert!(w.start());
+    w.stop();
+    w.unsent("Docs/a.txt", "old", "my work");
+    w.save("b.txt", "saved while it was off");
+    assert_eq!(w.uploads("list"), "Docs/a.txt 7 Waiting [\"keep\"]\nb.txt 22 Waiting []");
+    let unit = w.drive.unit().unwrap();
+    let before = w.cached();
+    for state in ["activating", "active", "deactivating", "reloading", ""] {
+        fs::write(w.standin(&unit), state).unwrap();
+        assert!(w.uploads("keep Docs/a.txt").contains("Nothing was changed"), "{state}");
+        assert_eq!(w.cached(), before, "{state}");
+    }
+    // another rclone that somebody started by hand has the same cache
+    fs::write(w.standin(&unit), "inactive").unwrap();
+    let hand =
+        format!("41 22 0:98 / {} rw - fuse.rclone a_b-c: rw,user_id={}\n", w.home().join("hand").display(), unsafe { libc::geteuid() });
+    fs::write(w.dir.join("mountinfo"), hand).unwrap();
+    assert!(w.uploads("keep Docs/a.txt").contains("Nothing was changed"));
+    assert_eq!(w.cached(), before);
+    fs::write(w.dir.join("mountinfo"), "").unwrap();
+    let out = w.home().join("Cloud/a_b-c (not uploaded)/Docs/a.txt");
+    assert_eq!(w.uploads("keep Docs/a.txt"), format!("Ok({out:?})"));
+    assert_eq!(fs::read_to_string(&out).unwrap(), "my work");
+    assert!(w.cache_is_empty(), "{:?}", w.cached());
+    assert!(w.start());
+    w.told(1);
+    assert!(w.has("b.txt", "saved while it was off"));
+    assert!(!w.standin("drive").join("Docs/a.txt").exists(), "it is not uploaded");
+}
+
+/// An rclone that begins in the same moment would show the file as zeros, or forget the upload.
+#[test]
+fn an_upload_is_not_taken_out_while_a_start_has_the_turn_or_another_drive_has_the_cache() {
+    let w = World::other("keepturn", STANDARD, |_| {});
+    assert!(w.start());
+    w.stop();
+    w.unsent("a.txt", "old", "my work");
+    let before = w.cached();
+    // nobody knows of an alias that was never on what it stands for
+    let twin = Drive { name: "twin".into(), kind: Kind::Remote { provider: "alias".into(), mount: w.home().join("Cloud/twin") } };
+    cd::save(&w.paths(), &[w.drive.clone(), twin.clone()]).unwrap();
+    fs::write(w.standin(&twin.unit().unwrap()), "activating").unwrap();
+    assert!(w.uploads("keep a.txt").contains("Nothing was changed: another drive that may have the same files is on"));
+    assert_eq!(w.cached(), before);
+    fs::write(w.standin(&twin.unit().unwrap()), "inactive").unwrap();
+
+    let turn = fs::File::create(w.dir.join("run/minos-cloud.lock")).unwrap();
+    turn.lock().unwrap();
+    std::thread::scope(|s| {
+        let kept = s.spawn(|| w.uploads("keep a.txt"));
+        std::thread::sleep(Duration::from_millis(500));
+        let (waits, cached) = (!kept.is_finished(), w.cached());
+        // the drive is about to be on by then
+        fs::write(w.standin(&w.drive.unit().unwrap()), "activating").unwrap();
+        drop(turn);
+        assert!(waits && kept.join().unwrap().contains("Nothing was changed"));
+        assert_eq!((&cached, &w.cached()), (&before, &before));
+    });
+}
+
+/// The line under the drive counts them, and the list said that there is nothing.
+#[test]
+fn the_uploads_of_an_alias_among_the_files_of_another_drive_are_listed_too() {
+    let w = World::alias("listedalias");
+    assert!(w.start());
+    w.stop();
+    let big = w.big();
+    cd::save(&w.paths(), &[w.drive.clone(), big.clone()]).unwrap();
+    w.unsent_in("", SHARED, "Docs/edit.txt", "old", "my edit");
+    assert_eq!(w.uploads("list"), "Docs/edit.txt 7 Waiting []");
+    // that one may be at work on them in a moment: they stay there
+    fs::write(w.standin(&big.unit().unwrap()), "active").unwrap();
+    assert!(w.start());
+    assert_eq!(w.uploads("list"), "Docs/edit.txt 7 Waiting []");
+}
+
+/// rclone alone would put it over what another computer saved since.
+#[test]
+fn an_upload_that_stayed_is_sent_again_only_by_the_one_who_asks_the_cloud_first() {
+    let w = World::new("keptagain");
+    w.on_the_drive("a.txt", "the old text");
+    w.unsent("a.txt", "the old text", "the new text");
+    assert!(w.start());
+    let listens = w.dir.join("run/proton-drive.wanted");
+    w.until("it is looked after", || listens.exists());
+    assert_eq!(w.uploads("retry a.txt"), "Ok(1)");
+    fs::remove_file(listens).unwrap();
+    assert!(w.uploads("retry a.txt").contains("is not at work"), "{}", w.uploads("retry a.txt"));
 }
 
 /// Writes an executable script with `install -m 755`, a program of its own: another test's program started meanwhile would inherit

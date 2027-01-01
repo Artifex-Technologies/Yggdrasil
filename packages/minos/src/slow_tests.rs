@@ -479,8 +479,21 @@ fn with_a_slow_drive(d: &Path) {
             w.draw(vec![]);
             assert!(w.tab().pending.is_some(), "the drive is not slow");
         },
-        |w| w.lists(&all) && w.says("1 file not in Proton Drive yet") && w.says("2 folders, 3 files"),
+        |w| w.lists(&all) && w.says("1 file waits, 1 failed") && w.says("2 folders, 3 files"),
     );
+    // each way to the list of them, which the drive's rclone has to be asked for
+    for from in ["1 file waits, 1 failed", "1 upload failed"] {
+        let at = w.words.iter().find(|(t, _)| t.contains(from)).map(|(_, r)| r.left_center() + vec2(4.0, 0.0));
+        w.step(
+            from,
+            |w| {
+                w.click(at.unwrap(), Primary);
+                assert!(w.says("Not in Proton Drive yet"), "nothing opens");
+            },
+            |w| w.says("rclone does not say why any more") && w.says("Retry"),
+        );
+        w.step("the list closed", |w| w.draw(vec![key(egui::Key::Escape)]), |w| !w.says("Not in Proton Drive yet"));
+    }
     w.step(
         "a file chosen",
         |w| {
@@ -759,6 +772,6 @@ fn with_a_slow_drive(d: &Path) {
     w.drive.mounted(false);
     w.step("the drive went away", |_| {}, |w| w.says("(click to connect)") && w.says(" files not in Proton Drive yet") && marked(w) == 0);
     w.drive.mounted(true);
-    w.step("it came back", |_| {}, |w| !w.says("(click to connect)") && w.says("1 file not in Proton Drive yet") && marked(w) > 0);
+    w.step("it came back", |_| {}, |w| !w.says("(click to connect)") && w.says("1 file waits, 1 failed") && marked(w) > 0);
     assert!(w.faults.is_empty(), "{}", w.faults.join("\n"));
 }

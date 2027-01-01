@@ -330,8 +330,30 @@ computer only, so the row still offers to connect and none of them has a cloud m
 a copy that another program keeps, and the row opens it. Code: `src/cloudside.rs`, `proton_place` in `src/places.rs`.
 
 **Files that are not in a cloud yet** have a line under their drive's row, "3 files not in GoogleDrive yet": saved while the drive
-was off, set aside at its start, refused by the cloud, or not uploaded yet when the drive went off. A click opens the folder that
-holds them (none for those in rclone's cache).
+was off, set aside at its start, refused by the cloud, not uploaded yet when the drive went off, or on their way for more than
+half a minute. When some of them failed the line has a red dot and says "3 files wait, 1 failed", and the bottom bar has "1 upload
+failed" where the transfers are. A click on either lists them.
+
+**The list of them** has each file with its folder, its size, since when it waits, and how it stands. What failed comes first,
+with the cause in words: no connection, no answer in time, no room left, the sign-in is not accepted any more, a half upload is in
+the way, the file was changed while it was uploaded, and so on. What the drive says in other words is shown as it is, its first
+300 characters. rclone's queue does not have the cause, so Minos takes it from rclone's list of the last hundred transfers
+(`core/transferred`); of an older one it says that rclone does not say why any more. The list asks the drive again every two
+seconds or less often, and only while it is open.
+
+- **Retry** and **Retry all** send it again now and not after rclone's pause, which grows to five minutes. An upload that stayed
+  from rclone's last run, and a file that was set aside, go up only after the cloud was asked whether it has something newer:
+  `minos-cloud resume-uploads` does that, and Retry ends its pause. When that program is not at work, nothing is changed and Minos
+  says so. "Retry sync" in a file's menu does the same.
+- **Stop uploading...** moves the waiting file to `~/Cloud/NAME (not uploaded)`, where removing a drive puts such files too (on
+  another disk, to a folder of that name there). It asks first. Nothing is deleted or copied, and what the cloud has of the file
+  stays as it is. It is there for a file that was set aside, and while the drive is off for one in rclone's cache, when all of it
+  is on this computer and no other drive that may have the same files is on. While the drive is on, rclone has no way to let go of
+  an upload: deleting the file in the drive would delete the cloud's copy too, and the waiting one may be the only one with your
+  work in it. So the list says to unmount the drive first.
+- **Open folder** shows a file that was set aside or saved while the drive was off.
+
+Code: `src/uploads.rs`, `src/waitlist.rs`.
 
 What follows holds for every drive that rclone mounts: Proton Drive, whose unit comes with Minos (`proton-drive.service`), and the
 drives that Settings adds, whose units get the same steps by a drop-in of Minos ([CONTRACTS.md](../CONTRACTS.md)). Where Proton
@@ -513,8 +535,7 @@ can.
 - Dates are compared in whole seconds. In a cloud without checksums, a change that keeps the length and the date is not seen.
 - The cloud is asked about an upload that stayed with rclone right before it is let go, and not after that. What another
   computer saves in such a file in those seconds (a minute at most until it begins), or while it goes up, is replaced, and nobody is
-  told. Nor is the cloud asked when you choose "Retry sync" on such an upload: it goes up at once. A file that is saved in the drive while it is on
-  goes up by rclone alone: the cloud is not asked about it at all.
+  told. A file that is saved in the drive while it is on goes up by rclone alone: the cloud is not asked about it at all.
 - Proton keeps what was replaced among the earlier versions of the file. Another cloud may keep none.
 - A program that has the old version open and saves later replaces the new one, as it would after a change on any other computer.
   A file deleted from the drive before its waiting change is in comes back.
@@ -537,7 +558,9 @@ control connection (`tests/rclone`): `cargo test held`, `cargo test --test proto
 draft exists") unless rclone's `protondrive` remote sets `replace_existing_draft = true`; without it the file waited in the
 cache at every start. Minos's sign-in writes it into the `proton` remote, and the mount's unit runs
 `minos-cloud proton-defaults` before rclone, which adds it to a `proton` remote made earlier that lacks it (a value already
-there, an encrypted config or no remote are left alone; nothing from the file is printed). Code: `ensure_replace_draft_at` in
+there, an encrypted config or no remote are left alone; nothing from the file is printed). rclone reads that setting when it starts,
+so Retry on such an upload helps only when this rclone has it or the draft is gone. Otherwise the drive has to be mounted anew, and
+the list says that. Code: `ensure_replace_draft_at` in
 `src/cloud.rs`, tested with a made-up config.
 
 **A drive that is slow to answer** (Proton Drive on a bad line, a network drive) does not hold up the window. Whether a path is on
