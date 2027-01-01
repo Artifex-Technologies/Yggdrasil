@@ -1171,7 +1171,8 @@ fn kept_period(lowest_hz: Option<u32>, mode_mhz: i32) -> Duration {
 /// When the frame on a screen is sent again: `kept` after its last flip, once the game on it has not committed for `GAME_WAIT`
 /// (until then its next frame is waited for, and a repeat would be in its way), and not before `held`: the end of the hold of a pass
 /// that drew nothing, whose programs are answered then (the repeat's flip would take that from them). None, and no timer, unless
-/// the screen is `paced` (`vrr_paced`), or with no flip or no game's frame to count from.
+/// the screen is `paced` (`vrr_paced`), or with no flip to count from. A program that drew one picture as it opened in full screen (a
+/// photo) has no frame counted (`game_commits`): its screen is kept from the flip on.
 fn repeat_at(
     paced: bool,
     last_flip: Option<Instant>,
@@ -1179,8 +1180,8 @@ fn repeat_at(
     kept: Duration,
     held: Option<Instant>,
 ) -> Option<Instant> {
-    let at = (last_flip.filter(|_| paced)? + kept).max(game_last? + GAME_WAIT);
-    Some(held.map_or(at, |h| h.max(at)))
+    let at = last_flip.filter(|_| paced)? + kept;
+    Some(at.max(game_last.map_or(at, |g| g + GAME_WAIT)).max(held.unwrap_or(at)))
 }
 
 /// `repeat_at` for a screen as it is now. Not while it is dark or the session does not show on it: the lock, a screensaver or a black
@@ -3979,9 +3980,10 @@ mod tests {
         let kept = kept_period(Some(48), 144_000);
         // variable refresh off, nothing in full screen or the lock on (`vrr_paced`): never, so no timer
         assert_eq!(repeat_at(false, Some(t0), Some(t0), kept, None), None);
-        // dark, or no frame of a game yet
+        // no flip yet
         assert_eq!(repeat_at(true, None, Some(t0), kept, None), None);
-        assert_eq!(repeat_at(true, Some(t0), None, kept, None), None);
+        // one picture, drawn as the window opened
+        assert_eq!(repeat_at(true, Some(t0), None, kept, None), Some(t0 + kept));
         // the game's next frame is waited for first, as the pointer waits for it
         assert_eq!(repeat_at(true, Some(ms(1)), Some(t0), kept, None), Some(t0 + GAME_WAIT));
         // then again and again, each counted from the flip before it
