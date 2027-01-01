@@ -171,11 +171,14 @@ fn taken(st: &smithay::wayland::compositor::SurfaceData) -> bool {
 }
 
 /// A program's own cursor surface (wl_pointer.set_cursor): its shared-memory picture at `scale`, with its hotspot. A picture
-/// drawn for another scale is stretched to it (nearest pixel).
+/// drawn for another scale is stretched to it (nearest pixel). As see-through as the program set the surface (wp_alpha_modifier_v1:
+/// this picture is no element, so nothing else applies it).
 pub fn from_surface(surface: &WlSurface, scale: f64) -> Option<Picture> {
     use smithay::backend::renderer::utils::RendererSurfaceStateUserData;
+    use smithay::wayland::alpha_modifier::AlphaModifierSurfaceCachedState;
     with_states(surface, |states| {
         let hot = states.data_map.get::<CursorImageSurfaceData>().map(|d| d.lock().unwrap().hotspot).unwrap_or_default();
+        let part = states.cached_state.get::<AlphaModifierSurfaceCachedState>().current().multiplier_f32();
         let data = states.data_map.get::<RendererSurfaceStateUserData>()?;
         let data = data.lock().unwrap();
         let buffer_scale = data.buffer_scale().max(1) as f64;
@@ -209,6 +212,10 @@ pub fn from_surface(surface: &WlSurface, scale: f64) -> Option<Picture> {
                         out[o + 3] = 255;
                     }
                 }
+            }
+            if let Some(part) = part.filter(|p| *p < 1.0) {
+                // (premultiplied: the colours go with the alpha)
+                out.iter_mut().for_each(|v| *v = (*v as f32 * part).round() as u8);
             }
             let hot = ((hot.x as f64 * scale).round() as i32, (hot.y as f64 * scale).round() as i32);
             Some(Picture { w, h, hot, data: out })

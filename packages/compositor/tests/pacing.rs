@@ -228,6 +228,45 @@ fn each_screen_sends_the_frames_of_what_it_shows_at_its_own_rate() {
     assert!((25..=45).contains(&median.as_millis()), "the 30 Hz screen's frames {median:?} apart");
 }
 
+/// Two programs on one screen, the second a few milliseconds slower to draw: the first one's commit is drawn at once and is on
+/// its way when the second one's comes, which so waits for the next flip. Its callback comes with that flip, as it is drawn
+/// right then, and not a refresh later with the flip that shows it: both keep the screen's rate (YGG-447).
+#[test]
+fn a_program_slower_to_draw_keeps_the_screens_rate_beside_a_faster_one() {
+    let _l = limit(60, "two programs at the screen's rate");
+    let comp = Compositor::start(&["--output", "640x480@1@30"]);
+    let mut c = comp.connect();
+    let mut beats = [heartbeat(&mut c, 0, 9001), heartbeat(&mut c, 0, 9002)];
+    for b in &mut beats {
+        b.draw(&c);
+    }
+    // the second's pictures take 12 ms of the 33 a refresh has
+    let (start, mut ready) = (Instant::now(), None);
+    while start.elapsed() < Duration::from_secs(3) {
+        pump(&mut c, Duration::from_millis(1));
+        for (i, b) in beats.iter_mut().enumerate() {
+            let n = c.state.frames.get(&b.key).copied().unwrap_or(0);
+            if n > b.seen {
+                b.seen = n;
+                b.times.push(Instant::now());
+                match i {
+                    0 => b.draw(&c),
+                    _ => ready = Some(Instant::now() + Duration::from_millis(12)),
+                }
+            }
+        }
+        if ready.is_some_and(|at| at <= Instant::now()) {
+            ready = None;
+            beats[1].draw(&c);
+            let _ = c.conn.flush();
+        }
+    }
+    let (fast, slow) = (beats[0].times.len() as f64, beats[1].times.len() as f64);
+    eprintln!("{fast} and {slow} frames in 3 s");
+    assert!(fast >= 65.0, "{fast} frames in 3 s on a 30 Hz screen");
+    assert!(slow >= 0.8 * fast, "{slow} frames for the slower program against {fast}");
+}
+
 #[test]
 fn a_window_takes_the_rate_of_the_screen_that_shows_the_most_of_it() {
     let _l = limit(90, "a window's rate");

@@ -1,8 +1,11 @@
 //! Frame callbacks per screen (YGG-151). Each surface is timed by one screen, its primary scan-out output: the screen that
 //! drew the most of it, kept steady for a window straddling two (`pacing::steady_switch`). A screen sends the callbacks of
 //! the surfaces it times when its frame is shown, or, after a pass that drew nothing, at the vblank it would have been shown
-//! at. A surface no screen times (covered by an opaque window, on a dark screen, behind the lock, on no screen, in a window
-//! that is minimized or on another workspace) gets one only when it is overdue, about once a second; a fallback timer, the
+//! at. A commit made after that frame was queued gets its callback with it too, a refresh before it is shown, on purpose: it is
+//! drawn right at that flip, and a screen is drawn as soon as its first program commits, so a slower program beside it always
+//! comes after the frame was queued. Kept back until the flip that shows it, it would draw every second refresh only
+//! (measured: both at half the rate, YGG-447). A surface no screen times (covered by an opaque window, on a dark screen,
+//! behind the lock, on no screen, in a window that is minimized or on another workspace) gets one only when it is overdue, about once a second; a fallback timer, the
 //! slow pass, keeps that going while such a surface asks and no screen flips. A wallpaper (a surface on the background layer)
 //! and a lock screen's surface are not among them: they get a callback only when a screen shows them, so that they can wait for
 //! it and draw nothing that nobody sees (YGG-612). The same tick releases the fifo updates and
