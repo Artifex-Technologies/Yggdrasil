@@ -405,8 +405,10 @@ there while it is off goes into the cloud at the next start. How: [keys/minos.md
   rclone (its remote control, without a password, that only this account can open); by it Minos sends what waits.
   `yggdrasil-cloud-NAME.ahead.sock` is that of the rclone that asks the cloud before the mount, and is gone when the
   mount starts. `yggdrasil-cloud-NAME.env` has rclone's flags for the mount as variables, among them the control
-  connection. `yggdrasil-cloud-NAME.why` says in one sentence why the drive stays off when its files are the reason.
-  Proton Drive's are `rclone-proton.sock`, `rclone-proton-ahead.sock` and `proton-drive.env`.
+  connection. `yggdrasil-cloud-NAME.stay` lists the uploads that stay with rclone, for the step after the mount.
+  `yggdrasil-cloud-NAME.why` says in one sentence why the drive stays off when its files are the reason.
+  Proton Drive's are `rclone-proton.sock`, `rclone-proton-ahead.sock`, `proton-drive.env`, `proton-drive.stay` and
+  `proton-drive.why`.
 - **Files wait** in `~/.local/share/minos/cloud-waiting/NAME` and `~/.local/share/minos/proton-waiting` until the cloud
   has them; what comes from another disk waits on that one, in `.waiting for NAME` (`.ProtonDrive waiting`) beside the
   drive's folder or in `~/.cache/rclone/minos-cloud-waiting/NAME` (`~/.cache/minos-proton-waiting`). They may be the

@@ -61,25 +61,28 @@ impl Thumbs {
         Thumbs { maker, kept: HashMap::new(), seen: vec![], next: vec![], asked_before: vec![], frame: 0, most: KEPT }
     }
 
-    /// The picture, once it is made. It is made before those of `soon`.
-    pub fn get(&mut self, key: Key) -> Option<egui::TextureHandle> {
+    /// The picture, once it is made: before those of `soon`, and only of a file that may be read.
+    pub fn get(&mut self, key: Key, may_read: impl FnOnce() -> bool) -> Option<egui::TextureHandle> {
         match self.kept.get_mut(&key) {
             Some(k) => {
                 k.asked = self.frame;
                 k.texture.clone()
             }
             None => {
-                self.seen.push(key);
+                if may_read() {
+                    self.seen.push(key);
+                }
                 None
             }
         }
     }
 
     /// This one is not in sight yet, and probably soon.
-    pub fn soon(&mut self, key: Key) {
+    pub fn soon(&mut self, key: Key, may_read: impl FnOnce() -> bool) {
         match self.kept.get_mut(&key) {
             Some(k) => k.asked = self.frame,
-            None => self.next.push(key),
+            None if may_read() => self.next.push(key),
+            None => {}
         }
     }
 
@@ -142,8 +145,8 @@ mod tests {
             t.kept.insert(key(n), Kept { texture: None, bytes: LEAST, asked: 0 });
         }
         t.frame = 1;
-        assert!(t.get(key(0)).is_none());
-        t.soon(key(1));
+        assert!(t.get(key(0), || true).is_none());
+        t.soon(key(1), || true);
         t.settle(&ctx);
         assert_eq!(t.kept.len(), 3);
         assert!(t.kept.contains_key(&key(0)) && t.kept.contains_key(&key(1)));
@@ -151,7 +154,7 @@ mod tests {
         t.most = LEAST;
         let left: Vec<Key> = t.kept.keys().cloned().collect();
         for k in left {
-            t.get(k);
+            t.get(k, || true);
         }
         t.settle(&ctx);
         assert_eq!(t.kept.len(), 3);

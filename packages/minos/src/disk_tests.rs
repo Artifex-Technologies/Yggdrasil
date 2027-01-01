@@ -1057,6 +1057,41 @@ fn what_is_not_in_a_cloud_drive_yet_is_said_under_its_row() {
     });
 }
 
+/// The gallery read every picture of a cloud drive, and so downloaded all of them.
+#[test]
+fn the_gallery_downloads_no_picture_of_a_cloud_drive() {
+    apart("the_gallery_downloads_no_picture_of_a_cloud_drive", |d| {
+        let [work, _] = cloud_drives(d, ["work", "mail"]);
+        let proton = d.join("home/ProtonDrive");
+        std::fs::create_dir_all(&proton).unwrap();
+        for (at, name) in [(&proton, "proton"), (&work, "work")] {
+            cloud_is_on(d, name, at);
+            let [files, records] = ["vfs", "vfsMeta"].map(|dir| d.join("home/.cache/rclone").join(dir).join(name));
+            std::fs::create_dir_all(&files).unwrap();
+            std::fs::create_dir_all(&records).unwrap();
+            for (n, missing) in [("whole.png", Some(0)), ("part.png", Some(20)), ("cloud.png", None)] {
+                image::RgbImage::from_pixel(60, 20, image::Rgb([200, 30, 30])).save(at.join(n)).unwrap();
+                let Some(missing) = missing else { continue };
+                let here = std::fs::copy(at.join(n), files.join(n)).unwrap() - missing;
+                std::fs::write(records.join(n), format!(r#"{{"Rs":[{{"Pos":0,"Size":{here}}}],"Dirty":false}}"#)).unwrap();
+            }
+        }
+        let mut w = Desk::new(d);
+        w.app.st.drive_status = false; // the marks are no matter in this
+        let ctx = w.ctx.clone();
+        let made = || thumbs::with(&ctx, |t| t.pictures()).into_iter().map(|(path, _)| path).collect::<Vec<_>>();
+        w.app.apply(&ctx, vec![Action::SetView(0, ViewMode::Gallery), Action::Go(0, proton.clone())]);
+        w.until("the one that is here is made small", |w| w.says("cloud.png") && made().len() == 1);
+        w.app.apply(&ctx, vec![Action::Go(0, work.clone())]);
+        w.until("so is that of another drive", |w| w.dir() == work && made().len() > 1);
+        let until = Instant::now() + Duration::from_millis(300);
+        w.until("some more frames", |_| Instant::now() > until);
+        let mut whole = [proton.join("whole.png"), work.join("whole.png")];
+        whole.sort();
+        assert_eq!(made(), whole);
+    });
+}
+
 /// A sync app's folder may have any name.
 #[test]
 fn a_folder_called_proton_drive_is_not_the_drive() {

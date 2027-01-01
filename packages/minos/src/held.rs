@@ -3,7 +3,8 @@
 //! **Uploads.** rclone's `--vfs-cache-mode full` keeps every unfinished upload in its cache and goes on with it at the next start. So the
 //! drive shows it from the first moment, and there it stays. But rclone would put it over whatever the cloud has by then. So before the
 //! mount starts, `park` asks the cloud about each one, and sets aside only what the cloud has something against, or did not tell; and of
-//! a crowd of new files all but the newest, because rclone looks them up one by one before it is ready.
+//! a crowd of new files all but the newest, because rclone looks them up one by one before it is ready. The rest is held back once the
+//! drive is on, and the cloud is asked again right before each one goes up ([`Run::let_go`]).
 //!
 //! **Files saved while the drive was off.** Its folder is an ordinary one then, and rclone refuses to mount over one that is not
 //! empty: one file saved there kept the drive off for good. `take_folder` sets the whole folder aside.
@@ -197,6 +198,13 @@ const LOOK_FOLDERS: Duration = Duration::from_secs(30);
 /// So many new files stay with rclone, the newest ones.
 const NEW: usize = 50;
 
+/// An upload that stays with rclone, and the files of the cloud that it may replace ([`There::is`]): what `park` saw there.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Stay {
+    pub name: String,
+    over: Vec<String>,
+}
+
 fn record(meta_dir: &Path, rel: &Path) -> Option<Value> {
     serde_json::from_slice(&fs::read(meta_dir.join(rel)).ok()?).ok()
 }
@@ -279,7 +287,7 @@ fn written(m: &fs::Metadata) -> i64 {
 
 /// Looks at each upload that rclone's cache in `data_dir` and `meta_dir` holds, and asks the cloud about it with the rclone that `ask`
 /// starts, when there is something to ask. What the cloud has something against is set aside, and so is what it said nothing of and what
-/// the mount would have no time for; the rest stays with rclone. Returns how many were set aside, how many stay, and how long the mount
+/// the mount would have no time for; the rest stays with rclone. Returns how many were set aside, which ones stay, and how long the mount
 /// may take to look those up.
 /// An error means that the mount must not start: without a sign-in nothing was touched, and an upload that cannot be set aside would
 /// replace something.
@@ -288,7 +296,7 @@ pub fn park<D: Drive>(
     meta_dir: &Path,
     places: &[PathBuf],
     ask: impl FnOnce() -> io::Result<D>,
-) -> io::Result<(usize, usize, Duration)> {
+) -> io::Result<(usize, Vec<Stay>, Duration)> {
     let mut all = pending(data_dir, meta_dir);
     // first what stays also without an answer, then edits and the last saves: a program may have those open. Of a save that was cut off
     // there is nothing to ask
@@ -321,21 +329,27 @@ pub fn park<D: Drive>(
         traits = run.traits;
     }
     let (batch, mut there, mut new) = (dated(places), there.into_iter(), 0);
-    let (mut aside, mut stay) = (0, HashSet::new());
+    let (mut aside, mut stay, mut stays) = (0, HashSet::new(), vec![]);
     for p in &all {
         // what the mount would have no time to look up counts as not told
         let fits = !p.whole || each * (stay.len() as u32 + 1) <= most;
-        let against = p.against(there.next().and_then(Result::ok).filter(|_| fits), &mut new);
+        let there = there.next().and_then(Result::ok).filter(|_| fits);
+        let has = there.as_ref().map(|there| there.iter().map(There::name).collect());
+        let against = p.against(there, &mut new);
         // of two that are one file there rclone would put one over the other
         let twin = against.is_none() && !stay.insert(traits.name(&p.rel));
-        let Some((kind, over)) = against.or(twin.then(|| (if p.whole { UPLOADS } else { INCOMPLETE }, Some(vec![])))) else { continue };
+        let Some((kind, over)) = against.or(twin.then(|| (if p.whole { UPLOADS } else { INCOMPLETE }, Some(vec![])))) else {
+            let over = has.unwrap_or_else(|| p.from.iter().cloned().collect());
+            stays.push(Stay { name: p.rel.to_string_lossy().into_owned(), over });
+            continue;
+        };
         let to = Path::new(&format!("{kind} {batch}")).join(&p.rel);
         // before the move: a file that waits without a note would get "conflict" in its name
         set_note(&data_dir.join(&p.rel), &to, over);
         p.set_aside(data_dir, meta_dir, places, &to)?;
         aside += 1;
     }
-    Ok((aside, all.len() - aside, took.min(most)))
+    Ok((aside, stays, took.min(most)))
 }
 
 /// The first of `to` that is on the disk of `from`, so that a rename gets there.
@@ -367,6 +381,19 @@ pub fn move_out(data_dir: &Path, meta_dir: &Path, places: &[PathBuf], to: &[Path
         let _ = (fs::remove_file(place.join(TALLY)), fs::remove_dir(place));
     }
     Ok(out)
+}
+
+/// Deletes the copies in rclone's cache of what the cloud has: only those of which the record says that nothing in them waits.
+pub fn forget_copies(data_dir: &Path, meta_dir: &Path) {
+    for rel in files_in(meta_dir) {
+        let (copy, note) = (data_dir.join(&rel), meta_dir.join(&rel));
+        let clean = record(meta_dir, &rel).is_some_and(|r| r["Dirty"] == false);
+        if clean && fs::remove_file(&copy).map_or_else(|e| e.kind() == ErrorKind::NotFound, |()| true) {
+            let _ = fs::remove_file(&note);
+            prune(&copy, data_dir);
+            prune(&note, meta_dir);
+        }
+    }
 }
 
 /// Sets aside what an earlier version kept in `old` (~/.cache/minos-parked-uploads). It is older than all else that waits. That version
@@ -451,11 +478,16 @@ const READ: &str = "sha256";
 /// How long an answer of the cloud may take.
 const ANSWER: Duration = Duration::from_secs(5 * 60);
 
-/// How long it may take to open an upload that stayed with rclone, and all of them, and how long rclone keeps them back meanwhile.
+/// How long it may take to open an upload that stayed with rclone, and all of them, and how long rclone keeps them back by itself. That
+/// is said again before it is over ([`HOLD_ON`]), and when this program is ended they go up after it.
 const OPEN: Duration = Duration::from_secs(10);
 const OPEN_ALL: Duration = Duration::from_secs(120);
 const HOLD: Duration = Duration::from_secs(600);
+const HOLD_ON: Duration = Duration::from_secs(60);
 const _: () = assert!(OPEN_ALL.as_secs() + OPEN.as_secs() < HOLD.as_secs());
+
+/// Uploads that are no more than this together may go up at once, however many they are.
+const SMALL: u64 = 1 << 20;
 
 /// After so many failures in a row there is a pause, then one twice as long.
 const FAILURES: usize = 5;
@@ -682,6 +714,11 @@ impl Seen {
     }
 }
 
+/// The name in such a note.
+fn sent_name(note: &str) -> Option<&Path> {
+    note.strip_prefix("sent ")?.splitn(3, ' ').nth(2).map(Path::new)
+}
+
 /// A file as rclone sees it.
 struct There {
     len: i64,
@@ -701,6 +738,30 @@ impl There {
 
     fn name(&self) -> String {
         format!("{},{},{}", self.len, date(self.at), self.sum.as_deref().unwrap_or_default())
+    }
+}
+
+/// An upload that stayed with rclone.
+struct Held {
+    /// Its number in rclone's queue, how big it is, and how often it failed.
+    id: u64,
+    len: u64,
+    tries: u64,
+    name: PathBuf,
+    /// The files of the cloud that it may replace.
+    over: Vec<String>,
+    /// Whether it was let go: nothing holds it back any more.
+    free: bool,
+    /// While what another computer saved there is copied to a name beside it: rclone's number for that, the name, and which file it is.
+    copy: Option<(OsString, PathBuf, String)>,
+    /// When the cloud is asked about it next, or when it was let go, and how long the pause after that is.
+    at: Duration,
+    pause: Duration,
+}
+
+impl Held {
+    fn later(&mut self, now: Duration) {
+        (self.at, self.pause) = (now + self.pause, (self.pause * 2).min(ANSWER));
     }
 }
 
@@ -953,6 +1014,10 @@ struct Run<'a, D> {
     later: Vec<(Duration, PathBuf)>,
     /// The uploads that stayed with rclone, until they are up.
     kept: HashSet<PathBuf>,
+    /// Those of them that are looked after, the small ones first, when that is next, and when rclone was last told to hold them back.
+    held: Vec<Held>,
+    due: Duration,
+    holding: Duration,
     /// Whether something may be on its way that nobody waits for: what a run that was killed had sent, or what rclone gave no answer to.
     unsure: bool,
     /// How many failed in a row, how long the next pause is, and when this one is over.
@@ -969,9 +1034,9 @@ struct Run<'a, D> {
 }
 
 /// Sends everything that waits in `places` into the cloud, and tells the person what became of it. What the cloud does not take is
-/// tried again after longer and longer pauses, for as long as the drive is on; the rest waits for the next start. `stay` uploads are
+/// tried again after longer and longer pauses, for as long as the drive is on; the rest waits for the next start. The uploads `stay` are
 /// with the mount's rclone.
-pub fn bring_in(places: &[PathBuf], stay: u64, drive: &impl Drive) {
+pub fn bring_in(places: &[PathBuf], stay: &[Stay], drive: &impl Drive) {
     let Some(place) = places.first() else { return };
     let _ = fs::create_dir_all(place);
     // one run at a time: a second one waits here for the first
@@ -982,7 +1047,7 @@ pub fn bring_in(places: &[PathBuf], stay: u64, drive: &impl Drive) {
     let mut run = Run::new(drive, place);
     // nothing is on its way into a drive that is not there
     if drive.mounted() {
-        if stay > 0 {
+        if !stay.is_empty() {
             run.settle(stay);
         }
         if let Err(e) = keep_taken(places) {
@@ -1000,9 +1065,9 @@ pub fn bring_in(places: &[PathBuf], stay: u64, drive: &impl Drive) {
 
 impl<'a, D: Drive> Run<'a, D> {
     fn new(drive: &'a D, place: &'a Path) -> Run<'a, D> {
-        let (files, stuck, todo, going, later, kept, tally) = Default::default();
+        let (files, stuck, todo, going, later, kept, held, tally) = Default::default();
         let (failed, retry, started, told) = (0, RETRY_FIRST, false, false);
-        let [again, asked, answered] = [Duration::ZERO; 3];
+        let [due, holding, again, asked, answered] = [Duration::ZERO; 5];
         let traits = drive.traits().unwrap_or_default();
         let unsure = true;
         Run {
@@ -1015,6 +1080,9 @@ impl<'a, D: Drive> Run<'a, D> {
             going,
             later,
             kept,
+            held,
+            due,
+            holding,
             unsure,
             failed,
             retry,
@@ -1054,17 +1122,12 @@ impl<'a, D: Drive> Run<'a, D> {
     /// Nor may one that a program saves just now: when a new file is renamed over one that is being opened, rclone can bring the old text
     /// back. The `stay` uploads it kept have the first numbers.
     ///
-    /// The small ones go up first: nobody asks the cloud again before an upload, and no letter is to wait behind the films until
-    /// another computer has a newer one there.
-    fn settle(&mut self, stay: u64) {
-        let kept = |run: &Self| run.queue().map(|q| q.into_iter().filter(|q| q.id <= stay).collect::<Vec<_>>());
-        let wait = |run: &Self, queue: &[cloud::QueueItem], time: Duration| {
-            for q in queue.iter().filter(|q| !q.uploading) {
-                let (id, time) = (q.id.to_string(), time.as_secs().to_string());
-                let _ = run.ask("vfs/queue-set-expiry", &[("id", OsStr::new(&id)), ("expiry", OsStr::new(&time))]);
-            }
-        };
-        let mut queue = kept(self).inspect(|q| wait(self, q, HOLD)).and_then(|_| kept(self)).unwrap_or_default();
+    /// From then on they are held back until [`Self::let_go`].
+    fn settle(&mut self, stay: &[Stay]) {
+        let kept = |run: &Self| run.queue().map(|q| q.into_iter().filter(|q| q.id <= stay.len() as u64).collect::<Vec<_>>());
+        let hold = |q: &Vec<cloud::QueueItem>| q.iter().filter(|q| !q.uploading).for_each(|q| self.expiry(q.id, HOLD));
+        let mut queue = kept(self).inspect(hold).and_then(|_| kept(self)).unwrap_or_default();
+        self.holding = self.drive.now();
         let until = self.drive.now() + OPEN_ALL;
         for q in queue.iter().filter(|q| !q.uploading) {
             let file = self.drive.folder().join(&q.name);
@@ -1073,10 +1136,149 @@ impl<'a, D: Drive> Run<'a, D> {
                 let _ = later::ask(OPEN, move || File::open(file).and_then(|mut f| f.read(&mut [0])), || {});
             }
         }
-        // as long as after every other save: a program may be at work on one of them right now. rclone begins with what is due first
         queue.sort_by_key(|q| q.size);
-        wait(self, &queue, WRITE_BACK);
-        self.kept = queue.into_iter().map(|q| q.name.into()).collect();
+        self.kept = queue.iter().map(|q| PathBuf::from(&q.name)).collect();
+        let may = |name: &str| stay.iter().find(|s| s.name == name).map(|s| s.over.clone()).unwrap_or_default();
+        let held = |q: cloud::QueueItem| Held {
+            id: q.id,
+            len: q.size,
+            // rclone counts a try when it begins
+            tries: q.tries.saturating_sub(q.uploading.into()),
+            over: may(&q.name),
+            name: q.name.into(),
+            free: q.uploading,
+            copy: None,
+            at: Duration::ZERO,
+            pause: RETRY_FIRST,
+        };
+        self.held = queue.into_iter().map(held).collect();
+    }
+
+    /// When rclone is to begin with an upload of its queue.
+    fn expiry(&self, id: u64, time: Duration) {
+        let (id, time) = (id.to_string(), time.as_secs().to_string());
+        let _ = self.ask("vfs/queue-set-expiry", &[("id", OsStr::new(&id)), ("expiry", OsStr::new(&time))]);
+    }
+
+    /// Lets the uploads go up that stayed with rclone: a few at a time and the small ones first, each right after the cloud said that it
+    /// has nothing there, or a file that this one may replace. What another computer saved there meanwhile is copied to a name beside it
+    /// first, in the cloud: rclone has the upload and nobody can send it elsewhere, but nothing is lost under that name. While there is
+    /// no answer, or no such copy, the upload waits. Returns when there is more to do.
+    fn let_go(&mut self) -> Option<Duration> {
+        if self.drive.now() >= self.due && !self.held.is_empty() {
+            let next = match self.queue() {
+                Ok(queue) => self.let_go_of(&queue),
+                Err(_) => LOOK,
+            };
+            self.due = self.drive.now() + next;
+        }
+        (!self.held.is_empty()).then(|| self.due.saturating_sub(self.drive.now()))
+    }
+
+    fn let_go_of(&mut self, queue: &[cloud::QueueItem]) -> Duration {
+        // what is gone is up, or was deleted. What got another name, or is on its way though nobody let it go, was changed in the drive
+        let found = |h: &Held| queue.iter().find(|q| q.id == h.id && Path::new(&q.name) == h.name && (h.free || !q.uploading));
+        self.held.retain(|h| found(h).is_some());
+        for i in 0..self.held.len() {
+            let now = self.drive.now();
+            let waits = found(&self.held[i]).filter(|q| self.held[i].free && !q.uploading).map(|q| q.tries);
+            if let Some(tries) = waits.filter(|tries| *tries > self.held[i].tries || now >= self.held[i].at + HOLD_ON) {
+                // it failed, and rclone would try again for as long as it takes, or other uploads are still before it. The cloud may
+                // have something else there by then
+                self.expiry(self.held[i].id, HOLD);
+                self.held[i].free = false;
+                if tries > self.held[i].tries {
+                    self.held[i].tries = tries;
+                    self.held[i].later(now);
+                }
+            }
+            let Some((job, ..)) = &self.held[i].copy else { continue };
+            let Some(done) = self.ended(job) else { continue };
+            let Some((_, to, file)) = self.held[i].copy.take() else { continue };
+            if let Err(e) = done {
+                eprintln!("no copy of what another computer saved: {}: {e}", self.held[i].name.display());
+                self.held[i].later(now);
+                continue;
+            }
+            let _ = self.show(&to);
+            self.held[i].over.push(file);
+            self.tally.beside += 1;
+            self.tally.save(self.place);
+        }
+        let now = self.drive.now();
+        let on_its_way = |h: &&Held| h.free || h.copy.is_some();
+        let (mut n, mut len) = self.held.iter().filter(on_its_way).fold((0, 0), |(n, len), h| (n + 1, len + h.len));
+        let next = (0..self.held.len()).filter(|i| !on_its_way(&&self.held[*i]) && self.held[*i].at <= now);
+        let fits = next.take_while(|i| {
+            (n, len) = (n + 1, len + self.held[*i].len);
+            n <= TOGETHER || len <= SMALL
+        });
+        let fits: Vec<(usize, PathBuf)> = fits.map(|i| (i, self.traits.listed(&self.held[i].name))).collect();
+        let (remote, sum) = (self.drive.remote(), self.traits.sum.clone());
+        let there = self.stats(remote, &sum, &fits.iter().map(|(_, name)| name.as_os_str()).collect::<Vec<_>>(), LOOK_AHEAD);
+        for ((i, name), there) in fits.into_iter().zip(there) {
+            if let Err(e) = there.and_then(|there| self.let_go_over(i, &name, there)) {
+                eprintln!("an upload waits: {}: {e}", name.display());
+                let now = self.drive.now();
+                self.held[i].later(now);
+            }
+        }
+        if self.held.iter().any(|h| on_its_way(&h)) {
+            return LOOK;
+        }
+        let now = self.drive.now();
+        self.held.iter().map(|h| h.at.saturating_sub(now)).min().unwrap_or_default().max(SOON)
+    }
+
+    /// Lets one of them go when the cloud has nothing there, or a file that it may replace. Otherwise that one is copied first.
+    fn let_go_over(&mut self, i: usize, name: &Path, there: Option<There>) -> io::Result<()> {
+        if let Some(t) = there.filter(|t| !self.held[i].over.iter().any(|o| t.is(o)) && !self.is_own(&self.held[i], t)) {
+            match self.copy_beside(name, &t)? {
+                Some((job, to)) => self.held[i].copy = Some((job, to, t.name())),
+                None => self.held[i].over.push(t.name()),
+            }
+            return Ok(());
+        }
+        // as long as after every other save: a program may be at work on it right now
+        self.expiry(self.held[i].id, WRITE_BACK);
+        (self.held[i].free, self.held[i].at) = (true, self.drive.now());
+        Ok(())
+    }
+
+    /// Whether the cloud has there what came of this upload, though rclone says that it failed.
+    fn is_own(&self, h: &Held, there: &There) -> bool {
+        let is = |m: fs::Metadata| m.len() as i64 == there.len && m.modified().is_ok_and(|at| seconds(at) == there.at);
+        h.tries > 0 && fs::metadata(self.drive.folder().join(&h.name)).is_ok_and(is)
+    }
+
+    /// Begins to copy the file `there` of the cloud to the first free name beside it. None when such a copy is there already.
+    fn copy_beside(&mut self, name: &Path, there: &There) -> io::Result<Option<(OsString, PathBuf)>> {
+        // a document of the cloud's own, or a file of a cloud without times: nothing says later that it is still the one that was copied
+        if there.at == i64::MAX {
+            return Err(io::Error::other("another computer saved something there"));
+        }
+        self.stop_old()?;
+        let (remote, sum) = (self.drive.remote(), self.traits.sum.clone());
+        let at = Duration::from_secs(there.at.unsigned_abs());
+        let at = if there.at < 0 { SystemTime::UNIX_EPOCH - at } else { SystemTime::UNIX_EPOCH + at };
+        for to in names(name, at).skip(1) {
+            match self.stats(remote, &sum, &[to.as_os_str()], LOOK_AHEAD).remove(0)? {
+                Some(t) if t.name() == there.name() => return Ok(None),
+                Some(_) => {}
+                None => {
+                    let with = [
+                        ("srcFs", OsStr::new(remote)),
+                        ("srcRemote", name.as_os_str()),
+                        ("dstFs", OsStr::new(remote)),
+                        ("dstRemote", to.as_os_str()),
+                        ("_config", OsStr::new(r#"{"Immutable":true}"#)),
+                    ];
+                    let job = self.start("operations/copyfile", &with).inspect_err(|_| self.unsure = true)?;
+                    return Ok(Some((job, to)));
+                }
+            }
+        }
+        unreachable!("there is always one more name")
     }
 
     /// None when the drive went away before everything was in it.
@@ -1112,6 +1314,7 @@ impl<'a, D: Drive> Run<'a, D> {
             looks.extend(self.later.extract_if(.., |(at, _)| *at <= now).map(|(_, rel)| rel).take(TOGETHER));
             pause = if looks.is_empty() { (pause * 3 / 2).min(LOOK) } else { SOON };
             self.look(looks);
+            let held = self.let_go();
             let now = self.drive.now();
             // until then it is not known what there is to tell
             let later = self.later.iter().map(|(at, _)| at.saturating_sub(now)).min();
@@ -1141,7 +1344,7 @@ impl<'a, D: Drive> Run<'a, D> {
             } else {
                 self.again - now
             };
-            self.wait(later.map_or(time, |later| later.min(time)))?;
+            self.wait([later, held].into_iter().flatten().fold(time, Duration::min))?;
         }
     }
 
@@ -1227,12 +1430,10 @@ impl<'a, D: Drive> Run<'a, D> {
     /// its names where the cloud has nothing, or a file that it may replace. One that the cloud has there already goes from here. The
     /// answers are the cloud's.
     fn look(&mut self, rels: Vec<PathBuf>) {
-        // nothing is sent again before rclone said that it is not on its way any more
-        if self.unsure && !rels.is_empty() {
-            if let Err(e) = self.ask("job/stopgroup", &[("group", OsStr::new(GROUP))]) {
+        if !rels.is_empty() {
+            if let Err(e) = self.stop_old() {
                 return rels.into_iter().for_each(|rel| self.after(rel, Err(cloud_error(&e.to_string()))));
             }
-            self.unsure = false;
         }
         let mut all = vec![];
         for rel in rels {
@@ -1279,6 +1480,15 @@ impl<'a, D: Drive> Run<'a, D> {
                 }
             }
         }
+    }
+
+    /// Nothing is sent again before rclone said that it is not on its way any more.
+    fn stop_old(&mut self) -> io::Result<()> {
+        if self.unsure {
+            self.ask("job/stopgroup", &[("group", OsStr::new(GROUP))])?;
+            self.unsure = false;
+        }
+        Ok(())
     }
 
     /// What the cloud has under the names of these files.
@@ -1431,8 +1641,13 @@ impl<'a, D: Drive> Run<'a, D> {
         let names: HashSet<PathBuf> = self.queue()?.iter().map(|q| self.traits.name(Path::new(&q.name))).collect();
         let named = |name: &Path| names.contains(&self.traits.name(name));
         for s in self.files.values_mut().filter(|w| named(&w.own)).flat_map(|w| &mut w.saves) {
-            s.set_over(vec![]);
-            s.sent = None;
+            // what went in beside it is there all the same
+            let beside = s.over.iter().flatten().filter(|o| sent_name(o).is_some_and(|name| !named(name)));
+            let beside: Vec<String> = beside.cloned().collect();
+            if beside.is_empty() {
+                s.sent = None;
+            }
+            s.set_over(beside);
         }
         for (_, job) in self.going.iter().filter(|(l, _)| named(&l.name)) {
             let _ = self.ask("job/stop", &[("jobid", job)]);
@@ -1440,6 +1655,10 @@ impl<'a, D: Drive> Run<'a, D> {
         let mut kept = std::mem::take(&mut self.kept);
         kept.retain(|name| named(name) || self.show(name).is_err());
         self.kept = kept;
+        if self.asked >= self.holding + HOLD_ON {
+            self.holding = self.asked;
+            self.held.iter().filter(|h| !h.free).for_each(|h| self.expiry(h.id, HOLD));
+        }
         Ok(names)
     }
 
@@ -1500,7 +1719,7 @@ impl<'a, D: Drive> Run<'a, D> {
     /// tells then that somebody put an older version into the drive. Otherwise that is no hurry, and it is asked less and less often.
     fn every(&self) -> Duration {
         if self.going.is_empty() && self.files.values().flat_map(|w| &w.saves).all(|s| s.over.is_some()) {
-            (self.drive.now() / 10).clamp(LOOK, ANSWER)
+            (self.drive.now() / 10).clamp(LOOK, if self.held.is_empty() { ANSWER } else { HOLD_ON })
         } else {
             LOOK
         }
@@ -1510,7 +1729,7 @@ impl<'a, D: Drive> Run<'a, D> {
     fn wait(&mut self, time: Duration) -> Option<()> {
         let until = self.drive.now() + time;
         while self.drive.now() < until {
-            self.drive.wait((until - self.drive.now()).min(self.every()));
+            self.drive.wait(until.saturating_sub(self.drive.now()).min(self.every()));
             if self.drive.now() >= self.asked + self.every() {
                 self.drive.mounted().then_some(())?;
                 if !(self.files.is_empty() && self.kept.is_empty()) {
@@ -1677,8 +1896,8 @@ mod tests {
         rclone: RefCell<Rclone>,
         /// The drive as rclone calls it.
         remote: &'static str,
-        /// How many uploads stayed with rclone.
-        stay: Cell<u64>,
+        /// The uploads that stayed with rclone.
+        stay: RefCell<Vec<Stay>>,
         /// How long the drive stays on.
         until: Cell<Duration>,
         /// Whether rclone's control connection is there.
@@ -1751,8 +1970,16 @@ mod tests {
 
         /// Before the drive is on. Returns what stays with rclone.
         fn park(&self) -> io::Result<Vec<String>> {
-            park(&self.root.join("vfs"), &self.root.join("vfsMeta"), from_ref(&self.place), || Ok(Ahead(self)))?;
+            let parked = park(&self.root.join("vfs"), &self.root.join("vfsMeta"), from_ref(&self.place), || Ok(Ahead(self)))?;
+            self.stay.replace(parked.1);
             Ok(waiting(&self.root.join("vfsMeta")).iter().map(|rel| rel.display().to_string()).collect())
+        }
+
+        /// Uploads that stay with rclone, and what each may replace.
+        fn stays(&self, names: &[&str], over: &[&str]) {
+            let over: Vec<String> = over.iter().map(|o| o.to_string()).collect();
+            self.stay.replace(names.iter().map(|name| Stay { name: name.to_string(), over: over.clone() }).collect());
+            self.rclone.borrow_mut().queue = names.iter().map(|name| name.to_string()).collect();
         }
 
         /// An upload that was set aside, and what it may replace.
@@ -1775,7 +2002,7 @@ mod tests {
         fn bring_in(&self) -> Vec<String> {
             self.clock.take();
             self.asked.take();
-            bring_in(from_ref(&self.place), self.stay.get(), self);
+            bring_in(from_ref(&self.place), &self.stay.take(), self);
             self.told.take()
         }
 
@@ -1958,6 +2185,10 @@ mod tests {
         d.unsent("another", "an edit", day(20), "3,1970-01-06 00:00:00 +0000 UTC");
         d.in_cloud("newer", "from another computer", day(40_000));
         d.unsent("newer", "my text", day(20), "");
+        // and one of the same second: which was first is not known
+        d.unsent("same second", "my text", day(20), "");
+        let second = written(&fs::metadata(d.root.join("vfs/same second")).unwrap()) as u64;
+        d.in_cloud("same second", "from another computer", UNIX_EPOCH + Duration::from_secs(second));
         d.unsent("same size", "an edit", day(20), "3,1970-01-05 00:00:00 +0000 UTC,0123456789abcdef");
         // uploaded already
         d.unsent("up", "text", day(20), "");
@@ -1965,11 +2196,11 @@ mod tests {
         assert_eq!(d.park().unwrap(), ["Docs/edit", "deleted there", "edit", "empty", "new", "put back", "saved by rename"]);
         let mut aside = d.waits();
         aside.sort();
-        assert_eq!(aside, ["another=an edit", "newer=my text", "same size=an edit"]);
+        assert_eq!(aside, ["another=an edit", "newer=my text", "same second=my text", "same size=an edit"]);
         assert_eq!(d.count_asked("operations/fsinfo"), 1, "one sign-in: {:?}", d.asked);
         // what was set aside is not with rclone any more, and goes in beside
-        assert!(d.park().is_ok() && d.waits().len() == 3 && !d.root.join("vfs/another").exists());
-        assert_eq!(d.bring_in(), ["3 files got \"conflict\" in the name: the drive had something else of that name."]);
+        assert!(d.park().is_ok() && d.waits().len() == 4 && !d.root.join("vfs/another").exists());
+        assert_eq!(d.bring_in(), ["4 files got \"conflict\" in the name: the drive had something else of that name."]);
     }
 
     #[test]
@@ -2136,7 +2367,7 @@ mod tests {
             let (vfs, meta) = (d.root.join("vfs"), d.root.join("vfsMeta"));
             let (aside, stay, took) = park(&vfs, &meta, from_ref(&d.place), || Ok(Ahead(d))).unwrap();
             d.tick.take();
-            (aside, stay, took.as_secs())
+            (aside, stay.len(), took.as_secs())
         };
         let (aside, stay, took) = park(&Fake::new("manyproton"), 1);
         assert!(aside == 0 && stay == 100 && took > 45, "Proton Drive's has ten minutes: {took}");
@@ -2212,7 +2443,9 @@ mod tests {
         write(&d.folder.join("Docs/a.txt"), "new");
         put_back(&d.folder, places);
         assert_eq!(all_in(&d.folder), ["Docs/a.txt=new"]);
+        fs::set_permissions(&d.folder, fs::Permissions::from_mode(0o700)).unwrap();
         assert!(take_folder(&d.folder, places).unwrap());
+        assert_eq!(fs::metadata(&d.folder).unwrap().permissions().mode() & 0o777, 0o700, "nobody else may look into the new one either");
         assert!(!take_folder(&d.folder, places).unwrap(), "nothing in it");
         assert_eq!(d.waits(), ["Docs/a.txt=new", "Docs/a.txt=a"]);
     }
@@ -2739,8 +2972,8 @@ mod tests {
         let path = d.folder.join("waits");
         std::thread::spawn(move || drop((program.clone().write(true).open(path), tell.send(()))));
         // the last one was saved since the drive is on: a program may be about to rename it, and rclone does not stand both at once
-        d.rclone.borrow_mut().queue = ["waits", "gone", "on its way", "saved now"].map(String::from).to_vec();
-        d.stay.set(3);
+        d.stays(&["waits", "gone", "on its way"], &[]);
+        d.rclone.borrow_mut().queue.push("saved now".into());
         d.rclone.borrow_mut().uploading = vec!["on its way".into()];
         d.in_cloud("other", "old", day(4));
         d.upload("other", "edit", day(20), Some(&[OLD]));
@@ -2780,10 +3013,9 @@ mod tests {
             // (this goes on once somebody opens it to read)
             std::thread::spawn(move || drop((File::options().write(true).open(path), tell.send(name))));
         }
-        d.rclone.borrow_mut().queue = names.map(String::from).to_vec();
-        d.stay.set(4);
+        d.stays(&names, &[]);
         d.tick.set(Duration::from_secs(50));
-        d.before("vfs/queue-set-expiry 5", |d| d.tick.set(Duration::ZERO));
+        d.before("operations/stat", |d| d.tick.set(Duration::ZERO));
         d.later(30, move |d| {
             let mut all: Vec<&str> = std::iter::from_fn(|| opened.recv_timeout(Duration::from_millis(500)).ok()).collect();
             all.sort();
@@ -2798,15 +3030,17 @@ mod tests {
         assert_eq!(d.count_asked("vfs/queue-set-expiry 5"), 4, "all go up");
     }
 
-    /// Nobody asks the cloud again before each upload: a letter that waited behind the films could go over a newer one.
+    /// No letter waits behind the films.
     #[test]
     fn the_small_ones_of_the_uploads_that_stayed_go_up_first() {
         let d = Fake::new("settle-order");
         for (name, len) in [("film", 5000), ("letter", 5), ("picture", 500)] {
             d.in_cloud(name, &"x".repeat(len), day(4));
         }
-        d.rclone.borrow_mut().queue = ["film", "letter", "picture"].map(String::from).to_vec();
-        d.stay.set(3);
+        d.stays(&["film", "letter", "picture"], &["x"]);
+        for (i, len) in [5000, 5, 500].into_iter().enumerate() {
+            d.stay.borrow_mut()[i].over = vec![format!("{len},1970-01-05 00:00:00 +0000 UTC")];
+        }
         d.later(30, |d| d.rclone.borrow_mut().queue.clear());
         d.bring_in();
         let names = |time: &str| {
@@ -2822,7 +3056,6 @@ mod tests {
         d.upload("a", "of yesterday", day(20), Some(&[]));
         d.unsent("a", "of today", day(21), "");
         assert_eq!(d.park().unwrap(), ["a"]);
-        d.stay.set(1);
         d.rclone.borrow_mut().queue = vec!["a".into()];
         d.later(10, |d| {
             d.in_cloud("a", "of today", day(21));
@@ -2830,6 +3063,115 @@ mod tests {
         });
         assert_eq!(d.bring_in().len(), 1);
         assert_eq!(d.cloud(), ["a (conflict from 1970-01-21 00.00)=of yesterday", "a=of today"]);
+    }
+
+    /// A letter that another computer saves while rclone still has the uploads of the last time.
+    #[test]
+    fn what_another_computer_saves_before_an_upload_that_stayed_goes_up_is_kept_beside_it() {
+        for other in [false, true] {
+            let name = format!("meantime{other}");
+            let d = if other { Fake::other(&name, |_| {}) } else { Fake::new(&name) };
+            for name in ["edit", "new", "same"] {
+                if name != "new" {
+                    d.in_cloud(name, "old", day(4));
+                }
+                d.unsent(name, "mine", day(20), if name == "new" { "" } else { OLD });
+            }
+            assert_eq!(d.park().unwrap(), ["edit", "new", "same"]);
+            d.rclone.borrow_mut().queue = ["edit", "new", "same"].map(String::from).to_vec();
+            for name in ["edit", "new"] {
+                d.in_cloud(name, "theirs", day(22));
+            }
+            // rclone puts them there once they are let go
+            d.later(20, |d| {
+                let free: Vec<String> = d.rclone.borrow().expiry.iter().filter(|(_, t)| t == "5").map(|(name, _)| name.clone()).collect();
+                free.iter().for_each(|name| d.in_cloud(name, "mine", day(20)));
+                d.rclone.borrow_mut().queue.retain(|name| !free.contains(name));
+            });
+            assert_eq!(d.bring_in(), ["2 files got \"conflict\" in the name: the drive had something else of that name."]);
+            let beside = |name: &str| format!("{name} (conflict from 1970-01-23 00.00)=theirs");
+            assert_eq!(d.cloud(), [beside("edit"), "edit=mine".into(), beside("new"), "new=mine".into(), "same=mine".into()]);
+            assert_eq!(all_in(&d.folder).len(), 5, "the drive shows the copies: {:?}", all_in(&d.folder));
+        }
+    }
+
+    /// An upload that was let go is asked about once more when rclone could not send it, and waits while nothing else can be done.
+    #[test]
+    fn an_upload_that_stayed_waits_until_what_is_there_is_safe() {
+        let free = |d: &Fake| d.rclone.borrow().expiry.iter().filter(|(_, t)| t == "5").count();
+        let d = Fake::new("unsafe");
+        d.in_cloud("a", "theirs", day(22));
+        d.stays(&["a"], &[OLD]);
+        d.rclone.borrow_mut().refuses = Some("quota exceeded");
+        d.later(4000, move |d| {
+            assert_eq!(free(d), 0, "the only file of the other computer would be gone");
+            let held: Vec<u64> = d.asked.borrow().iter().filter(|(_, c)| c == "vfs/queue-set-expiry 600").map(|(at, _)| *at).collect();
+            assert!(held.windows(2).all(|t| t[1] - t[0] < 600) && held.last().is_some_and(|at| *at > 3400), "{held:?}");
+            d.rclone.borrow_mut().refuses = None;
+            d.after("vfs/queue-set-expiry 5", |d| d.rclone.borrow_mut().uploading = vec!["a".into()]);
+        });
+        // rclone fails to send it, and the other computer saves once more
+        d.later(4400, move |d| {
+            assert_eq!(free(d), 1);
+            // (in the second of the file that is here)
+            write_at(&d.root.join("cloud/a"), "theirs again", day(22));
+            (d.rclone.borrow_mut().tries, d.rclone.borrow_mut().uploading) = (1, vec![]);
+            d.after("vfs/queue-set-expiry 5", |d| d.rclone.borrow_mut().uploading = vec!["a".into()]);
+        });
+        d.later(4800, move |d| {
+            assert_eq!(free(d), 2);
+            d.rclone.borrow_mut().queue.clear();
+        });
+        d.bring_in();
+        let beside = "a (conflict from 1970-01-23 00.00)";
+        assert_eq!(d.cloud(), [format!("{beside} (2)=theirs again"), format!("{beside}=theirs"), "a=theirs again".into()]);
+    }
+
+    /// rclone sends four at a time, and films that were saved since may be before it. Nor does one that was on its way at the start go up
+    /// unasked when that fails.
+    #[test]
+    fn an_upload_that_is_let_go_and_does_not_get_up_is_asked_about_again() {
+        for began in [false, true] {
+            let d = Fake::new(&format!("behind{began}"));
+            d.in_cloud("a", "old", day(4));
+            d.stays(&["a"], &[OLD]);
+            if began {
+                (d.rclone.borrow_mut().uploading, d.rclone.borrow_mut().tries) = (vec!["a".into()], 1);
+            }
+            d.later(30, |d| {
+                write_at(&d.root.join("cloud/a"), "theirs", day(22));
+                d.rclone.borrow_mut().uploading.clear();
+            });
+            // (rclone tries again ten seconds after it failed)
+            d.later(38, |d| assert_eq!(d.count_asked("vfs/queue-set-expiry 600"), 1));
+            d.later(200, |d| d.rclone.borrow_mut().queue.clear());
+            d.bring_in();
+            assert_eq!(d.cloud(), ["a (conflict from 1970-01-23 00.00)=theirs", "a=theirs"], "{began}");
+        }
+    }
+
+    /// Of many big ones the last waits for hours: it is not let go before its turn.
+    #[test]
+    fn the_uploads_that_stayed_are_let_go_a_few_at_a_time() {
+        let d = Fake::new("turns");
+        let names: Vec<String> = (0..9).map(|i| format!("{i}")).collect();
+        for (i, name) in names.iter().enumerate() {
+            write_at(&d.folder.join(name), "", day(4));
+            // the first ones are small
+            File::options().write(true).open(d.folder.join(name)).unwrap().set_len(if i < 2 { 10 } else { 2 << 20 }).unwrap();
+        }
+        d.stays(&names.iter().map(String::as_str).collect::<Vec<_>>(), &[]);
+        let free = |d: &Fake| d.rclone.borrow().expiry.iter().filter(|(_, t)| t == "5").count();
+        d.later(30, move |d| {
+            assert_eq!(free(d), 4);
+            // (the numbers of the others have to stay)
+            d.rclone.borrow_mut().up = vec!["0".into(), "1".into(), "2".into()];
+        });
+        d.later(60, move |d| {
+            assert_eq!(free(d), 7);
+            d.rclone.borrow_mut().queue.clear();
+        });
+        d.bring_in();
     }
 
     /// An older unit has no control connection.
@@ -2944,7 +3286,7 @@ mod tests {
                     true
                 }
             }
-            bring_in(&[place], 0, &Off)
+            bring_in(&[place], &[], &Off)
         });
         std::thread::sleep(Duration::from_millis(200));
         assert!(!second.is_finished() && a.is_file());
@@ -3050,6 +3392,22 @@ mod tests {
         d.bring_in();
         assert_eq!((d.cloud(), d.waits()), (vec![format!("film {CONFLICT}.mkv=my film"), "film.mkv=another".into()], vec![]));
         assert_eq!(d.count_asked("operations/hashsumfile"), 2, "{:?}", d.asked);
+    }
+
+    /// It went in beside, and somebody saves the file that has the name: the copy is there all the same.
+    #[test]
+    fn what_went_in_beside_is_not_sent_again_when_the_file_of_that_name_is_saved() {
+        let d = Fake::other("besidesaved", |r| r.spoils = true);
+        d.in_cloud("a.docx", "another", day(21));
+        d.saved("a.docx", "mine");
+        let there = [format!("a {CONFLICT}.docx=something else"), "a.docx=another".into()];
+        assert_eq!((d.bring_in(), d.cloud()), (vec![d.not_as_sent(1)], there.to_vec()));
+        d.rclone.borrow_mut().queue = vec!["a.docx".into()];
+        d.later(20, |d| d.rclone.borrow_mut().queue.clear());
+        for _ in 0..2 {
+            d.bring_in();
+            assert_eq!((d.sent(), d.cloud(), d.waits()), (vec![], there.to_vec(), vec!["a.docx=mine".into()]));
+        }
     }
 
     /// Some clouds show a file only a while after they took it.
