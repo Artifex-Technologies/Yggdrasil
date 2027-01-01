@@ -7,6 +7,11 @@ on:
 # the token can read the repository and nothing else
 permissions:
   contents: read
+# A new push to a pull request ends its older run. On main nothing that runs is ended, and of the runs that wait only the newest is
+# kept: three merges in ten minutes had put three whole runs before the pull requests in the queue (YGG-813).
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
   # Every crate, in three parts side by side: one after the other they took 70 minutes, and every merge waited for it (YGG-90).
   # The programs with windows share the toolkit's build, so they are two parts by name; `others` has all that is left, with
