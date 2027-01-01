@@ -164,7 +164,33 @@ struct Note {
     /// Where it waited when this was written, from the waiting place on. A file that somebody moved or copied away with its attributes
     /// is another one.
     at: String,
+    /// Why it is not in the drive yet. It is for the person alone: nothing is decided by it.
+    why: Option<Why>,
 }
+
+/// Why the last try to send a waiting file failed.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Why {
+    /// In the words of rclone or its cloud (`cloud`), or in those of this computer.
+    pub text: String,
+    pub cloud: bool,
+    /// Whether it is not tried again before the next start.
+    pub last: bool,
+}
+
+impl Why {
+    fn new(e: &io::Error) -> Why {
+        let (cloud, last) = (e.kind() == CLOUD, e.kind() == ErrorKind::Unsupported);
+        let mut text = if cloud { e.to_string() } else { fileops::reason(e) };
+        // a disk has little room for notes, and what the file may replace is in this one too
+        text.truncate(text.floor_char_boundary(500));
+        Why { text, cloud, last }
+    }
+}
+
+/// Why a link does not go in.
+const NO_LINKS: &str = "links cannot be kept there";
 
 const NOTE: &CStr = c"user.minos.waiting";
 
@@ -172,17 +198,22 @@ fn note(file: &Path) -> Option<Note> {
     let path = CString::new(file.as_os_str().as_bytes()).ok()?;
     // more than ext4 has room for
     let mut text = vec![0; 8 << 10];
+    // (of a link itself: what it leads to is somebody's file elsewhere)
     // SAFETY: both strings end in NUL, and the buffer is as long as said
-    let len = unsafe { libc::getxattr(path.as_ptr(), NOTE.as_ptr(), text.as_mut_ptr().cast(), text.len()) };
+    let len = unsafe { libc::lgetxattr(path.as_ptr(), NOTE.as_ptr(), text.as_mut_ptr().cast(), text.len()) };
     serde_json::from_slice(text.get(..usize::try_from(len).ok()?)?).ok()
 }
 
 /// Writes the note of a file that waits, or is going to, at `at`. On a disk that keeps none there is a conflict copy more.
 fn set_note(file: &Path, at: &Path, over: Option<Vec<String>>) {
+    put_note(file, &Note { over, at: at.to_string_lossy().into_owned(), why: None });
+}
+
+fn put_note(file: &Path, note: &Note) {
     let Ok(path) = CString::new(file.as_os_str().as_bytes()) else { return };
-    let text = serde_json::to_vec(&Note { over, at: at.to_string_lossy().into_owned() }).unwrap_or_default();
+    let text = serde_json::to_vec(note).unwrap_or_default();
     // SAFETY: both strings end in NUL, and the text is as long as said
-    unsafe { libc::setxattr(path.as_ptr(), NOTE.as_ptr(), text.as_ptr().cast(), text.len(), 0) };
+    unsafe { libc::lsetxattr(path.as_ptr(), NOTE.as_ptr(), text.as_ptr().cast(), text.len(), 0) };
 }
 
 // ---------------------------------------------------------------- before rclone starts
@@ -682,6 +713,10 @@ pub trait Drive {
     fn wait(&self, time: Duration) {
         std::thread::sleep(time);
     }
+    /// The files that the person wants to be sent now: those that came since this was last asked. `wait` ends early for them.
+    fn wanted(&self) -> Vec<PathBuf> {
+        vec![]
+    }
     /// Shows a notification; false while there is no desktop to show it.
     fn tell(&self, text: &str) -> bool;
 }
@@ -701,14 +736,27 @@ struct Save {
     over: Option<Vec<String>>,
     /// As what it was uploaded in this run, and when.
     sent: Option<(Seen, Duration)>,
+    why: Option<Why>,
 }
 
 impl Save {
     fn set_over(&mut self, over: Vec<String>) {
         if self.over.as_ref() != Some(&over) {
-            set_note(&self.from, self.from.strip_prefix(self.place()).unwrap_or(&self.from), Some(over.clone()));
             self.over = Some(over);
+            self.put_note();
         }
+    }
+
+    fn set_why(&mut self, why: Option<Why>) {
+        if self.why != why {
+            self.why = why;
+            self.put_note();
+        }
+    }
+
+    fn put_note(&self) {
+        let at = self.from.strip_prefix(self.place()).unwrap_or(&self.from).to_string_lossy().into_owned();
+        put_note(&self.from, &Note { over: self.over.clone(), at, why: self.why.clone() });
     }
 
     fn may_replace(&self, there: &There) -> bool {
@@ -750,10 +798,10 @@ fn all_waiting(places: &[PathBuf]) -> BTreeMap<PathBuf, Waiting> {
         for rel in files_in(&base) {
             let from = base.join(&rel);
             let (len, at) = fs::symlink_metadata(&from).map_or((0, 0), |m| (m.len(), written(&m)));
-            let mut save = Save { from, base: base.clone(), kind, len, at, over: Some(vec![]), sent: None };
+            let mut save = Save { from, base: base.clone(), kind, len, at, over: Some(vec![]), sent: None, why: None };
             let here = save.from.strip_prefix(save.place()).unwrap_or(&rel).to_string_lossy();
             if let Some(n) = note(&save.from).filter(|n| n.at == here) {
-                save.over = n.over;
+                (save.over, save.why) = (n.over, n.why);
             }
             let w = out.entry(rel).or_insert_with_key(|rel| Waiting { own: rel.clone(), ..Waiting::default() });
             w.saves.push_back(save);
@@ -926,7 +974,7 @@ fn files(n: usize) -> String {
 }
 
 /// A path as the person knows it, with ~ for the home folder.
-pub(crate) fn short(p: &Path) -> String {
+pub fn short(p: &Path) -> String {
     match dirs::home_dir().and_then(|h| p.strip_prefix(h).ok().map(Path::to_path_buf)) {
         Some(rel) => format!("~/{}", rel.display()),
         None => p.display().to_string(),
@@ -1448,7 +1496,10 @@ impl<'a, D: Drive> Run<'a, D> {
             Err(e) => {
                 eprintln!("not in the drive yet: {}: {e}", rel.display());
                 let why = Some(if e.kind() == CLOUD { REFUSED.into() } else { fileops::reason(&e) });
-                if e.kind() == CLOUD || w.saves.len() == 1 {
+                let stuck = e.kind() != CLOUD && w.saves.len() > 1;
+                let noted = Why::new(&e);
+                w.saves[0].set_why(Some(Why { last: noted.last || stuck, ..noted }));
+                if !stuck {
                     w.why = why;
                     if e.kind() != ErrorKind::Unsupported {
                         self.failed += 1;
@@ -1488,7 +1539,7 @@ impl<'a, D: Drive> Run<'a, D> {
             return Ok(None);
         }
         if !kind.is_file() || save.kind == INCOMPLETE {
-            let why = if kind.is_file() { "a part is missing" } else { "links cannot be kept there" };
+            let why = if kind.is_file() { "a part is missing" } else { NO_LINKS };
             return Err(io::Error::new(ErrorKind::Unsupported, why));
         }
         let (file, seen) = open_waiting(&save)?;
@@ -1797,11 +1848,45 @@ impl<'a, D: Drive> Run<'a, D> {
         }
     }
 
-    /// None when the drive went away.
+    /// The person wants these to be sent now: the pauses after the last failures are over for them. Nothing else is left out: the cloud is
+    /// asked about each one first.
+    fn hurry(&mut self, names: Vec<PathBuf>) {
+        let (now, queue) = (self.drive.now(), self.queue().unwrap_or_default());
+        for name in names {
+            let item = queue.iter().find(|q| Path::new(&q.name) == name && !q.uploading);
+            let held = self.held.iter().position(|h| h.name == name);
+            match (item, held) {
+                (Some(q), Some(i)) if self.held[i].copy.is_none() => {
+                    self.expiry(q.id, HOLD);
+                    let h = &mut self.held[i];
+                    (h.free, h.tries, h.at, h.pause) = (false, q.tries, now, RETRY_FIRST);
+                    self.due = now;
+                }
+                // one that was changed in the drive since goes up as every other save there
+                (Some(q), None) => self.expiry(q.id, Duration::ZERO),
+                _ => {}
+            }
+            let name = if self.traits.fold { self.traits.name(&name) } else { name };
+            let Some(i) = self.todo.iter().position(|rel| *rel == name) else { continue };
+            self.todo.remove(i);
+            if let Some(s) = self.files.get_mut(&name).and_then(|w| w.saves.front_mut()) {
+                s.set_why(None);
+            }
+            self.todo.push_front(name);
+            (self.failed, self.retry, self.again) = (0, RETRY_FIRST, Duration::ZERO);
+        }
+    }
+
+    /// None when the drive went away. It ends early when the person wants something to be sent now.
     fn wait(&mut self, time: Duration) -> Option<()> {
         let until = self.drive.now() + time;
         while self.drive.now() < until {
             self.drive.wait(until.saturating_sub(self.drive.now()).min(self.every()));
+            let wanted = self.drive.wanted();
+            if !wanted.is_empty() {
+                self.hurry(wanted);
+                return Some(());
+            }
             if self.drive.now() >= self.asked + self.every() {
                 self.drive.mounted().then_some(())?;
                 if !(self.files.is_empty() && self.kept.is_empty()) {
@@ -1870,42 +1955,107 @@ fn own_files() -> String {
 
 // ---------------------------------------------------------------- what the window shows
 
-/// The files that were set aside in `place`, by their paths in the drive.
-fn set_aside_in(place: &Path) -> Vec<PathBuf> {
+/// The files that were set aside in `place`: the folder of each one, and its path in the drive.
+fn all_aside(place: &Path) -> impl Iterator<Item = (PathBuf, PathBuf)> {
     let batches = fs::read_dir(place).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.is_dir());
-    let files = |b: PathBuf| files_in(&b).into_iter().filter(move |rel| fs::symlink_metadata(b.join(rel)).is_ok_and(|m| !m.is_dir()));
-    batches.flat_map(files).collect()
+    let files = |b: PathBuf| files_in(&b).into_iter().map(move |rel| (b.clone(), rel));
+    batches.flat_map(files).filter(|(b, rel)| fs::symlink_metadata(b.join(rel)).is_ok_and(|m| !m.is_dir()))
+}
+
+/// A file that was set aside.
+pub struct Aside {
+    /// Its path in the drive, and where it is.
+    pub rel: PathBuf,
+    pub file: PathBuf,
+    /// Why the last try failed.
+    pub why: Option<Why>,
+    /// Whether all its parts are here.
+    pub whole: bool,
+    /// Whether it is a link: that never goes in, and nothing can be noted on it.
+    pub link: bool,
+}
+
+/// All files that were set aside in `places`.
+pub fn aside(places: &[PathBuf]) -> Vec<Aside> {
+    let all = places.iter().flat_map(|place| all_aside(place).map(move |(base, rel)| (place, base, rel)));
+    let aside = |(place, base, rel): (&PathBuf, PathBuf, PathBuf)| {
+        let file = base.join(&rel);
+        let at = file.strip_prefix(place).unwrap_or(&file).to_string_lossy();
+        let link = fs::symlink_metadata(&file).is_ok_and(|m| m.is_symlink());
+        let never = || link.then(|| Why { text: NO_LINKS.into(), cloud: false, last: true });
+        let why = note(&file).filter(|n| n.at == at).and_then(|n| n.why).or_else(never);
+        let whole = batch(&base).is_none_or(|(_, kind)| kind != INCOMPLETE);
+        Aside { rel, why, whole, link, file }
+    };
+    all.map(aside).collect()
+}
+
+/// The files below `dir`, by their paths in it.
+pub fn files_below(dir: &Path) -> Vec<PathBuf> {
+    let file = |rel: &PathBuf| fs::symlink_metadata(dir.join(rel)).is_ok_and(|m| !m.is_dir());
+    files_in(dir).into_iter().filter(file).collect()
+}
+
+// ---------------------------------------------------------------- what is not to be uploaded any more
+
+/// Moves a waiting file to its path in the first of the folders `to` that is on its disk, or to a free name beside that. It is one
+/// rename: nothing is copied, deleted or replaced, and whoever else is about to take the file gets it or does not. Returns where it is.
+fn keep(file: &Path, rel: &Path, to: &[PathBuf]) -> io::Result<PathBuf> {
+    if !fs::symlink_metadata(file)?.is_file() {
+        return Err(io::Error::other("it is no file"));
+    }
+    let dir = out_to(file, to).ok_or_else(|| io::Error::other("there is no folder for it on its disk"))?;
+    let at = dir.join(rel);
+    let folder = at.parent().unwrap_or(dir);
+    fs::create_dir_all(folder)
+        .and_then(|()| fileops::move_to_free_name(file, folder, &rel.file_name().unwrap_or_default().to_string_lossy()))
+        .inspect_err(|_| prune(&at, dir))
+}
+
+/// The same of a file that was set aside in `places`. It may be on its way right now: then the cloud gets it, and it is here as well.
+pub fn keep_aside(places: &[PathBuf], file: &Path, to: &[PathBuf]) -> io::Result<PathBuf> {
+    let found = aside(places).into_iter().find(|a| a.file == file).ok_or(ErrorKind::NotFound)?;
+    if !found.whole {
+        return Err(io::Error::other("a part is missing"));
+    }
+    let at = keep(file, &found.rel, to)?;
+    if let Some(place) = places.iter().find(|p| file.starts_with(p)) {
+        prune(file, place);
+    }
+    Ok(at)
+}
+
+impl Pending {
+    /// Whether the cache has all of it, and that is known to be what was saved.
+    pub fn sure(&self) -> bool {
+        self.whole && self.noted
+    }
+}
+
+/// The same of an upload in rclone's cache, which no rclone may have at work.
+pub fn keep_cached(data_dir: &Path, meta_dir: &Path, rel: &Path, to: &[PathBuf]) -> io::Result<PathBuf> {
+    let p = Pending::new(data_dir, meta_dir, rel.into()).ok_or(ErrorKind::NotFound)?;
+    if !p.sure() {
+        return Err(io::Error::other("it is not known whether all of it is on this computer"));
+    }
+    let data = data_dir.join(rel);
+    let at = keep(&data, rel, to)?;
+    // after the data: rclone drops a record that has none
+    let _ = fs::remove_file(meta_dir.join(rel));
+    prune(&data, data_dir);
+    prune(&meta_dir.join(rel), meta_dir);
+    Ok(at)
 }
 
 /// The paths in the drive of what waits in `places`, until it is uploaded.
 pub fn waiting_names(places: &[PathBuf]) -> HashSet<PathBuf> {
-    places.iter().flat_map(|p| set_aside_in(p)).collect()
+    places.iter().flat_map(|p| all_aside(p)).map(|(_, rel)| rel).collect()
 }
 
 /// Whether this file of the drive waits in `places` to be uploaded, or something of this folder.
 pub fn waits(places: &[PathBuf], rel: &Path) -> bool {
     let mut batches = places.iter().filter_map(|p| fs::read_dir(p).ok()).flatten().flatten();
     batches.any(|b| !b.file_name().as_bytes().starts_with(INCOMPLETE.as_bytes()) && fs::symlink_metadata(b.path().join(rel)).is_ok())
-}
-
-/// Files that are not in the drive yet: how many, and a folder that holds some of them (None when all are changes in rclone's cache).
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct NotIn {
-    pub files: usize,
-    pub at: Option<PathBuf>,
-}
-
-/// What waits in `places` (each file once, however often it was set aside), `here` more in the drive's `folder` (saved while it was off,
-/// or refused by Proton) and `cached` changes in rclone's cache.
-pub fn not_in_drive(places: &[PathBuf], folder: &Path, here: usize, cached: usize) -> NotIn {
-    let mut names = HashSet::new();
-    let aside = places.iter().map(|p| (set_aside_in(p).into_iter().filter(|rel| names.insert(rel.clone())).count(), p.as_path()));
-    let mut out = NotIn { files: cached, at: None };
-    for (n, at) in aside.chain([(here, folder)]).filter(|(n, _)| *n > 0) {
-        out.files += n;
-        out.at.get_or_insert_with(|| at.to_path_buf());
-    }
-    out
 }
 
 #[cfg(test)]
@@ -1988,6 +2138,8 @@ mod tests {
         later: RefCell<Vec<(u64, Then)>>,
         /// The calls whose answer gets lost, once for each.
         lost: RefCell<Vec<&'static str>>,
+        /// What the person wants to be sent now.
+        wanted: RefCell<Vec<PathBuf>>,
     }
 
     impl Fake {
@@ -2014,6 +2166,7 @@ mod tests {
                 after: Default::default(),
                 later: Default::default(),
                 lost: Default::default(),
+                wanted: Default::default(),
             }
         }
 
@@ -2190,6 +2343,9 @@ mod tests {
                 let (_, then) = self.later.borrow_mut().remove(i);
                 then(self);
             }
+        }
+        fn wanted(&self) -> Vec<PathBuf> {
+            self.wanted.take()
         }
         fn tell(&self, text: &str) -> bool {
             if self.desktop.get() {
@@ -3886,7 +4042,7 @@ mod tests {
         // as it was found before
         let w = run.entry("z/two.txt".into()).or_default();
         let base = d.place.join("saved 2026-12-20 10-00-00");
-        w.saves.push_back(Save { from: base.join("z/two.txt"), base, kind: SAVED, len: 3, at: 0, over: None, sent: None });
+        w.saves.push_back(Save { from: base.join("z/two.txt"), base, kind: SAVED, len: 3, at: 0, over: None, sent: None, why: None });
         assert_eq!(open_waiting(&w.saves[0]).unwrap_err().to_string(), "it is a link to somewhere else");
         assert_eq!(all_in(&docs), ["two.txt=a private file of another folder"]);
     }
@@ -3949,24 +4105,160 @@ mod tests {
         assert!(d.root.join("cloud/Docs/empty").is_dir());
     }
 
-    // ---- what the window shows
+    // ---- what the window shows, and what the person wants
 
     #[test]
-    fn what_is_not_in_the_drive_is_counted_wherever_it_is() {
+    fn why_a_file_waits_is_noted_on_it_and_what_it_may_replace_stays() {
+        let d = Fake::new("why");
+        d.in_cloud("a.txt", "old", day(4));
+        let (edit, link) = (d.upload("a.txt", "edit", day(20), Some(&[OLD])), d.saved("sub/link", ""));
+        fs::remove_file(&link).unwrap();
+        let private = d.root.join("private.txt");
+        write(&private, "a file of another folder");
+        symlink(&private, &link).unwrap();
+        fs::create_dir_all(d.place.join("incomplete 2026-12-20 10-00-00")).unwrap();
+        write(&d.place.join("incomplete 2026-12-20 10-00-00/part.mp4"), "half");
+        d.rclone.borrow_mut().refuses = Some("storage quota exceeded");
+        d.until.set(Duration::from_secs(100));
+        d.bring_in();
+        let all = aside(from_ref(&d.place));
+        let of = |name: &str| all.iter().find(|a| a.rel == Path::new(name)).unwrap();
+        let why = |text: &str, cloud, last| Some(Why { text: text.into(), cloud, last });
+        assert_eq!(of("a.txt").why, why("storage quota exceeded", true, false));
+        assert_eq!((&of("part.mp4").why, of("part.mp4").whole), (&why("a part is missing", false, true), false));
+        assert!(of("a.txt").whole && all.len() == 3);
+        assert_eq!((&of("sub/link").why, of("sub/link").link), (&why("links cannot be kept there", false, true), true));
+        assert!(note(&private).is_none(), "nothing is written on what a link leads to");
+        assert_eq!(note(&edit).unwrap().over, Some(vec![OLD.to_string()]));
+        // it still replaces that one and no other
+        d.rclone.borrow_mut().refuses = None;
+        d.until.set(Duration::from_secs(8 * 3600));
+        d.bring_in();
+        assert_eq!(d.cloud(), ["a.txt=edit"]);
+    }
+
+    /// Retry would do nothing for it, and say that it is sent again.
+    #[test]
+    fn an_older_save_that_waits_for_the_next_start_is_noted_as_such() {
+        let d = Fake::new("stucknoted");
+        let old = d.upload("a.txt", "Monday", day(20), None);
+        d.upload("a.txt", "Tuesday", day(21), None);
+        let _open = File::options().append(true).open(&old).unwrap();
+        d.until.set(Duration::from_secs(100));
+        d.bring_in();
+        let all = aside(from_ref(&d.place));
+        assert_eq!(all.iter().map(|a| a.file.clone()).collect::<Vec<_>>(), [old]);
+        assert_eq!(all[0].why, Some(Why { text: "still open in a program".into(), cloud: false, last: true }));
+    }
+
+    #[test]
+    fn a_file_that_the_person_wants_to_be_sent_now_goes_before_the_pause_is_over() {
+        let d = Fake::new("now");
+        d.upload("big", "a big one", day(20), None);
+        d.upload("a", "a", day(20), None);
+        d.rclone.borrow_mut().refuses = Some("no such host");
+        // by then the pauses are half an hour long
+        d.later(9300, |d| {
+            d.rclone.borrow_mut().refuses = None;
+            d.wanted.replace(vec!["gone".into(), "big".into()]);
+        });
+        d.bring_in();
+        let sent = d.sent();
+        let after: Vec<_> = sent.iter().filter(|(at, _)| *at >= 9300).cloned().collect();
+        assert_eq!(after.iter().map(|(_, name)| &**name).collect::<Vec<_>>(), ["big", "a"]);
+        // (the next try would be at 10890)
+        assert!(after[0].0 <= 9300 + ANSWER.as_secs(), "{sent:?}");
+        assert_eq!(d.cloud(), ["a=a", "big=a big one"]);
+    }
+
+    /// rclone alone would put it over what another computer saved.
+    #[test]
+    fn of_an_upload_that_stayed_the_cloud_is_asked_first_also_when_the_person_wants_it_now() {
+        let d = Fake::new("nowstayed");
+        d.in_cloud("a.txt", "old", day(4));
+        d.stays(&["a.txt"], &[OLD]);
+        d.rclone.borrow_mut().down = Some("no such host");
+        d.later(3000, |d| {
+            d.rclone.borrow_mut().down = None;
+            write_at(&d.root.join("cloud/a.txt"), "another computer", day(22));
+            d.asked.take();
+            d.wanted.replace(vec!["a.txt".into()]);
+        });
+        d.later(3060, |d| d.rclone.borrow_mut().queue.clear());
+        d.bring_in();
+        let asked: Vec<String> = d.asked.borrow().iter().filter(|(at, _)| *at < 3060).map(|(_, c)| c.clone()).collect();
+        let at = |call: &str| asked.iter().position(|c| c.starts_with(call)).unwrap_or_else(|| panic!("no {call}: {asked:?}"));
+        assert!(at("vfs/queue-set-expiry 600") < at("operations/stat a.txt"), "{asked:?}");
+        assert!(at("operations/copyfile a (conflict from") < at("vfs/queue-set-expiry 5"), "{asked:?}");
+        assert!(!asked.iter().any(|c| c == "vfs/queue-set-expiry 0"), "{asked:?}");
+        assert!(d.cloud().iter().any(|f| f.ends_with("=another computer") && f.contains("conflict")), "{:?}", d.cloud());
+    }
+
+    /// Nothing that a person has only once may get lost by it.
+    #[test]
+    fn a_file_that_is_not_to_be_uploaded_any_more_is_moved_to_the_person() {
+        let d = Fake::new("keep");
+        let (data, meta, out) = (d.root.join("vfs"), d.root.join("vfsMeta"), d.root.join("not uploaded"));
+        let cached = |name: &str| keep_cached(&data, &meta, Path::new(name), from_ref(&out));
+        let everything = || (all_in(&data), all_in(&meta), all_in(&d.place), all_in(&out));
+        write(&out.join("Docs/a.txt"), "another one");
+        d.unsent("Docs/a.txt", "my work", day(20), "");
+        assert_eq!(cached("Docs/a.txt").unwrap(), out.join("Docs/a (2).txt"));
+        assert_eq!(everything(), (vec![], vec![], vec![], vec!["Docs/a (2).txt=my work".to_string(), "Docs/a.txt=another one".into()]));
+
+        // what is not certain to be a whole file that waits stays as it is
+        let record = |name: &str, size: u32, have: u32, dirty: bool| {
+            write(&data.join(name), "text");
+            let record = format!(r#"{{"Size":{size},"Rs":[{{"Pos":0,"Size":{have}}}],"Fingerprint":"","Dirty":{dirty}}}"#);
+            write(&meta.join(name), &record);
+        };
+        record("a copy", 4, 4, false);
+        record("a part", 4, 2, true);
+        record("cut off", 9, 4, true);
+        write(&data.join("no record"), "text");
+        let before = everything();
+        for name in ["a copy", "a part", "cut off", "no record", "nothing"] {
+            assert!(cached(name).is_err(), "{name}");
+            assert_eq!(everything(), before, "{name}");
+        }
+        record("fine", 4, 4, true);
+        assert!(keep_cached(&data, &meta, Path::new("fine"), &[]).is_err(), "there is no folder on its disk");
+        assert!(data.join("fine").exists() && meta.join("fine").exists());
+
+        let (file, other) = (d.upload("Docs/b.txt", "b", day(20), None), d.upload("c.txt", "c", day(20), None));
+        let aside = |file: &Path| keep_aside(from_ref(&d.place), file, from_ref(&out));
+        write(&d.place.join("incomplete 2026-12-20 10-00-00/part.mp4"), "half");
+        let before = everything();
+        for no in [d.place.join("incomplete 2026-12-20 10-00-00/part.mp4"), data.join("fine"), d.place.join("nothing")] {
+            assert!(aside(&no).is_err(), "{}", no.display());
+            assert_eq!(everything(), before);
+        }
+        assert_eq!(aside(&file).unwrap(), out.join("Docs/b.txt"));
+        assert!(!file.parent().unwrap().exists() && other.exists() && read(&out.join("Docs/b.txt")) == "b");
+    }
+
+    /// It was on its way when the person stopped it: the cloud has it then, and this computer too.
+    #[test]
+    fn a_file_that_is_taken_out_while_it_is_sent_is_not_lost() {
+        let d = Fake::new("keepsent");
+        let file = d.upload("a.txt", "my work", day(20), None);
+        let out = d.root.join("not uploaded");
+        d.after("operations/copyfile", move |d| _ = keep_aside(from_ref(&d.place), &file, &[d.root.join("not uploaded")]).unwrap());
+        assert!(d.bring_in().is_empty());
+        assert_eq!((d.cloud(), all_in(&out), d.waits()), (vec!["a.txt=my work".into()], vec!["a.txt=my work".into()], vec![]));
+    }
+
+    #[test]
+    fn what_is_set_aside_is_counted_once() {
         let d = Fake::new("count");
-        let not_in = |files, at: Option<&PathBuf>| NotIn { files, at: at.cloned() };
-        let count_all = |cached| not_in_drive(from_ref(&d.place), &d.folder, count(&d.folder), cached);
-        assert_eq!(count_all(0), not_in(0, None));
-        assert_eq!(count_all(2), not_in(2, None), "changes in rclone's cache are in no folder to be shown");
-        write(&d.folder.join("Docs/a.txt"), "a");
-        fs::create_dir_all(d.folder.join("Empty")).unwrap();
-        assert_eq!(count_all(2), not_in(3, Some(&d.folder)));
+        let count = || waiting_names(from_ref(&d.place)).len();
+        assert_eq!(count(), 0);
         d.saved("Docs/b.txt", "b");
         write(&d.place.join(TALLY), "{}");
-        assert_eq!(count_all(0), not_in(2, Some(&d.place)), "not the note of what is to be told");
+        assert_eq!(count(), 1, "not the note of what is to be told");
         // set aside twice, it is one file still
         write(&d.place.join("uploads 2026-12-19 10-00-00/Docs/b.txt"), "an older one");
-        assert_eq!(count_all(0), not_in(2, Some(&d.place)));
+        assert_eq!(count(), 1);
         let waits = |rel: &str| waits(from_ref(&d.place), Path::new(rel));
         assert!(waits("Docs/b.txt") && waits("Docs") && !waits("Docs/a.txt") && !waits("Empty"));
     }

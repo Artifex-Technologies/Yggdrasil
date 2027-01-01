@@ -59,6 +59,7 @@ mod usedby;
 mod views;
 #[cfg(test)]
 mod views_tests;
+mod waitlist;
 
 use diskask::DiskAsk;
 use eframe::egui::{self, pos2, vec2, Align, Align2, Color32, CornerRadius, FontId, Layout, Rect, RichText, Sense, UiBuilder};
@@ -483,6 +484,8 @@ enum Action {
     /// A cloud drive under Cloud Storage: mount it (and open it once mounted, when the bool says so), or unmount it.
     CloudMount(String, bool),
     CloudUnmount(String),
+    /// Lists the files that are not in the cloud drive with this label yet.
+    ShowWaiting(String),
     /// Settings > Cloud Storage.
     ManageCloud,
     /// To a throwaway guest of Limbo's (throwaway.rs).
@@ -3092,6 +3095,7 @@ struct App {
     /// The ask before a disk is opened that a hibernated system may have open.
     disk_ask: Option<DiskAsk>,
     used_by: Option<usedby::UsedBy>,
+    wait_list: Option<waitlist::WaitList>,
     /// The ask for the password of an encrypted disk.
     unlock_ask: Option<UnlockAsk>,
     /// The disk this window was started for (`--open-disk`), until its first frame opens it.
@@ -3279,6 +3283,7 @@ impl App {
             tag_ask: None,
             disk_ask: None,
             used_by: None,
+            wait_list: None,
             unlock_ask: None,
             open_disk: None,
             drive_trashes: Default::default(),
@@ -4284,6 +4289,20 @@ impl App {
         self.used_by = None;
     }
 
+    fn wait_list_dialog(&mut self, ctx: &egui::Context, pal: &Palette, actions: &mut Vec<Action>) {
+        // (the other one can come by itself: that is first)
+        if self.finder.is_some() || self.used_by.is_some() {
+            return;
+        }
+        match self.wait_list.as_mut().and_then(|w| w.show(ctx, pal)) {
+            None => return,
+            Some(waitlist::Answer::Close) => {}
+            Some(waitlist::Answer::Manage) => actions.push(Action::ManageCloud),
+            Some(waitlist::Answer::Open(file)) => actions.extend(file.parent().map(|dir| Action::Go(self.focus, dir.into()))),
+        }
+        self.wait_list = None;
+    }
+
     /// The disks again.
     fn read_disks(&mut self) {
         self.disks = places::disks();
@@ -4715,6 +4734,13 @@ impl App {
                         }
                     }
                     self.cloud_drives.mount(ctx, &name, false, false);
+                }
+                Action::ShowWaiting(label) => {
+                    let drive = self.cloud_drives.labeled(&label);
+                    self.wait_list = drive.map(|d| {
+                        let added = !d.is_proton() || self.proton_added;
+                        waitlist::WaitList::new(ctx, d, added)
+                    });
                 }
                 Action::ManageCloud => {
                     if let Err(e) = cloudside::open_settings() {
@@ -5981,6 +6007,7 @@ impl eframe::App for App {
             // in split view each pane's counts, the left one's first (YGG-173); else the focused pane's
             let split = self.st.split && self.panes.len() > 1;
             let (bar, bar_right, tr, packing) = (&mut self.bar, &mut self.bar_right, &mut self.transfers, &self.compressing);
+            let drives = &self.cloud_drives;
             let hidden = self.st.show_hidden;
             let view = pane_view(&self.panes[if split { 0 } else { self.focus }], hidden, !picking);
             let right_view = split.then(|| pane_view(&self.panes[1], hidden, !picking));
@@ -5992,6 +6019,7 @@ impl eframe::App for App {
                         bar.show(ui, &pal, &view, right_view.as_ref().map(|v| (bar_right, v)), |ui| {
                             tr.bar(ui, &pal);
                             compress_bar(ui, &pal, packing);
+                            App::failed_uploads(drives, ui, &pal, &mut actions);
                         })
                     });
                 });
@@ -6086,6 +6114,7 @@ impl eframe::App for App {
         let focus = self.focus;
         let asking = self.disk_ask.is_some()
             || self.used_by.is_some()
+            || self.wait_list.is_some()
             || self.unlock_ask.is_some()
             || self.trash_ask.is_some()
             || self.finder.is_some();
@@ -6269,6 +6298,7 @@ impl eframe::App for App {
         self.disk_ask_dialog(&ctx);
         self.unlock_dialog(&ctx, &pal);
         self.used_by_dialog(&ctx, &pal, &mut actions);
+        self.wait_list_dialog(&ctx, &pal, &mut actions);
         self.renames_dialog(&ctx, &pal);
         self.tag_dialog(&ctx, &pal);
         self.show_look(&ctx, &pal, &mut actions);
@@ -7125,6 +7155,10 @@ fn main() -> eframe::Result {
             #[cfg(debug_assertions)]
             if let Some(a) = argv.iter().find(|a| a.starts_with("--demo-transfers")) {
                 app.transfers.demo(a.strip_prefix("--demo-transfers=").unwrap_or(""));
+            }
+            #[cfg(debug_assertions)]
+            if let Some(a) = argv.iter().find(|a| a.starts_with("--demo-uploads")) {
+                app.demo_uploads(a.strip_prefix("--demo-uploads=").unwrap_or(""));
             }
             // `minos FOLDER` (the dock's Trash, "open with"): that folder in a new tab.
             if let Some((pk, folder, _)) = pick.take().flatten() {

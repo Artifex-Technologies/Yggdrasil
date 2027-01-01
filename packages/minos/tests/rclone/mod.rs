@@ -32,6 +32,8 @@ pub struct Rclone {
     /// How often each of them failed, and those that are up by now.
     pub tries: u64,
     pub up: Vec<String>,
+    /// The transfers of the mount that ended: each with its file and its error.
+    pub ended: Vec<(&'static str, &'static str)>,
     /// When they were let go up, one after the other: the name, and in how many seconds.
     pub expiry: Vec<(String, String)>,
     /// How often an upload is not finished yet when it is asked for, and the files that nothing is said of (or the whole "work:").
@@ -86,6 +88,11 @@ impl Rclone {
                 let name = self.queue.get(id - 1).ok_or("item not found in queue")?;
                 self.expiry.push((name.clone(), time.to_string()));
                 Ok(json!({}))
+            }
+            "core/transferred" => {
+                assert_eq!(with["group"], "global_stats", "the others are of Minos itself");
+                let ended = |(name, error): &(&str, &str)| json!({"name": name, "error": error, "checked": false, "completed_at": "2026-12-31T10:00:05.5+01:00"});
+                Ok(json!({"transferred": self.ended.iter().map(ended).collect::<Vec<_>>()}))
             }
             "vfs/forget" => {
                 // the folders first, as a program finds them on its way to the file

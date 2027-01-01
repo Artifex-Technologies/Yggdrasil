@@ -44,6 +44,7 @@ pub mod tagged;
 pub mod throwaway;
 pub mod trash;
 pub mod undo;
+pub mod uploads;
 pub mod visited;
 
 use std::path::{Path, PathBuf};

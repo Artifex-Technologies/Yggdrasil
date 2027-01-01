@@ -22,10 +22,13 @@
 //!
 //! Read-only: verification never changes either side. Needs `rclone` on PATH.
 
-use std::cell::RefCell;
+use std::cell::{OnceCell, RefCell};
 use std::ffi::OsStr;
 use std::fs;
 use std::io;
+use std::os::fd::AsRawFd;
+use std::os::unix::ffi::OsStrExt;
+use std::os::unix::net::UnixDatagram;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitCode, Stdio};
 use std::time::{Duration, Instant};
@@ -33,13 +36,34 @@ use std::time::{Duration, Instant};
 use minos_core::cloud::{self, Link, Problem};
 use minos_core::drives::{self, CloudDrive};
 use minos_core::fileops;
-use minos_core::held::{self, Drive, Stay, Traits};
+use minos_core::held::{self, Drive, Traits};
 use yggdrasil_clouddrives::{self as cd, Kind};
 
 /// A drive as its unit mounts it.
 struct Mounted<'a> {
     drive: &'a CloudDrive,
     start: Instant,
+    /// Where it is told which files the person wants to be sent now: from the first wait on, when no other run is at work any more.
+    wanted: OnceCell<Option<UnixDatagram>>,
+}
+
+impl Mounted<'_> {
+    fn wanted_socket(&self) -> Option<&UnixDatagram> {
+        let bind = || {
+            let at = self.drive.wanted_socket();
+            let _ = fs::remove_file(&at);
+            UnixDatagram::bind(at).ok()
+        };
+        self.wanted.get_or_init(bind).as_ref()
+    }
+}
+
+impl Drop for Mounted<'_> {
+    fn drop(&mut self) {
+        if self.wanted.take().flatten().is_some() {
+            let _ = fs::remove_file(self.drive.wanted_socket());
+        }
+    }
 }
 
 impl Drive for Mounted<'_> {
@@ -65,6 +89,31 @@ impl Drive for Mounted<'_> {
 
     fn now(&self) -> Duration {
         self.start.elapsed()
+    }
+
+    fn wait(&self, time: Duration) {
+        // what is left of a millisecond counts: no time at all would ask again and again
+        let ms = time.as_nanos().div_ceil(1_000_000).min(i32::MAX as u128) as i32;
+        let heard = self.wanted_socket().map(|s| {
+            let mut fd = libc::pollfd { fd: s.as_raw_fd(), events: libc::POLLIN, revents: 0 };
+            // SAFETY: one entry, as said, and it is there for as long as the call takes
+            unsafe { libc::poll(&mut fd, 1, ms) }
+        });
+        // without the socket nobody can ask for anything
+        if heard.is_none_or(|n| n < 0) {
+            std::thread::sleep(time);
+        }
+    }
+
+    fn wanted(&self) -> Vec<PathBuf> {
+        let (mut all, mut name) = (vec![], vec![0; libc::PATH_MAX as usize]);
+        if let Some(s) = self.wanted_socket().filter(|s| s.set_nonblocking(true).is_ok()) {
+            while let Ok(len) = s.recv(&mut name) {
+                all.push(OsStr::from_bytes(&name[..len]).into());
+            }
+            let _ = s.set_nonblocking(false);
+        }
+        all
     }
 
     fn tell(&self, text: &str) -> bool {
@@ -181,9 +230,9 @@ fn park(drive: &CloudDrive) -> Result<(), String> {
         Err(e) if !cache.is_empty() => return Err(format!("its rclone cannot be given a cache of its own: {e}")),
         _ => {}
     }
-    let _ = fs::remove_file(stay_file(drive));
+    let _ = fs::remove_file(drive.stay_file());
     if !stay.is_empty() {
-        let noted = serde_json::to_vec(&stay).map_err(Into::into).and_then(|text| fs::write(stay_file(drive), text));
+        let noted = serde_json::to_vec(&stay).map_err(Into::into).and_then(|text| fs::write(drive.stay_file(), text));
         let _ = noted.inspect_err(|e| eprintln!("the uploads that stay with rclone: cannot be noted, so nobody looks after them: {e}"));
     }
     if drive.drive.is_proton() {
@@ -202,19 +251,10 @@ fn park(drive: &CloudDrive) -> Result<(), String> {
     Ok(())
 }
 
-/// Which uploads stay with the mount's rclone, for the step after it.
-fn stay_file(drive: &CloudDrive) -> PathBuf {
-    drive.env_file().with_extension("stay")
-}
-
-fn stay(drive: &CloudDrive) -> Vec<Stay> {
-    fs::read(stay_file(drive)).ok().and_then(|text| serde_json::from_slice(&text).ok()).unwrap_or_default()
-}
-
 /// Once it is mounted. The unit's ExecStartPost must return at once, so the slow part runs as its own process.
 fn resume(drive: &CloudDrive, unit: &[&str]) -> Result<(), String> {
     drive.note_cache(&drive.socket);
-    if !drive.places.iter().any(|p| p.is_dir()) && stay(drive).is_empty() {
+    if !drive.places.iter().any(|p| p.is_dir()) && drive.stay().is_empty() {
         return Ok(());
     }
     let run = std::env::current_exe().and_then(|exe| Command::new(exe).arg(RUN).args(unit).stdin(Stdio::null()).spawn());
@@ -255,7 +295,7 @@ fn unit_command(args: &[&str]) -> Option<Result<(), String>> {
     };
     Some(match *step {
         "park-uploads" if drive.left_alone() => {
-            let _ = fs::remove_file(stay_file(&drive));
+            let _ = fs::remove_file(drive.stay_file());
             if !drive.drive.is_proton() {
                 let _ = drive.set_env("");
             }
@@ -264,7 +304,7 @@ fn unit_command(args: &[&str]) -> Option<Result<(), String>> {
         "park-uploads" => park(&drive),
         "resume-uploads" => resume(&drive, unit),
         RUN => {
-            held::bring_in(&drive.places, &stay(&drive), &Mounted { drive: &drive, start: Instant::now() });
+            held::bring_in(&drive.places, &drive.stay(), &Mounted { drive: &drive, start: Instant::now(), wanted: OnceCell::new() });
             Ok(())
         }
         _ => {

@@ -20,7 +20,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use yggdrasil_clouddrives::{self as cd, Drive, Kind};
 
-use crate::held::{self, short, Traits};
+use crate::held::{self, short, Stay, Traits};
 use crate::{cloud, fileops, inuse, places};
 
 pub struct CloudDrive {
@@ -145,6 +145,12 @@ fn shared_in_use(name: &Path) -> bool {
     all.iter().any(|at| meet(at, name))
 }
 
+/// Whether systemd says of the units of all these drives that they are off. Without an answer they may be on.
+fn off(drives: &[Drive]) -> bool {
+    let units = cd::units(&cd::Real, drives);
+    drives.iter().all(|d| d.unit().and_then(|u| units.get(&u)).is_some_and(|u| ["inactive", "failed"].contains(&&*u.active)))
+}
+
 impl CloudDrive {
     pub fn new(drive: Drive) -> Option<CloudDrive> {
         let remote = format!("{}:", drive.name);
@@ -204,6 +210,20 @@ impl CloudDrive {
         } else {
             self.socket.with_extension("env")
         }
+    }
+
+    /// Which uploads stayed with the mount's rclone from its last run: `park-uploads` notes them for the steps after it.
+    pub fn stay_file(&self) -> PathBuf {
+        self.env_file().with_extension("stay")
+    }
+
+    pub fn stay(&self) -> Vec<Stay> {
+        fs::read(self.stay_file()).ok().and_then(|text| serde_json::from_slice(&text).ok()).unwrap_or_default()
+    }
+
+    /// Where `resume-uploads` hears which files the person wants to be sent now ([`crate::uploads::retry`]).
+    pub fn wanted_socket(&self) -> PathBuf {
+        self.env_file().with_extension("wanted")
     }
 
     /// Writes them: `more`, and for a drive that Settings added rclone's flags --rc, --rc-addr and --rc-no-auth (a control connection that
@@ -295,7 +315,7 @@ impl CloudDrive {
     }
 
     /// Where its files were before it got a cache of its own, when it has one: among those of another drive.
-    fn before(&self) -> Option<(PathBuf, PathBuf)> {
+    pub(crate) fn before(&self) -> Option<(PathBuf, PathBuf)> {
         self.own_cache()?;
         Some(parts(&cloud::cache_root()?, &self.cached_as()))
     }
@@ -324,9 +344,7 @@ impl CloudDrive {
         // another alias that Minos starts has a cache of its own, too
         let shares = others.iter().filter(|o| o.own_cache().is_none() || !cd::own_unit(&paths, &o.drive)).map(|o| o.drive.clone());
         let shares: Vec<Drive> = shares.collect();
-        let units = cd::units(&cd::Real, &shares);
-        let off = |d: &Drive| d.unit().and_then(|u| units.get(&u)).is_some_and(|u| ["inactive", "failed"].contains(&&*u.active));
-        if shared_in_use(&self.cached_as()) || !shares.iter().all(off) {
+        if shared_in_use(&self.cached_as()) || !off(&shares) {
             return (0, None);
         }
         let first = !own.exists();
@@ -489,6 +507,27 @@ impl CloudDrive {
         ));
     }
 
+    // ---------------------------------------------------------------- a file that is not to be uploaded any more
+
+    /// Moves a file that was set aside for the drive to where the person finds it ([`Self::out`]). Returns where it is.
+    pub fn keep_aside(&self, file: &Path) -> io::Result<PathBuf> {
+        held::keep_aside(&self.places, file, &self.out())
+    }
+
+    /// The same of an upload in rclone's cache. A running rclone can neither be told to let go of it nor be sure to notice that it is gone,
+    /// so it is moved only when no rclone has the cache at work, and none can begin to before it is done.
+    pub fn keep_cached(&self, rel: &Path) -> io::Result<PathBuf> {
+        let _turn = turn()?;
+        if self.in_use() || !off(std::slice::from_ref(&self.drive)) {
+            return Err(io::Error::other(format!("{} is on, or about to be", self.drive.label())));
+        }
+        if shared_in_use(&self.cached_as()) || !off(&self.same_cache().into_iter().map(|o| o.drive).collect::<Vec<_>>()) {
+            return Err(io::Error::other("another drive that may have the same files is on, or about to be"));
+        }
+        let (data, meta) = self.cache().ok_or(io::ErrorKind::NotFound)?;
+        held::keep_cached(&data, &meta, rel, &self.out())
+    }
+
     // ---------------------------------------------------------------- when it is removed
 
     /// What of [`Self::saved_here`] goes with it.
@@ -500,9 +539,9 @@ impl CloudDrive {
         }
     }
 
-    /// Where what waits goes when the drive is removed: a folder in the usual place, or one on its own disk. None of them is in the folder
-    /// of a drive, that would send it into its cloud.
-    fn out(&self) -> Vec<PathBuf> {
+    /// Where what waits goes when the drive is removed, and what is not to be uploaded any more: a folder in the usual place, or one on
+    /// its own disk. None of them is in the folder of a drive, that would send it into its cloud.
+    pub fn out(&self) -> Vec<PathBuf> {
         let name = format!("{} (not uploaded)", self.drive.label());
         let info = places::mountinfo();
         let mut to = vec![cd::default_mount(&cd::Paths::user().home, &name), real(&info, self.folder()).with_file_name(&name)];
@@ -532,7 +571,7 @@ impl CloudDrive {
                 to.push(dir.clone());
             }
         }
-        Some((held::not_in_drive(&self.places, self.folder(), here, cached).files, to))
+        Some((aside + here + cached, to))
     }
 
     /// The other drives that have files where this one's are in the cache that all share, or had: one of the two is an alias into the
