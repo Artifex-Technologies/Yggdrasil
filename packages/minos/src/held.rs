@@ -1790,7 +1790,7 @@ impl<'a, D: Drive> Run<'a, D> {
 
     /// Asks rclone for things that take their time, `TOGETHER` at once, and waits for the answers, `limit` at the most.
     fn calls(&mut self, call: &str, all: &[Vec<(&str, &OsStr)>], limit: Duration) -> Vec<io::Result<Value>> {
-        let mut out: Vec<_> = all.iter().map(|_| Err(cloud_error("the cloud does not answer"))).collect();
+        let mut out: Vec<_> = all.iter().map(|_| Err(cloud_error("the cloud isn't responding"))).collect();
         let (mut jobs, mut next, mut pause, until) = (vec![], 0, SOON, self.drive.now() + limit);
         while (next < all.len() || !jobs.is_empty()) && self.drive.now() < until {
             while jobs.len() < TOGETHER && next < all.len() {
@@ -1832,7 +1832,7 @@ impl<'a, D: Drive> Run<'a, D> {
         match (answer["finished"].as_bool(), answer["success"].as_bool()) {
             (Some(false), _) => None,
             (_, Some(true)) => Some(Ok(answer["output"].clone())),
-            _ => Some(Err(cloud_error(answer["error"].as_str().unwrap_or("rclone does not say why")))),
+            _ => Some(Err(cloud_error(answer["error"].as_str().unwrap_or("rclone didn't say why")))),
         }
     }
 
@@ -2575,7 +2575,7 @@ mod tests {
     fn a_start_of_another_drive_does_not_take_longer_than_systemd_waits() {
         let d = Fake::other("time", |r| r.silent = vec!["work:"]);
         d.unsent("a", "an edit", day(20), OLD);
-        assert_eq!(d.park().unwrap_err().to_string(), "the cloud does not answer");
+        assert_eq!(d.park().unwrap_err().to_string(), "the cloud isn't responding");
         assert!(d.clock.take() < Duration::from_secs(75) && !d.place.exists(), "without a sign-in nothing is touched");
         // the sign-in took most of the time
         d.later(50, |d| d.rclone.borrow_mut().silent = vec!["a"]);

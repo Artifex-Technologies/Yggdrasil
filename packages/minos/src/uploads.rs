@@ -106,7 +106,7 @@ const WORDS: [(Cause, &[&str]); 12] = [
         Cause::NoConnection,
         &["no such host", "server misbehaving", "network is unreachable", "no route to host", "connection refused", "connection reset"],
     ),
-    (Cause::NoAnswer, &["timeout", "timed out", "deadline exceeded", "does not answer", "no answer from rclone", "unexpected eof"]),
+    (Cause::NoAnswer, &["timeout", "timed out", "deadline exceeded", "isn't responding", "no answer from rclone", "unexpected eof"]),
     (Cause::Changed, &["source file is being updated", "changed meanwhile"]),
     (Cause::Altered, &["corrupted on transfer"]),
     (Cause::Folder, &["is a directory not a file"]),

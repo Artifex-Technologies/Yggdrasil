@@ -932,7 +932,7 @@ fn more() -> Vec<(&'static str, Page, &'static str, &'static str, Setup)> {
             let new = crate::sysupdate::State { checked, joined: 2, asked: yggdrasil_updates::Asked::Not, ..Default::default() };
             r.app.data.sys_updates = Some(new);
         }),
-        ("system", Page::Peripherals, "keys that act as another", "Choose or press a key", |r| {
+        ("system", Page::Peripherals, "keys that act as another", "Press the other key", |r| {
             press(r, &["Keyboard"]);
             r.app.peri.acts();
         }),

@@ -214,7 +214,7 @@ fn connect_says_what_kept_the_drive_off() {
     let offline = "Couldn't start Proton Drive because Proton couldn't be reached. Try again when your computer is online.";
     let lookup = "CRITICAL: Failed to create file system: dial tcp: lookup example.invalid: no such host";
     assert!(says(job, lookup).ends_with(offline));
-    assert!(says(job, "uploads that wait: the cloud does not answer. The drive stays off until the next try").ends_with(offline));
+    assert!(says(job, "uploads that wait: the cloud isn't responding. The drive stays off until the next try").ends_with(offline));
     assert!(says(job, "CRITICAL: Failed to create file system: 422 Incorrect login credentials").starts_with(cloud::SIGN_IN_AGAIN));
     assert_eq!(says("Failed to connect to bus", ""), "couldn't start Proton Drive's service: Failed to connect to bus");
     fs::write(run.join("proton-drive.why"), "The files cannot be set aside: No space left on device.\n").unwrap();

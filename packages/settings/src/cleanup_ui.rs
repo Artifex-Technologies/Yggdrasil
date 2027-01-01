@@ -1427,7 +1427,7 @@ mod tests {
         let t = r.frame(vec![]);
         assert!(
             has(&t, "Projects/example-app/target")
-                && t.iter().any(|(x, _)| x.starts_with("Cargo builds it again. Last changed November 21")),
+                && t.iter().any(|(x, _)| x.starts_with("Cargo rebuilds it. Last changed November 21")),
             "{t:?}"
         );
         let named = |r: &mut Rig, what: &str| r.tree().into_iter().filter(|n| n.0 == Role::Button && n.1.starts_with(what)).count();
@@ -1466,11 +1466,11 @@ mod tests {
         let mut boxes: Vec<_> = r.tree().into_iter().filter(|n| n.0 == Role::CheckBox).map(|n| (n.1, n.3)).collect();
         boxes.sort_by(|a, b| a.0.cmp(&b.0));
         let want = [
-            ("Large old files", Toggled::False),
             ("Browser and app caches", Toggled::True),
             ("Build folders", Toggled::False),
             ("Duplicate files", Toggled::False),
             ("Game shaders", Toggled::False),
+            ("Large old files", Toggled::False),
             ("Old downloads", Toggled::False),
             ("Picture previews", Toggled::True),
             ("Trash", Toggled::Mixed),
@@ -1850,7 +1850,7 @@ mod tests {
         {
             assert!(has(&t, text), "{text}: {t:?}");
         }
-        assert!(!t.iter().any(|(x, _)| x.contains("can't be recovered") || x.contains("internet")), "{t:?}");
+        assert!(!t.iter().any(|(x, _)| x.contains("can't be recovered") || x.contains("of the current packages")), "{t:?}");
         r.click(at(&t, "Cancel"));
         r.panel.flip(Kind::CurrentPackages);
         r.panel.flip(Kind::RestorePoints);
@@ -1912,7 +1912,7 @@ mod tests {
         r.click(at(&t, "Clean up"));
         let t = confirmed(&mut r);
         assert!(has(&t, "11.4 MB freed"), "{t:?}");
-        assert!(t.iter().any(|(x, _)| x.starts_with("2 restore points deleted. Their room comes back")), "{t:?}");
+        assert!(t.iter().any(|(x, _)| x.starts_with("2 restore points deleted. Their space will be freed")), "{t:?}");
         assert!(has(&t, "Past cleanups") && has(&t, "Old packages, Old logs, Old restore points"), "{t:?}");
         let ticks = [Kind::OldPackages, Kind::Logs, Kind::RestorePoints].map(|k| r.panel.tick(k));
         assert_eq!(ticks, [Tick::On, Tick::On, Tick::Off], "what cannot be undone is ticked anew each time");

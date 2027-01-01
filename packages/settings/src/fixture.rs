@@ -81,7 +81,7 @@ pub struct CleanupFixture {
     /// its app runs
     #[serde(default)]
     pub open: bool,
-    /// what else is said about it: "Cargo builds it again"
+    /// what else is said about it: "Cargo rebuilds it"
     #[serde(default)]
     pub note: String,
 }

@@ -8,7 +8,7 @@ The screen freezes and a magnifier follows the pointer.
 | --- | --- |
 | ← → ↑ ↓ | Move one pixel |
 | Mouse wheel | Zoom the magnifier |
-| Click or Enter | Pick the colour (copied in the format chosen in Settings) |
+| Click or Enter | Pick the color (copied in the format chosen in Settings) |
 | Esc or right-click | Cancel |
 
 ## Screen Ruler

@@ -469,7 +469,7 @@ pub struct Item {
     pub day: Option<String>,
     /// Its app runs now, so it is left out.
     pub open: bool,
-    /// What else there is to say about it: "Cargo builds it again".
+    /// What else there is to say about it: "Cargo rebuilds it".
     pub note: String,
     /// What it was when it was counted: something else of the same name is not removed for it.
     seen: Option<Meta>,

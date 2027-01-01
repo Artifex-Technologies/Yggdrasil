@@ -384,7 +384,7 @@ fn run_install(
     let stderr = err_rx.recv_timeout(std::time::Duration::from_secs(2)).unwrap_or_default();
     note(match &status {
         Ok(s) => format!("the install program ended ({s})"),
-        Err(e) => format!("the install program could not be waited for: {e}"),
+        Err(e) => format!("couldn't tell how the installation ended: {e}"),
     });
     if !ended {
         let why = stopped_why(&status, &stderr);

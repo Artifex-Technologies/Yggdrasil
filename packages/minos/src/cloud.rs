@@ -309,7 +309,7 @@ pub fn rc_at(socket: &Path, cmd: &str, with: &[(&str, &OsStr)], limit: std::time
         return Ok(body.to_string());
     }
     let said = serde_json::from_str::<serde_json::Value>(body).ok().and_then(|v| Some(v.get("error")?.as_str()?.to_string()));
-    Err(said.unwrap_or_else(|| "rclone does not say why".into()))
+    Err(said.unwrap_or_else(|| "rclone didn't say why".into()))
 }
 
 /// How long the window waits for rclone's answer.
@@ -1038,7 +1038,7 @@ fn no_connection(said: &str) -> bool {
         "i/o timeout",
         "TLS handshake timeout",
         "context deadline exceeded",
-        "the cloud does not answer",
+        "the cloud isn't responding",
         "a timeout was exceeded",
     ];
     WORDS.iter().any(|w| said.contains(w))
@@ -1292,7 +1292,7 @@ mod tests {
         // a name with a line break, the signs of a form, and a byte that is no text
         let with = [("remote", OsStr::from_bytes(b"a&b=c\n\xff")), ("fs", OsStr::new("proton:"))];
         let said = [(); 3].map(|()| rc_at(&at, "operations/list", &with, RC_LIMIT).unwrap_err());
-        assert_eq!(said, ["directory not found", "rclone does not say why", "no answer from rclone"]);
+        assert_eq!(said, ["directory not found", "rclone didn't say why", "no answer from rclone"]);
         let asked = thread.join().unwrap();
         assert!(asked[0].ends_with("\r\n\r\nremote=%61%26%62%3D%63%0A%FF&fs=%70%72%6F%74%6F%6E%3A"), "{}", asked[0]);
         let _ = std::fs::remove_file(&at);

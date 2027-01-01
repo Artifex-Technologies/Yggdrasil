@@ -322,7 +322,7 @@ fn fc_scan_family(path: &Path) -> Option<String> {
 pub fn validate(path: &Path) -> Result<String, String> {
     let meta = std::fs::symlink_metadata(path).map_err(|e| e.to_string())?;
     if !meta.is_file() {
-        return Err("not a plain file".into());
+        return Err("not a regular file".into());
     }
     if meta.len() > MAX_BYTES {
         return Err("larger than 50 MB".into());
@@ -409,7 +409,7 @@ fn copy_in(src: &Path, stage: &Path, n: usize) -> Result<PathBuf, String> {
     use std::io::{Read, Write};
     let f = std::fs::File::open(src).map_err(|e| e.to_string())?;
     if !f.metadata().map_err(|e| e.to_string())?.is_file() {
-        return Err("not a plain file".into());
+        return Err("not a regular file".into());
     }
     let mut bytes = vec![];
     f.take(MAX_BYTES + 1).read_to_end(&mut bytes).map_err(|e| e.to_string())?;

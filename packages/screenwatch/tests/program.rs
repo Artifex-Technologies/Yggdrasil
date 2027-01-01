@@ -26,9 +26,9 @@ impl World {
              *PreparingForSleep) echo 'b false';;\n*) echo \"busctl $*\" >> '{}';;\nesac\n",
             calls.display()
         );
-        // the notice's first button, at once. (It can be taken back from the moment that its call is written down)
+        // the notice's first button, at once
         let notify = format!(
-            "trap 'echo taken back >> {0}/calls; exit 1' INT\necho \"notify-send $*\" >> '{0}/calls'\ncase \"$*\" in *-A*) if [ -e '{0}/waits' ]; then \
+            "echo \"notify-send $*\" >> '{0}/calls'\ncase \"$*\" in *-A*) if [ -e '{0}/waits' ]; then trap 'echo taken back >> {0}/calls; exit 1' INT; \
              while :; do /usr/bin/sleep 0.05; done; else echo restart; fi;; esac\n",
             dir.display()
         );
@@ -77,7 +77,9 @@ impl World {
     }
 
     fn program(&self, args: &[&str]) -> Command {
-        let mut c = Command::new(env!("CARGO_BIN_EXE_yggdrasil-screenwatch"));
+        // (tests that run behind a script's `&` have SIGINT ignored, and a shell sets no trap for it then)
+        let mut c = Command::new("/usr/bin/env");
+        c.args(["--default-signal=INT", env!("CARGO_BIN_EXE_yggdrasil-screenwatch")]);
         c.args(args).env_clear().env("PATH", self.dir.join("bin")).env("XDG_RUNTIME_DIR", &self.dir);
         c.env("XDG_STATE_HOME", self.dir.join("state")).env("WAYLAND_DISPLAY", "wayland-9").stdin(Stdio::null());
         c
