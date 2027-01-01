@@ -6,8 +6,10 @@
 //! (`rclone about`, YGG-182) on a thread of its own, at most every five minutes a drive, and shown as its row's bar.
 
 use super::*;
+use crate::waitlist::files;
 use minos_core::drives::{self, CloudDrive};
-use minos_core::held;
+use minos_core::{held, uploads};
+use std::collections::HashSet;
 use std::sync::Mutex;
 use yggdrasil_clouddrives::{self as cd, Drive, Kind, Sys};
 
@@ -31,12 +33,19 @@ enum Msg {
     Found(String, Found),
 }
 
+/// Files that are not in a drive yet: how many, and how many of them failed so far.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct NotIn {
+    pub(crate) files: usize,
+    pub(crate) failed: usize,
+}
+
 #[derive(Clone, Default, PartialEq)]
 struct Found {
     /// Why it stays off, from the step before its mount.
     why: Option<String>,
     /// The files that are not in it yet.
-    not_in: held::NotIn,
+    not_in: NotIn,
     /// Where rclone's cache has its files, and where their records.
     cache: Option<(PathBuf, PathBuf)>,
 }
@@ -205,8 +214,23 @@ impl CloudDrives {
     }
 
     /// The files that are not in the drive with this label yet, when there are any.
-    pub(crate) fn not_in(&self, label: &str) -> Option<&held::NotIn> {
-        self.found.get(label).map(|f| &f.not_in).filter(|n| n.files > 0)
+    pub(crate) fn not_in(&self, label: &str) -> Option<NotIn> {
+        self.found.get(label).map(|f| f.not_in).filter(|n| n.files > 0)
+    }
+
+    /// How many uploads failed so far, and the label of the first drive that has one.
+    pub(crate) fn failed(&self) -> Option<(usize, &str)> {
+        let first = self.found.iter().find(|(_, f)| f.not_in.failed > 0)?.0;
+        Some((self.found.values().map(|f| f.not_in.failed).sum(), first))
+    }
+
+    /// The drive with this label.
+    pub(crate) fn labeled(&self, label: &str) -> Option<Drive> {
+        let proton = proton_drive();
+        if proton.label() == label {
+            return Some(proton);
+        }
+        self.list.iter().find(|d| d.label() == label).cloned()
     }
 
     /// How much of a file of a mounted drive is on this computer: none, as long as that is not known. None for a file of no such drive.
@@ -251,7 +275,7 @@ impl CloudDrives {
 }
 
 /// Proton Drive, at the folder where it is looked for first.
-fn proton_drive() -> Drive {
+pub(crate) fn proton_drive() -> Drive {
     let mount = places::proton_drive_candidates().into_iter().next().unwrap_or_default();
     Drive { name: cd::PROTON_REMOTE.into(), kind: Kind::Remote { provider: cd::PROTON_TYPE.into(), mount } }
 }
@@ -307,13 +331,15 @@ struct DriveWatch {
     mount: Option<PathBuf>,
     /// The changes in rclone's cache. They are read once when the drive goes away: until it is back there come no others.
     cached: Option<Vec<PathBuf>>,
+    /// What rclone had to upload at the last count, by its numbers.
+    queued: HashSet<u64>,
     found: Option<Found>,
     count_at: Option<Instant>,
 }
 
 impl DriveWatch {
     fn new(drive: Drive) -> DriveWatch {
-        DriveWatch { drive, mount: None, cached: None, found: None, count_at: None }
+        DriveWatch { drive, mount: None, cached: None, queued: HashSet::new(), found: None, count_at: None }
     }
 
     /// The drive is mounted at `mount` now, or it is not: what is new about it. `added`: false of a Proton Drive that was not added; its
@@ -321,6 +347,7 @@ impl DriveWatch {
     fn look(&mut self, mount: Option<PathBuf>, added: bool) -> Option<Msg> {
         if mount != self.mount {
             (self.mount, self.cached, self.count_at) = (mount, None, None);
+            self.queued.clear();
         }
         let mut found = self.found.clone().unwrap_or_default();
         found.why = if self.mount.is_none() { cd::why(&cd::Paths::user(), &self.drive) } else { None };
@@ -335,27 +362,39 @@ impl DriveWatch {
     }
 
     /// Now and then: how many files are not in it yet.
-    fn count(&mut self, added: bool) -> Option<held::NotIn> {
+    fn count(&mut self, added: bool) -> Option<NotIn> {
         let (start, drive) = (Instant::now(), CloudDrive::new(self.drive.clone())?);
-        // a file that was set aside is counted there, until it is uploaded
-        let mut aside = held::waiting_names(&drive.places);
-        let behind = if added { drive.left_behind() } else { vec![] };
-        let behind = behind.into_iter().filter(|rel| aside.insert(rel.clone())).count();
-        let (here, cached) = if !added {
-            (0, 0)
-        } else if self.mount.is_some() {
-            let queue = cloud::upload_queue_at(&drive.socket).unwrap_or_default();
-            let refused = |i: &&cloud::QueueItem| cloud::queue_state(i) == cloud::Avail::Failed && !aside.contains(Path::new(&i.name));
-            (queue.iter().filter(refused).count(), 0)
-        } else {
-            let cached = || drive.cache().map_or(vec![], |(_, records)| held::waiting(&records));
-            let cached = self.cached.get_or_insert_with(cached);
-            (drive.saved_here(), cached.iter().filter(|rel| !aside.contains(*rel)).count())
-        };
-        let not_in = held::not_in_drive(&drive.places, drive.folder(), here, cached + behind);
+        let (mut names, mut failed) = (HashSet::new(), HashSet::new());
+        for a in held::aside(&drive.places) {
+            failed.extend(a.why.is_some().then(|| a.rel.clone()));
+            names.insert(a.rel);
+        }
+        let mut here = 0;
+        if added {
+            // a file that was set aside is counted there, until it is uploaded
+            names.extend(drive.left_behind());
+            if self.mount.is_some() {
+                let queue = cloud::upload_queue_at(&drive.socket).unwrap_or_default();
+                let errors = uploads::errors(&drive.socket, &queue);
+                // every save is in the queue for a moment: what was there at the last count as well takes longer
+                let waits = |i: &&cloud::QueueItem| uploads::failed(i, &errors) || self.queued.contains(&i.id);
+                names.extend(queue.iter().filter(waits).map(|i| PathBuf::from(&i.name)));
+                failed.extend(queue.iter().filter(|i| uploads::failed(i, &errors)).map(|i| PathBuf::from(&i.name)));
+                self.queued = queue.iter().map(|i| i.id).collect();
+            } else {
+                let records = drive.cache().map(|(_, records)| records).unwrap_or_default();
+                let cached = self.cached.get_or_insert_with(|| held::waiting(&records));
+                // the person may have stopped one of them
+                cached.retain(|rel| std::fs::symlink_metadata(records.join(rel)).is_ok());
+                names.extend(cached.iter().cloned());
+                here = drive.saved_here();
+            }
+        }
+        // what failed is news only while the drive is on: off, all of it waits for that
+        let failed = if self.mount.is_some() { failed.len() } else { 0 };
         // a count that takes long, over many files, is made less often
         self.count_at = Some(start + COUNT_EVERY.max(start.elapsed() * 100));
-        Some(not_in)
+        Some(NotIn { files: names.len() + here, failed })
     }
 }
 
@@ -406,31 +445,52 @@ impl App {
         }
     }
 
-    /// Under a drive's row: how many files are not in it yet. A click shows them.
+    /// Under a drive's row: how many files are not in it yet, and how many of them failed. A click lists them.
     pub(crate) fn not_in_drive_row(&self, ui: &mut egui::Ui, pal: &Palette, label: &str, actions: &mut Vec<Action>) {
-        let Some(held::NotIn { files, at }) = self.cloud_drives.not_in(label) else { return };
-        let text = format!("{files} file{} not in {label} yet", if *files == 1 { "" } else { "s" });
+        let Some(NotIn { files: n, failed }) = self.cloud_drives.not_in(label) else { return };
+        let (mut text, mut full) = (format!("{} not in {label} yet", files(n)), String::new());
+        if failed > 0 {
+            // the drive's name is right above, and there is no room for more
+            full = format!("{text}, {failed} failed. ");
+            text = format!("{} wait{}, {failed} failed", files(n), if n == 1 { "s" } else { "" });
+        }
         let (rect, r) = ui.allocate_exact_size(vec2(ui.available_width(), 22.0), Sense::click());
-        r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &text));
-        if r.hovered() && at.is_some() {
+        r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, if failed > 0 { full.trim_end() } else { &text }));
+        if r.hovered() {
             ui.painter().rect_filled(rect, CornerRadius::same(8), pal.hover);
         }
-        ui.painter().circle_filled(pos2(rect.left() + 17.0, rect.center().y), 3.5, pal.amber);
+        ui.painter().circle_filled(pos2(rect.left() + 17.0, rect.center().y), 3.5, if failed > 0 { pal.red } else { pal.amber });
         ui.painter().with_clip_rect(rect.shrink2(vec2(4.0, 0.0))).text(
             pos2(rect.left() + 34.0, rect.center().y),
             Align2::LEFT_CENTER,
-            text,
+            &text,
             FontId::proportional(12.5),
             pal.dim,
         );
-        let mut tip = "So far on this computer only. They go in while the drive is connected.".to_string();
-        if let Some(at) = at {
-            tip += &format!("\nClick to see them: {}", at.display());
-            if r.clicked() {
-                actions.push(Action::Go(self.focus, at.clone()));
-            }
+        if r.clicked() {
+            actions.push(Action::ShowWaiting(label.into()));
         }
-        r.on_hover_text(tip);
+        r.on_hover_text(format!("{full}So far on this computer only. Click to see them."));
+    }
+
+    /// In the bottom bar, where the transfers are: how many uploads to cloud drives failed. A click lists them.
+    pub(crate) fn failed_uploads(drives: &CloudDrives, ui: &mut egui::Ui, pal: &Palette, actions: &mut Vec<Action>) {
+        let Some((n, label)) = drives.failed() else { return };
+        let text = RichText::new(format!("{n} upload{} failed", if n == 1 { "" } else { "s" })).color(pal.red).strong();
+        let r = ui.add(egui::Button::new(text).frame(false)).on_hover_text("Show which files failed and why");
+        if r.clicked() {
+            actions.push(Action::ShowWaiting(label.into()));
+        }
+        ui.add_space(8.0);
+    }
+
+    /// The made-up list for the screenshots, and the line and the label that lead to it ([`waitlist::WaitList::demo`]).
+    #[cfg(debug_assertions)]
+    pub(crate) fn demo_uploads(&mut self, mode: &str) {
+        let (drive, failed) = (proton_drive(), if mode == "off" { 0 } else { 3 });
+        let found = Found { not_in: NotIn { files: 5, failed }, ..Found::default() };
+        self.cloud_drives.found.insert(drive.label().into(), found);
+        self.wait_list = (mode != "closed").then(|| waitlist::WaitList::demo(drive, mode));
     }
 
     /// The cloud drives' rows under Cloud Storage: a mounted drive (or a sync app's folder that is there) opens on a click; one not
@@ -531,8 +591,21 @@ impl App {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
+
+    /// How many files are not in the drive, and how many failed, as the watcher counts them with the drive at `mount`, and again after
+    /// each of `then`.
+    pub(crate) fn counts<const N: usize>(drive: &Drive, mount: Option<&Path>, then: [&dyn Fn(); N]) -> [(usize, usize); N] {
+        let mut watch = DriveWatch::new(drive.clone());
+        then.map(|then| {
+            then();
+            watch.count_at = None;
+            watch.look(mount.map(Path::to_path_buf), true);
+            let NotIn { files, failed } = watch.found.as_ref().unwrap().not_in;
+            (files, failed)
+        })
+    }
 
     fn remote(name: &str) -> Drive {
         Drive { name: name.into(), kind: Kind::Remote { provider: "drive".into(), mount: Path::new("/nowhere").join(name) } }
@@ -559,6 +632,18 @@ mod tests {
         assert_eq!(look(None), first, "not at every look");
         let on = look(Some("/nowhere/work"));
         assert!(on > first && look(Some("/nowhere/work")) == on && look(None) > on);
+    }
+
+    /// The line under a drive says it, and the bottom bar.
+    #[test]
+    fn the_failed_uploads_of_all_drives_are_counted() {
+        let mut c = CloudDrives::new(false);
+        c.found.clear();
+        assert_eq!(c.failed(), None);
+        for (label, files, failed) in [("mail", 2, 0), ("work", 3, 2), ("zoo", 1, 1)] {
+            c.found.insert(label.into(), Found { not_in: NotIn { files, failed }, ..Found::default() });
+        }
+        assert_eq!(c.failed(), Some((3, "work")));
     }
 
     #[test]

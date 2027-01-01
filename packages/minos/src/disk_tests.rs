@@ -1035,7 +1035,10 @@ fn what_is_not_in_a_cloud_drive_yet_is_said_under_its_row() {
         w.until("a file waits for it", |w| w.says("1 file not in work yet"));
         assert!(!w.says("not in mail yet"), "nothing waits for that one");
         w.click("1 file not in work yet", 1);
+        w.until("it is listed", |w| w.says("Not in work yet") && w.says("a.txt") && w.says("Waits for the drive"));
+        w.click("Open folder", 1);
         assert_eq!(w.dir(), work);
+        assert!(!w.says("Waits for the drive"), "the list is closed then");
         assert!(w.calls().is_empty(), "no program is asked: {:?}", w.calls());
 
         // the next start sets it aside, and then the cloud refuses another one
@@ -1050,10 +1053,52 @@ fn what_is_not_in_a_cloud_drive_yet_is_said_under_its_row() {
             }
         });
         cloud_is_on(d, "work", &work);
-        w.until("two files wait", |w| w.says("2 files not in work yet"));
-        w.click("2 files not in work yet", 1);
-        assert_eq!(w.dir(), aside);
+        w.until("two files wait", |w| w.says("2 files wait, 1 failed"));
+        w.click("2 files wait, 1 failed", 1);
+        w.until("both are listed", |w| w.says("b.txt") && w.says("Waits for its turn") && w.says("Retry"));
+        w.click("Open folder", 1);
+        assert_eq!(w.dir(), aside.join("saved 2026-12-23 09.00.00"));
         assert_eq!(w.calls(), ["rclone about work: --json --ask-password=false"], "as for any drive that is on");
+    });
+}
+
+/// What the line under the drive and the bottom bar say.
+#[test]
+fn what_was_stopped_or_saved_once_more_is_not_counted() {
+    use cloudside::tests::counts;
+    use minos_core::{drives::CloudDrive, uploads};
+    use std::io::{Read, Write};
+    apart("what_was_stopped_or_saved_once_more_is_not_counted", |d| {
+        let [work] = cloud_drives(d, ["work"]);
+        let systemctl = "#!/bin/sh\nprintf 'Id=yggdrasil-cloud-work.service\\nActiveState=inactive\\nUnitFileState=\\n'\n";
+        transfers::tests::script(&d.join("bin/systemctl"), systemctl);
+        for (part, text) in [("vfs", "text"), ("vfsMeta", r#"{"Size":4,"Rs":[{"Pos":0,"Size":4}],"Fingerprint":"","Dirty":true}"#)] {
+            let at = d.join("home/.cache/rclone").join(part).join("work");
+            std::fs::create_dir_all(&at).unwrap();
+            std::fs::write(at.join("a.txt"), text).unwrap();
+        }
+        let drive = cd::load(&cd::Paths::user()).remove(0);
+        let stop = || {
+            let cloud = CloudDrive::new(drive.clone()).unwrap();
+            uploads::keep_here(&cloud, &uploads::list(&cloud, true).uploads[0]).unwrap();
+        };
+        assert_eq!(counts(&drive, None, [&|| {}, &stop]), [(1, 0), (0, 0)]);
+
+        // a program saves b.txt again while the last save of it goes up, and the cloud refuses c.txt
+        let socket = std::os::unix::net::UnixListener::bind(d.join("run/yggdrasil-cloud-work.sock")).unwrap();
+        std::thread::spawn(move || {
+            for mut s in socket.incoming().flatten() {
+                let mut asked = [0; 1024];
+                let n = s.read(&mut asked).unwrap();
+                let says = if String::from_utf8_lossy(&asked[..n]).starts_with("POST /vfs/queue ") {
+                    r#"{"queue":[{"id":1,"name":"b.txt","tries":2,"uploading":true},{"id":2,"name":"c.txt","tries":1}]}"#
+                } else {
+                    r#"{"transferred":[{"name":"b.txt","error":"context canceled"},{"name":"c.txt","error":"no such host"}]}"#
+                };
+                let _ = write!(s, "HTTP/1.0 200 OK\r\n\r\n{says}");
+            }
+        });
+        assert_eq!(counts(&drive, Some(&work), [&|| {}, &|| {}]), [(1, 1), (2, 1)], "one that takes longer waits");
     });
 }
 

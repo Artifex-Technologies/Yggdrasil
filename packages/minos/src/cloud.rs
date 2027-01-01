@@ -12,7 +12,8 @@ use std::process::Command;
 
 use serde::{Deserialize, Serialize};
 
-use crate::{held, later};
+use crate::drives::CloudDrive;
+use crate::{held, later, uploads};
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "PascalCase")]
@@ -286,12 +287,7 @@ pub fn rc_socket() -> Option<PathBuf> {
     Some(PathBuf::from(std::env::var("XDG_RUNTIME_DIR").ok()?).join("rclone-proton.sock"))
 }
 
-/// Asks the mount's rclone something. An error is what it said, or why there was no answer within `limit`.
-pub fn rc(cmd: &str, with: &[(&str, &OsStr)], limit: std::time::Duration) -> Result<String, String> {
-    rc_at(&rc_socket().ok_or("no runtime folder")?, cmd, with, limit)
-}
-
-/// The same of the rclone that has this socket.
+/// Asks the rclone that has this socket something. An error is what it said, or why there was no answer within `limit`.
 pub fn rc_at(socket: &Path, cmd: &str, with: &[(&str, &OsStr)], limit: std::time::Duration) -> Result<String, String> {
     use std::io::{Read, Write};
     // as a form: a file's name goes as it is, also one that is no text and has no place in JSON
@@ -316,7 +312,7 @@ pub fn rc_at(socket: &Path, cmd: &str, with: &[(&str, &OsStr)], limit: std::time
 }
 
 /// How long the window waits for rclone's answer.
-const RC_LIMIT: std::time::Duration = std::time::Duration::from_secs(3);
+pub const RC_LIMIT: std::time::Duration = std::time::Duration::from_secs(3);
 
 /// The upload queue as rclone told it last, how long that took, and the question that is on its way.
 struct Asked {
@@ -365,29 +361,29 @@ pub fn upload_queue_at(socket: &Path) -> Option<Vec<QueueItem>> {
     rc_at(socket, "vfs/queue", &[], RC_LIMIT).ok().map(|b| parse_queue(&b))
 }
 
-/// Ask rclone to retry a failed upload now (for a folder: every one inside it). Returns how many were retried.
+/// Has a failed upload to Proton Drive tried again now (of a folder: every one in it). Returns how many.
 pub fn retry_sync(drive_root: &Path, path: &Path) -> Result<usize, String> {
-    let rel = path.strip_prefix(drive_root).map_err(|_| "not inside Proton Drive".to_string())?.to_string_lossy().to_string();
-    let q = upload_queue().ok_or("the Proton Drive mount has no control socket: restart it (systemctl --user restart proton-drive)")?;
-    let prefix = format!("{rel}/");
-    let items: Vec<&QueueItem> =
-        q.iter().filter(|i| i.name == rel || i.name.starts_with(&prefix)).filter(|i| queue_state(i) == Avail::Failed).collect();
-    if items.is_empty() {
+    let rel = path.strip_prefix(drive_root).map_err(|_| "not inside Proton Drive".to_string())?;
+    let drive = CloudDrive::proton().ok_or("no home folder")?;
+    let q = upload_queue_at(&drive.socket)
+        .ok_or("the Proton Drive mount has no control socket: restart it (systemctl --user restart proton-drive)")?;
+    let failed = q.iter().filter(|i| Path::new(&i.name).starts_with(rel) && queue_state(i) == Avail::Failed);
+    let names: Vec<PathBuf> = failed.map(|i| PathBuf::from(&i.name)).collect();
+    if names.is_empty() {
         return Err("nothing is waiting to upload there any more".into());
     }
-    for item in &items {
-        let id = item.id.to_string();
-        rc("vfs/queue-set-expiry", &[("id", OsStr::new(&id)), ("expiry", OsStr::new("0"))], RC_LIMIT)
-            .map_err(|_| "rclone did not accept the retry".to_string())?;
-        if let Ok(mut r) = RETRYING.lock() {
-            r.get_or_insert_with(Default::default).insert(item.name.clone(), (std::time::Instant::now(), item.tries));
-        }
-    }
-    Ok(items.len())
+    uploads::retry(&drive, &names)
 }
 
 /// Uploads retried on request: shown as syncing until rclone has made one more attempt (its try count went up) or 30 seconds passed.
 static RETRYING: std::sync::Mutex<Option<std::collections::HashMap<String, (std::time::Instant, u64)>>> = std::sync::Mutex::new(None);
+
+/// Notes that an upload to Proton Drive is tried again.
+pub fn note_retry(i: &QueueItem) {
+    if let Ok(mut r) = RETRYING.lock() {
+        r.get_or_insert_with(Default::default).insert(i.name.clone(), (std::time::Instant::now(), i.tries));
+    }
+}
 
 /// A queued upload's state, counting a retry that is still under way as syncing.
 fn queue_state_now(i: &QueueItem) -> Avail {
@@ -935,8 +931,8 @@ pub fn save_proton_signin(user: &str, password: &str, mailbox: &str, twofa: &str
 /// Without it Proton refuses the upload ("a draft exists"), and the file waits in the cache at every start.
 const REPLACE_DRAFT: (&str, &str) = ("replace_existing_draft", "true");
 
-/// Whether the section of `remote` in rclone's config text sets `key` (to anything).
-pub fn conf_remote_has_key(conf: &str, remote: &str, key: &str) -> bool {
+/// What the section of `remote` in rclone's config text sets `key` to.
+pub fn conf_remote_value<'a>(conf: &'a str, remote: &str, key: &str) -> Option<&'a str> {
     let header = format!("[{remote}]");
     let mut inside = false;
     for l in conf.lines() {
@@ -946,12 +942,18 @@ pub fn conf_remote_has_key(conf: &str, remote: &str, key: &str) -> bool {
         } else if inside && !t.starts_with('#') && !t.starts_with(';') {
             if let Some(i) = t.find(['=', ':']) {
                 if t[..i].trim() == key {
-                    return true;
+                    return Some(t[i + 1..].trim());
                 }
             }
         }
     }
-    false
+    None
+}
+
+/// Whether rclone's settings say that the half upload of an earlier try stays on Proton (`replace_existing_draft = false`).
+pub fn keeps_drafts() -> bool {
+    let conf = rclone_config_file().and_then(|p| std::fs::read_to_string(p).ok()).unwrap_or_default();
+    conf_remote_value(&conf, "proton", REPLACE_DRAFT.0).is_some_and(|v| v.eq_ignore_ascii_case("false"))
 }
 
 /// Adds `replace_existing_draft = true` to the `proton` remote in the rclone config at `path` when the remote is there and does
@@ -963,7 +965,7 @@ pub fn ensure_replace_draft_at(path: &Path) -> Result<bool, String> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
         Err(e) => return Err(format!("cannot read rclone's config: {e}")),
     };
-    if conf_encrypted(&conf) || !conf_has_remote(&conf, "proton") || conf_remote_has_key(&conf, "proton", REPLACE_DRAFT.0) {
+    if conf_encrypted(&conf) || !conf_has_remote(&conf, "proton") || conf_remote_value(&conf, "proton", REPLACE_DRAFT.0).is_some() {
         return Ok(false);
     }
     write_private(path, &edit_remote(&conf, "proton", &[REPLACE_DRAFT], &[])).map_err(|e| format!("cannot update rclone's config: {e}"))?;
@@ -1391,11 +1393,9 @@ mod tests {
         assert!(!ensure_replace_draft_at(&dir.join("none.conf")).unwrap());
         assert!(!dir.join("none.conf").exists());
         // a key of the same name in a comment or in another remote does not count
-        assert!(!conf_remote_has_key(
-            "[proton]\n# replace_existing_draft = true\n[b]\nreplace_existing_draft = true\n",
-            "proton",
-            "replace_existing_draft"
-        ));
+        let conf = "[proton]\n# replace_existing_draft = true\n[b]\nreplace_existing_draft = false\n";
+        let value = |remote| conf_remote_value(conf, remote, "replace_existing_draft");
+        assert_eq!((value("proton"), value("b")), (None, Some("false")));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
