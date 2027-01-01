@@ -128,8 +128,10 @@ Installs the operating system from its live medium; every page with a picture: [
 - **Picture Viewer** (`yggdrasil-pictures`): PNG, JPEG, HEIC (the photos of an iPhone), AVIF, GIF, WebP, JPEG XL, SVG, TIFF, BMP,
   ICO, TGA, QOI and PNM pictures, one after another from their folder, turned as the camera held them and in their own colors. A
   picture is untrusted: each one is read by a process of its own that can do nothing but hand the pixels over (no file, no
-  network, no other program; a damaged picture can only end that process). Keys: [keys/pictures.md](keys/pictures.md).
+  network, no other program; a damaged picture can only end that process). T finds the words in a picture, to choose and copy like
+  any text; it needs "Text recognition" from Agora, and nothing leaves the computer. Keys: [keys/pictures.md](keys/pictures.md).
   ![The Picture Viewer](../assets/screenshots/pictures.png)
+  ![The words of a sign in a picture, some of them chosen](../assets/screenshots/pictures-text.png)
 - **Clipboard** (`yggdrasil-clipboard`, Win + V): clipboard history and snippets: [keys/clipboard.md](keys/clipboard.md).
   ![The clipboard history](../assets/screenshots/clipboard.png)
 - **Colour picker** (`yggdrasil-colorpicker`, Win + Shift + C): pick a colour anywhere on the screen and copy it:

@@ -69,6 +69,12 @@ hook; otherwise the plan is refused before anything changes), and what the OS's 
 `systemd` and `sd-encrypt` hooks in every image ("systemd-boot installs", below). Used by: Labyrinth OS's installer
 integration (LykanOS's names no boot loader and installs GRUB).
 
+The installer integration may say `on_root`, mount points (`/home`, `/var`, `/srv` or `/opt`, a space between) that must stay part of /: "Choose
+partitions" does not list them, and the install program refuses a plan that gives one of them a partition. It is for an OS whose snapshots of / have to
+hold them: when `/var` or `/opt` lies elsewhere, going back to an older / leaves the newer package database or programs beside it. An older Yggdrasil
+ignores the key and offers them. Used by: Labyrinth OS's installer integration (`/var /opt`: its older versions in the boot menu also have their
+start-up images in `/var`).
+
 A packages integration may say `joined`, a command that prints the packages that are part of the operating system, that this
 system does not have and that an update shall bring: one name a line, exit code 0; any other exit code means it could not tell,
 and nothing counts. It runs as the signed-in user and changes nothing. It leaves out what must stay away: what was removed on
@@ -106,13 +112,22 @@ What a system installed on systemd-boot looks like, for the programs that keep i
   system.
 - An encrypted / (LUKS2) is opened by the start-up image's `sd-encrypt` from `/etc/crypttab`'s line
   `<id>-root UUID=<LUKS UUID> none x-initrd.attach` (sd-encrypt copies the lines marked `x-initrd.attach` into every image;
-  the installer writes the file anew, a comment line and that one), with the password typed at its prompt. That password's
-  key slot (Argon2id) is the disk's only one, and there is no key file, in the images or in /. So every image must have the
+  the installer writes the file anew: a comment line, that one, and those of the next point), with the password typed at its prompt. That password's
+  key slot (Argon2id) is the only one of /, and there is no key file for it, in the images or in /. So every image must have the
   `systemd` and `sd-encrypt` hooks: the installer adds `sd-encrypt` with `/etc/mkinitcpio.conf.d/<id>-encrypt.conf` (before
   `resume` and `filesystems`), and stops before the first build when an image's settings, as mkinitcpio reads them for each
   preset, would lack either. The OS's own drop-ins keep both (a `HOOKS=` list of their own, read after the installer's,
   would drop `sd-encrypt`), and a preset that names a configuration file of its own, with which mkinitcpio reads no
   drop-in, lists both there.
+- With /, every other partition that the installer formats is encrypted (LUKS2), but for the EFI partition and the boot partition. On systemd-boot and on GRUB
+  each has a line in `/etc/crypttab`, `<name> UUID=<LUKS UUID> /etc/cryptsetup-keys.d/<name>.key`, without `x-initrd.attach` (swap's has the option `headless`, as there is no password to
+  ask for); its key file on / (0400, the folder 0700); `/dev/mapper/<name>` in `/etc/fstab`; and the LUKS label `<OS>-<part>-crypt`. `<name>` is `<id>-home`, `<id>-var`,
+  `<id>-srv`, `<id>-opt`, `<id>-swap`, and `<id>-swap2` and so on for further swap partitions. The disk's password opens each too, but for swap. A LUKS2
+  token of the type `yggdrasil-keyfile` names the key file's slot and has the `salt` of the key in it, as `cryptsetup luksDump --dump-json-metadata` shows it:
+  only a slot with that mark and that salt is the installer's to remove. An encrypted partition that an install keeps (its password is typed) gets the
+  same line, key file and mark, and keeps its own password: the disk's does not open it. It keeps a LUKS label that is not an installer's, too (one that does not end in `-crypt`). In a system that is not encrypted its line has `none` for the key file, and each start asks for its password (or a key in the TPM that an earlier system set up opens it). Nothing
+  can be resumed from such a swap partition: the OS's finishing program leaves it out when it chooses where to hibernate to, and writes `noresume` when there
+  is nothing else (on GRUB the installer writes it). What repairs the system from outside opens these partitions with the keys on /.
 - The main unified kernel images are `/boot/EFI/Linux/<id>-<pkgbase>.efi` (`<id>` is os-release's `ID`). The OS writes the
   presets, and each has its image made in one of two ways: by mkinitcpio, when the preset names it (`default_uki`), or by the
   OS's own hook after mkinitcpio's image (a program in `/etc/initcpio/post`), when the preset has only a `default_image`.

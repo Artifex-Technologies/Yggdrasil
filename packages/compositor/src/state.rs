@@ -348,6 +348,9 @@ pub struct App {
     pub data_device_state: DataDeviceState,
     pub _output_manager_state: OutputManagerState,
     pub _viewporter_state: ViewporterState,
+    /// wp_alpha_modifier_v1: a program has a whole surface drawn see-through without painting it anew, for a fade (the surface's
+    /// element carries the factor, so the picture, its damage, what it covers and its way to a plane all go by it)
+    pub _alpha_modifier_state: smithay::wayland::alpha_modifier::AlphaModifierState,
     /// games' relative motion and pointer locks (constraints.rs)
     pub _pointer_gestures_state: smithay::wayland::pointer_gestures::PointerGesturesState,
     pub _relative_pointer_state: smithay::wayland::relative_pointer::RelativePointerManagerState,
@@ -1447,6 +1450,7 @@ impl App {
             data_device_state: crate::closed::data_devices(dh),
             _output_manager_state: OutputManagerState::new_with_xdg_output::<Self>(dh),
             _viewporter_state: ViewporterState::new::<Self>(dh),
+            _alpha_modifier_state: smithay::wayland::alpha_modifier::AlphaModifierState::new::<Self>(dh),
             _pointer_gestures_state: smithay::wayland::pointer_gestures::PointerGesturesState::new::<Self>(dh),
             _relative_pointer_state: smithay::wayland::relative_pointer::RelativePointerManagerState::new::<Self>(dh),
             _pointer_constraints_state: smithay::wayland::pointer_constraints::PointerConstraintsState::new::<Self>(dh),
