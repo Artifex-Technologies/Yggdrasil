@@ -57,14 +57,18 @@ impl App {
     /// stretch it as it should? (A menu places itself: it is where the X server says.)
     pub fn x11_taken(&self, x: &X11Surface) -> bool {
         let given = (x.last_configure(), self.x11_client_scale());
-        let taken = || x.user_data().get::<TakenPlace>().is_some_and(|t| t.0.get() == given);
+        let taken = || self.x11_last_had(x) == Some(given);
         x.is_override_redirect() || (!x.is_scaling_pending() && taken())
+    }
+
+    /// The place the X server last said this X11 window has, and the scale X11 programs drew at then.
+    pub fn x11_last_had(&self, x: &X11Surface) -> Option<(Rectangle<i32, Logical>, f64)> {
+        x.user_data().get::<TakenPlace>().map(|t| t.0.get())
     }
 
     /// Was this place on the screen in the X11 window as the X server last said to have it?
     fn x11_had(&self, x: &X11Surface, at: Point<f64, Logical>) -> bool {
-        let taken = x.user_data().get::<TakenPlace>().map(|t| t.0.get());
-        taken.is_some_and(|(place, scale)| place.to_f64().contains(at.upscale(self.x11_client_scale() / scale)))
+        self.x11_last_had(x).is_some_and(|(place, scale)| place.to_f64().contains(at.upscale(self.x11_client_scale() / scale)))
     }
 
     /// Could XWayland give a press at `at`, on this X11 window as it is drawn, to another one? For a moment it can: until it has
@@ -86,7 +90,7 @@ impl App {
             }
             let there = match in_front {
                 true => !self.x11_taken(w) && self.x11_had(w, at),
-                false => w.last_configure().to_f64().contains(at) || self.x11_had(w, at),
+                false => self.overlay_rect(w).to_f64().contains(at) || self.x11_had(w, at),
             };
             there && wm.may_be_above(w, x)
         })

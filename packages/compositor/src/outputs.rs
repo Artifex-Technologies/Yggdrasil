@@ -485,7 +485,7 @@ impl App {
         let away = self.locked || self.session_paused || self.drag_icons().next().is_some();
         let own = [self.switcher.as_ref().map(|s| &s.output), self.hint.as_ref().map(|h| &h.output), self.chooser.map(|_| &self.output)];
         let signs: Vec<_> = self.heads.list.iter().filter_map(|h| self.held_sign_at(&h.output)).collect();
-        let menus: Vec<_> = self.overlays.iter().filter(|x| x.wl_surface().is_some()).map(|x| x.last_configure()).chain(signs).collect();
+        let menus: Vec<_> = self.overlays.iter().filter(|x| x.wl_surface().is_some()).map(|x| self.overlay_rect(x)).chain(signs).collect();
         for h in &mut self.heads.list {
             let lit = h.enabled && self.power.is_on(&h.output);
             let (map, at) = (layer_map_for_output(&h.output), h.output.current_location());

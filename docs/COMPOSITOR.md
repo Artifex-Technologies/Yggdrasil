@@ -400,7 +400,11 @@ small window stayed drawn while clicks passed through it into the game. It comes
   locked; a hidden pointer stays hidden, a dark screen dark, and nothing wakes for it (`renew_pointer` in `src/state.rs`, tests
   `pointer.rs` and `input.rs`). An X11 window that only moved or changed its size under the pointer is told nothing: the X server
   works out the place in it itself. One that comes under a mouse at rest from elsewhere gets the pointer once the X server has taken
-  the window's new place (`x11_taken`: its ConfigureNotify is there), after 100 ms at the latest.
+  the window's new place (`x11_taken`: its ConfigureNotify is there), after 100 ms at the latest. Before the next
+  click or turn of the wheel it is told the place again, with no movement of the mouse, when the X server may have the mouse
+  elsewhere: the window moved within 100 ms after the mouse did, as the X server hears of the two over two connections and may have
+  read them the other way round (the click then landed beside the mouse, in up to 17 of 300 tries made for it), or a finger
+  touched the screen since, which takes XWayland's only pointer along.
 - **What lights a dark screen does nothing else** (YGG-567): with the screens off after the idle time, the first key, click or turn of
   the wheel turns them on and reaches no program, no shortcut and no password field, and neither does its release; the next one
   counts. A modifier is passed on, as it may stay held, but what is pressed while it is held is not. The media keys work in the dark
@@ -655,6 +659,9 @@ connects (below). `YGGDRASIL_COMPOSITOR_XWAYLAND=0` leaves it out. What is writt
   from its edges (`tests/x11.rs` drags the compositor's grip).
 - Small gaps seen: the dock shows a plain icon for xterm (its desktop entry names an XPM picture the panel does not load). The
   dock's hover preview of an X11 window, once empty, shows it (tests/x11.rs and tests/apps.rs).
+- At 175 % a full-screen window and the wallpaper leave the last column or row of pixels uncovered on a few sizes of screen (the last
+  column at 1280x800): 1280 / 1.75 is 731.4, programs are told whole numbers, and 731 points are 1279 pixels. Wayland programs and X11
+  ones alike; the rounding is Smithay's too.
 
 X11 programs are told the desktop's pointer theme and size (Xcursor.theme and Xcursor.size in XWayland's X resources, at
 X11's scale, set again when the theme changes; `tests/x11.rs`). X11 programs draw at the screens' resolution (since
@@ -687,6 +694,10 @@ time does not hold up the desktop: the compositor does not wait for XWayland's a
 that is there. (It waits in two places, where the answer decides the first size a window is told: as a window is shown, and when a
 full screen one gets a new place while an answer is on its way.) A menu the game opens as a window of its own is not stretched with
 it: it is drawn, and clicked, at its place on the X screen.
+
+**An X11 menu that is open while the scale changes** stays at its place on the X screen, where its program put it, and is drawn and
+clicked there, in the size that its picture has at the new scale (`overlay_rect` and `recount_picture` in `src/xwayland.rs`,
+`tests/x11.rs`).
 
 The game hears the pointer and a finger at its own resolution's places. XWayland works that out only when the pointer moves: a
 press right as the pointer came in, or with a pointer that rested while the game became full screen or picked another resolution,

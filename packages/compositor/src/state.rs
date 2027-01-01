@@ -377,6 +377,11 @@ pub struct App {
     /// It was told of an X11 window whose place the X server had not taken yet, or XWayland dropped it (constraints.rs): told once
     /// more when that is over.
     pub pointed_early: bool,
+    /// Where that X11 window was then, and when it was told (`renew_pointer`).
+    pointed_in: Option<(Point<i32, Logical>, std::time::Instant)>,
+    /// The X server may have the mouse elsewhere since it was told: a finger took XWayland's only pointer along, or the window moved
+    /// right after. Told once more before the next press.
+    pub pointed_unsure: bool,
     /// How XWayland stretched the X11 window that heard it (with a button held: the one that got the press).
     pub pointed_stretch: Option<Stretch>,
     /// Since when it waits for the X server to take the place of an X11 window that came under it.
@@ -1467,6 +1472,8 @@ impl App {
             pointer_location: (0.0, 0.0).into(),
             pointed: None,
             pointed_early: false,
+            pointed_in: None,
+            pointed_unsure: false,
             pointed_stretch: None,
             x11_since: None,
             waiting: Default::default(),
@@ -3732,7 +3739,7 @@ impl App {
         // X11 menus and tooltips, last shown in front, over everything but the switcher and the profile question; each where its
         // X window is (its surface is all of the X window, a shadow drawn into it included)
         for x in self.overlays.iter().rev() {
-            let loc = cam.point(x.last_configure().loc.to_f64()).to_i32_round();
+            let loc = cam.point(self.overlay_rect(x).loc.to_f64()).to_i32_round();
             let els = x.render_elements::<WaylandSurfaceRenderElement<R>>(renderer, loc, scale, 1.0);
             if std::env::var_os("YGGDRASIL_COMPOSITOR_DEBUG").is_some() {
                 // only when it changes, so a frame loop does not fill the log
@@ -4653,11 +4660,16 @@ impl App {
     /// pen at rest near the glass as well, and for its tip as for a button (pen.rs).
     ///
     /// An X11 window that moves under it is not told: the X server keeps the pointer's place on the screen and works the rest out.
+    /// But a place it was told within `X11_WAIT` before may reach the X server only after the move (the two come over different
+    /// connections), and is then taken for one in the window's new place: that is told once more, before the next press.
     /// A menu that moves is: it moves itself, and the X server may have read the pointer's place in it for where it was before.
     /// One that comes under it is told once the X server has the window's new place, or it would count from the old one; after
     /// `X11_WAIT`, or with a press (`now`: it waited as long, state/waiting.rs), it is told anyway, and once more then. One that the
     /// mouse moves on while the X server may still have another in front there (`motion`) is told as late, but not once more: the X
     /// server finds the one in front itself as the order changes. A program that locked the pointer hears nothing.
+    ///
+    /// A press or the wheel after a finger's tap tells an X11 program the mouse's place first: XWayland has its pointer where the
+    /// finger was. Not as the finger is lifted: what opened under it would be left at once.
     ///
     /// A game that picked a resolution (YGG-481) is told as well when XWayland stretches its window from now on, no longer or from
     /// another size: the place the X server keeps is another one of the game's picture then, or outside of its window, and a press
@@ -4685,7 +4697,12 @@ impl App {
             Some(PtrFocus::X11(x, _)) if !x.is_override_redirect() => Some(self.x11_ready(x, Some(self.pointer_location))),
             _ => None,
         };
-        let again = self.pointed_early && (now || taken == Some(true));
+        if let (Some(PtrFocus::X11(x, _)), Some((at, told))) = (on, &mut self.pointed_in) {
+            let moved = std::mem::replace(at, x.last_configure().loc) != *at;
+            self.pointed_unsure |= moved && told.elapsed() < X11_WAIT;
+        }
+        let unsure = now && self.pointed_unsure && matches!(on, Some(PtrFocus::X11(..)));
+        let again = unsure || self.pointed_early && (now || taken == Some(true));
         let nothing_new = !again && !restretched && (taken.is_some() || under == self.pointed);
         if stays && !self.pen_turns() && (nothing_new || self.pointer_held() == Some("locked")) {
             return;
@@ -4738,6 +4755,11 @@ impl App {
         }
         self.pointed.clone_from(&under);
         self.pointed_early = matches!(&under, Some((PtrFocus::X11(x, _), _)) if !self.x11_taken(x));
+        self.pointed_in = match &under {
+            Some((PtrFocus::X11(x, _), _)) => Some((x.last_configure().loc, std::time::Instant::now())),
+            _ => None,
+        };
+        self.pointed_unsure = false;
         let had = pointer.current_focus();
         // (the pen first: the pointer's look is the arrow when it leaves a program, whatever the one the pen left had)
         let under = if self.pen_follows(&under, pos, serial, time) { None } else { under };
