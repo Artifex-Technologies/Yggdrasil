@@ -13,6 +13,9 @@
 //! /var/lib/yggdrasil/greeter/accessibility.conf (yggdrasil_conf::greeter); `--accessibility off` removes that file (unticked).
 //! The same polkit action: it never asks.
 //!
+//! /usr/lib/yggdrasil/greeter-display --numlock on|off: Num Lock at the login screen, from Settings > Keyboard > Num Lock at sign-in
+//! when it changes (YGG-371), written to /var/lib/yggdrasil/greeter/numlock.conf. The same polkit action.
+//!
 //! Exit status: 0 written, 1 could not write (or not run as root), 2 refused (the arguments).
 
 use std::io::Write;
@@ -73,8 +76,28 @@ fn accessibility(a: &[String]) -> ! {
     std::process::exit(0);
 }
 
+/// `--numlock on|off`.
+fn numlock(a: &[String]) -> ! {
+    let Some(on) = greeter::numlock_from_args(a) else {
+        eprintln!("usage: greeter-display --numlock on|off");
+        std::process::exit(2);
+    };
+    if unsafe { libc::geteuid() } != 0 {
+        eprintln!("greeter-display: only through pkexec");
+        std::process::exit(1);
+    }
+    if let Err(e) = write(Path::new(greeter::NUMLOCK_PATH), &greeter::numlock_text(on)) {
+        eprintln!("greeter-display: {}: {e}", greeter::NUMLOCK_PATH);
+        std::process::exit(1);
+    }
+    std::process::exit(0);
+}
+
 fn main() {
     let a: Vec<String> = std::env::args().skip(1).collect();
+    if a.first().is_some_and(|f| f == "--numlock") {
+        numlock(&a);
+    }
     if a.first().is_some_and(|f| f == "--accessibility") {
         accessibility(&a);
     }
@@ -126,7 +149,12 @@ mod tests {
         write(&g, &greeter::text(&acc).unwrap()).unwrap();
         assert_eq!(std::fs::metadata(&g).unwrap().mode() & 0o777, 0o644);
         assert_eq!(greeter::load(&g, me), Some(acc));
-        assert_eq!(std::fs::read_dir(f.parent().unwrap()).unwrap().count(), 2, "no half-written file left");
+        // and Num Lock's
+        let n = f.with_file_name("numlock.conf");
+        write(&n, &greeter::numlock_text(false)).unwrap();
+        assert_eq!(greeter::load_numlock(&n, me), Some(false));
+        assert_eq!(greeter::load_numlock(&n, me.wrapping_add(1)), None, "another owner's is not read");
+        assert_eq!(std::fs::read_dir(f.parent().unwrap()).unwrap().count(), 3, "no half-written file left");
         let _ = std::fs::remove_dir_all(&d);
     }
 }
