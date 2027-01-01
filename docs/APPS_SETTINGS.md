@@ -1221,7 +1221,13 @@ The three pieces are Labyrinth OS's (`packages/tools`, `appnet_ask.rs`, in its r
 - Network rules cover apps started through labyrinth-launch (dock, start menu, Settings). An app started another way, or one
   that was already running, is not in its slice until restarted. Single-instance apps already running elsewhere (a browser)
   need a full restart.
-- The sandbox does not cover Flatpak apps (they have their own); Location is not controlled yet.
+- The sandbox does not cover Flatpak apps, which have Flatpak's own: their pages have **Privacy** in its place
+  (`src/flatpak.rs`). "Can see other programs" is there for an app that asks for the session bus or for a way to start programs
+  outside its sandbox; any other is told apart in words, as Flatpak hides them from it. "Location" is there on a computer with a
+  location service (GeoClue; Labyrinth OS has none): off is a "no" in the portal's list of answers and an override against talking
+  to the service directly. Both are Flatpak's own settings in your account (`flatpak override --user`, `flatpak permission-set`),
+  and turning a switch on again takes back only what turning it off wrote. A change counts from the app's next start.
+- An app that is not a Flatpak has no Location switch.
 - "Usage" is the time an app has been running (`labyrinth-appusage`, a user service from packages/appusage that follows each app's scopes in the cgroup tree and counts from an app's first scope to its last; apps running before it started are counted from then; it writes when an app stops and every five minutes while one runs), then launches. The sizes are the app's folders in your home, not the package.
 - "Internet" is what an app received and sent in the last 30 days: the kernel counts it for each app's folder in the cgroup tree
   (packages/appusage/README.md, "Bytes"). Only sums per day are kept, on this computer; no addresses. Counted from the first start
@@ -1231,7 +1237,8 @@ The three pieces are Labyrinth OS's (`packages/tools`, `appnet_ask.rs`, in its r
 
 ## Known limitations
 
-- Flatpak apps: no per-app Location or "which other apps it can see" here (Flatpak has its own permissions).
+- Flatpak apps: a Flatpak that uses the older window system (X11) can still look at the windows of other X11 programs; its page
+  does not say so. Its other permissions (files, devices, sockets) are not shown.
 - Software Update: the updates count as validated only when an assistant writes the `update_verdict` file (docs/INTEGRATIONS.md);
   there are no advanced options (check automatically, update source, AUR updates).
 - Firmware: one device at a time, always its newest release (fwupd's choice); no downgrades, no other branches, no LVFS
