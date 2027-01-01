@@ -10,6 +10,12 @@ pub fn id(pi: usize) -> Id {
     Id::unique(("minos-files", pi))
 }
 
+/// A button that keeps its id, and so the keyboard, when something above it or beside it comes or goes.
+pub fn button(ui: &mut egui::Ui, enabled: bool, text: &str) -> egui::Response {
+    let id = ui.scope_id().with(text);
+    ui.scope_builder(UiBuilder::new().scope_id(id), |ui| ui.add_enabled(enabled, egui::Button::new(text))).inner
+}
+
 /// The keys are the files'.
 pub fn free(ctx: &egui::Context) -> bool {
     ctx.memory(|m| m.focused().is_none_or(|f| f == id(0) || f == id(1)))

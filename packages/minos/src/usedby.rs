@@ -179,7 +179,7 @@ impl UsedBy {
                 ui.add(egui::Label::new(RichText::new(note).color(pal.dim).size(11.5)).wrap());
                 ui.add_space(8.0);
                 ui.horizontal(|ui| {
-                    let close = ui.button("Close");
+                    let close = crate::stop::button(ui, true, "Close");
                     if std::mem::take(&mut self.fresh) || crate::stop::free(ctx) {
                         close.request_focus();
                     }
@@ -187,7 +187,7 @@ impl UsedBy {
                         answer = Some(Answer::Close);
                     }
                     if let Some(d) = eject {
-                        if ui.button("Eject again").clicked() {
+                        if crate::stop::button(ui, true, "Eject again").clicked() {
                             answer = Some(Answer::Eject(d));
                         }
                     }
