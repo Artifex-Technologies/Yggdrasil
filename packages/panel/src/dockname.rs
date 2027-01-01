@@ -2,11 +2,13 @@
 //! it. It goes along from icon to icon, and goes when a menu or the window list opens (which has the name itself) and with the pointer.
 //! None for a finger, which would hide it. The icon that the keyboard has reached has it too.
 //!
+//! Proton VPN's place on the bar or the taskbar has the same card, with its state in words.
+//!
 //! It is a surface of its own, so the dock stays as large as it is and its pictures as cheap: the name is drawn once and only moved
 //! while the icons grow.
 
 use resvg::tiny_skia::Pixmap;
-use yggdrasil_conf::DockPos;
+use yggdrasil_conf::TaskbarEdge;
 
 use crate::paint::{self, Fonts};
 use crate::{fylgja, trayui};
@@ -26,7 +28,7 @@ pub struct Name {
     /// How wide its card is, in logical pixels.
     pub wide: f32,
     pub output: u32,
-    pub edge: DockPos,
+    pub edge: TaskbarEdge,
     /// The surface's size in logical pixels, and its corner on the screen.
     pub size: (u32, u32),
     pub at: (i32, i32),
@@ -39,13 +41,14 @@ pub fn width(fonts: &Fonts, text: &str) -> f32 {
 
 /// Where the surface's corner is: its card, `wide`, stands beside `icon` (the middle of the icon's side toward the middle of the
 /// screen, counted from the screen's corner) and stays on the screen (`w`, `h`). All in logical pixels.
-pub fn corner(edge: DockPos, icon: (f32, f32), wide: f32, (sw, sh): (u32, u32), (w, h): (u32, u32)) -> (i32, i32) {
+pub fn corner(edge: TaskbarEdge, icon: (f32, f32), wide: f32, (sw, sh): (u32, u32), (w, h): (u32, u32)) -> (i32, i32) {
     let (sw, sh, w, h) = (sw as f32, sh as f32, w as f32, h as f32);
     let kept = |at: f32, long: f32, room: f32| at.min(room - END - long).max(END);
     let (x, y) = match edge {
-        DockPos::Bottom => (kept(icon.0 - wide / 2.0, wide, w) - (sw - wide) / 2.0, icon.1 - GAP - sh),
-        DockPos::Left => (icon.0 + GAP, kept(icon.1 - sh / 2.0, sh, h)),
-        DockPos::Right => (icon.0 - GAP - sw, kept(icon.1 - sh / 2.0, sh, h)),
+        TaskbarEdge::Bottom => (kept(icon.0 - wide / 2.0, wide, w) - (sw - wide) / 2.0, icon.1 - GAP - sh),
+        TaskbarEdge::Top => (kept(icon.0 - wide / 2.0, wide, w) - (sw - wide) / 2.0, icon.1 + GAP),
+        TaskbarEdge::Left => (icon.0 + GAP, kept(icon.1 - sh / 2.0, sh, h)),
+        TaskbarEdge::Right => (icon.0 - GAP - sw, kept(icon.1 - sh / 2.0, sh, h)),
     };
     (x.round() as i32, y.round() as i32)
 }
@@ -57,9 +60,9 @@ pub fn paint(pix: &mut Pixmap, s: f32, name: &Name, dark: bool, fonts: &Fonts) {
     let room = WIDTH as f32 - wide;
     // at the side of the surface that is at the icon
     let x = match name.edge {
-        DockPos::Bottom => room / 2.0,
-        DockPos::Left => 0.0,
-        DockPos::Right => room,
+        TaskbarEdge::Bottom | TaskbarEdge::Top => room / 2.0,
+        TaskbarEdge::Left => 0.0,
+        TaskbarEdge::Right => room,
     };
     let (high, round) = (HEIGHT as f32, 8.0 * s);
     paint::fill_rounded(pix, x * s, 0.0, wide * s, high * s, round, ground);
@@ -77,21 +80,22 @@ mod tests {
     const SURFACE: (u32, u32) = (WIDTH, HEIGHT);
 
     /// The card's left, top, right and bottom on the screen.
-    fn card(edge: DockPos, icon: (f32, f32), wide: f32) -> (f32, f32, f32, f32) {
+    fn card(edge: TaskbarEdge, icon: (f32, f32), wide: f32) -> (f32, f32, f32, f32) {
         let (x, y) = corner(edge, icon, wide, SURFACE, SCREEN);
         let from = match edge {
-            DockPos::Bottom => (SURFACE.0 as f32 - wide) / 2.0,
-            DockPos::Left => 0.0,
-            DockPos::Right => SURFACE.0 as f32 - wide,
+            TaskbarEdge::Bottom | TaskbarEdge::Top => (SURFACE.0 as f32 - wide) / 2.0,
+            TaskbarEdge::Left => 0.0,
+            TaskbarEdge::Right => SURFACE.0 as f32 - wide,
         };
         (x as f32 + from, y as f32, x as f32 + from + wide, (y + SURFACE.1 as i32) as f32)
     }
 
     #[test]
     fn the_card_stands_at_its_icon_on_every_edge() {
-        assert_eq!(card(DockPos::Bottom, (640.0, 620.0), 80.0), (600.0, 584.0, 680.0, 612.0));
-        assert_eq!(card(DockPos::Left, (90.0, 300.0), 80.0), (98.0, 286.0, 178.0, 314.0));
-        assert_eq!(card(DockPos::Right, (1190.0, 300.0), 80.0), (1102.0, 286.0, 1182.0, 314.0));
+        assert_eq!(card(TaskbarEdge::Bottom, (640.0, 620.0), 80.0), (600.0, 584.0, 680.0, 612.0));
+        assert_eq!(card(TaskbarEdge::Top, (640.0, 30.0), 80.0), (600.0, 38.0, 680.0, 66.0));
+        assert_eq!(card(TaskbarEdge::Left, (90.0, 300.0), 80.0), (98.0, 286.0, 178.0, 314.0));
+        assert_eq!(card(TaskbarEdge::Right, (1190.0, 300.0), 80.0), (1102.0, 286.0, 1182.0, 314.0));
     }
 
     #[test]
@@ -100,9 +104,10 @@ mod tests {
             for along in 0..=1280 {
                 let along = along as f32;
                 for (edge, icon) in [
-                    (DockPos::Bottom, (along, 620.0)),
-                    (DockPos::Left, (90.0, along * 720.0 / 1280.0)),
-                    (DockPos::Right, (1190.0, along * 720.0 / 1280.0)),
+                    (TaskbarEdge::Bottom, (along, 620.0)),
+                    (TaskbarEdge::Top, (along, 30.0)),
+                    (TaskbarEdge::Left, (90.0, along * 720.0 / 1280.0)),
+                    (TaskbarEdge::Right, (1190.0, along * 720.0 / 1280.0)),
                 ] {
                     let (x, y, to_x, to_y) = card(edge, icon, wide);
                     let on = x >= END - 1.0 && y >= END - 1.0 && to_x <= 1280.0 - END + 1.0 && to_y <= 720.0 - END + 1.0;

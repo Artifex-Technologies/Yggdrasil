@@ -33,6 +33,8 @@ licence, listed here.
 - **Natural Earth** (public domain, naturalearthdata.com), version 5.0.0: the time zone picker's map (`packages/tzpicker/data/world.bin`)
   is baked from `ne_50m_admin_0_countries` and `ne_10m_time_zones`, simplified (see `packages/tzpicker/README.md`). Made with Natural
   Earth.
+- **tz database** (public domain, iana.org/time-zones): the countries' codes and names in `packages/panel/assets/countries.txt` come from
+  its `iso3166.tab`, with some names written out.
 - **Simple Icons** (CC0-1.0): the brand logos in `packages/liki/share/brand-icons`.
 - **Pillow** (MIT-CMU, (c) 1997-2011 Secret Labs AB, (c) 1995-2011 Fredrik Lundh and contributors, (c) 2010 Jeffrey A. Clark and contributors): `packages/theme/cursors/src` (draw.rs, resample.rs, text.rs) is translated from Pillow 13.0's drawing, resampling and text code so ygg-cursors draws the cursors exactly as the Python script did with Pillow; the licence is in `packages/theme/cursors/src/NOTICE-Pillow` and installed with the package.
 - **Noto Sans CJK** (OFL-1.1, (c) 2014-2021 Adobe, Reserved Font Name 'Source') and **Noto Sans Arabic** (OFL-1.1, (c) 2022 The Noto Project Authors): `packages/yggdrasil-ui/tests/fixtures`, a few letters of each (subsets made with fontTools) for the font fallback's tests, with their licence beside them in `OFL.txt`; they are not installed (the apps use the system's Noto fonts when present).

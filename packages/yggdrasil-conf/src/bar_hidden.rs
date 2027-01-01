@@ -2,7 +2,8 @@
 //! their programs are not run. The add-on stays installed; switching it back on shows it again.
 //!
 //! The list: `~/.config/yggdrasil/bar-hidden`, one add-on id (its integration file's name without `.conf`) per line, `#` comments.
-//! No file: nothing hidden. The signs (signs.rs) show also when the list names them.
+//! Proton VPN's state, which the panel shows by itself, is in it as `proton-vpn` (proton.rs). No file: nothing
+//! hidden. The signs (signs.rs) show also when the list names them.
 
 use crate::conffile;
 

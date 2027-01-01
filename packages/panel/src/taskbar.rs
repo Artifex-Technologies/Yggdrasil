@@ -189,7 +189,7 @@ fn short_date(date: &str) -> &str {
 }
 
 /// The far end's things for the plan (barplan.rs), from the end inwards: the clock, the status button (it shows the battery, which has
-/// no place of its own here), the tray's icons, the arrow and the bar add-ons.
+/// no place of its own here), Proton VPN, the tray's icons, the arrow and the bar add-ons.
 fn far_end(m: &Model, s: f32, edge: TaskbarEdge, fonts: &Fonts, icons: &mut Icons, ink: Rgba) -> Vec<Item> {
     let vertical = edge.vertical();
     let wide = |size: f32, text: &str| paint::text_width(&fonts.regular, size, text);
@@ -201,6 +201,10 @@ fn far_end(m: &Model, s: f32, edge: TaskbarEdge, fonts: &Fonts, icons: &mut Icon
         Item { small: Some(time), ..Item::new(Which::Clock, time.max(wide(11.5, &m.date) + 20.0 + BELL_SLOT)) }
     };
     let mut v = vec![clock, Item::new(Which::Status, status_len(vertical, pills::battery(m).is_some()))];
+    v.extend(crate::vpn::shown(m).map(|state| match state.short() {
+        text if vertical || text.is_empty() => Item::new(Which::Vpn, TRAY),
+        text => Item { small: Some(TRAY), ..Item::new(Which::Vpn, wide(12.0, text) + 40.0) },
+    }));
     v.extend(pills::tray_items(m, TRAY));
     v.push(Item::new(Which::Arrow, pills::ARROW));
     v.extend(pills::with_pill(m).map(|a| {
@@ -285,7 +289,7 @@ pub fn paint(
         }
     };
 
-    // ---- the far end, from the end inwards: the clock, the status button, the tray, the arrow, the add-ons
+    // ---- the far end, from the end inwards: the clock, the status button, Proton VPN, the tray, the arrow, the add-ons
     let items = shell::dock_items(m);
     let apps: Vec<&shell::DockItem> = items.iter().filter(|it| it.app_id != shell::TRASH_ID).collect();
     // the start button and a few apps keep their room; what may not give way takes the apps', never the start button's
@@ -401,6 +405,16 @@ pub fn paint(
                     paint::draw_text(pix, &fonts.regular, 10.5 * s, cx * s - sw / 2.0, cy * s, col, &short);
                 }
                 Action::Addon(i)
+            }
+            Which::Vpn => {
+                let Some(state) = crate::vpn::shown(m) else { continue };
+                let text = if vertical || slot.show == Show::Small { "" } else { state.short() };
+                let icon_x = if text.is_empty() { cx - STATUS_ICON / 2.0 } else { r.0 + 10.0 };
+                if let Some(ic) = icons.get_tinted(state.icon(), (STATUS_ICON * s) as u32, lk.text) {
+                    paint::draw_pixmap(pix, ic, (icon_x * s).round() as i32, ((cy - STATUS_ICON / 2.0) * s).round() as i32);
+                }
+                paint::draw_text(pix, &fonts.regular, 12.0 * s, (r.0 + 30.0) * s, cy * s, lk.text, text);
+                Action::Vpn
             }
             // these stand elsewhere, or have no place on a taskbar
             Which::Start | Which::Desktops | Which::Name | Which::Battery | Which::Unread | Which::Bluetooth | Which::Network => continue,
@@ -850,7 +864,7 @@ mod tests {
                     PanelConf { text_scale, layout: yggdrasil_conf::DesktopLayout::Windows, taskbar_edge: edge, ..PanelConf::default() };
                 let m = model(conf, addons.clone(), trays);
                 let battery = pills::battery(&m).unwrap().0;
-                let mut all = vec![Action::Logo, Action::Clock, Action::QuickSettings, Action::QuickBattery(battery)];
+                let mut all = vec![Action::Logo, Action::Clock, Action::QuickSettings, Action::QuickBattery(battery), Action::Vpn];
                 all.extend((0..m.addons.len()).filter(|i| *i != battery).map(Action::Addon));
                 all.extend(m.tray.iter().map(|t| Action::Tray(t.key.clone())));
                 for (w, h) in [(1024, 600), (1280, 720), (1366, 768), (1920, 1080), (3440, 1440)] {

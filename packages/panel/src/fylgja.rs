@@ -2187,6 +2187,7 @@ mod tests {
             conf: Default::default(),
             dark: true,
             status: Default::default(),
+            proton_vpn: false,
             trash_full: false,
             ask_lit: true,
         }
