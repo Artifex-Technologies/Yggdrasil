@@ -220,9 +220,10 @@ pub fn sign(ui: &egui::Ui, r: Rect, name: &str) {
     let p = ui.painter_at(r);
     let ink = Color32::WHITE;
     let line = |r: f32, a: f32| vec2(a.to_radians().cos(), -a.to_radians().sin()) * r;
-    // (a long name is cut with a sign for it: the text file may have 60 letters, and the whole name is in the tooltip)
+    // (a name too long for one line gets a second; a longer one is cut with a sign for it, as the text file may have 60 letters:
+    // the whole name is in the tooltip)
     let mut line_of = egui::text::LayoutJob::simple_singleline(name.into(), FontId::proportional(12.5), ink);
-    line_of.wrap = egui::text::TextWrapping::truncate_at_width(r.width() - 36.0);
+    line_of.wrap = egui::text::TextWrapping { max_width: r.width() - 36.0, max_rows: 2, ..Default::default() };
     let name = p.layout_job(line_of);
     let high = name.size().y.max(16.0) + 6.0;
     let strip = Rect::from_min_max(pos2(r.left(), r.bottom() - high), r.max);
@@ -448,7 +449,7 @@ mod tests {
     }
 
     #[test]
-    fn a_long_name_is_cut_and_not_made_small() {
+    fn a_long_name_gets_a_second_line_and_a_longer_one_is_cut() {
         let r = Rect::from_min_size(pos2(20.0, 20.0), vec2(160.0, 67.0));
         let height = |name: &str| {
             let texts = ui::headless::frame_in(&egui::Context::default(), vec2(400.0, 400.0), vec![], |ui| sign(ui, r, name));
@@ -456,7 +457,10 @@ mod tests {
             assert!(at.right() <= r.right(), "{name}: {at:?}");
             at.height()
         };
-        assert_eq!(height(&"W".repeat(60)), height("Miho"));
+        let one = height("Miho");
+        assert_eq!(height("Hillside town"), one);
+        assert_eq!(height("An island in the evening fog"), 2.0 * one);
+        assert_eq!(height(&"W".repeat(60)), 2.0 * one);
     }
 
     #[test]

@@ -206,8 +206,9 @@ drawn as given (cut short, control characters removed; a line's own rows below):
 are installed as packages (Agora lists them under Plugins), so removing the package removes the pill; an add-on that names a
 program (`command`, `open`, `act`, `settings`) that is not there is left out of the bar and of Settings. Settings > Appearance > Top bar
 and dock lists every add-on with a switch: one switched off is hidden and its program is not run, without removing it (the ids are
-in `~/.config/yggdrasil/bar-hidden`, one per line; the panel reads the list again when it changes). The one that is a sign (the
-screen sharing item, below) has no switch. Where the bar has no room for everything, an add-on with an icon first shows that alone
+in `~/.config/yggdrasil/bar-hidden`, one per line; the panel reads the list again when it changes;
+`proton-vpn` in it hides Proton VPN's state, [PANEL.md](PANEL.md)). The one that is a sign (the screen sharing item, below) has no
+switch. Where the bar has no room for everything, an add-on with an icon first shows that alone
 and then goes behind the bar's arrow; one without goes there at once ([PANEL.md](PANEL.md), "When the bar is full"). A panel started with
 `YGGDRASIL_PANEL_ADDONS=FOLDER` reads the integration files it uses from that folder alone: its add-ons, the security monitor, the
 assistant and the app launcher (the tests give one of their own, so neither a program nor a warning of the computer they run on

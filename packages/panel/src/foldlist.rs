@@ -49,6 +49,7 @@ pub fn rows<'a>(folded: impl Iterator<Item = &'a Which>, m: &Model) -> Vec<Row> 
                 Which::Addon(id) => Action::Addon(pills::addon(m, id)?.0),
                 Which::Battery => Action::Addon(pills::battery(m)?.0),
                 Which::Bluetooth => Action::Bluetooth,
+                Which::Vpn => crate::vpn::shown(m).map(|_| Action::Vpn)?,
                 Which::Network => Action::Network,
                 _ => return None,
             };
@@ -155,6 +156,7 @@ pub fn paint(
             crate::quick::icon(pix, s, icons, name, centre, ICON, text);
         };
         let mut addon: Option<&View> = None;
+        let words;
         let name = match which {
             Which::Tray(key) => {
                 let Some(it) = m.tray.iter().find(|t| &t.key == key) else { continue };
@@ -181,6 +183,12 @@ pub fn paint(
             Which::Bluetooth => {
                 symbol(pix, icons, m.status.bt.icon());
                 "Bluetooth"
+            }
+            Which::Vpn => {
+                let Some(state) = crate::vpn::shown(m) else { continue };
+                symbol(pix, icons, state.icon());
+                words = state.words();
+                words.as_str()
             }
             Which::Network => {
                 symbol(pix, icons, m.status.net.icon());
@@ -305,11 +313,22 @@ mod tests {
         let mut m = model(PanelConf::default(), sets()[1].1.clone(), 2);
         let addon = |id: &str| Which::Addon(id.into());
         let tray = |i: usize| Which::Tray(format!(":1.{i}/StatusNotifierItem"));
-        let folded =
-            [tray(1), tray(9), addon("timer"), addon("health"), addon("gone"), Which::Bluetooth, Which::Network, tray(0), Which::Battery];
+        let folded = [
+            tray(1),
+            tray(9),
+            addon("timer"),
+            addon("health"),
+            addon("gone"),
+            Which::Bluetooth,
+            Which::Vpn,
+            Which::Network,
+            tray(0),
+            Which::Battery,
+        ];
         let behind = |m: &Model| entries(&rows(folded.iter(), m), m);
         let labels = |m: &Model| behind(m).into_iter().map(|e| e.label).collect::<Vec<_>>();
-        let want = ["App 1", "App 0", "Timer, Tea 5 minutes left +1", "Health, Break", "Bluetooth", "Network", "Battery, 72 %"];
+        let vpn = "Proton VPN, connected, Switzerland";
+        let want = ["App 1", "App 0", "Timer, Tea 5 minutes left +1", "Health, Break", "Bluetooth", vpn, "Network", "Battery, 72 %"];
         assert_eq!(labels(&m), want);
         let id = |m: &Model, label: &str| behind(m).iter().find(|e| e.label == label).map(|e| e.id);
         let (health, network) = (id(&m, "Health, Break"), id(&m, "Network"));
@@ -320,12 +339,14 @@ mod tests {
         assert!(!counting(&rows(folded.iter(), &m), &m), "its time is over");
         m.tray.clear();
         m.addons.retain(|a| a.id != "timer");
-        assert_eq!(labels(&m), ["Health, Break", "Bluetooth", "Network", "Battery, 72 %"]);
+        assert_eq!(labels(&m), ["Health, Break", "Bluetooth", vpn, "Network", "Battery, 72 %"]);
         assert_eq!((id(&m, "Health, Break"), id(&m, "Network")), (health, network));
         // the reader hears how many there are, and how many ask for attention
         let rows = rows(folded.iter(), &m);
-        assert_eq!(arrow(&rows, &m, true), crate::a11y::Arrow { items: 4, alerts: 1, open: true });
+        assert_eq!(arrow(&rows, &m, true), crate::a11y::Arrow { items: 5, alerts: 1, open: true });
         assert!(!counting(&rows, &m), "the timer went");
+        m.proton_vpn = false;
+        assert!(!labels(&m).contains(&vpn.to_string()), "without its app there is no row");
         // and a press finds the add-on where it is now
         let at = m.addons.iter().position(|a| a.id == "health").unwrap();
         assert_eq!(rows[0].act, Action::Addon(at));

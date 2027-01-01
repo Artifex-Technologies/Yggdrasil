@@ -11,6 +11,7 @@ use crate::drawn::Key;
 use crate::paint::{self, Fonts, Icons, Rgba};
 use crate::shell::{self, Action, Hit, Look, Model};
 use crate::tray::TrayItem;
+use crate::vpn;
 
 /// Between two pills, and beside the screen's edge and the notch.
 pub const GAP: f32 = 6.0;
@@ -101,7 +102,7 @@ pub fn battery(m: &Model) -> Option<(usize, &View, f32, bool)> {
 /// text, not the seconds.
 pub fn key(k: &mut Key, m: &Model) {
     k.add((&m.clock, &m.date, m.notifs.unread_count(), &m.tray, m.status.net.icon(), m.status.bt.icon()));
-    k.add(m.status.bt == crate::status::Bt::Missing);
+    k.add((m.status.bt == crate::status::Bt::Missing, vpn::shown(m)));
     for a in &m.addons {
         k.add((&a.id, &a.name, a.display(m.now_secs), a.counts(), a.level, &a.icon, a.off, a.ring, &a.tray, shell::battery_pill(a)));
     }
@@ -218,6 +219,10 @@ impl Bar<'_> {
         if m.status.bt != crate::status::Bt::Missing {
             v.push(Item::new(Which::Bluetooth, ICON_PILL));
         }
+        v.extend(vpn::shown(m).map(|state| match self.wide(12.0, state.short()) {
+            0.0 => Item::new(Which::Vpn, ICON_PILL),
+            text => Item { small: Some(ICON_PILL), ..Item::new(Which::Vpn, text + ICON_SLOT + 2.0 * PAD) },
+        }));
         v.push(Item::new(Which::Network, ICON_PILL));
         v
     }
@@ -318,6 +323,17 @@ impl Bar<'_> {
                     Action::Bluetooth
                 }
             }
+            Which::Vpn => {
+                let Some(state) = vpn::shown(m) else { return };
+                let text = if small { "" } else { state.short() };
+                let px = (ICON * s) as u32;
+                let from = if text.is_empty() { x + (wd - px as f32) / 2.0 } else { x + PAD * s };
+                if let Some(ic) = self.icons.get_tinted(state.icon(), px, lk.text) {
+                    paint::draw_pixmap(self.pix, ic, from as i32, (cy - px as f32 / 2.0).round() as i32);
+                }
+                paint::draw_text(self.pix, &self.fonts.regular, 12.0 * s, from + ICON_SLOT * s, cy, lk.text, text);
+                Action::Vpn
+            }
             // these stand elsewhere
             Which::Start | Which::Desktops | Which::Name | Which::Status => return,
         };
@@ -415,10 +431,12 @@ pub mod tests {
         (m.conf, m.addons) = (conf, addons);
         m.pinned = ["mail", "files", "music", "photos", "maps", "notes"].map(String::from).to_vec();
         *m.apps = m.pinned.iter().map(|id| crate::apps::App { id: id.clone(), name: id.clone(), ..Default::default() }).collect();
+        m.proton_vpn = true;
         m.status = Status {
             desktops: (1..=4).map(|i| Desktop { id: i.to_string(), ..Default::default() }).collect(),
             net: Net::Wifi(80),
             bt: Bt::On,
+            vpn: vpn::Vpn::On(vpn::country("CH#1")),
             ..Default::default()
         };
         *m.tray = (0..trays)
@@ -497,7 +515,7 @@ pub mod tests {
 
     /// What can be clicked at the clock's end of the bar, on it or in the list.
     fn everything(m: &Model) -> Vec<Action> {
-        let mut v = vec![Action::Clock, Action::Notifications, Action::Bluetooth, Action::Network];
+        let mut v = vec![Action::Clock, Action::Notifications, Action::Bluetooth, Action::Vpn, Action::Network];
         v.extend((0..m.addons.len()).map(Action::Addon));
         v.extend(m.tray.iter().map(|t| Action::Tray(t.key.clone())));
         v
@@ -591,7 +609,7 @@ pub mod tests {
     }
 
     /// From the screen's edge inwards, as ever: the clock, the battery, the unread count, the tray (eight at most, none that its app hides
-    /// or an add-on stands in for), the arrow, the add-ons with the last nearest to it, Bluetooth and the network.
+    /// or an add-on stands in for), the arrow, the add-ons with the last nearest to it, Bluetooth, Proton VPN and the network.
     #[test]
     fn everything_stands_where_it_always_stood() {
         let Some(fonts) = Fonts::load() else { return };
@@ -606,11 +624,50 @@ pub mod tests {
         want.extend([0, 3, 4, 5, 6, 7, 8, 9].map(tray));
         want.push(Action::Fold);
         want.extend([4, 3, 2, 1, 0].map(Action::Addon));
-        want.extend([Action::Bluetooth, Action::Network]);
+        want.extend([Action::Bluetooth, Action::Vpn, Action::Network]);
         let right: Vec<Action> = hits.into_iter().filter(|h| h.rect.0 > 2000.0).map(|h| h.action).collect();
         assert_eq!(right, want);
         let behind = crate::foldlist::rows(fold.end.folded(), &m);
         assert_eq!(behind.into_iter().map(|r| r.act).collect::<Vec<_>>(), [tray(10), tray(1)]);
+    }
+
+    /// Proton VPN on the bar and the taskbar: the country only while it is connected, its icon alone where there is no room, and
+    /// nothing at all without the app.
+    #[test]
+    fn proton_vpn_is_there_with_its_app_and_says_the_country_once_connected() {
+        use yggdrasil_conf::TaskbarEdge;
+        let Some(fonts) = Fonts::load() else { return };
+        let mut icons = Icons::new();
+        let mut m = model(conf(100), vec![], 0);
+        let mut wide = |m: &Model, edge: Option<TaskbarEdge>| {
+            let (w, h) = if edge.is_some_and(TaskbarEdge::vertical) { (crate::taskbar::thickness(&m.conf), 900) } else { (1920, 48) };
+            let mut pix = Pixmap::new(w, h).unwrap();
+            let hits = match edge {
+                Some(edge) => crate::taskbar::paint(&mut pix, 1.0, m, edge, &fonts, &mut icons, None, &mut Plan::default()),
+                None => draw(m, w, false, &fonts, &mut icons, &mut Fold::default()).1,
+            };
+            hits.iter().find(|h| h.action == Action::Vpn).map(|h| if edge.is_some_and(TaskbarEdge::vertical) { h.rect.3 } else { h.rect.2 })
+        };
+        for edge in [None, Some(TaskbarEdge::Bottom), Some(TaskbarEdge::Left)] {
+            m.status.vpn = vpn::Vpn::Off;
+            let off = wide(&m, edge).unwrap();
+            m.status.vpn = vpn::Vpn::Wait;
+            assert_eq!(wide(&m, edge), Some(off), "{edge:?}");
+            m.status.vpn = vpn::Vpn::On(vpn::country("CH#1"));
+            assert_eq!(wide(&m, edge).unwrap() > off, edge != Some(TaskbarEdge::Left), "{edge:?}: a side taskbar has the icon alone");
+            m.proton_vpn = false;
+            assert_eq!(wide(&m, edge), None, "{edge:?}");
+            m.proton_vpn = true;
+        }
+        // drawn again for each state that looks different
+        let key = |m: &Model| {
+            let mut k = Key::new();
+            super::key(&mut k, m);
+            k.done()
+        };
+        let on = key(&m);
+        m.status.vpn = vpn::Vpn::Off;
+        assert_ne!(key(&m), on);
     }
 
     /// An add-on whose icon the pack does not have has nothing to show without its text: it goes behind the arrow, never small.
@@ -770,6 +827,23 @@ pub mod tests {
             let file = format!("{what}-{w}-{}-{look}-{name}.png", m.conf.text_scale);
             pix.save_png(std::path::Path::new(&dir).join(file)).unwrap();
         };
+        let states = [("off", vpn::Vpn::Off), ("waits", vpn::Vpn::Wait), ("on", vpn::Vpn::On(vpn::country("CH-US#1")))];
+        for (state, vpn) in states {
+            for dark in [true, false] {
+                let mut m = model(conf(100), calm(), 2);
+                (m.status.vpn, m.dark) = (vpn, dark);
+                let name = format!("vpn-{state}");
+                save(draw(&m, 1920, false, &fonts, &mut icons, &mut Fold::default()).0, "bar", &m, 1920, &name);
+                save(draw(&m, 1024, false, &fonts, &mut icons, &mut Fold::default()).0, "bar", &m, 1024, &name);
+                for edge in [yggdrasil_conf::TaskbarEdge::Bottom, yggdrasil_conf::TaskbarEdge::Left] {
+                    let thick = crate::taskbar::thickness(&m.conf);
+                    let (w, h) = if edge.vertical() { (thick, 900) } else { (1280, thick) };
+                    let mut pix = Pixmap::new(w, h).unwrap();
+                    crate::taskbar::paint(&mut pix, 1.0, &m, edge, &fonts, &mut icons, None, &mut Plan::default());
+                    save(pix, "taskbar", &m, w, &name);
+                }
+            }
+        }
         for (name, addons, trays) in sets() {
             for (text, dark) in [(100, true), (100, false), (150, true), (150, false)] {
                 let mut m = model(conf(text), addons.clone(), trays);

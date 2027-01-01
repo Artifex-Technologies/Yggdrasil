@@ -28,6 +28,8 @@ pub enum Which {
     /// A bar add-on, by its id.
     Addon(String),
     Bluetooth,
+    /// Proton VPN's state, while its app is installed.
+    Vpn,
     Network,
 }
 
@@ -122,7 +124,9 @@ fn steps(items: &[Item]) -> Vec<(usize, Show)> {
     give(Show::Small, &addon);
     give(Show::Folded, &|it| addon(it) && !it.alert);
     give(Show::Folded, &|it| addon(it) && it.alert);
+    give(Show::Small, &|it| it.which == Which::Vpn);
     give(Show::Folded, &|it| it.which == Which::Bluetooth);
+    give(Show::Folded, &|it| it.which == Which::Vpn);
     give(Show::Folded, &|it| it.which == Which::Network);
     give(Show::Small, &|it| it.which == Which::Clock);
     give(Show::Small, &|it| it.which == Which::Battery);
@@ -206,7 +210,8 @@ mod tests {
         v.extend((0..trays).map(|i| Item { away: i >= 8, ..Item::new(Which::Tray(format!("t{i}")), 26.0) }));
         v.push(Item::new(Which::Arrow, ARROW));
         v.extend(addons);
-        v.extend([Item::new(Which::Bluetooth, 28.0), Item::new(Which::Network, 28.0)]);
+        let vpn = Item { small: Some(28.0), ..Item::new(Which::Vpn, 56.0) };
+        v.extend([Item::new(Which::Bluetooth, 28.0), vpn, Item::new(Which::Network, 28.0)]);
         v
     }
 
@@ -309,7 +314,7 @@ mod tests {
         assert!(p.slots.iter().all(|s| s.show == Show::Full || s.which == Which::Arrow));
         assert_eq!(p.folded().count(), 0);
         let sum: f32 = calm().iter().filter(|it| it.which != Which::Arrow).map(|it| it.full).sum();
-        assert!((p.used - sum - GAP * 13.0).abs() < 0.01, "each once, the battery too: {}", p.used);
+        assert!((p.used - sum - GAP * 14.0).abs() < 0.01, "each once, the battery too: {}", p.used);
     }
 
     /// The order, one step after the other as the room gets shorter.
@@ -348,7 +353,9 @@ mod tests {
             (addon("agents"), Folded),
             (addon("weather"), Folded),
             (addon("health"), Folded),
+            (Which::Vpn, Small),
             (Which::Bluetooth, Folded),
+            (Which::Vpn, Folded),
             (Which::Network, Folded),
             (Which::Clock, Small),
             (Which::Battery, Small),

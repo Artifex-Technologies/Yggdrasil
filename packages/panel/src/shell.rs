@@ -269,8 +269,10 @@ pub struct Model {
     pub conf: PanelConf,
     /// The system style is dark (Settings > Appearance); light flips the panels' text colours.
     pub dark: bool,
-    /// Desktops, network and Bluetooth, read in the background.
+    /// Desktops, network, VPN and Bluetooth, read in the background.
     pub status: crate::status::Status,
+    /// Proton VPN's app is installed and its place on the bar is not hidden in Settings.
+    pub proton_vpn: bool,
     /// The trash has files in it (its dock icon shows full).
     pub trash_full: bool,
     /// The lit half of the blink behind an asking window's icon (the panel turns it over while such a window is open).
@@ -316,6 +318,8 @@ pub enum Action {
     ConfirmNow,
     ConfirmCancel,
     Bluetooth,
+    /// Proton VPN's state: to its app.
+    Vpn,
     /// A dock icon: the app id of its group.
     Dock(String),
     /// One window of a dock app (an index into Model::wins), from its dot.
@@ -2504,6 +2508,7 @@ pub(crate) mod tests {
             conf: PanelConf::default(),
             dark: true,
             status: Default::default(),
+            proton_vpn: false,
             trash_full: false,
             ask_lit: true,
         };
@@ -2641,6 +2646,7 @@ pub(crate) mod tests {
             conf: PanelConf::default(),
             dark: true,
             status: Default::default(),
+            proton_vpn: false,
             trash_full: false,
             ask_lit: true,
         };
@@ -2936,6 +2942,7 @@ pub(crate) mod tests {
             conf,
             dark: true,
             status: Default::default(),
+            proton_vpn: false,
             trash_full: false,
             ask_lit: false,
         }

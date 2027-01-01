@@ -1109,6 +1109,8 @@ pub struct Appearance {
     pub wall_names: Vec<String>,
     /// Which of them go through the day (wallday.rs).
     pub wall_lives: Vec<bool>,
+    /// What each one's text file says: where it may be cut.
+    pub wall_facts: Vec<yggdrasil_conf::wallfacts::Facts>,
     pub wall_current: Option<std::path::PathBuf>,
     /// The one in use goes through the day.
     pub wall_day: bool,
@@ -1136,6 +1138,7 @@ pub fn appearance() -> Appearance {
         wall_ours: panel.own_wallpaper || yggdrasil_conf::own_session(),
         wall_names: wallpapers.iter().map(|p| yggdrasil_conf::wallfacts::name(p)).collect(),
         wall_lives: wallpapers.iter().map(|p| crate::wallday::lives(p)).collect(),
+        wall_facts: wallpapers.iter().map(|p| yggdrasil_conf::wallfacts::Facts::of(p)).collect(),
         wallpapers,
         wall_day: wall_current.as_deref().is_some_and(crate::wallday::lives),
         wall_current,

@@ -79,6 +79,7 @@ mod tests {
     fn who_warns_at_the_place() {
         assert_eq!(warned_by(47.61, -122.33).as_deref(), Some("National Weather Service"));
         assert_eq!(warned_by(43.65, -79.38).as_deref(), Some("National Weather Service or Environment Canada"));
+        assert_eq!(warned_by(52.52, 13.41).as_deref(), Some("Deutscher Wetterdienst"));
         assert_eq!(warned_by(59.91, 10.75), None);
         assert_eq!(answer(None, &CardState::default(), false)["warned_by"], Value::Null);
     }

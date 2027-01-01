@@ -121,14 +121,20 @@ fn said(ui: &mut egui::Ui, pal: &Palette, facts: &Facts, w: f32) {
 
 /// The wallpaper filling `r` (cropped to cover it), or the style's background without one.
 fn wallpaper(ui: &egui::Ui, r: Rect, wall: Option<&str>, facts: &Facts, pal: &Palette) {
-    let p = ui.painter_at(r);
-    p.rect_filled(r, CornerRadius::same(10), pal.strip);
-    if let Some(w) = wall.filter(|w| std::path::Path::new(w).is_file()) {
-        let image = egui::Image::new(format!("file://{w}")).maintain_aspect_ratio(false).fit_to_exact_size(r.size()).corner_radius(10);
-        // (as long as it is not loaded nothing of it is shown)
-        if let Ok(egui::load::TexturePoll::Ready { texture }) = image.load_for_size(ui.ctx(), r.size()) {
-            image.uv(part(facts, (texture.size.x as usize, texture.size.y as usize))).paint_at(ui, r);
-        }
+    let there = wall.filter(|w| std::path::Path::new(w).is_file());
+    cover(ui, r, 10, there.unwrap_or_default(), facts, pal);
+}
+
+/// The picture at the path `wall` filling `r`, which has the screen's shape: what is over is cut as on the desktop. Until it is
+/// loaded (and without one) there is the plain ground.
+fn cover(ui: &egui::Ui, r: Rect, radius: u8, wall: &str, facts: &Facts, pal: &Palette) {
+    ui.painter_at(r).rect_filled(r, CornerRadius::same(radius), pal.strip);
+    if wall.is_empty() {
+        return;
+    }
+    let image = egui::Image::new(format!("file://{wall}")).maintain_aspect_ratio(false).fit_to_exact_size(r.size()).corner_radius(radius);
+    if let Ok(egui::load::TexturePoll::Ready { texture }) = image.load_for_size(ui.ctx(), r.size()) {
+        image.uv(part(facts, (texture.size.x as usize, texture.size.y as usize))).paint_at(ui, r);
     }
 }
 
@@ -216,14 +222,14 @@ impl App {
             }
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing = vec2(12.0, 12.0);
-                for ((p, name), lives) in a.wallpapers.iter().zip(&a.wall_names).zip(&a.wall_lives) {
-                    let uri = format!("file://{}", p.display());
-                    let img = egui::Image::new(uri)
-                        .fit_to_exact_size(vec2(160.0, 90.0))
-                        .corner_radius(CornerRadius::same(8))
-                        .sense(Sense::click());
+                let none = Facts::default();
+                for (i, ((p, name), lives)) in a.wallpapers.iter().zip(&a.wall_names).zip(&a.wall_lives).enumerate() {
+                    // (each as large from the start, whatever shape its picture has: the page would jump while they are loaded)
+                    let (r, resp) = ui.allocate_exact_size(vec2(160.0, 90.0), Sense::click());
+                    if ui.is_rect_visible(r) {
+                        cover(ui, r, 8, &p.to_string_lossy(), a.wall_facts.get(i).unwrap_or(&none), pal);
+                    }
                     let current = a.wall_current.as_deref() == Some(p.as_path());
-                    let resp = ui.add(img);
                     resp.widget_info(|| {
                         let name = if *lives { format!("{name}, goes through the day") } else { name.clone() };
                         egui::WidgetInfo::selected(
@@ -570,6 +576,38 @@ mod tests {
         for name in ["Himeji Castle, goes through the day, current", "sea"] {
             assert!(labels.contains(&name.into()), "{labels:?}");
         }
+    }
+
+    #[test]
+    fn a_picture_has_the_same_place_before_and_after_it_is_loaded() {
+        let names: Vec<String> = (0..9).map(|i| format!("Picture {i}")).collect();
+        let a = sys::Appearance {
+            wallpapers: names.iter().map(|n| PathBuf::from(format!("/w/{n}.png"))).collect(),
+            wall_lives: vec![false; names.len()],
+            wall_names: names,
+            ..Default::default()
+        };
+        let places = |loaded: bool| {
+            let (mut app, pal, ctx) = (App::bare(), yggdrasil_ui::theme::palette(true), egui::Context::default());
+            ctx.enable_accesskit();
+            if loaded {
+                ctx.add_texture_loader(Arc::new(Painted));
+            }
+            let out = ctx.run_ui(Default::default(), |ui| {
+                let c = ui.ctx().clone();
+                app.wallpaper_choices(ui, &pal, &c, &a);
+            });
+            let nodes = out.platform_output.accesskit_update.iter().flat_map(|u| &u.nodes);
+            let at: Vec<_> = nodes
+                .filter(|(_, n)| n.label().is_some_and(|l| l.starts_with("Picture ")))
+                .map(|(_, n)| n.bounds().map(|b| [b.x0, b.y0, b.x1 - b.x0, b.y1 - b.y0]).unwrap())
+                .collect();
+            out.drop_without_applying_deltas();
+            at
+        };
+        let before = places(false);
+        assert!(before.len() == 9 && before.iter().all(|r| r[2..] == [160.0, 90.0]), "{before:?}");
+        assert_eq!(places(true), before);
     }
 
     #[test]

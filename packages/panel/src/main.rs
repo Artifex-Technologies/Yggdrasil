@@ -72,6 +72,7 @@ mod under;
 mod unpack;
 mod updated;
 mod voicewave;
+mod vpn;
 mod wallpaper;
 mod wm;
 mod zones;
@@ -150,7 +151,7 @@ enum Kind {
     Voice,
     /// Log out / restart / shut down, with a countdown (Yggdrasil's own session): a card in the middle of the screen.
     Confirm,
-    /// The name beside the dock's icon under the pointer (dockname.rs); takes no clicks.
+    /// The name beside the dock's icon under the pointer, or Proton VPN's state beside the bar (dockname.rs); takes no clicks.
     DockName,
     /// Find my mouse: the spotlight on the pointer, over the whole screen; takes no clicks or keys (finder.rs).
     Finder,
@@ -3104,6 +3105,7 @@ impl State {
     fn apps_or_icons_changed(&mut self, c: appwatch::Changed) {
         if c.apps {
             *self.model.apps = apps::load_all(&self.assets.fonts);
+            self.model.proton_vpn = vpn::wanted(&self.model.apps, &yggdrasil_conf::bar_hidden::load());
             self.dirty = true;
         }
         if c.icons {
@@ -3209,6 +3211,11 @@ impl State {
                     self.model.pinned = pinned;
                     self.dirty = true;
                 }
+            }
+            // Settings > Appearance: what the bar does not show (the add-ons are read again on their own thread)
+            yggdrasil_conf::bar_hidden::FILE => {
+                let wanted = vpn::wanted(&self.model.apps, &yggdrasil_conf::bar_hidden::load());
+                self.dirty |= std::mem::replace(&mut self.model.proton_vpn, wanted) != wanted;
             }
             // light or dark, the colour scheme, the accent colour, the icon pack
             "appearance.conf" => {
@@ -3969,6 +3976,16 @@ impl State {
             w.activate(self.seat.as_ref());
         } else if let Some(a) = app {
             apps::launch(a);
+        }
+    }
+
+    /// Brings Proton VPN's window forward, or starts the app, which then shows it.
+    fn show_vpn_app(&self) {
+        let apps = &self.model.apps;
+        let Some(app) = yggdrasil_conf::proton::VPN_APPS.iter().find_map(|id| apps.iter().find(|a| a.id == *id)) else { return };
+        match self.model.wins.iter().find(|w| shell::app_of(apps, w).is_some_and(|a| a.id == app.id)) {
+            Some(w) => w.activate(self.seat.as_ref()),
+            None => apps::launch(app),
         }
     }
 
@@ -5881,17 +5898,46 @@ impl State {
         }
     }
 
+    /// What on this surface is under the pointer, else what the keyboard has reached there.
+    fn reached(&self, i: usize) -> Option<&Action> {
+        let surf = self.surfs.get(i)?;
+        let pointed = surf.hover.filter(|_| self.pointer_surface == Some(i)).and_then(|h| surf.hits.get(h)).map(|h| &h.action);
+        pointed.or_else(|| self.keys_on(surf))
+    }
+
+    /// Proton VPN's state in words, as the card beside its place on the bar or the taskbar.
+    fn vpn_words_wanted(&self) -> Option<dockname::Name> {
+        if self.popup.is_some() || self.finger_down() {
+            return None;
+        }
+        let on_bar = |i: &usize| matches!(self.surfs[*i].kind, Kind::Bar { .. } | Kind::Taskbar);
+        let i = (0..self.surfs.len()).filter(on_bar).find(|i| self.reached(*i) == Some(&Action::Vpn))?;
+        let (text, surf) = (vpn::shown(&self.model)?.words(), &self.surfs[i]);
+        let (_, _, sw, sh) = self.area_of(surf.output)?;
+        let edge = if surf.kind == Kind::Taskbar { self.model.conf.taskbar_edge } else { TaskbarEdge::Top };
+        let (left, top) = taskbar::origin(edge, (sw as f32, sh as f32), (surf.w as f32, surf.h as f32));
+        let px = self.buffer_scale_of(surf);
+        let (x, y, w, h) = surf.hits.iter().find(|h| h.action == Action::Vpn)?.rect;
+        let (x, y) = (left + (x + w / 2.0) / px, top + (y + h / 2.0) / px);
+        let beside = match edge {
+            TaskbarEdge::Bottom => (x, top),
+            TaskbarEdge::Top => (x, top + surf.h as f32),
+            TaskbarEdge::Left => (left + surf.w as f32, y),
+            TaskbarEdge::Right => (left, y),
+        };
+        self.name_at(text, surf.output, edge, beside, (sw, sh))
+    }
+
     /// The name that is to stand beside the dock now: of the icon under the pointer, else of the one that the keyboard has reached; none
     /// for a finger, while an app is dragged, and while a menu or card is open.
-    fn dock_name_wanted(&self) -> Option<dockname::Name> {
+    fn name_wanted(&self) -> Option<dockname::Name> {
         let i = self.surfs.iter().position(|s| s.kind == Kind::Dock && s.configured)?;
         let drags = self.model.dock.held.is_some() || self.dock_press.as_ref().is_some_and(|p| p.2);
         if self.popup.is_some() || self.finger_down() || drags {
             return None;
         }
         let surf = &self.surfs[i];
-        let pointed = surf.hover.filter(|_| self.pointer_surface == Some(i)).and_then(|h| surf.hits.get(h)).map(|h| &h.action);
-        let (Action::Dock(id) | Action::DockWin(id, _)) = pointed.or_else(|| self.keys_on(surf))? else { return None };
+        let (Action::Dock(id) | Action::DockWin(id, _)) = self.reached(i)? else { return None };
         let (items, layout) = self.dock_layout(surf.output);
         let item = items.iter().position(|it| it.app_id == *id)?;
         let text = &items[item].name;
@@ -5901,25 +5947,30 @@ impl State {
         let gap = self.model.conf.dock_gap as f32;
         let top = self.reserved(surf.output).top as f32;
         let middle = top + (sh as f32 - top - h as f32) / 2.0;
-        let edge = self.model.conf.dock_pos;
-        let (dx, dy) = match edge {
+        let pos = self.model.conf.dock_pos;
+        let (dx, dy) = match pos {
             DockPos::Bottom => ((sw as f32 - w as f32) / 2.0, sh as f32 - gap - h as f32),
             DockPos::Left => (gap, middle),
             DockPos::Right => (sw as f32 - gap - w as f32, middle),
         };
+        self.name_at(text.clone(), surf.output, pos.edge(), (dx + x, dy + y), (sw, sh))
+    }
+
+    /// The card with this text `beside` what it is the name of, on a screen of this size.
+    fn name_at(&self, text: String, output: u32, edge: TaskbarEdge, beside: (f32, f32), screen: (u32, u32)) -> Option<dockname::Name> {
         // (its width is worked out once for each name)
         let size = self.zoomed(dockname::WIDTH, dockname::HEIGHT);
         let wide = match &self.dock_name {
-            Some(n) if n.text == *text && n.size == size => n.wide,
-            _ => dockname::width(&self.assets.fonts, text) * paint::zoom(&self.model.conf),
+            Some(n) if n.text == text && n.size == size => n.wide,
+            _ => dockname::width(&self.assets.fonts, &text) * paint::zoom(&self.model.conf),
         };
-        let at = dockname::corner(edge, (dx + x, dy + y), wide, size, (sw, sh));
-        Some(dockname::Name { text: text.clone(), wide, output: surf.output, edge, size, at })
+        let at = dockname::corner(edge, beside, wide, size, screen);
+        Some(dockname::Name { text, wide, output, edge, size, at })
     }
 
-    /// Shows, moves or takes away the name beside the dock.
+    /// Shows, moves or takes away the name beside the dock, or what Proton VPN does beside its place on the bar.
     fn name_dock(&mut self) {
-        let want = self.dock_name_wanted();
+        let want = self.name_wanted().or_else(|| self.vpn_words_wanted());
         let have = self.surfs.iter().position(|s| s.kind == Kind::DockName);
         if have.is_some() == want.is_some() && want == self.dock_name {
             return;
@@ -6787,6 +6838,7 @@ impl State {
                 | Action::NewWorkspace
                 | Action::Network
                 | Action::Bluetooth
+                | Action::Vpn
                 | Action::Notch
         );
         if beside && matches!(&self.popup, Some(Popup { kind: PopupKind::Tray(p), .. }) if p.mode.has_keys()) {
@@ -6863,6 +6915,7 @@ impl State {
             Action::NewWorkspace => self.asks.tell(wm::new_desktop),
             Action::Network => run(&["yggdrasil-settings", "network"]),
             Action::Bluetooth => run(&["yggdrasil-settings", "bluetooth"]),
+            Action::Vpn => self.show_vpn_app(),
             Action::Dock(app_id) => self.click_dock(&app_id),
             Action::DockWin(_, wi) => {
                 if let Some(w) = self.model.wins.get(wi) {
@@ -8489,6 +8542,7 @@ fn main() {
     if let Some(mark) = addons::integration("branding").and_then(|b| b.path("mark")) {
         icons.read_mark(&mark);
     }
+    let apps = apps::load_all(&fonts);
     let mut state = State {
         qh: qh.clone(),
         conn: conn.clone(),
@@ -8499,7 +8553,8 @@ fn main() {
         viewporter,
         shm,
         model: Model {
-            apps: apps::load_all(&fonts).into(),
+            proton_vpn: vpn::wanted(&apps, &yggdrasil_conf::bar_hidden::load()),
+            apps: apps.into(),
             pinned: pins::pinned(),
             wins: vec![],
             dock: Default::default(),
@@ -8980,7 +9035,7 @@ fn main() {
         })
         .expect("saves channel");
 
-    // Desktops, network and Bluetooth are read on other threads when they change; they send what they read
+    // Desktops, network, VPN and Bluetooth are read on other threads when they change; they send what they read
     let (status_tx, status_rx) = calloop::channel::channel::<status::News>();
     status::spawn(status_tx, asked, move |word| {
         _ = match word {

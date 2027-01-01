@@ -14,7 +14,7 @@ use yggdrasil_weather::place;
 use yggdrasil_weather::report::{self, BarInput};
 use yggdrasil_weather::timeutil::{now_epoch, parse_local};
 use yggdrasil_weather::verify::{self, Obs, Record};
-use yggdrasil_weather::warnings::{self, Clock, Service, Told, Warning};
+use yggdrasil_weather::warnings::{self, Clock, Told, Warning};
 
 /// Finds the place from the IP address (beaconDB; not while a VPN is on) and saves it as the automatic place, keeping the rest
 /// of `base`.
@@ -257,8 +257,8 @@ fn cmd_warnings() -> ExitCode {
     let before = told.clone();
     let new: Vec<Warning> = told.new_ones(&all, now).into_iter().cloned().collect();
     if !new.is_empty() {
-        // Environment Canada gives its times in UTC; the forecast knows the place's own
-        let utc = new.iter().any(|w| w.by == Service::Canada);
+        // all but the American service give their times in UTC; the forecast knows the place's own
+        let utc = new.iter().any(|w| w.offset.is_none());
         let offset = utc.then(|| fetch(&cfg, 3600).ok()).flatten().map(|f| f.forecast.utc_offset_s);
         for w in &new {
             let (title, text) = w.told(now, clock(offset));
@@ -266,7 +266,7 @@ fn cmd_warnings() -> ExitCode {
             let text = text.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
             let urgency = if w.level == warnings::Level::Extreme { "critical" } else { "normal" };
             let sent = std::process::Command::new("notify-send")
-                .args(["-a", "Weather", "-i", "weather-severe-alert-symbolic", "-u", urgency, &title, &text])
+                .args(["-a", "Weather", "-i", "weather-severe-alert-symbolic", "-u", urgency, "--", &title, &text])
                 .stdin(std::process::Stdio::null())
                 .status();
             if !sent.is_ok_and(|s| s.success()) {

@@ -547,6 +547,36 @@ mod layout_tests {
         assert_eq!(bar_addons(all, &hidden), want);
     }
 
+    /// Proton VPN has a switch of its own there, on or off as it was left, and none at all without the app.
+    #[test]
+    fn proton_vpn_has_a_switch_while_its_app_is_installed() {
+        let dir = std::env::temp_dir().join(format!("ygg-bar-vpn-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let dirs = [dir.join("none"), dir.clone()];
+        assert_eq!(bar_vpn(&dirs, &[]), None);
+        for app in yggdrasil_conf::proton::VPN_APPS {
+            let entry = dir.join(format!("{app}.desktop"));
+            std::fs::write(&entry, "[Desktop Entry]\n").unwrap();
+            assert_eq!(bar_vpn(&dirs, &["weather".into()]), Some(("proton-vpn".into(), "Proton VPN".into(), true)), "{app}");
+            assert_eq!(bar_vpn(&dirs, &["proton-vpn".into()]).map(|v| v.2), Some(false));
+            std::fs::remove_file(&entry).unwrap();
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+        // switched off it does not stop anything, as an add-on's switch does
+        let mut app = App::bare();
+        (app.page, app.app_sub) = (Page::Appearance, AppSub::Bar);
+        app.bar_addons = Some(vec![("proton-vpn".into(), "Proton VPN".into(), true)]);
+        app.data.appearance = Some(sys::Appearance::default());
+        let pal = yggdrasil_ui::theme::palette(true);
+        let texts = texts(&egui::Context::default(), vec![], |ui| {
+            let c = ui.ctx().clone();
+            app.page_appearance(ui, &pal, &c);
+        });
+        let there = |want: &str| texts.iter().any(|(t, _)| t.replace('\n', " ").contains(want));
+        assert!(there("Proton VPN") && there("the VPN itself stays as it is") && !there("stops it running"), "{texts:?}");
+    }
+
     /// YGG-499: after a switch with a GTK program open, a line under the layouts says when such a program follows; without one, none.
     #[test]
     fn a_switch_says_that_open_programs_follow_later() {
@@ -1943,6 +1973,15 @@ fn bar_addons(all: Vec<yggdrasil_conf::integrations::Integration>, hidden: &[Str
         })
         .collect()
 }
+
+/// Proton VPN's state on the bar, among them while its app is installed: the panel shows it by itself, without an add-on.
+fn bar_vpn(dirs: &[std::path::PathBuf], hidden: &[String]) -> Option<(String, String, bool)> {
+    use yggdrasil_conf::proton::{VPN_APPS, VPN_ITEM};
+    let installed = VPN_APPS.iter().any(|id| dirs.iter().any(|d| d.join(format!("{id}.desktop")).is_file()));
+    installed.then(|| (VPN_ITEM.into(), "Proton VPN".into(), !hidden.iter().any(|h| h == VPN_ITEM)))
+}
+
+const BAR_VPN: &str = "Shows whether it is connected, and to which country; off hides this, the VPN itself stays as it is";
 
 /// The side of the window buttons; true when it changed.
 fn buttons_row(ui: &mut egui::Ui, pal: &Palette, conf: &mut yggdrasil_conf::PanelConf) -> bool {
@@ -4016,9 +4055,12 @@ impl App {
         }
         if self.app_sub == AppSub::Bar {
             // the add-ons in the top bar (installed from Agora's Plugins, say): each can be hidden without removing it
-            let list = self
-                .bar_addons
-                .get_or_insert_with(|| bar_addons(yggdrasil_conf::integrations::of_kind("bar-item"), &yggdrasil_conf::bar_hidden::load()));
+            let list = self.bar_addons.get_or_insert_with(|| {
+                let hidden = yggdrasil_conf::bar_hidden::load();
+                let mut list = bar_addons(yggdrasil_conf::integrations::of_kind("bar-item"), &hidden);
+                list.extend(bar_vpn(&appmgr::desktop_dirs(), &hidden));
+                list
+            });
             let mut toggled: Option<(String, bool)> = None;
             if !list.is_empty() {
                 // the add-ons sit at the taskbar's far end in the Windows-style layout
@@ -4029,6 +4071,7 @@ impl App {
                 };
                 ui::group(ui, pal, Some(title), |ui| {
                     for (k, (id, name, shown)) in list.iter_mut().enumerate() {
+                        let sub = if id == yggdrasil_conf::proton::VPN_ITEM { BAR_VPN } else { sub };
                         ui::row(ui, pal, k == 0, name, Some(sub), |ui| {
                             if ui::switch(ui, pal, shown).changed() {
                                 toggled = Some((id.clone(), *shown));

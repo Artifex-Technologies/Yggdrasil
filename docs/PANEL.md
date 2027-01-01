@@ -28,7 +28,7 @@ What gives way on the right, first to last, and of a kind the one furthest from 
 1. The tray's icons go behind the arrow. (One that its app keeps hidden is always there, and so is any past the eighth.)
 2. The bar add-ons that have an icon lose their text.
 3. The add-ons go behind the arrow, those that ask for attention (red) after all others.
-4. Bluetooth goes, then the network.
+4. Proton VPN loses its country, then Bluetooth goes, then Proton VPN, then the network.
 5. The clock loses its date, then the battery its number.
 
 The time, the number of unread notifications and the signs (a shared screen, [INTEGRATIONS.md](INTEGRATIONS.md), "The screen
@@ -58,7 +58,7 @@ What went comes back only when there are 12 units to spare. And the room ends at
 A countdown behind the arrow, or shown as its icon alone, wakes nothing: the clock goes by seconds only for one that is to be seen,
 and no longer than until it is over.
 
-**A tiling screen's bar** has the app's name and the clock, no add-ons, no tray and no arrow. The signs are at its right end.
+**A tiling screen's bar** has the app's name and the clock, no add-ons, no Proton VPN, no tray and no arrow. The signs are at its right end.
 
 **On the taskbar** the start button and the first four apps keep their room as long as something else can give way. The status
 button (network, sound and battery) and the date and time button always stay; along the bottom or the top the second loses its date
@@ -382,13 +382,43 @@ Where the screens are the panel does not ask at all: Wayland says it by itself.
 Tested in `packages/compositor/tests/apps/silent.rs` with a stand-in that keeps the compositor's answers back for more than five seconds:
 the panel starts, shows a question and opens its list meanwhile.
 
+## Proton VPN
+
+While the Proton VPN app is installed (the package or the Flatpak), the bar shows a small shield between the network and Bluetooth,
+and the taskbar beside the status button: with a tick and the country's two letters when it is connected, struck through when it is
+not. Without the app nothing is there. The card under the pointer says it in words ("Proton VPN, connected, Switzerland"), and so do
+the arrow's list and a screen reader. A click brings the app's window forward or starts it. Settings > Appearance > Top bar and dock
+(or Taskbar) hides it.
+
+**It says "connected" only when the server has answered** (`src/vpn.rs`). NetworkManager calls a WireGuard connection "activated"
+before the server has said anything, and leaves it so while the computer sleeps. So the app's tunnel (`proton0`) must also have
+received something: since it was made, since the computer woke up, since the network came back, and since the panel started. Until
+then it is "waiting for its server". An OpenVPN connection of the app has no such tunnel; for it NetworkManager's word counts, as it
+does for the app itself. Proton's kill switch is no connection. When the app's own tray icon says "disconnected" or "error", that
+counts too; it never makes a connection out of none.
+
+**The country** is shown only when the server's name says it for certain: `CH#12`, `US-NY#3`, `JP-FREE#1`, and with Secure Core the
+second one, where the traffic comes out (`CH-US#1` is the United States). A connection with another name has none.
+
+**It costs nothing at rest.** It is read on the thread that reads the network, after NetworkManager's signals. Only while the
+server's answer is missing does the panel look at the tunnel's counter again, after a quarter of a second, half a second, a second
+and so on, each time twice as long. Nothing is asked of Proton, and its files and the keyring are not read.
+
+Known limitations: if the app's tray icon is not there, a server that refuses the connection or falls silent later, with the
+network still up, is not noticed. On a computer where nothing uses the network, "waiting for its server" can stay for a while after
+it woke up. Proton's command-line program without the app shows nothing. Other VPNs are in Settings > VPN.
+
+Tests: `vpn.rs`, `proton_vpn_is_followed_by_networkmanagers_signals` in `status.rs` (a NetworkManager of the test's own, from the
+kill switch through sleep to the end), `proton_vpn_is_there_with_its_app_and_says_the_country_once_connected` in `pills.rs` and, on the
+headless compositor, `proton_vpns_state_is_on_the_bar_and_leads_to_its_app` (`packages/compositor/tests/apps.rs`).
+
 ## Idle when nothing happens
 
 No timer ticks, no program is started, nothing is looked at. The panel's short timers run only during what they are for (a
 held key, the dock's peek over a full-screen window, a drag to the notch, the dock's window list) and are dropped when it ends;
 the clock wakes on the minute (every second only while seconds show), on a wall-clock timer armed each time for the first
 minute after the time shown, and reads the time from that timer's own clock (`packages/panel/src/clock.rs`: time(2) reads a
-coarser copy a kernel tick behind it, which kept the bar a minute late); the desktops, network and Bluetooth are read again when
+coarser copy a kernel tick behind it, which kept the bar a minute late); the desktops, network, Proton VPN and Bluetooth are read again when
 the compositor or NetworkManager and BlueZ signal a change; the add-ons, the volume, the brightness and what plays
 ([FYLGJA.md](FYLGJA.md), "What is playing") wait for theirs. A program the panel starts and leaves alone (an app, a
 notification's sound) wakes it once, when it ends, to be collected (`packages/panel/src/started.rs`).

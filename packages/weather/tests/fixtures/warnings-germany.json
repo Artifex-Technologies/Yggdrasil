@@ -1,0 +1,202 @@
+{
+ "type": "FeatureCollection",
+ "features": [
+  {
+   "type": "Feature",
+   "id": "Warnungen_Gemeinden.806631012.2.49.0.0.276.0.DWD.PVW.1798740720000.3db832f6-0a50-479a-b4df-5dfee1bcf355.DEU",
+   "geometry": null,
+   "properties": {
+    "IDENTIFIER": "2.49.0.0.276.0.DWD.PVW.1798740720000.3db832f6-0a50-479a-b4df-5dfee1bcf355.DEU",
+    "STATUS": "Actual",
+    "MSGTYPE": "Alert",
+    "EVENT": "STURMBÖEN",
+    "RESPONSETYPE": "Prepare",
+    "URGENCY": "Immediate",
+    "SEVERITY": "Moderate",
+    "CERTAINTY": "Likely",
+    "ONSET": "2027-01-01T14:00:00Z",
+    "EXPIRES": "2027-01-01T17:00:00Z",
+    "DESCRIPTION": "Es treten oberhalb 600 m Sturmböen mit Geschwindigkeiten zwischen 65 km/h (18 m/s, 35 kn, Bft 8) und 85 km/h (24 m/s, 47 kn, Bft 9) anfangs aus südlicher, später aus südwestlicher Richtung auf. In Schauernähe sowie in exponierten Lagen muss mit schweren Sturmböen bis 100 km/h (28 m/s, 55 kn, Bft 10) gerechnet werden."
+   },
+   "bbox": [
+    50.5167,
+    9.8944,
+    50.6066,
+    10.062
+   ]
+  },
+  {
+   "type": "Feature",
+   "id": "Warnungen_Gemeinden.806631012.2.49.0.0.276.0.DWD.PVW.1798740720000.b92d0148-f387-4522-a552-f3bd129002bf.DEU",
+   "geometry": null,
+   "properties": {
+    "IDENTIFIER": "2.49.0.0.276.0.DWD.PVW.1798740720000.b92d0148-f387-4522-a552-f3bd129002bf.DEU",
+    "STATUS": "Actual",
+    "MSGTYPE": "Alert",
+    "EVENT": "WINDBÖEN",
+    "RESPONSETYPE": "Prepare",
+    "URGENCY": "Immediate",
+    "SEVERITY": "Minor",
+    "CERTAINTY": "Likely",
+    "ONSET": "2027-01-01T09:00:00Z",
+    "EXPIRES": "2027-01-01T14:00:00Z",
+    "DESCRIPTION": "Es treten Windböen mit Geschwindigkeiten um 55 km/h (15 m/s, 30 kn, Bft 7) anfangs aus südwestlicher, später aus südlicher Richtung auf. In exponierten Lagen muss mit Sturmböen bis 65 km/h (18 m/s, 35 kn, Bft 8) gerechnet werden."
+   },
+   "bbox": [
+    50.5167,
+    9.8944,
+    50.6066,
+    10.062
+   ]
+  },
+  {
+   "type": "Feature",
+   "id": "Warnungen_Gemeinden.806631012.2.49.0.0.276.0.DWD.PVW.1798785900000.1d6edcdf-de1c-4473-81da-035981683cf2.DEU",
+   "geometry": null,
+   "properties": {
+    "IDENTIFIER": "2.49.0.0.276.0.DWD.PVW.1798785900000.1d6edcdf-de1c-4473-81da-035981683cf2.DEU",
+    "STATUS": "Actual",
+    "MSGTYPE": "Alert",
+    "EVENT": "GLÄTTE",
+    "RESPONSETYPE": "Prepare",
+    "URGENCY": "Immediate",
+    "SEVERITY": "Minor",
+    "CERTAINTY": "Likely",
+    "ONSET": "2027-01-01T09:00:00Z",
+    "EXPIRES": "2027-01-01T14:00:00Z",
+    "DESCRIPTION": "Es besteht oberhalb 600 m Glättegefahr."
+   },
+   "bbox": [
+    50.5167,
+    9.8944,
+    50.6066,
+    10.062
+   ]
+  },
+  {
+   "type": "Feature",
+   "id": "Warnungen_Gemeinden.806631012.2.49.0.0.276.0.DWD.PVW.1798796760000.d1fad483-693b-486e-8ec9-b6a259d02e5b.DEU",
+   "geometry": null,
+   "properties": {
+    "IDENTIFIER": "2.49.0.0.276.0.DWD.PVW.1798796760000.d1fad483-693b-486e-8ec9-b6a259d02e5b.DEU",
+    "STATUS": "Actual",
+    "MSGTYPE": "Alert",
+    "EVENT": "STARKER SCHNEEFALL",
+    "RESPONSETYPE": "Prepare",
+    "URGENCY": "Immediate",
+    "SEVERITY": "Severe",
+    "CERTAINTY": "Likely",
+    "ONSET": "2027-01-01T14:00:00Z",
+    "EXPIRES": "2027-01-02T08:00:00Z",
+    "DESCRIPTION": "Es tritt im Warnzeitraum oberhalb 600 m starker Schneefall mit Mengen zwischen 10 cm und 20 cm auf. In Staulagen werden Mengen bis 30 cm erreicht. Verbreitet wird es glatt."
+   },
+   "bbox": [
+    50.5167,
+    9.8944,
+    50.6066,
+    10.062
+   ]
+  },
+  {
+   "type": "Feature",
+   "id": "Warnungen_Gemeinden.806631012.2.49.0.0.276.0.DWD.PVW.1798786500000.28b53246-3ce4-4d73-b09f-5e7bcbdf20f0.DEU",
+   "geometry": null,
+   "properties": {
+    "IDENTIFIER": "2.49.0.0.276.0.DWD.PVW.1798786500000.28b53246-3ce4-4d73-b09f-5e7bcbdf20f0.DEU",
+    "STATUS": "Actual",
+    "MSGTYPE": "Alert",
+    "EVENT": "FROST",
+    "RESPONSETYPE": "Prepare",
+    "URGENCY": "Immediate",
+    "SEVERITY": "Minor",
+    "CERTAINTY": "Likely",
+    "ONSET": "2027-01-01T09:00:00Z",
+    "EXPIRES": "2027-01-01T17:00:00Z",
+    "DESCRIPTION": "Es tritt oberhalb 600 m leichter Frost zwischen 0 °C und -2 °C auf."
+   },
+   "bbox": [
+    50.5167,
+    9.8944,
+    50.6066,
+    10.062
+   ]
+  },
+  {
+   "type": "Feature",
+   "id": "Warnungen_Gemeinden.806631012.2.49.0.0.276.0.DWD.PVW.1798797300000.4e127024-e1d4-4011-a5e4-c2917e9edd9c.DEU",
+   "geometry": null,
+   "properties": {
+    "IDENTIFIER": "2.49.0.0.276.0.DWD.PVW.1798797300000.4e127024-e1d4-4011-a5e4-c2917e9edd9c.DEU",
+    "STATUS": "Actual",
+    "MSGTYPE": "Update",
+    "EVENT": "WINDBÖEN",
+    "RESPONSETYPE": "Prepare",
+    "URGENCY": "Immediate",
+    "SEVERITY": "Minor",
+    "CERTAINTY": "Likely",
+    "ONSET": "2027-01-01T14:00:00Z",
+    "EXPIRES": "2027-01-02T05:00:00Z",
+    "DESCRIPTION": "Es treten Windböen mit Geschwindigkeiten um 55 km/h (15 m/s, 30 kn, Bft 7) anfangs aus südlicher, später aus westlicher Richtung auf. In Schauernähe sowie in exponierten Lagen muss mit Sturmböen bis 75 km/h (21 m/s, 41 kn, Bft 9) gerechnet werden."
+   },
+   "bbox": [
+    50.5167,
+    9.8944,
+    50.6066,
+    10.062
+   ]
+  },
+  {
+   "type": "Feature",
+   "id": "Warnungen_Gemeinden.806631012.2.49.0.0.276.0.DWD.PVW.1798740720000.68d7cc2f-52cb-4bb1-82d5-5d0d7e82b7a5.DEU",
+   "geometry": null,
+   "properties": {
+    "IDENTIFIER": "2.49.0.0.276.0.DWD.PVW.1798740720000.68d7cc2f-52cb-4bb1-82d5-5d0d7e82b7a5.DEU",
+    "STATUS": "Actual",
+    "MSGTYPE": "Alert",
+    "EVENT": "SCHWERE STURMBÖEN",
+    "RESPONSETYPE": "Prepare",
+    "URGENCY": "Immediate",
+    "SEVERITY": "Moderate",
+    "CERTAINTY": "Likely",
+    "ONSET": "2027-01-01T17:00:00Z",
+    "EXPIRES": "2027-01-02T05:00:00Z",
+    "DESCRIPTION": "Es treten oberhalb 600 m schwere Sturmböen mit Geschwindigkeiten zwischen 80 km/h (22 m/s, 44 kn, Bft 9) und 95 km/h (26 m/s, 51 kn, Bft 10) anfangs aus südwestlicher, später aus westlicher Richtung auf. In Schauernähe sowie in exponierten Lagen muss mit orkanartigen Böen bis 105 km/h (29 m/s, 56 kn, Bft 11) gerechnet werden."
+   },
+   "bbox": [
+    50.5167,
+    9.8944,
+    50.6066,
+    10.062
+   ]
+  },
+  {
+   "type": "Feature",
+   "id": "Warnungen_Gemeinden.806631012.2.49.0.0.276.0.DWD.PVW.1798796760000.417c24ce-122e-4e3f-a984-e6b9fe218c5b.DEU",
+   "geometry": null,
+   "properties": {
+    "IDENTIFIER": "2.49.0.0.276.0.DWD.PVW.1798796760000.417c24ce-122e-4e3f-a984-e6b9fe218c5b.DEU",
+    "STATUS": "Actual",
+    "MSGTYPE": "Alert",
+    "EVENT": "LEICHTER SCHNEEFALL",
+    "RESPONSETYPE": "Prepare",
+    "URGENCY": "Immediate",
+    "SEVERITY": "Minor",
+    "CERTAINTY": "Likely",
+    "ONSET": "2027-01-01T13:00:00Z",
+    "EXPIRES": "2027-01-02T08:00:00Z",
+    "DESCRIPTION": "Es tritt im Warnzeitraum oberhalb 400 m leichter Schneefall mit Mengen bis 5 cm auf. In Staulagen werden Mengen bis 10 cm erreicht. Verbreitet wird es glatt."
+   },
+   "bbox": [
+    50.5167,
+    9.8944,
+    50.6066,
+    10.062
+   ]
+  }
+ ],
+ "totalFeatures": 8,
+ "numberMatched": 8,
+ "numberReturned": 8,
+ "timeStamp": "2027-01-01T11:51:56.907Z",
+ "crs": null
+}
