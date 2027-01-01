@@ -27,11 +27,10 @@ pub fn now(mut restart: Command, why: &Why, ctx: &egui::Context) {
 fn not_restarted(ask: impl Fn() -> Answer, restart: impl FnOnce() -> bool, refused: impl Fn() -> String) -> Option<String> {
     match ask() {
         Answer::Held(held) => {
-            let done = if held.len() > 1 { "all of that is" } else { "it is" };
-            Some(format!("Not restarted. {} Press Restart now again when {done} done.", hold::says(&held)))
+            Some(format!("Couldn't restart yet. {} Press Restart now again when {}.", hold::says(&held), hold::finished(&held)))
         }
         _ if restart() => None,
-        _ => Some(format!("Not restarted. {}", refused())),
+        _ => Some(format!("Couldn't restart. {}", refused())),
     }
 }
 
@@ -51,17 +50,17 @@ mod tests {
                 tries.set(tries.get() + 1);
                 goes
             };
-            not_restarted(|| answer.clone(), run, || "The system refused it.".into())
+            not_restarted(|| answer.clone(), run, || "The system didn't allow it.".into())
         };
         assert_eq!(
             press(Answer::Held(vec![update.clone()]), true).unwrap(),
-            "Not restarted. Updates in progress. 3 of 9 are done. Press Restart now again when it is done."
+            "Couldn't restart yet. Updates in progress. 3 of 9 complete. Press Restart now again when the updates are finished."
         );
-        assert!(press(Answer::Held(vec![update, copy]), true).unwrap().ends_with("when all of that is done."));
+        assert!(press(Answer::Held(vec![update, copy]), true).unwrap().ends_with("when they're finished."));
         assert_eq!(tries.get(), 0);
         // (a logind that does not answer keeps nobody in the live system)
         assert_eq!([Answer::Free, Answer::Silent].map(|a| press(a, true)), [None, None]);
-        assert_eq!(press(Answer::Free, false).unwrap(), "Not restarted. The system refused it.");
+        assert_eq!(press(Answer::Free, false).unwrap(), "Couldn't restart. The system didn't allow it.");
         assert_eq!(tries.get(), 3);
     }
 }

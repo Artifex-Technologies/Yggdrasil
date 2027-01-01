@@ -55,18 +55,25 @@ impl Hold {
     pub fn says(&self) -> String {
         match (self.update, self.who.as_str(), self.why.as_str()) {
             (true, ..) => ["Updates in progress.", &self.how_far()].join(" ").trim_end().to_string(),
-            (_, "", "") => "A program keeps the computer on.".into(),
-            (_, who, "") => format!("{who} keeps the computer on."),
-            (_, "", why) => format!("A program keeps the computer on: \"{why}\"."),
-            (_, who, why) => format!("{who} keeps the computer on: \"{why}\"."),
+            (_, _, "") => ended(&format!("Waiting for {}", self.name("an app"))),
+            (_, _, why) => format!("{}: {}", self.name("An app"), ended(why)),
         }
     }
 
-    /// "61 of 290 are done.", or nothing when it is not known.
+    /// Who holds, or `none` where it gave no name.
+    fn name<'a>(&'a self, none: &'a str) -> &'a str {
+        if self.who.is_empty() {
+            none
+        } else {
+            &self.who
+        }
+    }
+
+    /// "61 of 290 complete.", or nothing when it is not known.
     pub fn how_far(&self) -> String {
         match self.far {
-            Some((done, all)) if done < all => format!("{done} of {all} are done."),
-            Some(_) => "The last steps are left.".into(),
+            Some((done, all)) if done < all => format!("{done} of {all} complete."),
+            Some(_) => "Finishing up.".into(),
             None => String::new(),
         }
     }
@@ -82,18 +89,55 @@ pub fn says(held: &[Hold]) -> String {
 pub fn others(held: &[Hold]) -> String {
     match held {
         [] | [_] => String::new(),
-        [_, h] if h.who.is_empty() => "Another program keeps the computer on too.".into(),
-        [_, h] => format!("{} keeps the computer on too.", h.who),
-        _ => format!("{} other programs keep the computer on too.", held.len() - 1),
+        [_, h] => ended(&format!("Also waiting for {}", h.name("another app"))),
+        _ => format!("Also waiting for {} other apps.", held.len() - 1),
     }
 }
 
-/// What holds, for a box: its title, and what stands under that.
-pub fn titled(held: &[Hold]) -> (&'static str, String) {
+/// A program's own words as a sentence: with one full stop at the end, and none after words that were cut short or that end with
+/// another mark (the Chinese and the Arabic ones too).
+pub fn ended(words: &str) -> String {
+    match words.trim_end_matches(['.', ' ', ':', ',', ';']) {
+        words if words.ends_with(['\u{2026}', '!', '?', '\u{3002}', '\u{ff01}', '\u{ff1f}', '\u{61f}']) => words.to_string(),
+        words => format!("{words}."),
+    }
+}
+
+/// A sentence with a capital letter at its start, but a name such as "iPhone" as it is written.
+fn capital(sentence: &str) -> String {
+    let mut letters = sentence.chars();
+    match letters.next() {
+        Some(first) if !sentence.split(' ').next().unwrap_or_default().contains(char::is_uppercase) => {
+            first.to_uppercase().chain(letters).collect()
+        }
+        _ => sentence.to_string(),
+    }
+}
+
+/// How many programs a box names before it counts the rest, and how many letters each may say then.
+const NAMED: usize = 3;
+const EACH: usize = 60;
+
+/// What holds, for a box: its title, and what stands under that. (No verb follows a program's name: "Files is" reads as a mistake, and
+/// "Files are" as another thing.)
+pub fn titled(held: &[Hold]) -> (String, String) {
     match held {
-        [h, ..] if h.update => ("Updates in progress", [h.how_far(), others(held)].join(" ").trim().to_string()),
-        [_, _, ..] => ("Programs are still busy", says(held)),
-        _ => ("A program is still busy", says(held)),
+        [h, ..] if h.update => ("Updates in progress".into(), [h.how_far(), others(held)].join(" ").trim().to_string()),
+        [h] => {
+            let why = if h.why.is_empty() { String::new() } else { capital(&ended(&h.why)) };
+            (format!("Waiting for {}", h.name("an app")), why)
+        }
+        _ => {
+            let one = |h: &Hold| match plain(&h.why, EACH) {
+                why if why.is_empty() => ended(h.name("An app")),
+                why => Hold { why, ..h.clone() }.says(),
+            };
+            let mut all: Vec<String> = held.iter().take(NAMED).map(one).collect();
+            if held.len() > NAMED {
+                all.push(format!("And {} more.", held.len() - NAMED));
+            }
+            (format!("Waiting for {} apps", held.len()), all.join(" "))
+        }
     }
 }
 
@@ -122,7 +166,7 @@ impl Note {
         if self.command.is_empty() {
             return String::new();
         }
-        format!("{before}To repair it, run this in a terminal:{between}{}{after}", self.command)
+        format!("{before}{TO_FIX}{between}{}{after}", self.command)
     }
 
     /// The words of the operating system's JSON object. None when it is none, or has not all of them.
@@ -133,6 +177,9 @@ impl Note {
         Some(Note { title: words("title", 80)?, text: words("text", 1000)?, command })
     }
 }
+
+/// What stands before the command that repairs it.
+pub const TO_FIX: &str = "To fix this, run this command in a terminal:";
 
 /// What an update left to repair.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -146,7 +193,7 @@ impl Left {
     /// What stands under its title in a notice, which may show no more than the first lines: whether this computer may be switched off,
     /// then the command, then the rest.
     pub fn body(&self) -> String {
-        let first = if self.may_restart { "This computer starts all the same." } else { "Do not restart or switch off yet." };
+        let first = if self.may_restart { "You can still restart." } else { "Don't restart or shut down yet." };
         format!("{first} {}{}", self.note.repair("", " ", "\n"), self.note.text)
     }
 }
@@ -184,8 +231,8 @@ fn left_at(file: &Path, owner: u32) -> Option<Left> {
         return Some(Left { note, may_restart: json.as_deref().is_some_and(may_restart) });
     }
     let unread = Note {
-        title: "This computer may not start again".into(),
-        text: "The last update left something to repair, and the note that says what cannot be read.".into(),
+        title: "Your computer might not start".into(),
+        text: "The last update didn't finish correctly, and its details couldn't be read.".into(),
         command: String::new(),
     };
     // (it may have gone while it was read)
@@ -213,22 +260,37 @@ impl Answer {
         match self {
             Answer::Held(held) => says(held),
             Answer::Broken(note) => note.says(),
-            Answer::Free => "The system refused it.".into(),
-            Answer::Silent => "The system does not answer.".into(),
+            Answer::Free => "The system didn't allow it.".into(),
+            Answer::Silent => NOT_RESPONDING.into(),
         }
     }
 }
 
-/// What happens to a call that waits (`reboot`, `poweroff`, `hibernate` or a log-out) once nothing holds any more: one program, or
-/// `several`.
-pub fn when_done(verb: &str, several: bool) -> String {
-    let then = match verb {
-        "reboot" => "The computer restarts",
-        "poweroff" => "The computer shuts down",
-        "hibernate" => "The computer hibernates",
-        _ => "You are logged out",
-    };
-    format!("{then} when {} done.", if several { "all of that is" } else { "it is" })
+/// What is said where logind gives no answer.
+pub const NOT_RESPONDING: &str = "The system isn't responding.";
+
+/// What happens to a call that waits (`reboot`, `poweroff`, `hibernate` or a log-out) once nothing in `held` holds any more.
+pub fn when_done(verb: &str, held: &[Hold]) -> String {
+    format!("{} when {}.", goes(verb), finished(held))
+}
+
+/// What a call does, before a time.
+pub fn goes(verb: &str) -> &'static str {
+    match verb {
+        "reboot" => "Your computer will restart",
+        "poweroff" => "Your computer will shut down",
+        "hibernate" => "Your computer will hibernate",
+        _ => "You'll be logged out",
+    }
+}
+
+/// "it's finished", after "when" or "once": what holds.
+pub fn finished(held: &[Hold]) -> &'static str {
+    match held {
+        [h] if h.update => "the updates are finished",
+        [] | [_] => "it's finished",
+        _ => "they're finished",
+    }
 }
 
 /// What stands in the way of `what` now.
@@ -355,6 +417,8 @@ fn holds(list: &str, what: What, far: impl Fn() -> Option<(u32, u32)>) -> Option
         What::Sleep => "sleep",
         What::PowerButton => "handle-power-key",
     };
+    // (words without a letter or a digit say nothing)
+    let said = |text: &str, max| Some(plain(text, max)).filter(|t| t.contains(char::is_alphanumeric)).unwrap_or_default();
     let mut held = entries
         .iter()
         .filter(|e| e[3] == "block" && e[0].split(':').any(|w| w == name))
@@ -362,7 +426,7 @@ fn holds(list: &str, what: What, far: impl Fn() -> Option<(u32, u32)>) -> Option
             let uid = e[4].parse().ok()?;
             let update = uid == 0 && e[1] == UPDATE;
             let far = if update { far() } else { None };
-            Some(Hold { who: plain(&e[1], 60), why: plain(&e[2], 160), uid, update, far })
+            Some(Hold { who: said(&e[1], 60), why: said(&e[2], 160), uid, update, far })
         })
         .collect::<Option<Vec<Hold>>>()?;
     held.sort_by_key(|h| !h.update);
@@ -535,8 +599,8 @@ mod tests {
         let held = shutdown(&[copy, UPDATING]);
         assert_eq!(held.len(), 2);
         assert!(held[0].update && !held[1].update);
-        assert_eq!(held[0].says(), "Updates in progress. 61 of 290 are done.");
-        assert_eq!(held[1].says(), "Minos keeps the computer on: \"Copying 3 files\".");
+        assert_eq!(held[0].says(), "Updates in progress. 61 of 290 complete.");
+        assert_eq!(held[1].says(), "Minos: Copying 3 files.");
         assert_eq!(held[1].far, None, "how far the update is says nothing about a copy");
         // another account's program may call itself the same: it is not the update
         let same = shutdown(&[r#""shutdown" "Software update" "x" "block" 1000 99"#]);
@@ -575,7 +639,7 @@ mod tests {
         assert_eq!(plain(" \u{202e}a\u{2066}\u{200f}b\r\n\0c ", 10), "ab c");
         assert_eq!(plain("run0 re\u{ad}pair", 20), "run0 repair", "a hyphen that is there only where a line breaks");
         // no name and no reason
-        assert_eq!(shutdown(&[r#""shutdown" "" " " "block" 1000 5"#])[0].says(), "A program keeps the computer on.");
+        assert_eq!(shutdown(&[r#""shutdown" "" " " "block" 1000 5"#])[0].says(), "Waiting for an app.");
     }
 
     #[test]
@@ -606,16 +670,46 @@ mod tests {
     #[test]
     fn everybody_who_holds_is_counted_once() {
         let (copy, backup) = (r#""shutdown" "Minos" "Copying" "block" 1000 99"#, r#""shutdown" "Backup" "Saving" "block" 0 12"#);
-        assert_eq!(says(&shutdown(&[copy, copy])), "Minos keeps the computer on: \"Copying\".");
-        assert_eq!(says(&shutdown(&[copy, backup])), "Minos keeps the computer on: \"Copying\". Backup keeps the computer on too.");
+        assert_eq!(says(&shutdown(&[copy, copy])), "Minos: Copying.");
+        assert_eq!(says(&shutdown(&[copy, backup])), "Minos: Copying. Also waiting for Backup.");
         let nameless = r#""shutdown" "" "x" "block" 1000 99"#;
-        assert_eq!(others(&shutdown(&[UPDATING, nameless])), "Another program keeps the computer on too.");
+        assert_eq!(others(&shutdown(&[UPDATING, nameless])), "Also waiting for another app.");
         // the same name from another account is another program
         let same = r#""shutdown" "Minos" "Copying" "block" 1001 98"#;
         let held = shutdown(&[copy, backup, same, UPDATING]);
-        assert_eq!(says(&held), "Updates in progress. 61 of 290 are done. 3 other programs keep the computer on too.");
-        assert_eq!(when_done("reboot", held.len() > 1), "The computer restarts when all of that is done.");
-        assert_eq!(when_done("logout", false), "You are logged out when it is done.");
+        assert_eq!(says(&held), "Updates in progress. 61 of 290 complete. Also waiting for 3 other apps.");
+        assert_eq!(when_done("reboot", &held), "Your computer will restart when they're finished.");
+        assert_eq!(when_done("logout", &shutdown(&[UPDATING])), "You'll be logged out when the updates are finished.");
+        assert_eq!(when_done("poweroff", &shutdown(&[copy])), "Your computer will shut down when it's finished.");
+        // one full stop, whatever the program wrote
+        for (why, shown) in [
+            ("Saving.", "Saving."),
+            ("Saving...", "Saving."),
+            ("Saving\u{2026}", "Saving\u{2026}"),
+            ("Save?", "Save?"),
+            ("Copying:", "Copying."),
+        ] {
+            assert_eq!(ended(why), shown);
+        }
+        let inc = |why: &str| shutdown(&[&format!(r#""shutdown" "Foo Inc." "{why}" "block" 1000 99"#)]);
+        assert_eq!(says(&inc("...")), "Waiting for Foo Inc.");
+        assert_eq!(super::titled(&inc("saving your work")).1, "Saving your work.");
+        assert_eq!(super::titled(&inc("iPhone backup")).1, "iPhone backup.");
+        // several with long words: each is cut, so that what comes after them is still seen
+        let long = |who: &str| format!(r#""shutdown" "{who}" "{}" "block" 1000 99"#, "why ".repeat(50));
+        let text = super::titled(&shutdown(&[&long("A"), &long("B"), &long("C"), copy])).1;
+        assert!(text.chars().count() < 210 && text.ends_with("why\u{2026} And 1 more."), "{text}");
+        // the title and what stands under it
+        let titled = |list: &[&str]| titled(&shutdown(list));
+        let pair = |title: &str, text: &str| (title.to_string(), text.to_string());
+        assert_eq!(titled(&[UPDATING, copy]), pair("Updates in progress", "61 of 290 complete. Also waiting for Minos."));
+        assert_eq!(titled(&[copy]), pair("Waiting for Minos", "Copying."));
+        assert_eq!(titled(&[nameless]), pair("Waiting for an app", "X."));
+        assert_eq!(titled(&[r#""shutdown" "Minos" "" "block" 1000 99"#]), pair("Waiting for Minos", ""));
+        assert_eq!(titled(&[copy, backup]), pair("Waiting for 2 apps", "Minos: Copying. Backup: Saving."));
+        let (third, fourth) = (r#""shutdown" "Disks" "" "block" 1000 97"#, same);
+        let many = pair("Waiting for 4 apps", "Minos: Copying. Backup: Saving. Disks. And 1 more.");
+        assert_eq!(titled(&[copy, backup, third, fourth]), many);
     }
 
     #[test]
@@ -626,15 +720,15 @@ mod tests {
             (note.title.as_str(), note.text.as_str(), note.command.as_str()),
             ("May \"not\" start ü😀", "two lines \\ é", "run0 x /y")
         );
-        assert_eq!(note.says(), "May \"not\" start ü😀. two lines \\ é To repair it, run this in a terminal: run0 x /y");
-        assert!(note.lines().ends_with(" é\nTo repair it, run this in a terminal:\n\n    run0 x /y\n"), "{}", note.lines());
+        assert_eq!(note.says(), "May \"not\" start ü😀. two lines \\ é To fix this, run this command in a terminal: run0 x /y");
+        assert!(note.lines().ends_with(" é\nTo fix this, run this command in a terminal:\n\n    run0 x /y\n"), "{}", note.lines());
         let body = |note: &Note, may_restart| Left { note: note.clone(), may_restart }.body();
-        let repair = "To repair it, run this in a terminal: run0 x /y\ntwo lines \\ é";
-        assert_eq!(body(&note, false), format!("Do not restart or switch off yet. {repair}"));
-        assert_eq!(body(&note, true), format!("This computer starts all the same. {repair}"));
+        let repair = "To fix this, run this command in a terminal: run0 x /y\ntwo lines \\ é";
+        assert_eq!(body(&note, false), format!("Don't restart or shut down yet. {repair}"));
+        assert_eq!(body(&note, true), format!("You can still restart. {repair}"));
         let unread = Note { command: String::new(), ..note };
         assert_eq!(unread.says(), "May \"not\" start ü😀. two lines \\ é");
-        assert_eq!(body(&unread, false), "Do not restart or switch off yet. two lines \\ é");
+        assert_eq!(body(&unread, false), "Don't restart or shut down yet. two lines \\ é");
         for odd in [
             "",
             "{}",
@@ -724,7 +818,7 @@ mod tests {
             assert_eq!(far(odd), None, "{odd}");
         }
         let says = |far| Hold { who: UPDATE.into(), why: String::new(), uid: 0, update: true, far }.says();
-        assert_eq!(says(Some((3, 3))), "Updates in progress. The last steps are left.");
+        assert_eq!(says(Some((3, 3))), "Updates in progress. Finishing up.");
         assert_eq!(says(None), "Updates in progress.");
     }
 }

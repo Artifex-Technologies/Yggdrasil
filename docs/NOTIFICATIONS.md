@@ -315,17 +315,17 @@ and Storage itself for another drive; a click on the notification does the same.
 
 ## In an older version
 When the computer was started into a restore point, from the boot menu or with **Start once…** in Settings > Restore points, nothing
-else on the screen says so. So the panel does after the sign-in (`packages/panel/src/older.rs`): "You are in an older version", the
-day it is from, that programs installed and system settings changed there are gone after a restart, and that my own files are
-kept. Where the home folder is part of the layer in memory, it begins with the files saved there being gone too. "The next start is
-the normal system again." is said only where the boot loader makes that certain.
+else on the screen says so. So the panel does after the sign-in (`packages/panel/src/older.rs`): "You're using a restore point", the
+day it is from, that apps installed and system settings changed there will be lost at the restart, and that my personal files are
+kept. Where the home folder is part of the layer in memory, it begins with the files saved there being lost too. "The next restart
+takes you back to your normal system." is said only where the boot loader makes that certain.
 - It stays on screen until it is answered, and comes once in a session. **Restart** is the start menu's, with its countdown.
   **Later** closes it. A click beside the buttons does nothing. Settings > Restore points says the same as the notice.
 - The notice comes from the panel of the older version. A restore point from before this version of Yggdrasil has none that knows of
   it, so there it does not come, and Settings there does not say it either.
 - The list of notifications is in the home folder, which the normal system has too. A notice left there goes when the panel starts.
 - The day is written as my region writes it. Where the operating system does not say when the restore point was taken
-  ([INTEGRATIONS.md](INTEGRATIONS.md), "recovery"), it says "This is an earlier state of the system."
+  ([INTEGRATIONS.md](INTEGRATIONS.md), "recovery"), it says "This is an earlier version of your system."
 
 ![The notice in an older version](../assets/screenshots/older-version.png)
 
@@ -336,11 +336,11 @@ update left to do"), and **Show in Agora** on the first two opens it.
 - **An update that has to be repaired before the next restart.** The operating system leaves a note when an update went wrong in that
   way ([CONTRACTS.md](CONTRACTS.md), `/run/labyrinth-update-problem.json`): "This computer may not start again", "An update was cut
   short", or any other title. Every note is told so, except one that says itself that this computer starts all the same. It comes as a
-  critical notification as soon as that update has ended, and again at each sign-in until it is repaired. It begins with "Do not
-  restart or switch off yet." and the command that repairs it, since a pop-up shows three lines; the note's own text follows. It stays
+  critical notification as soon as that update has ended, and again at each sign-in until it is repaired. It begins with "Don't
+  restart or shut down yet." and the command that repairs it, since a pop-up shows three lines; the note's own text follows. It stays
   on screen until I close it or it is repaired, also behind the lock screen. Closed with its x it stays in the list, with its button.
 - **Some start-up files are not finished**, and the note says that this computer starts without them: an ordinary notification, once,
-  with "This computer starts all the same." and the command that makes them. The operating system writes that note anew some seconds
+  with "You can still restart." and the command that makes them. The operating system writes that note anew some seconds
   after each start, for as long as it is so: the panel waits up to 10 minutes after a start before it takes a missing note for the end
   of it.
 - **"Restart to finish the update"**, a question with **Restart** and **Later**. It comes once for each running kernel that is not

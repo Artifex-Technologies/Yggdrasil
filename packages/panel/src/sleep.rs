@@ -23,7 +23,14 @@ pub fn go(verb: &'static str) {
             },
         };
         let _ = Command::new("notify-send")
-            .args(["-a", "Desktop", "-i", "dialog-information", "The computer stays awake", &why])
+            .args([
+                "-a",
+                "Desktop",
+                "-i",
+                "dialog-information",
+                if verb == "hibernate" { "Couldn't hibernate" } else { "Couldn't go to sleep" },
+                &why,
+            ])
             .stdin(Stdio::null())
             .status();
     });

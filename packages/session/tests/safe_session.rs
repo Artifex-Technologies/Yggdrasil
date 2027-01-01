@@ -364,7 +364,7 @@ const NOTE: &str = r#"{"command":"run0 labyrinth-package-hold repair","packages"
 /// there. With a logind that does not answer it says that, and not that nothing holds.
 #[test]
 fn a_restart_from_the_console_that_an_update_holds_says_so() {
-    for (name, why) in [("menu-held", "Updates in progress."), ("menu-silent", "The system does not answer.")] {
+    for (name, why) in [("menu-held", "Updates in progress."), ("menu-silent", "The system isn't responding.")] {
         let w = World::new(name, true);
         w.write("holds", "a(ssssuu) 1 \"shutdown:sleep\" \"Software update\" \"Busy\" \"block\" 0 4711\n");
         if name == "menu-silent" {
@@ -374,7 +374,7 @@ fn a_restart_from_the_console_that_an_update_holds_says_so() {
         }
         let text = menu(&w, b"5\nq\n");
         assert_eq!(w.log("power"), ["reboot"]);
-        assert!(text.contains(&format!("Not restarted. {why}\n")), "{text}");
+        assert!(text.contains(&format!("Couldn't restart. {why}\n")), "{text}");
         assert_eq!(text.matches("Your choice: ").count(), 2, "the menu stays: {text}");
     }
 }
@@ -386,7 +386,7 @@ fn a_restart_from_the_console_asks_after_an_update_that_broke_off() {
     w.write("note.json", NOTE);
     let text = menu(&w, b"5\n\nq\n");
     let words = "This computer may not start again. The last update did not finish what linux starts with.\n\
-                 To repair it, run this in a terminal:\n\n    run0 labyrinth-package-hold repair\n\n\
+                 To fix this, run this command in a terminal:\n\n    run0 labyrinth-package-hold repair\n\n\
                  Type yes to restart all the same: ";
     assert!(text.contains(words), "{text}");
     assert!(w.log("power").is_empty() && text.matches("Your choice: ").count() == 2, "{text}");
@@ -395,7 +395,7 @@ fn a_restart_from_the_console_asks_after_an_update_that_broke_off() {
     // refused for another reason than the note
     w.tool("bin", "fake-power", "#!/bin/sh\nexit 1\n");
     let text = menu(&w, b"5\nyes\nq\n");
-    assert!(text.contains("Not restarted. The system refused it.\n"), "{text}");
+    assert!(text.contains("Couldn't restart. The system didn't allow it.\n"), "{text}");
 }
 
 /// With "Connect before sign-in" off, Heimdall's gate holds networking off until a sign-in and switches it on a moment

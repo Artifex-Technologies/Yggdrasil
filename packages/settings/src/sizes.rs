@@ -1051,19 +1051,19 @@ fn more() -> Vec<(&'static str, Page, &'static str, &'static str, Setup)> {
             }));
             r.app.weather_answered(Err("The weather did not answer.".into()));
         }),
-        ("system", Page::Restore, "not allowed", "Allow", |r| {
+        ("system", Page::Restore, "not allowed", "Get access", |r| {
             let view = r.app.data.restore.as_mut().expect("it is read");
             (view.state, view.once.chosen) = (crate::restore::State::NoPermission, Some(41));
         }),
-        ("system", Page::Restore, "one to be started once", "The start may ask for the disk's password", |r| press(r, &["Start once…"])),
-        ("system", Page::Restore, "one is chosen for the next start", "Take back", |r| {
+        ("system", Page::Restore, "one to be started once", "You may be asked for your disk password", |r| press(r, &["Start once…"])),
+        ("system", Page::Restore, "one is chosen for the next restart", "Starting from a restore point", |r| {
             r.app.data.restore.as_mut().expect("it is read").once.chosen = Some(41);
         }),
-        ("system", Page::Restore, "none can be started now", "None can be started once right now", |r| {
-            let why = "A hibernated system is waiting to come back, and an older version could damage its files.";
+        ("system", Page::Restore, "none can be started now", "Start once isn't available right now", |r| {
+            let why = "Your computer was hibernated and hasn't resumed yet. Starting an older version now could damage your files.";
             r.app.data.restore.as_mut().expect("it is read").once.why = Some(why.into());
         }),
-        ("system", Page::Restore, "in an older version", "You are in an older version", |r| {
+        ("system", Page::Restore, "in an older version", "You're using a restore point", |r| {
             let older = yggdrasil_conf::older::Older { taken: Some(1_798_484_709), home_stays: false, normal_next: true };
             r.app.data.restore.as_mut().expect("it is read").older = Some(older);
         }),
@@ -1938,10 +1938,11 @@ fn once_child() {
         return;
     }
     const BUTTON: &str = "Start once\u{2026}";
-    const CHOSEN: &str = "An older version is chosen";
+    const CHOSEN: &str = "Starting from a restore point";
     let ctx = context();
     let shows = |r: &mut Rig, name: &str| r.look().things.iter().any(|(_, t)| t.name == name);
-    let line = |r: &mut Rig| r.look().things.iter().any(|(_, t)| t.name.contains("cannot be started with a desktop"));
+    let line =
+        |r: &mut Rig| r.look().things.iter().any(|(_, t)| t.name.starts_with("Start once is only available for some restore points."));
     let mut r = Rig::new(&ctx, Page::Restore, None);
     r.size = SIZES[0];
     r.frames(3);
@@ -1973,7 +1974,7 @@ fn once_child() {
     r.app.rewind(Page::Restore);
     assert_eq!(r.app.once_ask, None);
     r.app.once_ask = Some(41);
-    r.app.data.restore.as_mut().unwrap().once.why = Some("An update waits for its restart.".into());
+    r.app.data.restore.as_mut().unwrap().once.why = Some("An update is waiting for a restart.".into());
     r.frames(3);
     assert!(r.app.once_ask.is_none() && !shows(&mut r, "Restart"));
     // one is chosen: the line under the list would be untrue
@@ -1981,7 +1982,7 @@ fn once_child() {
     r.size = SIZES[0];
     r.app.data.restore.as_mut().unwrap().once.chosen = Some(41);
     r.frames(3);
-    assert!(shows(&mut r, CHOSEN) && shows(&mut r, "Take back") && !line(&mut r));
+    assert!(shows(&mut r, CHOSEN) && shows(&mut r, "Cancel") && !line(&mut r));
     println!("DONE");
 }
 
@@ -1993,10 +1994,10 @@ fn not_allowed_child() {
     }
     let mut r = Rig::new(&context(), Page::Restore, None);
     let there: Vec<String> = r.look().things.into_iter().map(|(_, t)| t.name).collect();
-    for name in ["Allow me\u{2026}", "An older version is chosen", "Take back"] {
+    for name in ["Get access\u{2026}", "Starting from a restore point", "Cancel"] {
         assert!(there.iter().any(|t| t == name), "no {name}: {there:?}");
     }
-    assert!(there.iter().any(|t| t.starts_with("Restore point 41. At the next start only")), "{there:?}");
+    assert!(there.iter().any(|t| t.starts_with("Restore point 41. Applies only the next time your computer starts")), "{there:?}");
     println!("DONE");
 }
 

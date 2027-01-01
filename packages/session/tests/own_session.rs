@@ -293,8 +293,11 @@ fn a_restart_that_an_update_holds_up_happens_when_the_update_is_done() {
     done.join().unwrap();
     assert_eq!(code, 0);
     assert_eq!(w.log("power"), ["reboot", "reboot"], "refused, waited for without asking again and again, and then done");
-    assert_eq!(w.journal("waits"), ["-t yggdrasil-compositor-session echo reboot waits: Updates in progress. 61 of 290 are done."]);
-    assert!(shown.contains("Updates in progress. 61 of 290 are done. The computer restarts when it is done."), "{shown}");
+    assert_eq!(w.journal("waits"), ["-t yggdrasil-compositor-session echo reboot waits: Updates in progress. 61 of 290 complete."]);
+    assert!(
+        shown.contains("Updates in progress. 61 of 290 complete. Your computer will restart when the updates are finished."),
+        "{shown}"
+    );
 }
 
 /// logind says nothing for a while in the middle of the update (it hangs, or the disk is too busy for busctl), or what comes is cut
@@ -410,8 +413,8 @@ fn a_logind_that_never_answers_is_not_waited_for_without_end() {
     let (code, shown) = w.run_shown(&[("YGGDRASIL_HOLD_PATIENCE", Path::new("6"))]);
     assert_eq!(code, 0);
     assert!((2..=4).contains(&w.log("power").len()), "{:?}", w.log("power"));
-    assert!(shown.contains("The system does not answer. Trying again."), "{shown}");
-    assert!(shown.contains("The system does not answer. The computer stays on."), "{shown}");
+    assert!(shown.contains("The system isn't responding. Trying again."), "{shown}");
+    assert!(shown.contains("The system isn't responding. Your computer stays on."), "{shown}");
 }
 
 /// The note is there when the hold goes: the computer stays on, and the console says what the note says and how to repair it, the
@@ -430,15 +433,15 @@ fn an_update_that_broke_off_is_not_followed_by_a_restart() {
     let (code, shown) = w.run_shown(&[("YGGDRASIL_HOLD_PATIENCE", Path::new("1"))]);
     done.join().unwrap();
     assert_eq!((code, w.log("power").len()), (0, 1), "{shown}");
-    assert!(shown.contains("Updates in progress. The computer restarts when it is done."), "{shown}");
+    assert!(shown.contains("Updates in progress. Your computer will restart when the updates are finished."), "{shown}");
     let words = "This computer may not start again. The last update did not finish what linux starts with.";
     assert!(
         shown.contains(&format!(
-            "{words}\nTo repair it, run this in a terminal:\n\n    run0 labyrinth-package-hold repair\n\nThe computer stays on."
+            "{words}\nTo fix this, run this command in a terminal:\n\n    run0 labyrinth-package-hold repair\n\nYour computer stays on."
         )),
         "{shown}"
     );
-    let given_up = format!("reboot given up: {words} To repair it, run this in a terminal: run0 labyrinth-package-hold repair");
+    let given_up = format!("reboot given up: {words} To fix this, run this command in a terminal: run0 labyrinth-package-hold repair");
     assert_eq!(w.journal(&given_up).len(), 1, "{:?}", w.log("systemd-cat"));
 }
 
@@ -460,7 +463,7 @@ fn a_note_that_comes_while_logind_is_silent_is_not_followed_by_a_restart() {
     done.join().unwrap();
     assert_eq!(code, 0);
     assert!(!w.dir.join("log/done").exists(), "restarted in spite of the note: {shown}");
-    assert!(shown.contains("The system does not answer. Trying again.") && shown.contains("may not start again"), "{shown}");
+    assert!(shown.contains("The system isn't responding. Trying again.") && shown.contains("may not start again"), "{shown}");
 }
 
 /// Restart anyway was chosen where it could be asked, before the session ended: nothing refuses it, and it is not asked again.
@@ -489,7 +492,7 @@ fn a_restart_chosen_in_spite_of_the_note_happens_after_a_short_hold_too() {
     let (code, shown) = w.run_shown(&[("YGGDRASIL_HOLD_PATIENCE", Path::new("60"))]);
     done.join().unwrap();
     assert_eq!((code, w.log("power").len()), (0, 2), "{shown}");
-    assert!(shown.contains("Backup keeps the computer on") && !shown.contains("may not start again"), "{shown}");
+    assert!(shown.contains("Backup: ") && !shown.contains("may not start again"), "{shown}");
 
     let w = World::new("in-spite-refused");
     w.plan(0, Some("reboot\n"));
@@ -498,7 +501,7 @@ fn a_restart_chosen_in_spite_of_the_note_happens_after_a_short_hold_too() {
     w.tool("fake-power", &format!("#!/bin/sh\necho x >> {l}/power\n[ $(wc -l < {l}/power) -gt 1 ]\n", l = l.display()));
     let (code, shown) = w.run_shown(&[("YGGDRASIL_HOLD_PATIENCE", Path::new("3"))]);
     assert_eq!((code, w.log("power").len()), (0, 2), "{shown}");
-    assert!(!shown.contains("The computer stays on"), "{shown}");
+    assert!(!shown.contains("Your computer stays on"), "{shown}");
 }
 
 /// An update that began since then may have written it anew, with the same words.
@@ -516,7 +519,7 @@ fn a_note_that_was_answered_counts_again_after_another_update() {
     let (code, shown) = w.run_shown(&[("YGGDRASIL_HOLD_PATIENCE", Path::new("1"))]);
     done.join().unwrap();
     assert_eq!((code, w.log("power").len()), (0, 1), "{shown}");
-    assert!(shown.contains("may not start again") && shown.contains("The computer stays on."), "{shown}");
+    assert!(shown.contains("may not start again") && shown.contains("Your computer stays on."), "{shown}");
 }
 
 #[test]
@@ -526,9 +529,9 @@ fn another_programs_hold_and_a_refusal_without_one_are_not_waited_for_without_en
     w.holds("Mi\\033[2Jnos", 1000);
     let (code, shown) = w.run_shown(&[("YGGDRASIL_HOLD_PATIENCE", Path::new("4"))]);
     assert_eq!((code, w.log("power").len()), (0, 1));
-    assert_eq!(w.journal("poweroff waits: Mi [2Jnos keeps the computer on: \"Busy\".").len(), 1, "{:?}", w.log("systemd-cat"));
+    assert_eq!(w.journal("poweroff waits: Mi [2Jnos: Busy.").len(), 1, "{:?}", w.log("systemd-cat"));
     assert_eq!(w.journal("poweroff given up").len(), 1);
-    assert!(shown.contains("The computer shuts down when it is done.") && !shown.contains("\u{1b}[2J"), "{shown}");
+    assert!(shown.contains("Your computer will shut down when it's finished.") && !shown.contains("\u{1b}[2J"), "{shown}");
     // refused, and nothing that logind names holds it (polkit, or no logind at all): a few tries, then a line
     let w = World::new("refused");
     w.plan(0, Some("poweroff\n"));

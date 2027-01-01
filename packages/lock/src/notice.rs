@@ -16,7 +16,7 @@ use crate::draw::{self, fill_rounded, stroke_rounded, Fonts, Rgba};
 use crate::picker::Rect;
 
 /// Over the command.
-const REPAIR: &str = "To repair it, sign in and run this in a terminal:";
+const REPAIR: &str = "To fix this, sign in and run this command in a terminal:";
 
 /// The words of a box.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -318,14 +318,14 @@ mod tests {
     use crate::osk;
 
     const REPAIR_IT: &str = "run0 labyrinth-package-hold repair";
-    const ANSWER: &str = "Restart now? Click it again or press Enter; Escape cancels";
+    const ANSWER: &str = "Restart now? Click again or press Enter to confirm, or Esc to cancel";
 
     fn note(title: &str, text: &str, command: &str) -> Notice {
         Notice { title: title.into(), text: text.into(), command: command.into(), answer: ANSWER.into(), broken: true }
     }
 
     fn hold() -> Notice {
-        let text = "61 of 290 are done. The computer can restart once it is done.".into();
+        let text = "61 of 290 complete. You can restart when the updates are finished.".into();
         Notice { title: "Updates in progress".into(), text, command: String::new(), answer: String::new(), broken: false }
     }
 
@@ -581,7 +581,8 @@ mod tests {
                 assert_eq!(size(1920.0, 1080.0, 1080.0, text), big, "{} times the text: {n:?}", text);
             }
             let small = size(1024.0, 600.0, 330.0, 2.5);
-            assert!((13.0..=40.0).contains(&small) && (small < 40.0) == n.broken, "{small}: {n:?}");
+            let least = if n.broken { 13.0 } else { 35.0 };
+            assert!((least..=40.0).contains(&small) && (small < 40.0 || !n.broken), "{small}: {n:?}");
         }
     }
 

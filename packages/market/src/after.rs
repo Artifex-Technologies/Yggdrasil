@@ -58,7 +58,7 @@ impl After {
                     return;
                 }
                 ui.add_space(4.0);
-                ui.label(RichText::new("To repair it, run this in a terminal:").size(12.5));
+                ui.label(RichText::new("To fix this, run this command in a terminal:").size(12.5));
                 let button = crate::wide(ui, "Copy") + 2.0 * ui.spacing().button_padding.x;
                 crate::beside(ui, RichText::new(&note.command).monospace(), button, |ui| {
                     if ui.small_button("Copy").clicked() {
@@ -188,7 +188,7 @@ pub mod tests {
     fn a_computer_that_may_not_start_again_shows_the_repair() {
         let after = after(Some(("run0 made-up repair", false)), false);
         let shown = words(&after);
-        let repair = "To repair it, run this in a terminal:";
+        let repair = "To fix this, run this command in a terminal:";
         for text in ["Made-up title", "What happened.", NO_UPDATE, repair, "run0 made-up repair", "Copy"] {
             assert!(shown.iter().any(|t| t == text), "{text}: {shown:?}");
         }

@@ -258,12 +258,12 @@ Restart, Shut down and Log out ask first, with a countdown, and then `yggdrasil-
 session. A computer switched off in the middle of an update may not start any more, so before it closes the first window it
 asks logind whether a program holds the shutdown. Then it closes nothing yet, and a box says what is going on:
 
-- **An update** ("Updates in progress", how far it is when the operating system says so, "The computer restarts when it
-  is done."). When nothing has held for eight seconds the computer restarts by itself, so I can choose Restart and walk away. A
+- **An update** ("Updates in progress", how far it is when the operating system says so, "Your computer will restart
+  when the updates are finished."). When nothing has held for eight seconds the computer restarts by itself, so I can choose Restart and walk away. A
   notification says it at the start of those seconds, for when I went on working on another desktop. It comes once: when an
   update makes a pause between two of its parts, it comes in that pause and not again at the end.
-- **Another program** that keeps the computer on is named with its own words, cut short and without control characters. When
-  several do, the box says so.
+- **Another program** that keeps the computer on is named in the title ("Waiting for Backup"), with its own words under it, cut
+  short and without control characters. When several do, the title says how many, and the box names the first three.
 - **An update that left something to repair** is the one case that does not go on by itself: that restart may be the one that
   does not come back. Labyrinth OS leaves a note while this computer may not start again or an update was cut short
   (docs/CONTRACTS.md), and the box shows the note's own title and text, with the command that repairs it on a line that can be
@@ -284,7 +284,7 @@ asks logind whether a program holds the shutdown. Then it closes nothing yet, an
 - **Logging out** waits for an update too, whoever runs it: one started from the desktop ends with the session, and while the
   graphics libraries are half replaced the login screen cannot start, so the screen would stay black. It also waits for my own
   programs that hold the shutdown, such as a copy. What the system itself is doing goes on without the session, so that is not
-  waited for, and at the end the box speaks only of my own programs.
+  waited for, and at the end the box only says "Ready to log out".
 
 **A restart for a restore point** (Settings > Restore points, **Start once…**) is `yggdrasil-logout reboot-once`. The restore point
 was chosen for the next start before it. When that restart does not come about, because I cancel it or because logind refuses it,
@@ -294,7 +294,7 @@ the session does it, or else the next session. A restart or a shutdown that goes
 `systemctl poweroff` in a terminal, or the computer's own power button once nothing holds the computer on any more. When programs
 were changed while the restart waited, the restore point may have left the boot menu. Then the computer is not restarted, no window
 is closed, and a notification says why. A choice made in another way stays when I cancel an ordinary restart, and Settings shows it
-with **Take back**.
+with **Cancel**.
 
 **A panel that is started anew** does not end the wait. `yggdrasil-logout` leaves the panel's unit at its start: it asks my user
 manager for a unit of its own, which ends with the session. The new panel knows nothing of the restart and does nothing for it, so
@@ -342,8 +342,8 @@ What goes to sleep by itself has nobody to ask and only suspends then: the idle 
 that would come later. A battery that is almost empty (5 %) is the exception: there both hibernate all the same, since an empty
 battery ends the session for certain. The battery watch only ever suspends, so the note changes nothing for it.
 
-On a system that leaves no such note, nothing here ever asks about an update; the box says that it has ended, not that it went
-well.
+On a system that leaves no such note, nothing here ever asks about an update; "Ready to restart" means that nothing holds any more, not
+that the update went well.
 
 Tests: `packages/compositor/tests/hold.rs`, `packages/session/tests/own_session.rs`, `packages/yggdrasil-conf/tests/hold.rs`, all
 with a made-up logind and a made-up note.

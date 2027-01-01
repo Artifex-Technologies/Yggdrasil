@@ -401,7 +401,7 @@ fn power(what: &str, say: fn(&str)) -> bool {
         let mut quiet = 0;
         // (an update may be several transactions, with a moment between them in which nothing holds, and a repair is one more)
         while quiet < 2 {
-            let mut line = format!("{} {}", hold::says(&held), hold::when_done(what, held.len() > 1));
+            let mut line = format!("{} {}", hold::says(&held), hold::when_done(what, &held));
             if held[0].update {
                 other = Instant::now();
                 if heard.get().elapsed() > patience {
@@ -427,7 +427,7 @@ fn power(what: &str, say: fn(&str)) -> bool {
         Answer::Broken(note) => format!("{}\n", note.lines()),
         end => format!("{} ", end.why()),
     };
-    show(format!("{why}The computer stays on.\n"));
+    show(format!("{why}Your computer stays on.\n"));
     false
 }
 

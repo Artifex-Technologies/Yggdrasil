@@ -6438,8 +6438,8 @@ mod tests {
         // why it did not restart is on the page
         let mut done = App::new();
         done.demo("done");
-        *done.not_restarted.lock().unwrap() = Some("Not restarted. Made-up reason.".into());
-        assert!(window_says(&mut done).iter().any(|t| t == "Not restarted. Made-up reason."));
+        *done.not_restarted.lock().unwrap() = Some("Couldn't restart. Made-up reason.".into());
+        assert!(window_says(&mut done).iter().any(|t| t == "Couldn't restart. Made-up reason."));
         // outside the sample pages it restarts the computer (not run here)
         assert_eq!(App::new().restart_command().map(|c| c.get_program().to_owned()), Some("systemctl".into()));
         // Save the log
