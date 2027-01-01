@@ -5,7 +5,7 @@ use eframe::egui::{self, style::ScrollStyle, Event, RichText};
 use minos_core::devices::Device;
 use minos_core::hibernated::Doubt;
 use std::time::Duration;
-use yggdrasil_ui::smallwin;
+use yggdrasil_ui::{smallwin, theme::Palette};
 
 /// For so long nothing must have been typed or clicked before a yes counts. The pop-up can come nine seconds after the click that
 /// was to open the disk, while somebody types or clicks somewhere else.
@@ -18,7 +18,7 @@ pub struct DiskAsk {
     pub name: String,
     pub device: Device,
     doubt: Doubt,
-    /// Its first button has not had the keyboard yet.
+    /// Its button that changes nothing has not had the keyboard yet.
     fresh: bool,
     /// Since when nothing was typed or clicked, in egui's seconds, until `PAUSE` is over.
     since: Option<f64>,
@@ -48,7 +48,7 @@ impl DiskAsk {
     }
 
     /// Shows it in the middle of the window. Returns the answer once there is one: whether to open the disk all the same.
-    pub fn show(&mut self, ctx: &egui::Context) -> Option<bool> {
+    pub fn show(&mut self, ctx: &egui::Context, pal: &Palette) -> Option<bool> {
         self.pause(ctx);
         let (title, words, why, no) = match &self.doubt {
             Doubt::InUse(why) => (
@@ -72,11 +72,11 @@ impl DiskAsk {
         };
         let mut answer = None;
         // in a small window, or with large text, the words scroll and the buttons stay in sight
-        let high = smallwin::room(ctx).y - 40.0;
+        let high = smallwin::room(ctx).y - smallwin::ANSWERS;
         let shown = smallwin::window(egui::Id::unique("minos-disk-ask"), title).show(ctx, |ui| {
             // a bar shows that there is more to read, in the text's colour
             ui.spacing_mut().scroll = ScrollStyle { foreground_color: true, ..ScrollStyle::solid() };
-            egui::ScrollArea::vertical().max_height(high).show(ui, |ui| {
+            egui::ScrollArea::vertical().max_height(high).min_scrolled_height(0.0).show(ui, |ui| {
                 ui.label(RichText::new(&self.name).strong());
                 for w in words {
                     ui.add_space(4.0);
@@ -88,20 +88,10 @@ impl DiskAsk {
                 }
                 yggdrasil_ui::focus::follow(ui);
             });
-            ui.add_space(8.0);
-            ui.horizontal(|ui| {
-                if matches!(self.doubt, Doubt::Unknown(_)) && ui.button("Open anyway").clicked() && self.listens {
-                    answer = Some(true);
-                }
-                let stay = ui.button(no);
-                // it has the keyboard, also when something else had it, so an Enter too many opens nothing
-                if std::mem::take(&mut self.fresh) || crate::stop::free(ctx) {
-                    stay.request_focus();
-                }
-                if stay.clicked() {
-                    answer = Some(false);
-                }
-            });
+            // it has the keyboard, also when something else had it, so an Enter too many opens nothing
+            let stay = smallwin::quiet(no, false).focus(std::mem::take(&mut self.fresh) || crate::stop::free(ctx));
+            let open = matches!(self.doubt, Doubt::Unknown(_)).then(|| smallwin::dangerous("Open anyway", true));
+            answer = smallwin::answers(ui, pal, [Some(stay), open].into_iter().flatten()).filter(|yes| !yes || self.listens);
         });
         answer.or(shown.is_some_and(|s| s.escaped).then_some(false))
     }

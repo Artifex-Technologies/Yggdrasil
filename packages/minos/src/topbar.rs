@@ -533,10 +533,7 @@ impl PropsDlg {
                     row(ui, "Location", self.location.clone());
                 }
             });
-            ui.add_space(8.0);
-            if ui.button("Close").clicked() {
-                close = true;
-            }
+            close = smallwin::answers(ui, pal, [smallwin::quiet("Close", ())]).is_some();
         });
         open && !close
     }

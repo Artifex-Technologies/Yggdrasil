@@ -59,34 +59,27 @@ impl Renames {
         let shown = smallwin::window(egui::Id::unique("minos-renames"), format!("Rename {}", items_word(self.items.len())))
             .width(620.0)
             .show(ctx, |ui| {
-                egui::ScrollArea::vertical().max_height((high - 40.0).max(60.0)).show(ui, |ui| {
+                egui::ScrollArea::vertical().max_height((high - smallwin::ANSWERS).max(60.0)).show(ui, |ui| {
                     self.fields(ui);
                     self.make();
                     ui.add_space(6.0);
                     self.list(ui, pal, (high - 260.0).clamp(90.0, 260.0));
                 });
                 self.make();
-                ui.add_space(8.0);
                 let (other, bad) = self.counts();
                 let ready = other > 0 && bad == 0 && self.there.is_some();
-                ui.horizontal(|ui| {
-                    let enter = ui.input(|i| i.key_pressed(egui::Key::Enter)) && crate::stop::free(ctx);
-                    if ui.add_enabled(ready, egui::Button::new("Rename")).clicked() || (enter && ready) {
-                        answer = Some(Answer::Rename);
-                    }
-                    if ui.button("Cancel").clicked() {
-                        answer = Some(Answer::Cancel);
-                    }
-                    let said = match (other, bad) {
-                        (_, 1) => "1 name cannot be used".into(),
-                        (_, 2..) => format!("{bad} names cannot be used"),
-                        (0, _) => "All names stay as they are".into(),
-                        _ if self.there.is_none() => "Looking at the folder...".into(),
-                        _ if other < self.items.len() => format!("{} of {} get a new name", other, self.items.len()),
-                        _ => String::new(),
-                    };
-                    ui.label(RichText::new(said).color(if bad > 0 { pal.amber } else { pal.dim }));
-                });
+                let enter = ui.input(|i| i.key_pressed(egui::Key::Enter)) && crate::stop::free(ctx);
+                let said = match (other, bad) {
+                    (_, 1) => "1 name cannot be used".into(),
+                    (_, 2..) => format!("{bad} names cannot be used"),
+                    (0, _) => "All names stay as they are".into(),
+                    _ if self.there.is_none() => "Looking at the folder...".into(),
+                    _ if other < self.items.len() => format!("{} of {} get a new name", other, self.items.len()),
+                    _ => String::new(),
+                };
+                let said = RichText::new(said).color(if bad > 0 { pal.amber } else { pal.dim });
+                let line = [smallwin::quiet("Cancel", Answer::Cancel), smallwin::main("Rename", Answer::Rename).on(ready)];
+                answer = smallwin::answers_beside(ui, pal, said, line).or((enter && ready).then_some(Answer::Rename));
             });
         answer.or(shown.is_some_and(|s| s.escaped).then_some(Answer::Cancel))
     }

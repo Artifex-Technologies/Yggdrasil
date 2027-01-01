@@ -92,7 +92,7 @@ impl TagAsk {
             let (yes, ready) = match self {
                 TagAsk::Delete(_) => {
                     ui.label("It is taken off the files in your home folder that have it. The files stay.");
-                    ("Delete", true)
+                    (smallwin::dangerous("Delete", Answer::Yes), true)
                 }
                 TagAsk::Edit { of, files, name, color, fresh } => {
                     let label = ui.label("Name");
@@ -121,25 +121,19 @@ impl TagAsk {
                     };
                     ui.add_space(4.0);
                     ui.label(RichText::new(said).color(pal.dim));
-                    (if of.is_none() && !files.is_empty() { "Add" } else { "Save" }, clean.is_some())
+                    let yes = if of.is_none() && !files.is_empty() { "Add" } else { "Save" };
+                    (smallwin::main(yes, Answer::Yes), clean.is_some())
                 }
             };
-            ui.add_space(8.0);
-            ui.horizontal(|ui| {
-                // in the name Enter is for the button, as it is where nothing has the keyboard
-                let typing = ctx.memory(|m| m.focused()).is_none() || ctx.text_edit_focused();
-                let enter = ui.input(|i| i.key_pressed(egui::Key::Enter)) && typing;
-                if ui.add_enabled(ready, egui::Button::new(yes)).clicked() || (enter && ready) {
-                    answer = Some(Answer::Yes);
-                }
-                if ui.button("Cancel").clicked() {
-                    answer = Some(Answer::Cancel);
-                }
-                // Enter took the keyboard out of the name
-                if let (true, false, TagAsk::Edit { fresh, .. }) = (enter, ready, &mut *self) {
-                    *fresh = true;
-                }
-            });
+            // in the name Enter is for the button, as it is where nothing has the keyboard
+            let typing = ctx.memory(|m| m.focused()).is_none() || ctx.text_edit_focused();
+            let enter = ui.input(|i| i.key_pressed(egui::Key::Enter)) && typing;
+            let pressed = smallwin::answers(ui, pal, [smallwin::quiet("Cancel", Answer::Cancel), yes.on(ready)]);
+            answer = pressed.or((enter && ready).then_some(Answer::Yes));
+            // Enter took the keyboard out of the name
+            if let (true, false, TagAsk::Edit { fresh, .. }) = (enter, ready, &mut *self) {
+                *fresh = true;
+            }
         });
         answer.or(shown.is_some_and(|s| s.escaped).then_some(Answer::Cancel))
     }

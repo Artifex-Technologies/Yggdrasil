@@ -688,7 +688,7 @@ impl Panel {
     /// "Clean up?": everything that goes, by name. Esc and a click beside it cancel, too.
     fn ask_window(&mut self, ctx: &egui::Context, pal: &Palette) {
         let Some(ask) = &mut self.ask else { return };
-        let (mut go, mut cancel) = (false, false);
+        let mut answer = None;
         let screen = ctx.content_rect().size();
         let id = egui::Id::unique("cleanup-question");
         let frame = smallwin::frame(&ctx.global_style()).inner_margin(smallwin::MARGIN);
@@ -755,19 +755,14 @@ impl Panel {
             if let Some(l) = &ask.left_out {
                 say(l);
             }
-            ui.add_space(12.0);
-            ui.horizontal(|ui| {
-                let fill = if !for_good.is_empty() { pal.red_fill } else { pal.accent };
-                let button = egui::Button::new(RichText::new("Clean up").color(pal.on(fill))).fill(fill);
-                go = ui.add(button.corner_radius(CornerRadius::same(8)).min_size(vec2(80.0, 28.0))).clicked();
-                cancel = ui::quiet(ui, pal, "Cancel").clicked();
-            });
+            let yes = if for_good.is_empty() { smallwin::main("Clean up", true) } else { smallwin::dangerous("Clean up", true) };
+            answer = smallwin::answers(ui, pal, [smallwin::quiet("Cancel", false), yes]);
         });
-        if go {
+        if answer == Some(true) {
             if let Some(ask) = self.ask.take() {
                 self.start(ctx, ask.chosen);
             }
-        } else if cancel || shown.should_close() {
+        } else if answer.is_some() || shown.should_close() {
             self.ask = None;
         }
     }
@@ -1360,9 +1355,7 @@ mod tests {
         r.press(egui::Key::Enter);
         assert!(r.panel.ask.is_some(), "Enter does not delete");
         r.press(egui::Key::Tab);
-        assert_eq!(r.focused(), "Clean up");
-        r.press(egui::Key::Tab);
-        assert_eq!(r.focused(), "Cancel", "the answer that changes nothing comes after it, as everywhere");
+        assert_eq!(r.focused(), "Cancel", "and Cancel comes first");
         // what a count finds while the question is open is not added to it
         let asked = r.panel.ask.as_ref().unwrap().chosen.clone();
         r.panel.started.clear();

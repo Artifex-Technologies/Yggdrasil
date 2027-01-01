@@ -9,7 +9,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use eframe::egui::{self, pos2, vec2, CornerRadius, Key, RichText, Sense, Stroke, StrokeKind};
-use yggdrasil_ui::theme::Palette;
+use yggdrasil_ui::{smallwin, theme::Palette};
 
 use crate::displays::{self, Change, Keep, ScreenMode};
 use crate::sys::{Displays, Output};
@@ -452,15 +452,7 @@ pub fn prompt(ctx: &egui::Context, pal: &Palette, st: &mut State) {
     let mut answer = None;
     let escaped = ui::dialog("Keep these display settings?").show(ctx, |ui| {
         ui.label(format!("The previous display settings come back in {left} s."));
-        ui.add_space(8.0);
-        ui.horizontal(|ui| {
-            if ui::action(ui, pal, "Keep changes").clicked() {
-                answer = Some(KEPT);
-            }
-            if ui::quiet(ui, pal, "Revert").clicked() {
-                answer = Some(PUT_BACK);
-            }
-        });
+        answer = smallwin::answers(ui, pal, [smallwin::quiet("Revert", PUT_BACK), smallwin::main("Keep changes", KEPT)]);
     });
     if let Some(a) = answer.or(escaped.then_some(PUT_BACK)) {
         let _ = p.answer.compare_exchange(WAITING, a, Ordering::AcqRel, Ordering::Acquire);

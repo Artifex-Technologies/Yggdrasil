@@ -101,7 +101,7 @@ use yggdrasil_conf::appearance::Part;
 use yggdrasil_conf::nightlight;
 use yggdrasil_conf::scheme::Scheme;
 use yggdrasil_conf::size::human_size;
-use yggdrasil_ui::{chrome, focus, theme, winsize};
+use yggdrasil_ui::{chrome, focus, smallwin, theme, winsize};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Page {
@@ -2959,22 +2959,17 @@ impl App {
             ui.label(RichText::new("Desktop: Yggdrasil").size(13.0).color(pal.dim));
         });
         if self.dev_prompt {
+            let mut answer = None;
             let escaped = ui::dialog("Turn on Developer options?").width(400.0).show(ctx, |ui| {
                 ui.label("They add more technical settings: per-mode CPU and graphics limits under Power, and choosing which kind of connection an app may use under Apps. Nothing changes until you use them.");
-                ui.add_space(8.0);
-                ui.horizontal(|ui| {
-                    if ui.button("Turn on").clicked() {
-                        self.dev_prompt = false;
-                        let was = yggdrasil_conf::PanelConf::load();
-                        let c = yggdrasil_conf::PanelConf { developer: true, ..was };
-                        self.change(ctx, move || c.save(&was));
-                    }
-                    if ui.button("Not now").clicked() {
-                        self.dev_prompt = false;
-                    }
-                });
+                answer = smallwin::answers(ui, pal, [smallwin::quiet("Not now", false), smallwin::main("Turn on", true)]);
             });
-            self.dev_prompt &= !escaped;
+            self.dev_prompt = answer.is_none() && !escaped;
+            if answer == Some(true) {
+                let was = yggdrasil_conf::PanelConf::load();
+                let c = yggdrasil_conf::PanelConf { developer: true, ..was };
+                self.change(ctx, move || c.save(&was));
+            }
         }
         if developer {
             ui::group(ui, pal, None, |ui| {
@@ -4640,7 +4635,7 @@ impl App {
         }
         if let Some(backup) = self.unlock_confirm.clone() {
             let hold = p.limits.as_ref().and_then(|l| l.gpu.as_ref()).map(|g| g.default).unwrap_or(0);
-            let mut arm = false;
+            let mut answer = None;
             let escaped = ui::dialog("Add the graphics card unlock to the boot menu?").width(460.0).show(ctx, |ui| {
                 ui.label("A one-try entry is added to the boot menu. Pick it at a restart: early in that start, before the graphics driver, a small module (turing-unlock) changes one setting inside the graphics card. Any other choice in the menu starts normally, and the entry goes away after its one try.");
                 ui.add_space(6.0);
@@ -4657,21 +4652,13 @@ impl App {
                 }
                 ui.add_space(8.0);
                 ui.checkbox(&mut self.unlock_read, "I have read this and I am at the computer");
-                ui.add_space(6.0);
-                ui.horizontal(|ui| {
-                    if ui.add_enabled(self.unlock_read, egui::Button::new("Add to the boot menu")).clicked() {
-                        arm = true;
-                    }
-                    if ui.button("Cancel").clicked() {
-                        self.unlock_confirm = None;
-                    }
-                });
+                let add = smallwin::main("Add to the boot menu", true).on(self.unlock_read);
+                answer = smallwin::answers(ui, pal, [smallwin::quiet("Cancel", false), add]);
             });
-            if escaped {
+            if answer.is_some() || escaped {
                 self.unlock_confirm = None;
             }
-            if arm {
-                self.unlock_confirm = None;
+            if answer == Some(true) {
                 self.change(ctx, || sys::act("pkexec", &["/usr/lib/yggdrasil/gpuunlock", "arm"]));
             }
         }
@@ -5940,8 +5927,7 @@ impl App {
             self.acct_action(ctx, args, stdin, ok);
         }
         if let Some((login, delete_home)) = self.acct_remove.clone() {
-            let mut keep = true;
-            let mut go = false;
+            let mut answer = None;
             let mut home = delete_home;
             let escaped = ui::dialog(format!("Remove {login}?")).width(380.0).show(ctx, |ui| {
                 ui.label("They will no longer be able to log in. This cannot be undone.");
@@ -5954,20 +5940,13 @@ impl App {
                         "Their files stay on the disk, in /home, until you delete them."
                     })
                     .small()
-                    .color(pal.dim),
+                    .color(if home { pal.text } else { pal.dim }),
                 );
-                ui.add_space(10.0);
-                ui.horizontal(|ui| {
-                    if ui.button(if home { "Remove and delete files" } else { "Remove account" }).clicked() {
-                        go = true;
-                    }
-                    if ui.button("Cancel").clicked() {
-                        keep = false;
-                    }
-                });
+                let yes = smallwin::dangerous(if home { "Remove and delete files" } else { "Remove account" }, true);
+                answer = smallwin::answers(ui, pal, [smallwin::quiet("Cancel", false), yes]);
             });
-            self.acct_remove = if keep && !go && !escaped { Some((login.clone(), home)) } else { None };
-            if go {
+            self.acct_remove = (answer.is_none() && !escaped).then(|| (login.clone(), home));
+            if answer == Some(true) {
                 self.acct_busy = true;
                 let (tx, ctx2) = (self.tx.clone(), ctx.clone());
                 std::thread::spawn(move || {

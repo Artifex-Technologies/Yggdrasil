@@ -9,7 +9,7 @@ use std::collections::VecDeque;
 
 use eframe::egui::{self, RichText};
 use minos_core::archive::{ExtractSpec, Refusal};
-use yggdrasil_ui::smallwin;
+use yggdrasil_ui::{smallwin, theme::Palette};
 
 /// The refusals waiting for an answer, the first one shown.
 #[derive(Default)]
@@ -47,26 +47,15 @@ impl Refusals {
     }
 
     /// Shows the pop-up for the first refusal, in the middle of the window.
-    pub fn show(&mut self, ctx: &egui::Context) -> Option<Answer> {
+    pub fn show(&mut self, ctx: &egui::Context, pal: &Palette) -> Option<Answer> {
         let (name, reason, can_allow) = self.current()?;
-        let mut choice: Option<bool> = None;
+        let mut choice = None;
         let shown = smallwin::window(egui::Id::unique("minos-refused"), format!("Not unpacked: {name}")).show(ctx, |ui| {
             ui.label(format!("{reason}."));
             ui.add_space(4.0);
-            ui.label(RichText::new("Heimdall stopped it and nothing was unpacked.").small());
-            ui.add_space(8.0);
-            ui.horizontal(|ui| {
-                if can_allow {
-                    if ui.button("Allow").clicked() {
-                        choice = Some(true);
-                    }
-                    if ui.button("Don't allow").clicked() {
-                        choice = Some(false);
-                    }
-                } else if ui.button("OK").clicked() {
-                    choice = Some(false);
-                }
-            });
+            ui.label(RichText::new("Heimdall stopped it and nothing was unpacked.").small().color(pal.dim));
+            let no = smallwin::quiet(if can_allow { "Don't allow" } else { "OK" }, false);
+            choice = smallwin::answers(ui, pal, std::iter::once(no).chain(can_allow.then(|| smallwin::dangerous("Allow", true))));
         });
         self.answer(choice.or(shown.is_some_and(|s| s.escaped).then_some(false))?)
     }

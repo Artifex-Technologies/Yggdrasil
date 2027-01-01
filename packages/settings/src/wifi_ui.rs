@@ -9,7 +9,7 @@
 use crate::{devices, keys, loading, netconf, netwait_ui, sys, ui, wifi_live, wifihealth, wifitrust, App};
 use eframe::egui::{self, RichText};
 use yggdrasil_netjoin::join::Request;
-use yggdrasil_ui::theme::Palette;
+use yggdrasil_ui::{smallwin, theme::Palette};
 use yggdrasil_wifiscan as scan;
 
 /// A network that is not saved, by its name; a hidden one (no name heard) by its access point's address.
@@ -159,16 +159,9 @@ pub(crate) fn password_window(ctx: &egui::Context, pal: &Palette, r: &mut Reques
         }
         ui.add_space(6.0);
         address_choice(ui, pal, r, n);
-        ui.add_space(6.0);
         let ready = !r.ssid.trim().is_empty() && (!asks || !r.password.is_empty());
-        ui.horizontal(|ui| {
-            if (ui::action(ui, pal, "Connect").clicked() || enter) && ready {
-                done = Some(true);
-            }
-            if ui::quiet(ui, pal, "Cancel").clicked() {
-                done = Some(false);
-            }
-        });
+        let line = [smallwin::quiet("Cancel", false), smallwin::main("Connect", true).on(ready)];
+        done = smallwin::answers(ui, pal, line).or((enter && ready).then_some(true));
     });
     done.or(escaped.then_some(false))
 }

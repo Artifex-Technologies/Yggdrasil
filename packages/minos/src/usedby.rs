@@ -130,7 +130,7 @@ impl UsedBy {
         self.poll(ctx);
         let eject = self.drive.as_ref().filter(|d| d.eject).map(|d| d.name.clone());
         let mut answer = None;
-        let high = (smallwin::room(ctx).y - 130.0).max(40.0);
+        let high = (smallwin::room(ctx).y - 90.0 - smallwin::ANSWERS).max(40.0);
         let title = if eject.is_some() { "Still in use" } else { "Programs using it" };
         let shown = smallwin::window(egui::Id::unique("minos-used-by"), title).width(460.0).show(ctx, |ui| {
             ui.add(egui::Label::new(RichText::new(&self.name).strong()).truncate());
@@ -168,22 +168,10 @@ impl UsedBy {
             if let Some(f) = self.found.as_ref().filter(|f| !f.closed.is_empty()) {
                 note += &format!(" Nor does it for these of yours: {}.", f.closed.join(", "));
             }
-            ui.add(egui::Label::new(RichText::new(note).color(pal.dim).size(11.5)).wrap());
-            ui.add_space(8.0);
-            ui.horizontal(|ui| {
-                if let Some(d) = eject {
-                    if crate::stop::button(ui, true, "Eject again").clicked() {
-                        answer = Some(Answer::Eject(d));
-                    }
-                }
-                let close = crate::stop::button(ui, true, "Close");
-                if std::mem::take(&mut self.fresh) || crate::stop::free(ctx) {
-                    close.request_focus();
-                }
-                if close.clicked() {
-                    answer = Some(Answer::Close);
-                }
-            });
+            ui.add(egui::Label::new(RichText::new(note).color(pal.dim).size(12.0)).wrap());
+            let close = smallwin::quiet("Close", Answer::Close).focus(std::mem::take(&mut self.fresh) || crate::stop::free(ctx));
+            let again = eject.map(|d| smallwin::main("Eject again", Answer::Eject(d)));
+            answer = smallwin::answers(ui, pal, [Some(close), again].into_iter().flatten());
         });
         if let Some(s) = shown {
             answer = answer.or(s.escaped.then_some(Answer::Close));

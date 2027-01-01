@@ -2,11 +2,16 @@
 //! made here and look the same (YGG-835): the page's own ground with a line around it and round corners, the title as a plain line in
 //! that ground, the same room on every side, and buttons with room around their words.
 //!
-//! The answer that does something comes first in the line of buttons, the one that changes nothing ("Cancel", "Close") after it.
+//! Its answers are one line at its end (`answers`), at the right: the one that changes nothing ("Cancel", "Close") first, the one that
+//! does what the window is for last. An app says what each answer is, and the line decides where it stands and how it looks.
 
 use std::sync::Arc;
 
-use eframe::egui::{self, vec2, Align2, Color32, FontId, Id, Key, LayerId, Margin, Modifiers, Order, Rect, Sense, Stroke, Vec2};
+use eframe::egui::{
+    self, vec2, Align2, Color32, FontId, Id, Key, LayerId, Margin, Modifiers, Order, Rect, RichText, Sense, Stroke, TextStyle, Vec2,
+};
+
+use crate::theme::Palette;
 
 /// The room around what is in it.
 pub const MARGIN: f32 = 16.0;
@@ -25,6 +30,19 @@ const EDGE: f32 = MARGIN + 1.0;
 
 /// At least so much of the app's window stays free at each side of it.
 const FREE: f32 = 8.0;
+
+/// Around the words of a button.
+const PADDING: Vec2 = vec2(10.0, 4.0);
+
+/// An answer is at least this large, and so far from the next one.
+const BUTTON: Vec2 = vec2(80.0, 28.0);
+const GAP: f32 = 8.0;
+
+/// Between the answers and what is above them.
+const ABOVE: f32 = 16.0;
+
+/// How high the answers are on one line, with the room above them: for a window that keeps them in sight under a list.
+pub const ANSWERS: f32 = ABOVE + BUTTON.y;
 
 /// A small window named `title`, in the middle of the app's.
 pub fn window<'a>(id: Id, title: impl Into<String>) -> Small<'a> {
@@ -160,6 +178,181 @@ impl<'a> Small<'a> {
     }
 }
 
+/// What an answer is. They stand in this order, on the line and for Tab.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Kind {
+    Aside,
+    Quiet,
+    Dangerous,
+    Main,
+}
+
+/// One button of the line `answers`; `gives` is what the line returns when it is pressed.
+pub struct Answer<T> {
+    kind: Kind,
+    words: String,
+    gives: T,
+    on: bool,
+    focus: bool,
+    hint: String,
+    name: String,
+}
+
+fn answer<T>(kind: Kind, words: impl Into<String>, gives: T) -> Answer<T> {
+    Answer { kind, words: words.into(), gives, on: true, focus: false, hint: String::new(), name: String::new() }
+}
+
+/// It changes nothing: Cancel, Close, Skip.
+pub fn quiet<T>(words: impl Into<String>, gives: T) -> Answer<T> {
+    answer(Kind::Quiet, words, gives)
+}
+
+/// It does what the window is for.
+pub fn main<T>(words: impl Into<String>, gives: T) -> Answer<T> {
+    answer(Kind::Main, words, gives)
+}
+
+/// It deletes something, or cannot be undone.
+pub fn dangerous<T>(words: impl Into<String>, gives: T) -> Answer<T> {
+    answer(Kind::Dangerous, words, gives)
+}
+
+/// It only leads elsewhere, or is a side way. It stands at the other end of the line.
+pub fn aside<T>(words: impl Into<String>, gives: T) -> Answer<T> {
+    answer(Kind::Aside, words, gives)
+}
+
+impl<T> Answer<T> {
+    /// It can be pressed.
+    pub fn on(self, on: bool) -> Self {
+        Answer { on, ..self }
+    }
+
+    /// It gets the keyboard now.
+    pub fn focus(self, focus: bool) -> Self {
+        Answer { focus, ..self }
+    }
+
+    /// What the pointer over it says.
+    pub fn hint(self, hint: impl Into<String>) -> Self {
+        Answer { hint: hint.into(), ..self }
+    }
+
+    /// What a screen reader calls it, where its words do not say what it is about.
+    pub fn named(self, name: impl Into<String>) -> Self {
+        Answer { name: name.into(), ..self }
+    }
+
+    fn show(&self, ui: &mut egui::Ui, pal: &Palette, extend: bool) -> egui::Response {
+        let words = RichText::new(&self.words);
+        let button = match self.kind {
+            // (one that cannot be pressed has no fill: a faded accent is hard to tell from some others)
+            Kind::Main if self.on => egui::Button::new(words.strong().color(pal.on_accent())).fill(pal.accent),
+            Kind::Dangerous => egui::Button::new(words.color(pal.red)),
+            _ => egui::Button::new(words),
+        };
+        ui.style_mut().wrap_mode = Some(if extend { egui::TextWrapMode::Extend } else { egui::TextWrapMode::Wrap });
+        let mut r = ui.add_enabled(self.on, button.min_size(ui.max_rect().size()));
+        if !self.hint.is_empty() {
+            r = r.on_hover_text(&self.hint).on_disabled_hover_text(&self.hint);
+        }
+        if !self.name.is_empty() {
+            r = r.accessible_name(&self.name);
+        }
+        r
+    }
+}
+
+/// The answers, at the end of what is in a small window: what was pressed.
+pub fn answers<T>(ui: &mut egui::Ui, pal: &Palette, all: impl IntoIterator<Item = Answer<T>>) -> Option<T> {
+    answers_beside(ui, pal, "", all)
+}
+
+/// The same with `said` at the left of them, or above them where there is no room for it there.
+pub fn answers_beside<T>(
+    ui: &mut egui::Ui,
+    pal: &Palette,
+    said: impl Into<RichText>,
+    all: impl IntoIterator<Item = Answer<T>>,
+) -> Option<T> {
+    let mut all: Vec<_> = all.into_iter().collect();
+    all.sort_by_key(|a| a.kind);
+    ui.add_space(ABOVE - ui.spacing().item_spacing.y);
+    let (room, scope) = (ui.available_width(), ui.scope_id());
+    // (everything is measured before it is drawn: it stands where it belongs from the first frame on)
+    let layout = |text: egui::WidgetText, wide: f32| text.into_galley(ui, None, wide, TextStyle::Button);
+    let said: RichText = said.into();
+    let words = (!said.is_empty()).then(|| layout(said.clone().into(), f32::INFINITY).size().ceil());
+    let texts: Vec<_> = all.iter().map(|a| layout(a.words.as_str().into(), room - 2.0 * PADDING.x)).collect();
+    let size = |text: &egui::Galley| (text.size().ceil() + 2.0 * PADDING).max(BUTTON);
+    let sizes: Vec<_> = all.iter().zip(&texts).map(|(a, text)| (a.kind, size(text))).collect();
+    let (beside, mut places) = places(room, words.map_or(0.0, |w| w.x), &sizes);
+    if let (false, Some(_)) = (beside, words) {
+        ui.add(egui::Label::new(said.clone()).wrap());
+        ui.add_space(GAP - ui.spacing().item_spacing.y);
+    }
+    let high = places.iter().map(|r| r.bottom()).fold(0.0, f32::max);
+    let (_, area) = ui.allocate_space(vec2(room, high));
+    places.iter_mut().for_each(|r| *r = r.translate(area.min.to_vec2()));
+    if let (true, Some(size)) = (beside, words) {
+        let asides = all.iter().zip(&places).filter(|(a, _)| a.kind == Kind::Aside).map(|(_, r)| r.right() + GAP);
+        let at = egui::pos2(asides.fold(area.left(), f32::max), area.center().y - size.y / 2.0);
+        let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(Rect::from_min_size(at, size)));
+        ui.add(egui::Label::new(said).extend());
+    }
+    let (mut pressed, mut held) = (None, false);
+    for ((a, place), text) in all.into_iter().zip(places).zip(texts) {
+        // (by its words, so it keeps the keyboard when another one comes or goes)
+        let id = scope.with(&a.words);
+        let middle = egui::Layout::centered_and_justified(egui::Direction::TopDown);
+        let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(place).scope_id(id).layout(middle));
+        look(&mut ui);
+        let r = a.show(&mut ui, pal, text.rows.len() == 1);
+        // (one before it may have got the keyboard by Tab just now: it keeps it)
+        if a.focus && !held {
+            r.request_focus();
+        }
+        held |= r.has_focus();
+        if r.clicked() {
+            pressed = Some(a.gives);
+        }
+    }
+    pressed
+}
+
+/// Where buttons of these sizes stand in a line `room` wide with `words` in it, and whether the words have room beside them. Side by
+/// side, what is an aside at the left and the rest at the right; where that is too wide, these two below each other; and where one of
+/// them is still too wide, each button below the other at the right, all equally wide.
+fn places(room: f32, words: f32, sizes: &[(Kind, Vec2)]) -> (bool, Vec<Rect>) {
+    let asides = sizes.iter().take_while(|(k, _)| *k == Kind::Aside).count();
+    let wide = |of: &[(Kind, Vec2)]| of.iter().map(|(_, s)| s.x + GAP).sum::<f32>();
+    let (left, right) = (wide(&sizes[..asides]), wide(&sizes[asides..]));
+    // (each of them has a gap at its end, and the last one needs none)
+    let both = left + right <= room + GAP;
+    let beside = both && words + left + right <= room;
+    let high = sizes.iter().map(|(_, s)| s.y).fold(0.0, f32::max);
+    if both || left.max(right) <= room + GAP {
+        let second = if both || asides == sizes.len() { 0.0 } else { high + GAP };
+        let (mut x, mut all) = (0.0, vec![]);
+        for (n, (_, size)) in sizes.iter().enumerate() {
+            if n == asides {
+                x = room + GAP - right;
+            }
+            all.push(Rect::from_min_size(egui::pos2(x, if n < asides { 0.0 } else { second }), vec2(size.x, high)));
+            x += size.x + GAP;
+        }
+        return (beside, all);
+    }
+    let wide = sizes.iter().map(|(_, s)| s.x).fold(0.0, f32::max).min(room);
+    let mut y = 0.0;
+    let all = sizes.iter().map(|(_, size)| {
+        let place = Rect::from_min_size(egui::pos2(room - wide, y), vec2(wide, size.y));
+        y += size.y + GAP;
+        place
+    });
+    (false, all.collect())
+}
+
 /// Its ground and its edges, without the room inside.
 pub fn frame(style: &egui::Style) -> egui::Frame {
     egui::Frame::window(style).fill(style.visuals.panel_fill.to_opaque()).corner_radius(12).inner_margin(0).shadow(egui::Shadow {
@@ -170,11 +363,12 @@ pub fn frame(style: &egui::Style) -> egui::Frame {
     })
 }
 
-/// How the controls in it look: as on the page, each with a line around it.
+/// How the controls in it look: as on the page, each with a line around it. The smallest text is large enough to be read.
 fn look(ui: &mut egui::Ui) {
-    ui.spacing_mut().button_padding = vec2(10.0, 4.0);
+    ui.style_mut().text_styles.insert(TextStyle::Small, FontId::proportional(12.0));
+    ui.spacing_mut().button_padding = PADDING;
     // a line is as high as a button from its start, so the words beside one stand in its middle
-    let button = ui.text_style_height(&egui::TextStyle::Button) + 8.0;
+    let button = ui.text_style_height(&TextStyle::Button) + 2.0 * PADDING.y;
     ui.spacing_mut().interact_size.y = button.max(ui.spacing().interact_size.y);
     let v = ui.visuals_mut();
     let w = &mut v.widgets.inactive;
@@ -277,10 +471,8 @@ mod tests {
                 let shown = window(id(), "Move it?").width(300.0).show(ctx, |ui| {
                     inside = ui.allocate_exact_size(vec2(300.0, 50.0), Sense::hover()).0;
                     let r = ui.button("Move it");
-                    button = (
-                        r.rect,
-                        ui.painter().layout_no_wrap("Move it".into(), egui::TextStyle::Button.resolve(ui.style()), pal.text).size(),
-                    );
+                    button =
+                        (r.rect, ui.painter().layout_no_wrap("Move it".into(), TextStyle::Button.resolve(ui.style()), pal.text).size());
                     assert!(!ui.visuals().widgets.inactive.bg_stroke.is_empty(), "a button is told from the ground");
                     ui.horizontal(|ui| {
                         let (words, r) = (ui.label("Its name"), ui.button("Move it"));
@@ -454,5 +646,149 @@ mod tests {
         let click = |pressed| Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
         assert!(frames(vec![Event::PointerMoved(pos), click(true)]).0);
         assert!(!frames(vec![click(false)]).0);
+    }
+
+    /// The words and the colors of the button `words`, over the ground of `pal`: of its words and of its fill.
+    fn colors(shapes: &[Shape], pal: &Palette, words: &str) -> (Color32, Color32) {
+        let text = shapes.iter().position(|s| matches!(s, Shape::Text(t) if t.galley.text() == words)).expect(words);
+        let Shape::Text(t) = &shapes[text] else { unreachable!() };
+        // (one that is off is faded: this color says how much, the letters' own do not)
+        let ink = t.galley.job.sections[0].format.color.gamma_multiply(t.fallback_color.a() as f32 / 255.0);
+        let fill = shapes[..text].iter().rev().find_map(|s| match s {
+            Shape::Rect(r) if r.rect.expand(1.0).contains(t.pos) => Some(r.fill),
+            _ => None,
+        });
+        let fill = pal.bg.blend(fill.unwrap());
+        (fill.blend(ink), fill)
+    }
+
+    /// What is pressed last is filled with the accent and read on it, and can be told from one that cannot be pressed: in the dark and
+    /// the light style and with high contrast, in every scheme and with every accent.
+    #[test]
+    fn the_main_answer_is_told_from_one_that_is_off() {
+        use theme::contrast;
+        let grays = [0, 64, 128, 192, 255].map(|g| [g; 3]);
+        let bright = [[255, 230, 0], [101, 0, 11], [40, 160, 90], [124, 84, 214]];
+        let accents = || std::iter::once(None).chain(grays.into_iter().chain(bright).map(Some));
+        for (s, dark) in yggdrasil_conf::scheme::SCHEMES.iter().flat_map(|s| [(s, true), (s, false)]) {
+            for (accent, high) in accents().flat_map(|a| [(a, false), (a, true)]) {
+                let pal = if high { theme::palette_with(dark, accent, true) } else { theme::palette_of(s, dark, accent) };
+                let what = format!("{}, dark {dark}, {accent:?}, high contrast {high}", s.id);
+                let ctx = egui::Context::default();
+                ctx.all_styles_mut(|s| {
+                    (s.visuals.panel_fill, s.visuals.override_text_color) = (pal.bg, Some(pal.text));
+                    s.visuals.widgets.inactive.weak_bg_fill = pal.field;
+                });
+                let shapes = pictures(&ctx, LARGE, vec![], |ctx| {
+                    window(id(), "Which?").show(ctx, |ui| {
+                        let line = [dangerous("Delete", 0), quiet("Cancel", 1), main("On", 2)];
+                        assert_eq!(answers(ui, &pal, line), None);
+                        assert_eq!(answers(ui, &pal, [quiet("Back", 3).on(false), main("Off", 4).on(false)]), None);
+                    });
+                });
+                let of = |words| colors(&shapes, &pal, words);
+                let ((ink, fill), (gray, ground)) = (of("On"), of("Off"));
+                assert_eq!((ink, fill), (pal.on_accent(), pal.accent), "{what}");
+                assert!(contrast(ink, fill) >= yggdrasil_conf::contrast::STATUS, "{what}: {ink:?} on {fill:?}");
+                // (an accent that is nearly the ground, as black is in the dark style, leaves the words to tell it)
+                let (fills, words) = (contrast(fill, ground), contrast(ink, gray));
+                assert!(fills >= 1.5 || words >= 2.0, "{what}: {fills} {words}");
+                assert_eq!(of("Off"), of("Back"), "{what}: no accent is left in it");
+                assert_eq!((of("Delete"), of("Cancel")), ((pal.red, pal.field), (pal.text, pal.field)), "{what}");
+            }
+        }
+    }
+
+    /// In whatever order an app names its answers, they stand in one, at the right and equally high: from the first frame on, and for
+    /// Tab too. The words beside them are at the left.
+    #[test]
+    fn the_answers_stand_in_one_order() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let pal = theme::palette_with(true, None, false);
+        let draw = |events: Vec<Event>| {
+            let screen_rect = Some(Rect::from_min_size(Pos2::ZERO, LARGE));
+            let input = egui::RawInput { screen_rect, events, focused: true, ..Default::default() };
+            let (mut pressed, mut area) = (None, Rect::NOTHING);
+            let mut out = ctx.run_ui(input, |ui| {
+                window(id(), "Which?").width(500.0).show(ui.ctx(), |ui| {
+                    ui.label("A question");
+                    area = ui.max_rect();
+                    // (so an app keeps the keyboard in its question)
+                    let nowhere = ui.memory(|m| m.focused().is_none());
+                    let cancel = quiet("Cancel", 1).focus(nowhere);
+                    let line = [main("Move it", 3), cancel, dangerous("Delete", 2), aside("Settings", 0)];
+                    pressed = answers_beside(ui, &pal, "2 of 3", line);
+                });
+            });
+            out.textures_delta.clear();
+            let tree = out.platform_output.accesskit_update.unwrap();
+            let on = tree.nodes.iter().find(|(id, _)| *id == tree.focus).and_then(|(_, n)| n.label()).unwrap_or_default().to_string();
+            let mut all = vec![];
+            for (_, n) in &tree.nodes {
+                let name = n.label().or(n.value()).unwrap_or_default();
+                if let (true, Some(b)) = (["Move it", "Cancel", "Delete", "Settings", "2 of 3"].contains(&name), n.bounds()) {
+                    all.push((name.to_string(), Rect::from_min_max(pos2(b.x0 as f32, b.y0 as f32), pos2(b.x1 as f32, b.y1 as f32))));
+                }
+            }
+            all.sort_by(|a, b| a.1.left().total_cmp(&b.1.left()));
+            // (a label is there twice, its words on their own too)
+            all.dedup_by(|a, b| a.0 == b.0);
+            (pressed, on, area, all)
+        };
+        // (in the first frame a window is only measured)
+        draw(vec![]);
+        let (_, _, area, line) = draw(vec![]);
+        for _ in 0..3 {
+            assert_eq!(draw(vec![]).3, line, "nothing moves");
+        }
+        let names: Vec<_> = line.iter().map(|(n, _)| n.as_str()).collect();
+        assert_eq!(names, ["Settings", "2 of 3", "Cancel", "Delete", "Move it"]);
+        let at = |n: usize| line[n].1;
+        assert_eq!((at(0).left(), at(4).right()), (area.left(), area.right()));
+        assert!([at(2), at(3)].iter().zip([at(3), at(4)]).all(|(a, b)| b.left() - a.right() == GAP));
+        assert!([0, 2, 3, 4].iter().all(|n| at(*n).y_range() == at(0).y_range() && at(*n).height() >= BUTTON.y));
+        assert!((at(1).center().y - at(0).center().y).abs() <= 1.0);
+        assert_eq!(draw(vec![]).1, "Cancel");
+        for name in ["Delete", "Move it", "Settings", "Cancel", "Delete", "Move it"] {
+            draw(key(Key::Tab));
+            assert_eq!(draw(vec![]).1, name);
+        }
+        assert_eq!(draw(key(Key::Enter)).0, Some(3));
+    }
+
+    /// Where they do not fit side by side: the asides above the rest, and each below the other where that is too wide, too. All are
+    /// whole, in the window, and apart.
+    #[test]
+    fn the_answers_go_on_more_lines_where_there_is_no_room() {
+        let size = |kind, wide| (kind, vec2(wide, 28.0));
+        let sizes = [size(Kind::Aside, 160.0), size(Kind::Quiet, 80.0), size(Kind::Main, 100.0)];
+        let lefts = |all: &[Rect]| all.iter().map(|r| (r.left(), r.top())).collect::<Vec<_>>();
+        for (room, words, beside, want) in [
+            (400.0, 36.0, true, vec![(0.0, 0.0), (212.0, 0.0), (300.0, 0.0)]),
+            (400.0, 37.0, false, vec![(0.0, 0.0), (212.0, 0.0), (300.0, 0.0)]),
+            (356.0, 0.0, false, vec![(0.0, 0.0), (168.0, 0.0), (256.0, 0.0)]),
+            (355.0, 0.0, false, vec![(0.0, 0.0), (167.0, 36.0), (255.0, 36.0)]),
+            (188.0, 0.0, false, vec![(0.0, 0.0), (0.0, 36.0), (88.0, 36.0)]),
+            (187.0, 0.0, false, vec![(27.0, 0.0), (27.0, 36.0), (27.0, 72.0)]),
+        ] {
+            let (b, all) = places(room, words, &sizes);
+            assert_eq!((b && words > 0.0, lefts(&all)), (beside, want), "{room} {words}");
+            assert!(all.iter().all(|r| r.left() >= 0.0 && r.right() <= room), "{room}: {all:?}");
+            assert!((0..3).all(|a| (0..a).all(|b| !all[a].intersects(all[b]))), "{room}: {all:?}");
+        }
+        // a window that only closes, and one with an aside alone
+        assert_eq!(lefts(&places(300.0, 0.0, &sizes[1..2]).1), [(220.0, 0.0)]);
+        assert_eq!(lefts(&places(300.0, 0.0, &sizes[..1]).1), [(0.0, 0.0)]);
+    }
+
+    /// What is written small can be read: in a window it is larger than on the page.
+    #[test]
+    fn small_words_are_large_enough_to_read() {
+        let mut size = 0.0;
+        pictures(&egui::Context::default(), LARGE, vec![], |ctx| {
+            window(id(), "Format it?").show(ctx, |ui| size = TextStyle::Small.resolve(ui.style()).size);
+        });
+        assert_eq!(size, 12.0);
     }
 }

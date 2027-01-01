@@ -2,7 +2,7 @@
 
 use eframe::egui::{self, Key, RichText};
 use minos_core::devices::Device;
-use yggdrasil_ui::smallwin;
+use yggdrasil_ui::{smallwin, theme::Palette};
 use zeroize::Zeroize;
 
 pub struct UnlockAsk {
@@ -44,7 +44,7 @@ impl UnlockAsk {
     }
 
     /// Shows it in the middle of the window. Returns the answer once there is one: whether to open the disk with what was typed.
-    pub fn show(&mut self, ctx: &egui::Context, red: egui::Color32) -> Option<bool> {
+    pub fn show(&mut self, ctx: &egui::Context, pal: &Palette) -> Option<bool> {
         let mut answer = None;
         let shown = smallwin::window(egui::Id::unique("minos-unlock"), "This disk is encrypted").width(360.0).show(ctx, |ui| {
             ui.label(RichText::new(&self.name).strong());
@@ -58,20 +58,14 @@ impl UnlockAsk {
             let enter = field.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
             if self.wrong {
                 ui.add_space(4.0);
-                ui.colored_label(red, "That password does not open it.");
+                ui.colored_label(pal.red, "That password does not open it.");
             }
-            ui.add_space(8.0);
-            ui.horizontal(|ui| {
-                let some = !self.password.is_empty();
-                if ui.add_enabled(some, egui::Button::new("Open")).clicked() || (enter && some) {
-                    answer = Some(true);
-                } else if enter {
-                    field.request_focus();
-                }
-                if ui.button("Cancel").clicked() {
-                    answer = Some(false);
-                }
-            });
+            let some = !self.password.is_empty();
+            if enter && !some {
+                field.request_focus();
+            }
+            let line = [smallwin::quiet("Cancel", false), smallwin::main("Open", true).on(some)];
+            answer = smallwin::answers(ui, pal, line).or((enter && some).then_some(true));
         });
         answer.or(shown.is_some_and(|s| s.escaped).then_some(false))
     }

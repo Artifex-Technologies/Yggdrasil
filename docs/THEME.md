@@ -60,9 +60,22 @@ GTK 3, GTK 4 and libadwaita programs draw their own title bar. Which buttons it 
 What an app opens inside its own window, a question, a form or what there is to know of a file, comes from one place:
 `smallwin::window` in `packages/yggdrasil-ui/src/smallwin.rs`. It has the page's own ground with a line around it and corners of 12
 points, the title as a plain line in that ground, 16 points of room on every side and 12 under the title, and buttons with 10 by 4
-points around their words. The answer that does something comes first in the line of buttons, the one that changes nothing (Cancel,
-Close) after it. It is never larger than the app's window: what does not fit scrolls, with a bar that is always seen then. `smallwin::frame` is the same ground and edges
-for something that covers the page. A test (`packages/yggdrasil-ui/tests/one_place.rs`) fails when an app makes a window of its own.
+points around their words. Its smallest text is 12 points. It is never larger than the app's window: what does not fit scrolls, with a
+bar that is always seen then. `smallwin::frame` is the same ground and edges for something that covers the page. A test
+(`packages/yggdrasil-ui/tests/one_place.rs`) fails when an app makes a window of its own.
+
+Its answers are one line at its end, as in the password window, and `smallwin::answers` makes it. An app only says what each answer is:
+
+| Answer | Where | Look |
+| --- | --- | --- |
+| `quiet`: it changes nothing (Cancel, Close, Skip) | at the right, before the ones that do something | plain |
+| `dangerous`: it deletes something or cannot be undone | after the quiet ones | red words |
+| `main`: what the window is for | at the far right | filled with the accent |
+| `aside`: it only leads elsewhere, or is a side way | at the left end | plain |
+
+Tab goes through them from left to right. Words that belong to the line (`answers_beside`) stand at its left, or above it where they
+do not fit. The buttons are 8 points apart and equally high. Where they do not fit side by side, the asides go above the others, and
+where that is still too wide, each button goes below the other at the right.
 
 ## Why this and not a bigger theme
 Lightweight (a few text files and one small cursor set, nothing running), stable (it uses Qt's and GTK's own styles, which every release keeps working), secure and private (nothing is downloaded, no third-party theme code or scripts are installed or run, no network), and one palette for everything.

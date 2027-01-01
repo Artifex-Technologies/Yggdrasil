@@ -140,7 +140,7 @@ impl WaitList {
         self.poll(ctx);
         let mut answer = None;
         let (label, list) = (self.drive.label().to_string(), self.list.clone());
-        let high = (smallwin::room(ctx).y - 170.0).max(80.0);
+        let high = (smallwin::room(ctx).y - 130.0 - smallwin::ANSWERS).max(80.0);
         let mut what = None;
         let shown = smallwin::window(egui::Id::unique("minos-wait-list"), format!("Not in {label} yet")).width(560.0).show(ctx, |ui| {
             let note = |ui: &mut egui::Ui, text: &str| {
@@ -178,23 +178,15 @@ impl WaitList {
                 Some(Err(e)) => _ = ui.add(egui::Label::new(RichText::new(e).color(pal.red)).wrap()),
                 None => {}
             }
-            ui.add_space(8.0);
-            ui.horizontal(|ui| {
-                let again: Vec<PathBuf> = list.iter().flat_map(|l| &l.uploads).filter(|u| u.retry).map(|u| u.name.clone()).collect();
-                if again.len() > 1 && crate::stop::button(ui, self.doing.is_none(), "Retry all").clicked() {
-                    what = Some(Do::Retry(again));
-                }
-                if crate::stop::button(ui, true, "Cloud Storage settings").clicked() {
-                    answer = Some(Answer::Manage);
-                }
-                let close = crate::stop::button(ui, true, "Close");
-                if std::mem::take(&mut self.fresh) || crate::stop::free(ctx) {
-                    close.request_focus();
-                }
-                if close.clicked() {
-                    answer = Some(Answer::Close);
-                }
-            });
+            let again: Vec<PathBuf> = list.iter().flat_map(|l| &l.uploads).filter(|u| u.retry).map(|u| u.name.clone()).collect();
+            let settings = smallwin::aside("Cloud Storage settings", Some(Answer::Manage));
+            let close = smallwin::quiet("Close", Some(Answer::Close)).focus(std::mem::take(&mut self.fresh) || crate::stop::free(ctx));
+            let all = (again.len() > 1).then(|| smallwin::main("Retry all", None).on(self.doing.is_none()));
+            match smallwin::answers(ui, pal, [settings, close].into_iter().chain(all)) {
+                Some(None) => what = Some(Do::Retry(again)),
+                Some(given) => answer = given,
+                None => {}
+            }
         });
         if let Some(s) = shown {
             // (it is the way back from the question first)
@@ -260,20 +252,14 @@ impl WaitList {
             );
             ui.add_space(4.0);
             ui.add(egui::Label::new(text).wrap());
-            ui.add_space(4.0);
             // in a line of its own: a double click on the button above hits neither
-            ui.horizontal(|ui| {
-                if button(ui, "Move it and stop", "Move to this computer and stop uploading").clicked() {
-                    *what = Some(Do::Keep(Box::new(u.clone())));
-                }
-                let cancel = button(ui, "Cancel", "Go on uploading");
-                if std::mem::take(&mut self.asked) {
-                    cancel.request_focus();
-                }
-                if cancel.clicked() {
-                    *what = Some(Do::Cancel);
-                }
-            });
+            let named = |a: smallwin::Answer<Do>, does: &str| a.on(free).named(format!("{does} {name}"));
+            let cancel = smallwin::quiet("Cancel", Do::Cancel).focus(std::mem::take(&mut self.asked));
+            let stop = smallwin::main("Move it and stop", Do::Keep(Box::new(u.clone())));
+            let line = [named(cancel, "Go on uploading"), named(stop, "Move to this computer and stop uploading")];
+            if let Some(pressed) = smallwin::answers(ui, pal, line) {
+                *what = Some(pressed);
+            }
         }
         ui.add_space(12.0);
     }

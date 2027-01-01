@@ -2062,6 +2062,7 @@ impl App {
 
     fn confirm_dialog(&mut self, ctx: &egui::Context) {
         let Some(r) = self.pending_add.clone() else { return };
+        let mut answer = None;
         let shown = smallwin::window(egui::Id::unique("agora-add"), "Add this source?").width(440.0).show(ctx, |ui| {
             ui.label(RichText::new(&r.name).strong());
             ui.label(RichText::new(&r.url).size(12.0).color(self.pal.dim));
@@ -2069,27 +2070,21 @@ impl App {
             ui.label(format!("{} has not tested or reviewed anything from this source. Its apps can do anything your account can do, so it is up to you to decide what to trust.", catalog::os_name()));
             ui.add_space(6.0);
             ui.checkbox(&mut self.add_confirm, "I understand, add it");
-            ui.add_space(8.0);
-            ui.horizontal(|ui| {
-                if ui.add_enabled(self.add_confirm, egui::Button::new("Add")).clicked() {
-                    if self.repos.iter().any(|x| x.url == r.url) {
-                        self.status = "That address is already in the list.".into();
-                    } else {
-                        self.repos.push(r.clone());
-                        catalog::save_repos(&self.repos);
-                        self.add_name.clear();
-                        self.add_url.clear();
-                        self.status.clear();
-                        self.rebuild(ctx, false);
-                    }
-                    self.pending_add = None;
-                }
-                if ui.button("Cancel").clicked() {
-                    self.pending_add = None;
-                }
-            });
+            answer = smallwin::answers(ui, &self.pal, [smallwin::quiet("Cancel", false), smallwin::main("Add", true).on(self.add_confirm)]);
         });
-        if shown.is_some_and(|s| s.escaped) {
+        if answer == Some(true) {
+            if self.repos.iter().any(|x| x.url == r.url) {
+                self.status = "That address is already in the list.".into();
+            } else {
+                self.repos.push(r);
+                catalog::save_repos(&self.repos);
+                self.add_name.clear();
+                self.add_url.clear();
+                self.status.clear();
+                self.rebuild(ctx, false);
+            }
+        }
+        if answer.is_some() || shown.is_some_and(|s| s.escaped) {
             self.pending_add = None;
         }
     }
@@ -2111,21 +2106,16 @@ impl App {
         let name = self.apps[idx].name.clone();
         let theirs: Vec<String> = addons.iter().map(|&i| self.apps[i].name.clone()).collect();
         let window = smallwin::window(egui::Id::unique("agora-remove"), format!("Remove {name}?")).width(440.0);
+        let mut answer = None;
         let shown = window.show(ctx, |ui| {
             ui.label(remove_words(&name, &theirs));
-            ui.add_space(8.0);
-            ui.horizontal(|ui| {
-                if ui.button(RichText::new("Remove").color(self.pal.red)).clicked() {
-                    self.confirm_remove = None;
-                    self.run_job(ctx, idx, install::Op::Remove);
-                }
-                if ui.button("Cancel").clicked() {
-                    self.confirm_remove = None;
-                }
-            });
+            answer = smallwin::answers(ui, &self.pal, [smallwin::quiet("Cancel", false), smallwin::dangerous("Remove", true)]);
         });
-        if shown.is_some_and(|s| s.escaped) {
+        if answer.is_some() || shown.is_some_and(|s| s.escaped) {
             self.confirm_remove = None;
+        }
+        if answer == Some(true) {
+            self.run_job(ctx, idx, install::Op::Remove);
         }
     }
 
@@ -2138,19 +2128,15 @@ impl App {
             self.bring_the_rest(ctx);
             return;
         };
-        let (mut go, mut cancel) = (false, false);
+        let mut answer = None;
         let window = smallwin::window(egui::Id::unique("agora-caution"), format!("Install {}?", e.name)).width(440.0);
         let shown = window.show(ctx, |ui| {
             ui.label(&e.caution);
-            ui.add_space(8.0);
-            ui.horizontal(|ui| {
-                go = ui.button("Install").clicked();
-                cancel = ui.button("Cancel").clicked();
-            });
+            answer = smallwin::answers(ui, &self.pal, [smallwin::quiet("Cancel", false), smallwin::main("Install", true)]);
         });
-        if go || cancel || shown.is_some_and(|s| s.escaped) {
+        if answer.is_some() || shown.is_some_and(|s| s.escaped) {
             self.cautions.remove(0);
-            if go {
+            if answer == Some(true) {
                 self.start_op(ctx, e, install::Op::Install);
             }
             self.bring_the_rest(ctx);

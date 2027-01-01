@@ -5,7 +5,7 @@ use std::collections::HashMap;
 
 use eframe::egui::{self, pos2, vec2, Align2, CornerRadius, FontId, Rect, RichText, Sense, Stroke, UiBuilder};
 use yggdrasil_conf::size::human_size;
-use yggdrasil_ui::{sysicon, theme::Palette};
+use yggdrasil_ui::{smallwin, sysicon, theme::Palette};
 
 use crate::appmgr::{self, AppInfo, AppPolicy, Kind, NetMode};
 use crate::flatpak::{Flatpak, Location, Others};
@@ -698,8 +698,7 @@ impl App {
             self.app_confirm = None;
             return;
         };
-        let mut close = false;
-        let mut go = false;
+        let mut answer = None;
         let owner = if matches!(c, Confirm::Remove(_)) { self.app_owner(&a) } else { None };
         let escaped = ui::dialog(match c {
             Confirm::Remove(_) => format!("Remove {}?", a.name),
@@ -729,7 +728,7 @@ impl App {
                     ui.add_space(4.0);
                     for (p, k) in appmgr::data_dirs(&a).into_iter().filter(|(_, k)| *k == Kind::Data) {
                         let _ = k;
-                        ui.label(RichText::new(p.display().to_string()).size(12.0).color(pal.dim));
+                        ui.label(RichText::new(p.display().to_string()).size(12.0));
                     }
                     ui.add_space(4.0);
                     if appmgr::files_wait(&a) {
@@ -738,23 +737,16 @@ impl App {
                     ui.label("You will be asked for your password.");
                 }
             }
-            ui.add_space(8.0);
             let removable = match (&c, &owner) {
                 (Confirm::Remove(_), Some((pkg, false))) => !appmgr::protected(pkg),
                 (Confirm::Remove(_), Some((_, true))) => true,
                 (Confirm::Remove(_), None) => false,
                 _ => true,
             };
-            ui.horizontal(|ui| {
-                if ui.add_enabled(removable, egui::Button::new(match c { Confirm::Remove(_) => "Remove", Confirm::ClearData(_) => "Clear data" })).clicked() {
-                    go = true;
-                }
-                if ui.button("Cancel").clicked() {
-                    close = true;
-                }
-            });
+            let yes = if matches!(c, Confirm::Remove(_)) { "Remove" } else { "Clear data" };
+            answer = smallwin::answers(ui, pal, [smallwin::quiet("Cancel", false), smallwin::dangerous(yes, true).on(removable)]);
         });
-        if go {
+        if answer == Some(true) {
             self.app_confirm = None;
             self.app_sel = if matches!(c, Confirm::Remove(_)) { None } else { self.app_sel.clone() };
             match c {
@@ -777,7 +769,7 @@ impl App {
                     });
                 }
             }
-        } else if close || escaped {
+        } else if answer.is_some() || escaped {
             self.app_confirm = None;
         }
     }

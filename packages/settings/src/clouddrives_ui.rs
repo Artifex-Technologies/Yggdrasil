@@ -26,7 +26,7 @@ use std::time::{Duration, Instant};
 
 use eframe::egui::{self, RichText};
 use yggdrasil_clouddrives::{self as cd, Drive, Kind, Left, Provider, Remote, SignIn, State, Sys};
-use yggdrasil_ui::theme::Palette;
+use yggdrasil_ui::{smallwin, theme::Palette};
 
 use crate::ui;
 
@@ -912,7 +912,7 @@ impl Panel {
     /// "Remove NAME?": what goes and what stays, then the removal on a thread.
     fn remove_window(&mut self, ctx: &egui::Context, pal: &Palette) {
         let Some((d, left)) = self.confirm_remove.clone() else { return };
-        let (mut go, mut cancel) = (false, false);
+        let mut answer = None;
         let escaped = ui::dialog(format!("Remove {}?", d.label())).width(420.0).show(ctx, |ui| {
             let what = match d.kind {
                 Kind::Remote { .. } => format!(
@@ -929,21 +929,12 @@ impl Panel {
                 ui.add_space(6.0);
                 ui.add(egui::Label::new(format!("{files} file{s} {are} not in {} yet. {they} moved to {to}.", d.label())).wrap());
             }
-            ui.add_space(10.0);
-            ui.horizontal(|ui| {
-                if ui.add(egui::Button::new(RichText::new("Remove").color(pal.on(pal.red_fill))).fill(pal.red_fill)).clicked() {
-                    go = true;
-                }
-                if ui.button("Cancel").clicked() {
-                    cancel = true;
-                }
-            });
+            answer = smallwin::answers(ui, pal, [smallwin::quiet("Cancel", false), smallwin::dangerous("Remove", true)]);
         });
-        if cancel || escaped {
+        if answer.is_some() || escaped {
             self.confirm_remove = None;
         }
-        if go {
-            self.confirm_remove = None;
+        if answer == Some(true) {
             let home = self.home.clone();
             self.act(ctx, d, "Removing", false, move |d| {
                 let left = cd::remove(&SettingsSys, &cd::Paths::user(), &d)?;
