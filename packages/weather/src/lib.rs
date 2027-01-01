@@ -1,7 +1,8 @@
 //! Yggdrasil weather: several independent forecasts combined into one answer with an
 //! honest uncertainty, scored against measured temperatures over time.
 //!
-//! Official warnings: the National Weather Service (US) and Environment Canada, free and without a key (`warnings`).
+//! Official warnings: the National Weather Service (US), Environment Canada, Deutscher Wetterdienst and GeoSphere Austria, free
+//! and without a key (`warnings`).
 //!
 //! Rain nowcast: Open-Meteo's 15-minute precipitation for the next two hours (`nowcast`).
 //!
@@ -14,15 +15,18 @@
 /// Yggdrasil's version (VERSION at the top of the repository), read when this is built.
 pub const VERSION: &str = include_str!("../../../VERSION").trim_ascii();
 
-/// What the program calls itself to the weather and place services: "yggdrasil-weather/1.0.0".
+/// What the program calls itself to the weather and place services, with a way to reach us:
+/// "yggdrasil-weather/1.0.0 (+https://github.com/Artifex-Technologies/Yggdrasil)".
 pub fn user_agent() -> String {
-    format!("yggdrasil-weather/{VERSION}")
+    format!("yggdrasil-weather/{VERSION} (+https://github.com/Artifex-Technologies/Yggdrasil)")
 }
 
 pub mod ask;
 pub mod card;
 pub mod config;
 pub mod consensus;
+pub mod country;
+mod europe;
 pub mod kp;
 pub mod locate;
 pub mod nowcast;

@@ -1,8 +1,11 @@
 //! Official weather warnings for the place in use: the National Weather Service's in the United States, Environment Canada's in
-//! Canada. Both answer for one point, need no key and no account, and get the place rounded to two decimals like the other services.
-//! Elsewhere nobody is asked. The card lists what is in force or coming; what is severe or extreme and not merely possible is told
-//! once as a notification (`yggdrasil-weather warnings`, every 10 minutes beside the rain watch).
+//! Canada, and in Germany and Austria those of their own services (europe.rs). All answer for one point, need no key and no
+//! account, and get the place rounded to two decimals like the other services. Elsewhere nobody is asked. The card lists what is in
+//! force or coming; what is severe or extreme and not merely possible is told once as a notification (`yggdrasil-weather warnings`,
+//! every 10 minutes beside the rain watch).
 
+use crate::country::{self, AUSTRIA, GERMANY};
+use crate::europe;
 use crate::timeutil::{civil_from_days, format_local, parse_local};
 use geolocate::round2;
 use serde::{Deserialize, Serialize};
@@ -11,6 +14,12 @@ use std::collections::BTreeMap;
 
 /// The panel's card shows so many; the most serious first.
 const ON_CARD: usize = 3;
+/// What comes from a service is not taken beyond this: so many bytes, so many warnings (the most serious first), a name so long.
+const MOST_BYTES: usize = 1 << 20;
+const MOST: usize = 50;
+const NAME: usize = 80;
+/// What of a name has room on the card beside the time.
+const TITLE: usize = 32;
 /// A warning without a number of its own that was gone for so long is a new one.
 const GONE_S: i64 = 6 * 3600;
 
@@ -37,6 +46,8 @@ pub enum Level {
 pub enum Service {
     Us,
     Canada,
+    Germany,
+    Austria,
 }
 
 impl Service {
@@ -44,6 +55,16 @@ impl Service {
         match self {
             Service::Us => "National Weather Service",
             Service::Canada => "Environment Canada",
+            Service::Germany => "Deutscher Wetterdienst",
+            Service::Austria => "GeoSphere Austria",
+        }
+    }
+
+    /// Who is named on the card, and under which licence where it asks for that (and for a word that the texts are cut).
+    fn credit(self) -> String {
+        match self {
+            Service::Us | Service::Canada => self.name().to_string(),
+            Service::Germany | Service::Austria => format!("{} (CC BY 4.0, shortened)", self.name()),
         }
     }
 
@@ -55,14 +76,17 @@ impl Service {
             Service::Canada => {
                 format!("https://api.weather.gc.ca/collections/weather-alerts/items?f=json&limit=50&bbox={lon},{lat},{lon},{lat}")
             }
+            Service::Germany => europe::url_germany(lat, lon),
+            Service::Austria => europe::url_austria(lat, lon),
         }
     }
 }
 
 /// Whose place this can be, the likelier first. Only along the border from the Great Lakes east, about Vancouver Island and beside
-/// Alaska's south are there two: the second is asked when the first says that the place is not its own.
+/// Alaska's south are there two: the second is asked when the first says that the place is not its own. The services in Europe do not say
+/// that reliably, so each is asked only for a place that is certainly in its country (country.rs).
 pub fn services(lat: f64, lon: f64) -> &'static [Service] {
-    use Service::{Canada, Us};
+    use Service::{Austria, Canada, Germany, Us};
     let within = |a: f64, b: f64, c: f64, d: f64| (a..=b).contains(&lat) && (c..=d).contains(&lon);
     let islands = within(18.5, 29.0, -179.0, -154.0)
         || within(17.4, 18.8, -68.0, -64.4)
@@ -76,6 +100,10 @@ pub fn services(lat: f64, lon: f64) -> &'static [Service] {
         &[Us]
     } else if within(43.3, 84.0, -141.0, -52.0) {
         &[Canada]
+    } else if country::has(GERMANY, lat, lon) {
+        &[Germany]
+    } else if country::has(AUSTRIA, lat, lon) {
+        &[Austria]
     } else {
         &[]
     }
@@ -99,7 +127,7 @@ pub struct Warning {
 }
 
 /// "2026-12-30T19:00:00-08:00", "...Z" or "....000Z": the moment, and the offset where it is a place's own.
-fn moment(t: &str) -> Option<(i64, Option<i64>)> {
+pub(crate) fn moment(t: &str) -> Option<(i64, Option<i64>)> {
     let (day, rest) = (t.get(..16)?, t.get(16..)?);
     let zone = rest.trim_start_matches(|c: char| c == ':' || c == '.' || c.is_ascii_digit());
     if zone == "Z" {
@@ -115,9 +143,22 @@ fn moment(t: &str) -> Option<(i64, Option<i64>)> {
     Some((parse_local(day, offset)?, Some(offset)))
 }
 
-/// One paragraph on one line.
-fn flat(t: &str) -> String {
-    t.split_whitespace().collect::<Vec<_>>().join(" ")
+/// One paragraph on one line, without signs that do something: control characters, and those that turn the direction of the text.
+pub(crate) fn flat(t: &str) -> String {
+    let acts = |c: char| {
+        (c.is_control() && !c.is_whitespace()) || matches!(c, '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+    };
+    t.split_whitespace().map(|w| w.replace(acts, "")).filter(|w| !w.is_empty()).collect::<Vec<_>>().join(" ")
+}
+
+/// CAP's word, which the American and the German service use.
+pub(crate) fn level(severity: &str) -> Level {
+    match severity {
+        "Extreme" => Level::Extreme,
+        "Severe" => Level::Severe,
+        "Minor" => Level::Minor,
+        _ => Level::Moderate,
+    }
 }
 
 /// What a text of the National Weather Service says is coming: its part "WHAT" or "HAZARD", else the first paragraph with a sentence.
@@ -128,7 +169,8 @@ fn what_us(text: &str) -> String {
     named("WHAT...").or_else(|| named("HAZARD...")).or_else(sentence).unwrap_or_default()
 }
 
-fn read_us(p: &Value) -> Option<Warning> {
+fn read_us(f: &Value) -> Option<Warning> {
+    let p = &f["properties"];
     let s = |k: &str| p[k].as_str().unwrap_or_default();
     if s("status") != "Actual" || s("messageType") == "Cancel" {
         return None;
@@ -141,12 +183,7 @@ fn read_us(p: &Value) -> Option<Warning> {
     Some(Warning {
         key: number.filter(|n| n.split('.').count() == 4).unwrap_or_else(|| s("event").to_string()),
         name: s("event").to_string(),
-        level: match s("severity") {
-            "Extreme" => Level::Extreme,
-            "Severe" => Level::Severe,
-            "Minor" => Level::Minor,
-            _ => Level::Moderate,
-        },
+        level: level(s("severity")),
         expected: s("urgency") != "Future" && s("certainty") != "Possible",
         from,
         until,
@@ -156,7 +193,8 @@ fn read_us(p: &Value) -> Option<Warning> {
     })
 }
 
-fn read_canada(p: &Value) -> Option<Warning> {
+fn read_canada(f: &Value) -> Option<Warning> {
+    let p = &f["properties"];
     let s = |k: &str| p[k].as_str().unwrap_or_default();
     if s("status_en") == "ended" {
         return None;
@@ -185,12 +223,18 @@ fn read_canada(p: &Value) -> Option<Warning> {
 
 /// A service's answer; None when it is none. What it cannot read of it is left out.
 pub fn parse(by: Service, text: &str) -> Option<Vec<Warning>> {
+    if text.len() > MOST_BYTES {
+        return None;
+    }
     let v: Value = serde_json::from_str(text).ok()?;
-    let read = match by {
-        Service::Us => read_us,
-        Service::Canada => read_canada,
+    let (list, read): (_, fn(&Value) -> Option<Warning>) = match by {
+        Service::Us => (&v["features"], read_us),
+        Service::Canada => (&v["features"], read_canada),
+        Service::Germany => (&v["features"], europe::read_germany),
+        Service::Austria => (&v["properties"]["warnings"], europe::read_austria),
     };
-    Some(v["features"].as_array()?.iter().filter_map(|f| read(&f["properties"])).filter(|w| !w.name.is_empty()).collect())
+    let short = |w: Warning| Warning { name: cut(&flat(&w.name), NAME), key: flat(&w.key).chars().take(NAME).collect(), ..w };
+    Some(list.as_array()?.iter().filter_map(read).map(short).filter(|w| !w.name.is_empty()).collect())
 }
 
 /// The warnings for a place that are not over, the most serious first. None: nobody could be asked, or there is nobody to ask.
@@ -206,17 +250,22 @@ pub fn fetch(lat: f64, lon: f64, now: i64, get: &dyn Fn(&str) -> Result<String, 
     None
 }
 
-fn in_force(all: Vec<Warning>, now: i64) -> Vec<Warning> {
+fn in_force(mut all: Vec<Warning>, now: i64) -> Vec<Warning> {
     let mut out: Vec<Warning> = vec![];
+    all.sort_by_key(|w| w.from);
     for w in all.into_iter().filter(|w| w.until.is_none_or(|u| u > now)) {
-        // the same for two areas that both have the place in them
-        match out.iter_mut().find(|o| o.key == w.key) {
-            Some(o) if w.level > o.level => *o = w,
-            Some(_) => {}
-            None => out.push(w),
+        // the same for two areas that both have the place in them, or one in two parts that follow on each other
+        if let Some(o) = out.iter_mut().find(|o| o.key == w.key && o.level == w.level && o.until.is_none_or(|end| w.from <= end)) {
+            o.until = o.until.zip(w.until).map(|(a, b)| a.max(b));
+        } else {
+            out.push(w);
         }
     }
+    // a less serious one is left out only while a worse one of its name is in force: a worse one that is still to come does not hide it
+    let worse: Vec<Warning> = out.iter().filter(|w| w.begun(now)).cloned().collect();
+    out.retain(|w| !worse.iter().any(|o| o.key == w.key && o.level > w.level && o.until.is_none_or(|end| w.from < end)));
     out.sort_by_key(|w| (std::cmp::Reverse(w.level), w.from));
+    out.truncate(MOST);
     out
 }
 
@@ -296,7 +345,8 @@ fn cut(t: &str, most: usize) -> String {
     }
 }
 
-/// Puts them into the panel's answer: first on the card, and as the pill's sign and color while one is in force that is severe.
+/// Puts them into the panel's answer: first on the card, with who warns named under it, and as the pill's sign and color while one is
+/// in force that is severe.
 pub fn add(v: &mut Value, all: &[Warning], now: i64, clock: Clock) {
     if all.is_empty() {
         return;
@@ -306,7 +356,7 @@ pub fn add(v: &mut Value, all: &[Warning], now: i64, clock: Clock) {
         .take(ON_CARD)
         .map(|w| {
             let value = w.short(now, w.clock(clock));
-            json!({"title": w.name, "value": value, "note": cut(&w.what, 80), "alert": w.level >= Level::Severe && w.expected})
+            json!({"title": cut(&w.name, TITLE), "value": value, "note": cut(&w.what, 80), "alert": w.level >= Level::Severe && w.expected})
         })
         .collect();
     if all.len() > ON_CARD {
@@ -317,32 +367,52 @@ pub fn add(v: &mut Value, all: &[Warning], now: i64, clock: Clock) {
         v["icon"] = json!("weather-severe-alert-symbolic");
         v["state"] = json!(if now_severe == Some(Level::Extreme) { "alert" } else { "warn" });
     }
+    let by = format!("Warnings: {}.", all[0].by.credit());
+    v["help"] = json!(v["help"].as_str().map_or(by.clone(), |help| format!("{help} {by}")));
     match v["lines"].as_array_mut() {
         Some(l) => drop(l.splice(0..0, lines)),
         None => v["lines"] = json!(lines),
     }
 }
 
-/// What was told: each warning's level, and when it was last seen in force.
+/// What was told of one: its level, when it was last seen in force, and the latest end it had (None: open, or written before the end
+/// was kept).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+struct Seen(Level, i64, #[serde(default)] Option<i64>);
+
+/// What was told, each under its key; a later one of the same name, told of while the first is not over, has its beginning in the
+/// second line of its key.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-pub struct Told(BTreeMap<String, (Level, i64)>);
+pub struct Told(BTreeMap<String, Seen>);
 
 impl Told {
-    /// Those to tell of now: severe or extreme, expected, and new or worse than what was told. Notes them.
+    /// Those to tell of now: severe or extreme, expected, and new or worse than what was told. Notes them. One that begins after the end
+    /// of what was told under its name is new: only the American warnings have a number.
     pub fn new_ones<'a>(&mut self, all: &'a [Warning], now: i64) -> Vec<&'a Warning> {
-        self.0.retain(|_, (_, seen)| (now - GONE_S..=now + 3600).contains(seen));
+        self.0.retain(|_, Seen(_, seen, _)| (now - GONE_S..=now + 3600).contains(seen));
+        let mut severe: Vec<&Warning> = all.iter().filter(|w| w.level >= Level::Severe && w.expected).collect();
+        severe.sort_by_key(|w| w.from);
         let mut out = vec![];
-        for w in all.iter().filter(|w| w.level >= Level::Severe && w.expected) {
-            let known = self.0.get(&w.key).copied();
-            if known.is_none_or(|(level, _)| w.level > level) {
+        for w in severe {
+            // (of several with its name, the one that is over first of those that are not over when it begins)
+            let same = self.0.iter().filter(|(k, s)| k.split('\n').next() == Some(&w.key) && s.2.is_none_or(|end| w.from <= end));
+            let known = same.min_by_key(|(_, s)| s.2.unwrap_or(i64::MAX)).map(|(k, s)| (k.clone(), s.clone()));
+            let free = self.0.get(&w.key).is_none_or(|s| s.2.is_some_and(|end| end <= now));
+            let (key, known) = match known {
+                Some((key, seen)) => (key, Some(seen)),
+                None if free => (w.key.clone(), None),
+                None => (format!("{}\n{}", w.key, w.from), None),
+            };
+            if known.as_ref().is_none_or(|k| w.level > k.0) {
                 out.push(w);
             }
-            // (written again only once an hour: this runs every ten minutes, for days)
-            match known {
-                Some((level, seen)) if w.level <= level && now - seen < 3600 => {}
-                _ => drop(self.0.insert(w.key.clone(), (known.map_or(w.level, |k| k.0.max(w.level)), now))),
+            let (most, end) = known.as_ref().map_or((w.level, w.until), |k| (k.0.max(w.level), k.2.max(w.until)));
+            // (written again only when something changed, else once an hour: this runs every ten minutes, for days)
+            if known.is_none_or(|k| k.0 != most || k.2 != end || now - k.1 >= 3600) {
+                self.0.insert(key, Seen(most, now, end));
             }
         }
+        out.sort_by_key(|w| std::cmp::Reverse(w.level));
         out
     }
 }
@@ -433,7 +503,7 @@ mod tests {
 
     #[test]
     fn who_is_asked() {
-        use Service::{Canada, Us};
+        use Service::{Austria, Canada, Germany, Us};
         for (place, lat, lon, who) in [
             ("Houston", 29.76, -95.37, &[Us][..]),
             ("Seattle", 47.61, -122.33, &[Us]),
@@ -448,6 +518,10 @@ mod tests {
             ("Victoria", 48.43, -123.37, &[Us, Canada]),
             ("Juneau", 58.30, -134.42, &[Us, Canada]),
             ("Oslo", 59.91, 10.75, &[]),
+            ("Berlin", 52.52, 13.41, &[Germany]),
+            ("Vienna", 48.21, 16.37, &[Austria]),
+            ("Stockholm", 59.33, 18.07, &[]),
+            ("Konstanz, with the border in its center", 47.66, 9.18, &[]),
             ("Sydney", -33.87, 151.21, &[]),
         ] {
             assert_eq!(services(lat, lon), who, "{place}");
@@ -473,7 +547,7 @@ mod tests {
         assert_eq!(*asked.borrow(), [true]);
         assert_eq!(ask(Err("timeout")), None, "no answer is not `no warnings`");
         assert_eq!(*asked.borrow(), [true]);
-        assert_eq!(fetch(59.91, 10.75, now(), &|_| panic!("nobody is asked")), None);
+        assert_eq!(fetch(59.33, 18.07, now(), &|_| panic!("nobody is asked")), None);
     }
 
     #[test]
