@@ -849,9 +849,8 @@ impl Client {
     /// A buffer of one colour (ARGB), in a file the compositor maps.
     pub fn buffer(&self, w: i32, h: i32, argb: u32) -> WlBuffer {
         let (pool, f) = self.pool(w * h * 4);
-        let px = argb.to_le_bytes();
-        let data: Vec<u8> = std::iter::repeat_n(px, (w * h) as usize).flatten().collect();
-        (&f).write_all(&data).unwrap();
+        // (copied in ever larger pieces: pixel by pixel took a test that looks at the time most of a refresh on a slow computer)
+        (&f).write_all(&argb.to_le_bytes().repeat((w * h) as usize)).unwrap();
         let b = pool.create_buffer(0, w, h, w * 4, wl_shm::Format::Argb8888, &self.qh, ());
         pool.destroy();
         b

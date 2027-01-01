@@ -361,6 +361,8 @@ fn the_bar_and_a_pop_up_are_whole_while_a_full_screen_window_closes() {
     c.until("the full screen size", |s| s.wins[w.index].size == (640, 400));
     let info = settle(&comp, &mut c, &w, "test.game", BLUE);
     assert_eq!(info.rect(), (0, 0, 640, 400));
+    // (it opens from its first picture on: that one, and then the time it takes)
+    comp.screenshot("HEADLESS-1");
     comp.must("clock +800");
     let (at_bar, at_popup) = ((0, 0, 640, 30), (520, 340, 120, 60));
     let pic = comp.screenshot("HEADLESS-1");
