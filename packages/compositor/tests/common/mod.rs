@@ -2273,6 +2273,9 @@ pub fn layer<'a>(layers: &'a [LayerInfo], ns: &str) -> Option<&'a LayerInfo> {
 // Presentation timing (YGG-154): wp_presentation's feedback, wp_fifo_v1 and wp_commit_timing_v1, as a game or a video
 // player uses them.
 
+use wayland_protocols::wp::alpha_modifier::v1::client::{
+    wp_alpha_modifier_surface_v1::WpAlphaModifierSurfaceV1, wp_alpha_modifier_v1::WpAlphaModifierV1,
+};
 use wayland_protocols::wp::commit_timing::v1::client::{
     wp_commit_timer_v1::WpCommitTimerV1, wp_commit_timing_manager_v1::WpCommitTimingManagerV1,
 };
@@ -2359,6 +2362,11 @@ impl Client {
         self.globals.bind(&self.qh, 1..=1, ()).expect("wp_tearing_control_manager_v1")
     }
 
+    /// wp_alpha_modifier_v1 (YGG-638): a surface is drawn see-through with it.
+    pub fn alpha_modifier(&self) -> WpAlphaModifierV1 {
+        self.globals.bind(&self.qh, 1..=1, ()).expect("wp_alpha_modifier_v1")
+    }
+
     pub fn commit_timing(&self) -> WpCommitTimingManagerV1 {
         self.globals.bind(&self.qh, 1..=1, ()).expect("wp_commit_timing_manager_v1")
     }
@@ -2411,4 +2419,6 @@ delegate_noop!(State: WpFifoV1);
 delegate_noop!(State: WpCommitTimingManagerV1);
 delegate_noop!(State: WpCommitTimerV1);
 delegate_noop!(State: WpTearingControlManagerV1);
+delegate_noop!(State: WpAlphaModifierV1);
+delegate_noop!(State: WpAlphaModifierSurfaceV1);
 delegate_noop!(State: WpTearingControlV1);

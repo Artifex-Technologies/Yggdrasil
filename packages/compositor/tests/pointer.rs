@@ -194,6 +194,17 @@ fn a_programs_own_pointer_and_named_shapes_are_drawn() {
     let pic = shot_with_pointer(&comp, "HEADLESS-1");
     assert_eq!(found(&pic, RGB_MAGENTA), Some((px - 2, py - 3, 16, 16)));
     snapshot!(pic, "pointer-program");
+    // half see-through (wp_alpha_modifier_v1), and whole again
+    let part = c.alpha_modifier().get_surface(&cs, &c.qh, ());
+    part.set_multiplier(u32::MAX / 2);
+    cs.commit();
+    c.roundtrip();
+    let (r, g, b) = shot_with_pointer(&comp, "HEADLESS-1").at(px as usize, py as usize);
+    assert!((127..=129).contains(&r) && g == 0 && b >= 254, "magenta, half over blue: {:?}", (r, g, b));
+    part.destroy();
+    cs.commit();
+    c.roundtrip();
+    assert_eq!(shot_with_pointer(&comp, "HEADLESS-1").at(px as usize, py as usize), RGB_MAGENTA);
 
     // a shape by name (cursor-shape-v1): the theme's text beam
     let shapes: WpCursorShapeManagerV1 = c.globals.bind(&c.qh, 1..=1, ()).expect("cursor-shape");
