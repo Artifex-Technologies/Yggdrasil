@@ -8,6 +8,9 @@ The screensaver is `yggdrasil-splash --screensaver`: the falling characters, or 
 A program that shows a video holds all of it off (a logind lock on `idle`); music in Yggdrasil's player only holds off
 sleep, so the screen still goes dark and locks.
 
+While the screen is dimmed the pointer is hidden as well. Only the compositor can do that, and a busy one may take seconds to answer,
+so a thread of its own asks it (`src/pointer.rs`): the screen dims meanwhile.
+
 ## When something holds the sleep
 
 While programs are updated, or another program holds sleep, logind refuses to suspend or hibernate. Then the computer stays
@@ -74,6 +77,8 @@ what the zone or backlight takes is never written.
   yggdrasil-idle, which starts none beside it when it is started again; a session found locked without one gets one at once; a
   crash leaves no screensaver and no dark screen; the exit codes. Skipped unless `YGGDRASIL_COMPOSITOR` and
   `YGGDRASIL_TEST_LOCK` name the two programs.
+- **a compositor that does not answer** (`tests/lock_again.rs`): with a stand-in for its control socket that keeps silent for 5 s
+  the screen dims on time all the same; and the pointer is hidden while it is dimmed and comes back.
 - **the unit's drop-in** (`tests/units.rs`): the package's recipe installs it where systemd looks for it, and the unit that
   systemd's own generator makes from the recipe's autostart entry takes its settings (in systemd's test mode, which starts
   nothing). Skipped where systemd is missing.

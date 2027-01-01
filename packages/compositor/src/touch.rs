@@ -132,6 +132,7 @@ impl App {
         }
         self.fingers.retain(|f| f.slot != slot);
         let Some(touch) = self.seat.get_touch() else { return };
+        self.pointed_unsure = true;
         touch.up(self, &UpEvent { slot, serial: SERIAL_COUNTER.next_serial(), time });
     }
 
@@ -173,6 +174,7 @@ impl App {
         self.touch_swallowed.clear();
         self.fingers.clear();
         if let Some(touch) = self.seat.get_touch() {
+            self.pointed_unsure = true;
             touch.cancel(self);
         }
     }

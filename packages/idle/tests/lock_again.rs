@@ -554,6 +554,85 @@ fn a_crash_of_yggdrasil_idle_leaves_no_screensaver_and_no_dark_screen() {
     wait("the screen on", 20, || !off(&w));
 }
 
+/// A control socket that takes what it is asked and keeps silent for five seconds, as a compositor that is busy does.
+struct Silent {
+    /// What was asked, and whether the one who asked has gone without an answer.
+    asked: Arc<Mutex<Vec<(String, bool)>>>,
+}
+
+impl Silent {
+    fn on(path: &Path) -> Silent {
+        let listener = std::os::unix::net::UnixListener::bind(path).unwrap();
+        let asked = Arc::new(Mutex::new(vec![]));
+        let list = asked.clone();
+        std::thread::spawn(move || {
+            for s in listener.incoming().map_while(Result::ok) {
+                let list = list.clone();
+                std::thread::spawn(move || {
+                    let mut lines = BufReader::new(s);
+                    let mut asked = String::new();
+                    let _ = lines.read_line(&mut asked);
+                    let n = {
+                        let mut list = list.lock().unwrap();
+                        list.push((asked.trim().to_string(), false));
+                        list.len() - 1
+                    };
+                    lines.get_ref().set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+                    // (nothing more is asked on it: the end is that of the one who asked)
+                    let gone = matches!(lines.read_line(&mut String::new()), Ok(0));
+                    list.lock().unwrap()[n].1 = gone;
+                });
+            }
+        });
+        Silent { asked }
+    }
+
+    /// How often this was asked, and how many of those who asked have given up.
+    fn times(&self, command: &str) -> (usize, usize) {
+        let list = self.asked.lock().unwrap();
+        let of = || list.iter().filter(|(c, _)| c == command);
+        (of().count(), of().filter(|(_, gone)| *gone).count())
+    }
+}
+
+/// The screen dims, and is bright again once somebody is back, while the compositor leaves a question about the pointer unanswered:
+/// yggdrasil-idle does not wait for it. (The pictures go to the real compositor; only its control socket is a stand-in.)
+#[test]
+fn the_screen_dims_while_the_compositor_keeps_silent() {
+    let Some(mut w) = World::start("silent") else { return };
+    drop(w.idle.take());
+    w.idle_conf("mode = act\ndim = 1\n");
+    let run = w.wayland.parent().unwrap().to_path_buf();
+    std::os::unix::fs::symlink(&w.wayland, run.join("silent")).unwrap();
+    let silent = Silent::on(&run.join("yggdrasil-compositor-silent.ctl"));
+    let _idle = w.idle_on(std::ffi::OsStr::new("silent"));
+    let dimmed = || w.ctl("layers").iter().any(|l| l.contains("yggdrasil-dim"));
+    // (it gives an answer two seconds: asked at the start and as it dims, it would dim only after the second one it gave up)
+    wait("the screen dimmed", 30, dimmed);
+    let (asked, given_up) = silent.times("pointer-timeout");
+    assert!(asked > 0 && given_up < 2, "it waited for the compositor: {given_up} of {asked} given up");
+    w.ctl("key shift");
+    wait("the screen bright again", 10, || !dimmed());
+}
+
+/// The pointer, which no cover darkens, is hidden while the screen is dimmed and is as it was afterwards, also when yggdrasil-idle
+/// ended meanwhile.
+#[test]
+fn the_pointer_is_hidden_while_the_screen_is_dimmed() {
+    let Some(mut w) = World::start("pointer") else { return };
+    let timeout = |w: &World| w.ctl("pointer-timeout")[0].parse::<f32>().unwrap();
+    w.ctl("pointer-timeout 7");
+    w.idle_conf("mode = act\ndim = 1\n");
+    wait("the pointer hidden", 30, || timeout(&w) == 0.25);
+    w.ctl("key shift");
+    wait("the pointer as it was", 10, || timeout(&w) == 7.0);
+    wait("the pointer hidden again", 30, || timeout(&w) == 0.25);
+    w.idle_conf("mode = observe\n");
+    drop(w.idle.take());
+    w.start_idle();
+    wait("the pointer shown", 10, || timeout(&w) == 0.0);
+}
+
 /// How it ends says whether to start it again (yggdrasil-idle-autostart.conf): 1 after a mistake of its own, as after a crash; 2
 /// where it cannot work; 0 when the session is over.
 #[test]
