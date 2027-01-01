@@ -97,6 +97,10 @@ impl Own {
         screens
     }
 
+    pub fn focused_screen_name(&self) -> Option<String> {
+        self.ask("screens").ok()?.iter().filter_map(|l| parse_screen(0, l, None)).find(|s| s.focused).map(|s| s.name)
+    }
+
     pub fn shown_for(&self, screen: &str) -> Option<Duration> {
         let answer = plain_word(screen).then(|| self.request(&format!("shown {screen}")))?;
         shown_time(answer.as_deref())

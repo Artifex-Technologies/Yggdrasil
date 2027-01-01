@@ -13,6 +13,9 @@ keeps **one word list** that all your apps share.
   GTK apps through enchant (`~/.config/enchant/<language>.dic`), Firefox (`persdict.dat` in each profile), and every Chromium
   browser and Electron app (`Custom Dictionary.txt` in each profile, with the checksum line Chromium expects). Apps are found by
   what is on disk, so a newly installed Electron app joins by itself. A browser reads its list when it starts.
+  The watch waits for a change to one of these lists, your words or `spell.conf`, and takes it up within seconds, also one that
+  comes while it reads the lists. Nothing else in those folders starts it, and nor does what it writes itself. Once an hour it looks
+  anyway: a newly installed app, a new dictionary or a word newly shared by the computer joins then, or with the next change.
   A word pack that is on is written to these lists too, and leaves them when it is switched off: with more than half of a
   switched-off pack in an app's list, its words there are the pack's (also when a browser that ran all the time writes them back
   from memory). Fewer are words somebody added in that app, and join the user's own.

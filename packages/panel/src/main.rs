@@ -8980,8 +8980,8 @@ fn main() {
         })
         .expect("saves channel");
 
-    // Desktops, network and Bluetooth are read on a worker thread when they change; it sends what it read
-    let (status_tx, status_rx) = calloop::channel::channel::<status::Status>();
+    // Desktops, network and Bluetooth are read on other threads when they change; they send what they read
+    let (status_tx, status_rx) = calloop::channel::channel::<status::News>();
     status::spawn(status_tx, asked, move |word| {
         _ = match word {
             yggdrasil_wm::PanelWord::Start => from_compositor.send(BusMsg::ToggleStart),
@@ -8994,14 +8994,9 @@ fn main() {
     event_loop
         .handle()
         .insert_source(status_rx, |event, _, st| {
-            if let calloop::channel::Event::Msg(now) = event {
-                if now != st.model.status {
-                    // a window moving or not changes nothing drawn: only whether the panel looks for a drag (YGG-145)
-                    let was = &st.model.status;
-                    st.dirty |= status::Status { moving: was.moving, changes: was.changes, ..now.clone() } != *was;
-                    st.toasts_stale |= now.changes != was.changes;
-                    st.model.status = now;
-                }
+            if let calloop::channel::Event::Msg(news) = event {
+                st.toasts_stale |= matches!(news, status::News::Desktops(_));
+                st.dirty |= st.model.status.take(news);
             }
         })
         .expect("status channel");
