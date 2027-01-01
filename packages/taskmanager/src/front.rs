@@ -2,7 +2,7 @@
 //! the number, and beside them what the chosen program is and does, or what this computer has.
 
 use super::*;
-use egui::containers::scroll_area::{DragScroll, ScrollBarVisibility, ScrollSource};
+use yggdrasil_ui::sideways::{self, tile_width};
 
 /// The colours of the computer's parts, the same on the tiles, behind the busy cells of the tables and on Performance.
 #[derive(Clone, Copy)]
@@ -176,63 +176,17 @@ const TILE: f32 = 102.0;
 const TILE_LEAST: f32 = 150.0;
 const GAP: f32 = 8.0;
 
-/// How long the ends of such a row take to fade out.
-pub const FADE: f32 = 28.0;
-
-/// A row that is wider than its place: the wheel, two fingers, a drag and the keyboard move it sideways, and it fades out where there
-/// is more of it.
-pub fn sideways(ui: &mut egui::Ui, name: &str, ground: Color32, wide: f32, row: impl FnOnce(&mut egui::Ui)) {
-    ui.scope(|ui| {
-        ui.style_mut().always_scroll_the_only_direction = true;
-        let how = ScrollSource { scroll_bar: false, drag: DragScroll::Always, mouse_wheel: true };
-        let area = egui::ScrollArea::horizontal().id_salt(name).auto_shrink([false, true]).scroll_source(how);
-        let hidden = ScrollBarVisibility::AlwaysHidden;
-        let out = area.scroll_bar_visibility(hidden).show(ui, |ui| {
-            ui.set_width(wide);
-            row(ui);
-            focus::beside(ui, FADE);
-        });
-        let (seen, at) = (out.inner_rect, out.state.clamped_offset().x);
-        let fade = |edge: f32, inner: f32| {
-            let mut m = egui::Mesh::default();
-            for (x, c) in [(edge, ground), (inner, Color32::TRANSPARENT)] {
-                m.colored_vertex(pos2(x, seen.top()), c);
-                m.colored_vertex(pos2(x, seen.bottom()), c);
-            }
-            m.add_triangle(0, 1, 2);
-            m.add_triangle(1, 2, 3);
-            ui.painter().add(m);
-        };
-        if at > 1.0 {
-            fade(seen.left(), seen.left() + FADE);
-        }
-        if at + seen.width() < wide - 1.0 {
-            fade(seen.right(), seen.right() - FADE);
-        }
-    });
-}
-
-/// How wide each of `n` tiles is in `room`. Where they do not all fit, the last one in sight is cut off: there is more to the right.
-fn tile_width(room: f32, n: usize) -> f32 {
-    let each = (room + GAP) / n as f32 - GAP;
-    if each >= TILE_LEAST {
-        return each;
-    }
-    let whole = ((room + GAP) / (TILE_LEAST + GAP) - 0.4).floor().max(1.0);
-    (room + GAP) / (whole + 0.4) - GAP
-}
-
 /// The tiles in a row; the page of the one that was clicked, and whether with the keyboard.
 pub fn overview(ui: &mut egui::Ui, pal: &Palette, data: &Data) -> Option<(PerfItem, bool)> {
     let all = tiles(data, &tones(pal));
     let room = ui.available_width();
-    let wide = tile_width(room, all.len());
+    let wide = tile_width(room, all.len(), TILE_LEAST, GAP);
     let row = (wide + GAP) * all.len() as f32 - GAP;
     let mut to = None;
     if row <= room + 0.5 {
         return row_of(ui, pal, &all, wide);
     }
-    sideways(ui, "tiles", pal.bg, row, |ui| to = row_of(ui, pal, &all, wide));
+    sideways::row(ui, "tiles", pal.bg, row, true, |ui| to = row_of(ui, pal, &all, wide));
     to
 }
 

@@ -301,8 +301,11 @@ pub fn power_button() -> Option<(&'static str, Vec<Hold>)> {
 
 /// Takes this process out of the unit it was started in, into one of its own. A restart can wait for an update for a long time, and
 /// what is left in the panel's unit ends when the panel does. It still ends with the session. Where there is no user manager, or it
-/// does not answer, the process stays where it is.
+/// does not answer, the process stays where it is. A terminal that it was started from is one of the windows that it closes: that ends
+/// neither this process nor what it starts.
 pub fn leave_the_unit() {
+    // SAFETY: no handler is set, and nothing else in this process minds the signal
+    unsafe { libc::signal(libc::SIGHUP, libc::SIG_IGN) };
     let me = std::process::id().to_string();
     let manager = ["org.freedesktop.systemd1", "/org/freedesktop/systemd1", "org.freedesktop.systemd1.Manager"];
     let scope = format!("yggdrasil-logout-{me}.scope");
@@ -481,12 +484,12 @@ fn text(json: &str, key: &str) -> Option<String> {
 }
 
 /// Whether a value is over where this begins.
-fn ends(json: &str) -> bool {
+pub(crate) fn ends(json: &str) -> bool {
     json.trim_start().starts_with([',', '}'])
 }
 
 /// What stands from the value of one of a JSON object's own keys on (not one of an object inside it).
-fn value<'a>(json: &'a str, key: &str) -> Option<&'a str> {
+pub(crate) fn value<'a>(json: &'a str, key: &str) -> Option<&'a str> {
     let json = json.trim();
     let b = json.strip_suffix('}')?.as_bytes();
     let (mut depth, mut at, mut last) = (0, 0, "");

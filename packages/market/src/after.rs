@@ -59,8 +59,8 @@ impl After {
                 }
                 ui.add_space(4.0);
                 ui.label(RichText::new("To repair it, run this in a terminal:").size(12.5));
-                ui.horizontal_wrapped(|ui| {
-                    ui.label(RichText::new(&note.command).monospace());
+                let button = crate::wide(ui, "Copy") + 2.0 * ui.spacing().button_padding.x;
+                crate::beside(ui, RichText::new(&note.command).monospace(), button, |ui| {
                     if ui.small_button("Copy").clicked() {
                         ui.ctx().copy_text(note.command.clone());
                     }

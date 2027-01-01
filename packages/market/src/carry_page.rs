@@ -17,7 +17,7 @@ const REST: &str = "*list*";
 #[derive(Default)]
 pub struct Carry {
     /// Something runs in the background: the words for it.
-    busy: Option<&'static str>,
+    pub busy: Option<&'static str>,
     /// How the last save or open ended, and whether badly.
     said: Option<(String, bool)>,
     opened: Option<Opened>,
@@ -219,7 +219,7 @@ impl App {
         );
         ui.add_space(8.0);
         let idle = self.carry.busy.is_none();
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             if ui.add_enabled(idle, egui::Button::new("Save a list...").min_size(vec2(120.0, 28.0))).clicked() {
                 self.save_list(ctx);
             }
@@ -227,6 +227,10 @@ impl App {
                 self.open_list(ctx, None);
             }
             if let Some(words) = self.carry.busy {
+                let spinner = ui.spacing().interact_size.y + ui.spacing().item_spacing.x;
+                if spinner + crate::wide(ui, words) > ui.available_size_before_wrap().x {
+                    ui.end_row();
+                }
                 ui.spinner();
                 ui.label(RichText::new(words).color(dim));
             }
@@ -257,7 +261,7 @@ impl App {
             if ui.add_enabled(free && !working && !ticked.is_empty(), button.min_size(vec2(110.0, 28.0))).clicked() {
                 self.install_list(ctx);
             }
-            ui.label(RichText::new(self.size_line(&ticked)).color(self.pal.dim));
+            ui.add(egui::Label::new(RichText::new(self.size_line(&ticked)).color(self.pal.dim)).wrap());
         });
         if ticked.iter().any(|r| !self.installs_here(r)) {
             let os = catalog::os_name();
@@ -314,7 +318,7 @@ impl App {
         let can = carry::can_tick(rows, &o.picked, self.own_apps(), &self.installed, r);
         let was = can && o.picked.contains(&key);
         let mut on = was;
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             // an empty tick box has nearly the page's color: a line around it
             let edge = &mut ui.visuals_mut().widgets.inactive.bg_stroke;
             if edge.is_empty() {

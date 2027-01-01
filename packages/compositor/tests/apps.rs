@@ -7638,7 +7638,8 @@ fn a_crowded_bar(screens: &[&str], conf: &str) {
         let ((from, to), dot) = (t.on_bar(ALERT).unwrap(), t.on_bar(WARN).unwrap());
         assert!(namespace != "yggdrasil-panel" || from > (size.0 + 150) / 2, "{by}: the sign is under the notch: {from} to {to}");
         assert!(dot.1 - dot.0 < 8, "{by}: a dot and not a text in amber: {dot:?}");
-        let arrow = ((dot.0 + dot.1) / 2 - 6, bar);
+        let middle = |dot: (i32, i32)| (dot.0 + dot.1) / 2 - 6;
+        let arrow = (middle(dot), bar);
 
         press(&t, ((from + to) / 2, bar));
         t.wait(5, "the sign's card", |t| t.card().is_some());
@@ -7659,10 +7660,13 @@ fn a_crowded_bar(screens: &[&str], conf: &str) {
         t.shot(&format!("{namespace}-card-{by}"));
         card = t.card();
         let (x, _, w, _) = t.card().unwrap();
-        assert!((x + w / 2 - arrow.0).abs() <= 2, "{by}: the card, {x} and {w} wide, hangs from the arrow at {}", arrow.0);
         t.card_button("agents", &press);
         t.comp.must("key Escape");
         t.wait(5, "its card closed", |t| !t.popup());
+        // (the clock and the countdown move the arrow by a few points when the minute turns: it was at one of the two places, or between)
+        let now = middle(t.on_bar(WARN).unwrap());
+        let places = arrow.0.min(now) - 2..=arrow.0.max(now) + 2;
+        assert!(places.contains(&(x + w / 2)), "{by}: the card, at {x} and {w} wide, hangs from the arrow at {places:?}");
     }
 
     let dot = t.on_bar(WARN).unwrap();

@@ -44,6 +44,7 @@ impl World {
         let note = |name: &str| format!("#!/bin/sh\nprintf '%s\\n' \"$*\" >> {l}/{name}\n");
         w.tool("bin", "systemctl", &note("systemctl"));
         w.tool("bin", "systemd-run", &note("systemd-run"));
+        w.tool("bin", "pkexec", &note("pkexec"));
         w.tool("bin", "dbus-update-activation-environment", &note("dbus"));
         // the restart is refused while log/holds lists something; logind lists what stands there
         w.tool("bin", "fake-power", &format!("{}[ ! -s {l}/holds ]\n", note("power")));
@@ -75,6 +76,7 @@ impl World {
                  code=$(sed -n \"${{n}}p\" {l}/plan-codes 2>/dev/null); code=${{code:-0}}\n\
                  [ \"$code\" = 0 ] && WAYLAND_DISPLAY=wayland-test DISPLAY=:9 \"$@\"\n\
                  [ -f {l}/plan-after ] && cat {l}/plan-after > \"$XDG_RUNTIME_DIR/yggdrasil-after-session\"\n\
+                 [ -f {l}/plan-once ] && : > \"$XDG_RUNTIME_DIR/yggdrasil-start-once\"\n\
                  exit $code\n"
             )
         };
@@ -115,6 +117,8 @@ impl World {
             .env("XDG_RUNTIME_DIR", self.dir.join("run"))
             .env("XDG_SESSION_ID", "c7")
             .env("YGGDRASIL_SAFE_KEPT", self.dir.join("kept"))
+            .env("YGGDRASIL_START_ONCE", "/usr/bin/os-start-once")
+            .env("YGGDRASIL_HOLD_PATIENCE", "1")
             .env("YGGDRASIL_SYSTEMCTL", self.dir.join("bin/fake-power"));
         start(&mut c).wait().expect("the session runs").code().unwrap_or(-1)
     }
@@ -236,6 +240,18 @@ fn restart_normally_restarts_once_the_session_has_ended() {
     w.write("plan-codes", "1\n");
     assert_eq!(w.run(&["session"]), 0);
     assert_eq!((w.log("compositor").len(), w.log("power")), (1, vec!["reboot".to_string()]));
+}
+
+/// Settings runs in Safe Mode too, and so does a restart into a restore point that was chosen there.
+#[test]
+fn a_restart_into_a_restore_point_that_is_refused_takes_the_choice_back() {
+    let w = World::new("once", true);
+    w.write("plan-after", "reboot\n");
+    w.write("plan-once", "");
+    w.write("holds", "a(ssssuu) 1 \"shutdown\" \"Minos\" \"copies\" \"block\" 1000 42\n");
+    assert_eq!(w.run(&["session"]), 0);
+    assert_eq!(w.log("pkexec"), ["--disable-internal-agent /usr/bin/os-start-once cancel"], "{:?}", w.log("systemd-cat"));
+    assert!(!w.dir.join("run/yggdrasil-start-once").exists());
 }
 
 #[test]

@@ -270,6 +270,7 @@ impl App {
             Page::Appearance => self.app_sub = AppSub::Main,
             Page::SoftwareUpdate => self.upd_sub = crate::sysupdate::Sub::Main,
             Page::Storage => self.free_up = false,
+            Page::Restore => self.once_ask = None,
             Page::Power => {
                 self.power_fans = false;
                 self.power_gpu = false;
