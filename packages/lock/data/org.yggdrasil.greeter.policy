@@ -3,7 +3,7 @@
 <!-- The login screen's main display: at each sign-in, and when Settings > Displays changes it, the panel hands the account's
      choice (a monitor's maker, model and connector, nothing else) to the login screen, which cannot read home folders. The
      same helper takes the login screen's text size, high contrast and keys from Settings > Accessibility when "Use these at the
-     login screen too" is ticked (those five values, nothing else). Anyone signed in at this computer may, without a password (it is
+     login screen too" is ticked (those five values, nothing else), and Num Lock (on or off) from Settings > Keyboard. Anyone signed in at this computer may, without a password (it is
      their own choice of how the login screen looks, checked strictly by the helper); nobody else may, so it never asks. -->
 <policyconfig>
   <vendor>Yggdrasil</vendor>

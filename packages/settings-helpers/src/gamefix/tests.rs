@@ -26,7 +26,9 @@ fn setup() -> Lib {
     let home = TempDir::new();
     let sa = home.p(".local/share/Steam/steamapps");
     fs::create_dir_all(&sa).unwrap();
-    for (appid, name, folder) in [("47780", "Dead Space 2", "Dead Space 2"), ("377160", "Fallout 4", "Fallout 4")] {
+    for (appid, name, folder) in
+        [("47780", "Dead Space 2", "Dead Space 2"), ("377160", "Fallout 4", "Fallout 4"), ("246620", "Plague Inc: Evolved", "PlagueInc")]
+    {
         write(
             &format!("{sa}/appmanifest_{appid}.acf"),
             &format!("\"AppState\"\n{{\n\t\"appid\"\t\t\"{appid}\"\n\t\"name\"\t\t\"{name}\"\n\t\"installdir\"\t\t\"{folder}\"\n}}\n"),
@@ -41,6 +43,7 @@ fn setup() -> Lib {
     );
     write(&format!("{fo}/Fallout4_Default.ini"), "[General]\nsLanguage=en\n");
     std::env::set_var("HOME", &home.0);
+    std::env::remove_var("XDG_CONFIG_HOME");
     std::env::set_var("YGGDRASIL_SCREEN", "3440x1440");
     let fixes = load_catalogue(CATALOGUE).unwrap().unwrap().into_iter().map(|f| (f["appid"].as_str().unwrap().to_string(), f)).collect();
     let games = installed(&home.p("")).unwrap();
@@ -78,7 +81,7 @@ fn read(p: &str) -> String {
 #[test]
 fn test_the_catalogue_reads() {
     let l = setup();
-    assert_eq!(l.fixes.keys().cloned().collect::<Vec<_>>(), vec!["377160".to_string(), "47780".to_string()]);
+    assert_eq!(l.fixes.keys().cloned().collect::<Vec<_>>(), ["246620", "377160", "47780"]);
     for f in l.fixes.values() {
         assert!(!f["title"].as_str().unwrap().is_empty() && !f["files"].as_array().unwrap().is_empty());
     }
@@ -232,5 +235,60 @@ fn a_second_library_and_a_link_to_the_same_one() {
     );
     let games = installed(&l.home.p("")).unwrap();
     assert_eq!(games["1"].steamapps, format!("{other}/steamapps"), "the first path to the library is the one kept");
-    assert_eq!(games.len(), 3);
+    assert_eq!(games.len(), 4);
+}
+
+/// YGG-222: the prefs file of a Unity game's Linux build, as the game writes it at 1024x768.
+#[test]
+fn a_unity_game_gets_the_screen_s_size() {
+    let l = setup();
+    let prefs = l.home.p(".config/unity3d/Ndemic Creations/Plague Inc Evolved/prefs");
+    let line = |name: &str, kind: &str, value: &str| format!("\t<pref name=\"{name}\" type=\"{kind}\">{value}</pref>\n");
+    let file = |lines: &[String]| format!("<unity_prefs version_major=\"1\" version_minor=\"1\">\n{}</unity_prefs>\n", lines.concat());
+    let first = file(&[
+        line("11A", "int", "0"),
+        line("Screenmanager Resolution Height Default", "int", "768"),
+        line("Screenmanager Resolution Width", "int", "1024"),
+        line("Screenmanager Resolution Height", "int", "768"),
+        line("Screenmanager Resolution Use Native", "int", "0"),
+        line("name", "string", "QSAmIDw="),
+    ]);
+    write(&prefs, &first);
+    assert_eq!(l.state("246620"), "not applied");
+    l.apply("246620");
+    let wanted = file(&[
+        line("11A", "int", "0"),
+        line("Screenmanager Resolution Height Default", "int", "768"),
+        line("Screenmanager Resolution Width", "int", "3440"),
+        line("Screenmanager Resolution Height", "int", "1440"),
+        line("Screenmanager Resolution Use Native", "int", "1"),
+        line("name", "string", "QSAmIDw="),
+        line("Screenmanager Fullscreen mode", "int", "1"),
+    ]);
+    assert_eq!(read(&prefs), wanted, "the other lines stay, and the missing one is the last");
+    assert_eq!(l.state("246620"), "applied");
+    l.undo("246620");
+    assert_eq!(read(&prefs), first);
+    // what the game has written since stays at an undo
+    l.apply("246620");
+    let played = |text: &str| text.replace(&line("11A", "int", "0"), &line("11A", "int", "7"));
+    write(&prefs, &played(&read(&prefs)));
+    l.undo("246620");
+    assert_eq!(read(&prefs), played(&first));
+    assert_eq!(fs::read_dir(Path::new(&prefs).parent().unwrap()).unwrap().count(), 1, "no backup is left");
+    // before the first start there is no file
+    fs::remove_file(&prefs).unwrap();
+    l.apply("246620");
+    assert_eq!(unity_get(&read_lines(&prefs).unwrap().0, "Screenmanager Resolution Width").as_deref(), Some("3440"));
+    l.undo("246620");
+    assert!(!Path::new(&prefs).exists());
+    l.apply("246620");
+    write(&prefs, &read(&prefs).replace("</unity_prefs>", &(line("11A", "int", "7") + "</unity_prefs>")));
+    l.undo("246620");
+    assert_eq!(read(&prefs), file(&[line("11A", "int", "7")]));
+    // a file of another kind, or a value that is no number, is left alone
+    write(&prefs, "something else\n");
+    assert!(apply(&l.fixes["246620"], &l.games).is_err());
+    assert_eq!(read(&prefs), "something else\n");
+    assert!(unity_set(read_lines(&prefs).unwrap().0, "Width", "3440</pref>").is_err());
 }

@@ -18,7 +18,9 @@
 //!  "create": [{"id": "a", "start": 512110190592, "size": 214748364800, "kind": "linux"}],   (bytes; kind linux|efi|xbootldr|swap)
 //!  "use": [{"part": "/dev/nvme0n1p1", "mount": "/boot/efi", "format": null},                  (an existing EFI partition, kept)
 //!          {"part": "new:a", "mount": "/", "format": "btrfs"}],
-//!  "encrypt": true, "encrypt_password": "...", ...}    (encryption is for / only)
+//!  "encrypt": true, "encrypt_password": "...", ...}    (/ and every other partition that is formatted, but for /boot/efi and /boot)
+//! An encrypted partition is kept as /home, /var, /srv or /opt with its password (src/key_slots.rs: what becomes of its keys):
+//!          {"part": "/dev/sda1", "mount": "/home", "format": null, "password": "..."}
 //! On systemd-boot (the OS's `boot_loader`) a plan may add a boot partition, always formatted, at least 1 GiB, and needed
 //! beside a kept EFI partition: {"part": "new:b", "mount": "/boot", "format": "vfat"} with a new partition of kind xbootldr.
 //! The EFI partition ("/boot/efi" in the plan) is then mounted at /efi, or at /boot without one (install.rs, `Layout`;
@@ -35,7 +37,8 @@
 //! yggdrasil-install-system --preflight              step 1's checks and nothing else (root, with the plan or a two-part plan's first
 //!                                                    line on standard input: the medium, the disk, a manual layout; with nothing on
 //!                                                    standard input and no root: whether the computer started with UEFI): `DONE`, or
-//!                                                    `ERROR why`; changes nothing
+//!                                                    `ERROR why`; changes nothing on a disk, but closes an encryption
+//!                                                    that an earlier try left open
 //! yggdrasil-install-system --disks                  the disks it could install onto (JSON), with their partitions and free space
 //! yggdrasil-install-system --probe DISK             one of them read as root (JSON, as --disks writes a disk): a FAT's free
 //!                                                    space, and whether each NTFS partition can be shrunk and how far
@@ -75,6 +78,7 @@ pub mod disks;
 pub mod esp;
 pub mod failure;
 pub mod install;
+pub mod key_slots;
 pub mod lock;
 pub mod medium;
 pub mod ntfs;
@@ -361,7 +365,7 @@ pub fn main_with(args: &[String], stdin: Box<dyn Read + Send>, env: &Env, host: 
     if ctx.sys.euid() != 0 {
         return say(&mut ctx, "ERROR", &format!("{PROG} needs root"), 1);
     }
-    // the install's step 1 alone, changing nothing: the window asks it before the question that starts the disk work
+    // the install's step 1 alone, changing nothing on a disk: the window asks it before the question that starts the disk work
     if first == Some("--preflight") {
         // an install still running (its window killed, YGG-299): said before anything is agreed
         if let Some(pid) = lock::holder(&ctx.host.install_lock) {

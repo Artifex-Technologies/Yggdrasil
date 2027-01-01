@@ -768,10 +768,12 @@ settings (where it opens, hidden items, the see-through window) are in Minos its
     a pretend two-card /sys (an RTX 2070 with an Arc B580); not on a real second card.
   - **Game fixes**: per-game fixes for installed Steam games, each with Apply / Undo. `helpers/game-fix`
     (/usr/lib/yggdrasil/game-fix) applies the catalogue `data/game-fixes.json` (/usr/share/yggdrasil/game-fixes.json): per game,
-    settings files ("Key = value" or ini) and the values to set, which can be the screen's size ({width}, {height}: the
+    settings files ("Key = value", ini, or the prefs file of a Unity game's Linux build) and the values to set, which can be the screen's size ({width}, {height}: the
     largest monitor, from the compositor through yggdrasil-wm, or xrandr). A file is backed up before its first change (FILE.yggdrasil-backup), or marked
-    as made (FILE.yggdrasil-created, from a template in the game's folder or lines in the catalogue); Undo restores it. A game
-    Proton has not started yet shows "Start the game once first". No administrator rights. First fixes: **Dead Space 2**
+    as made (FILE.yggdrasil-created, from a template in the game's folder or lines in the catalogue); Undo restores it (in a
+    Unity game's file, which may hold the player's progress too, only the values that the fix had set). A game
+    Proton has not started yet shows "Start the game once first". No administrator rights. The fixes: **Plague Inc: Evolved** (YGG-222: its Linux version
+    started in a window of 1024x768 the first time; full screen at the screen's size, also when the fix comes before the first start), **Dead Space 2**
     (its menu never offers 21:9; settings.txt at the screen's size, V-Sync off: true 21:9 tried at 3440x1440) and
     **Fallout 4** (the settings files its launcher would make, from its templates, at the screen's size, borderless; the
     world fills 21:9 (confirmed in play), the HUD stays 16:9 and stretched; and a launch option that starts the game without Bethesda's launcher, which kept the keyboard
@@ -818,7 +820,7 @@ settings (where it opens, hidden items, the see-through window) are in Minos its
     of its own, starting from everyone's). Find my mouse moved here from Keyboard. With a touchpad there is also "Three fingers
     open the start menu" (panel.conf's `start_swipe`, on at first): three fingers up open it, three down close it.
   - **Keyboard:** repeat delay and rate with a box to try them, **Num Lock at sign-in** (On, the default; Off; Remember, the
-    state it was left in; `numlock` in `~/.config/yggdrasil/input.conf`, taken when the desktop starts: the compositor sets the
+    state it was left in; also handed to the login screen, [LOGIN_SCREEN.md](LOGIN_SCREEN.md); `numlock` in `~/.config/yggdrasil/input.conf`, taken when the desktop starts: the compositor sets the
     lock and every keyboard's light, also one plugged in later, and Remember keeps the state in the file `numlock` of the
     account's state folder each time the key changes it), the layout and its variant (the system's, for every account and
     the sign-in screen from its next start: `localectl set-x11-keymap`, which asks for the password, then the running session
