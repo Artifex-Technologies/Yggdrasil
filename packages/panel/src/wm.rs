@@ -1,5 +1,6 @@
 //! The compositor for the panel, through yggdrasil-wm (packages/wm): the bar's desktops, the focused screen, and the program
-//! behind a window. The dock's minimize and activate are wlr-foreign-toplevel's (shell.rs).
+//! behind a window. The dock's minimize and activate are wlr-foreign-toplevel's (shell.rs). All of it waits for the compositor: it is
+//! asked through `State::asks` (asks.rs), not on the thread that draws.
 
 use std::time::Instant;
 
@@ -10,8 +11,8 @@ pub fn focused_monitor() -> Option<String> {
     Desk::detect()?.focused_screen().map(|s| s.name)
 }
 
-/// Since when this screen shows the desktop: just now, while it is dark or something covers it (`Desk::shown_for`). None: the
-/// compositor does not say.
+/// Since when this screen shows the desktop: just now, while it is dark or something covers it, or when no answer came
+/// (`Desk::shown_for`). None: the compositor cannot tell.
 pub fn shown_since(screen: &str) -> Option<Instant> {
     let shown = Desk::detect()?.shown_for(screen)?;
     Instant::now().checked_sub(shown)
@@ -45,6 +46,22 @@ pub fn steam_game_of(app_id: &str) -> Option<String> {
 pub fn show_desktop(id: &str) {
     if let Some(d) = Desk::detect() {
         d.show_desktop(id);
+    }
+}
+
+/// Shows the desktop at this place.
+pub fn show_desktop_at(i: usize) {
+    if let Some(d) = Desk::detect() {
+        d.desktops().ids.get(i).iter().for_each(|id| d.show_desktop(&id.to_string()));
+    }
+}
+
+/// Shows a new desktop after the last one there is now.
+pub fn new_desktop() {
+    let Some(d) = Desk::detect() else { return };
+    let last = d.desktops().ids.into_iter().max().unwrap_or(0);
+    if last < d.max_desktops().min(crate::status::MAX_DESKTOPS) as i64 {
+        d.show_desktop(&(last + 1).to_string());
     }
 }
 

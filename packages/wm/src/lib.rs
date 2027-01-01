@@ -225,7 +225,7 @@ impl Desk {
 
     /// How long this screen has shown the desktop: no time while it is off, or covered by the lock screen, the idle watch (dimmed or
     /// black), the splash, the screensaver, the frozen picture of a screenshot or something the compositor draws over the panels (its
-    /// window switcher for one). None: the compositor does not say.
+    /// window switcher for one), and when no answer comes. None: the compositor cannot tell.
     pub fn shown_for(&self, screen: &str) -> Option<Duration> {
         self.0.shown_for(screen)
     }

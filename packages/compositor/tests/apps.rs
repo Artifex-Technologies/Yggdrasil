@@ -50,6 +50,8 @@ mod dock;
 mod follows;
 #[path = "apps/ruler.rs"]
 mod ruler;
+#[path = "apps/silent.rs"]
+mod silent;
 #[path = "apps/words.rs"]
 mod words;
 

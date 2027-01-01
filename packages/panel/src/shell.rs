@@ -215,19 +215,17 @@ impl Win {
         yggdrasil_conf::guest::of(&self.app_id)
     }
 
-    /// Ask, once per app id, which Steam game the window's program is when no desktop entry matches its app id.
-    pub fn look_up_game(&mut self, apps_list: &[App]) {
+    /// Whether to ask which Steam game the window's program is: once per app id, when no desktop entry matches it. Without that
+    /// question it is ready to be shown.
+    pub fn may_be_a_game(&mut self, apps_list: &[App]) -> bool {
         if self.app_id.is_empty() || self.steam_for == self.app_id {
-            return;
+            return false;
         }
         self.steam_for = self.app_id.clone();
         self.steam = None;
-        if self.guest().is_some() {
-            return;
-        }
-        if apps::for_app_id(apps_list, &self.app_id).is_none() && apps::steam_game(&self.app_id).is_none() {
-            self.steam = crate::wm::steam_game_of(&self.app_id);
-        }
+        let ask = self.guest().is_none() && apps::for_app_id(apps_list, &self.app_id).is_none() && apps::steam_game(&self.app_id).is_none();
+        self.ready |= !ask;
+        ask
     }
 }
 

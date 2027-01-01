@@ -232,6 +232,8 @@ pub struct Store {
     pub scroll: Scroll,
     /// Where in the open list the keyboard is, ringed in the accent. None until a key goes there, and once the mouse is used.
     pub focus: Option<(u32, On)>,
+    /// The questions that were pressed while it is not known yet whether that counts: the keyboard, coming to the list, goes past them.
+    pub pressed: Vec<u32>,
     /// The row whose notification was put away with the keyboard on it (`fall`), until the list is laid out without it.
     gone: Option<usize>,
     /// What the open list keeps in view (`sought`). None: the list stays where the person scrolled it.
@@ -755,7 +757,7 @@ impl Store {
         let stops: Vec<(u32, On)> = first(usize::MAX).collect();
         let to = |at: Option<usize>| at.and_then(|i| stops.get(i)).map_or(ListKey::Leave, |(id, on)| ListKey::Focus(*id, *on));
         let Some(at) = self.focus.and_then(|f| stops.iter().position(|s| *s == f)) else {
-            let asks = |id: u32| self.get(id).is_some_and(|n| n.asks.is_some());
+            let asks = |id: u32| self.get(id).is_some_and(|n| n.asks.is_some()) && !self.pressed.contains(&id);
             let button = || stops.iter().position(|s| s.1.answers() && asks(s.0));
             let in_view = || first(self.scroll.row).count();
             return match key {
@@ -1881,6 +1883,16 @@ pub enum NAct {
     Reply(u32),
     /// Sends what is typed there.
     Send(u32),
+}
+
+impl NAct {
+    /// The one notification that a press on it answers or puts away.
+    pub fn question(&self) -> Option<u32> {
+        match self {
+            NAct::Button(id, _) | NAct::Open(id) | NAct::Row(id) | NAct::Send(id) | NAct::Dismiss(id) => Some(*id),
+            _ => None,
+        }
+    }
 }
 
 pub type Rect = (f32, f32, f32, f32);
@@ -3161,6 +3173,17 @@ pub fn paint_toasts(
     hits
 }
 
+/// Whether a press on this part is still for what it was made on, with `then` in the list at that time: the question it answers waits,
+/// and of what it puts away together nothing came since.
+pub fn pressed_on(part: &NAct, then: &[u32], store: &Store) -> bool {
+    let seen = |n: &Arc<Notif>| then.contains(&n.id);
+    match part {
+        NAct::ClearAll => store.items.iter().all(seen),
+        NAct::ClearGroup(key) => store.items.iter().filter(|n| &n.group_key() == key).all(seen),
+        _ => part.question().and_then(|id| store.get(id)).is_some_and(|n| n.asks.is_some()),
+    }
+}
+
 /// A pop-up's part as the list's own (`Seen` reads both).
 pub fn toast_part(a: &crate::shell::Action) -> Option<NAct> {
     use crate::shell::Action;
@@ -3197,6 +3220,23 @@ pub mod tests {
             }
         });
         (addr, asked)
+    }
+
+    #[test]
+    fn a_press_that_waited_is_for_what_was_there_then() {
+        let list = |questions: &[u32], others: &[u32]| {
+            let asked = questions.iter().map(|id| question(*id, "Firewall", 10, ":1.5"));
+            Store { items: asked.chain(others.iter().map(|id| n(*id, "Mail", "a letter", 20))).map(Arc::new).collect(), ..Store::default() }
+        };
+        let part = NAct::Button(2, 0);
+        assert!(pressed_on(&part, &[1, 2], &list(&[2, 3], &[])), "another one came");
+        assert!(!pressed_on(&part, &[1, 2], &list(&[1], &[])), "it is gone");
+        assert!(!pressed_on(&part, &[1, 2], &list(&[1], &[2])), "it waits no longer");
+        let (all, firewall) = (NAct::ClearAll, NAct::ClearGroup("firewall".into()));
+        assert!(pressed_on(&all, &[1, 2, 4], &list(&[2], &[4])));
+        assert!(!pressed_on(&all, &[1, 2], &list(&[2, 3], &[])) && !pressed_on(&firewall, &[1, 2], &list(&[2, 3], &[])));
+        // a letter that came meanwhile has been seen by nobody
+        assert!(!pressed_on(&all, &[1, 2], &list(&[2], &[4])) && pressed_on(&firewall, &[1, 2], &list(&[2], &[4])));
     }
 
     /// YGG-249: Do not disturb and Focus in the list's foot, in Fylgja's and in the narrower pane's.
@@ -3808,6 +3848,8 @@ pub mod tests {
         // into the list: to a question that waits, else to the first caret in view
         s.focus = None;
         assert_eq!((s.key(DOWN, false), s.key(TAB, true)), (Focus(3, Button(0)), Focus(5, Caret)));
+        s.pressed = vec![3];
+        assert_eq!(s.key(DOWN, false), Focus(4, Button(0)), "that one is being answered");
         let mut s = laid_out(&[(1, 54.0, true, 0), (2, 54.0, false, 0), (3, 54.0, true, 0), (4, 54.0, false, 0)], 54.0);
         assert_eq!(s.key(DOWN, false), Focus(1, Caret));
         s.wheel(1);

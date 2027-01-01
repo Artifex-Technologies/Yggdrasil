@@ -130,7 +130,8 @@ it for as long as it is asked:
   While its screen is off or covered whole (by the lock screen, the screensaver, the idle watch's dimmed or black cover, the frozen
   picture of a screenshot) I do not see the question: the click that wakes the screen answers nothing, and the half second starts
   when the desktop is back. Nothing is timed for this: at the press the panel compares when the question came there, and asks the
-  compositor since when the screen shows the desktop (`shown`). A screen reader's click names its button, so it counts at once (and
+  compositor since when the screen shows the desktop (`shown`). A busy compositor may take a moment to say so: the press waits for that,
+  ten seconds at most, and then it is forgotten, as it is when the compositor hangs up without an answer. A screen reader's click names its button, so it counts at once (and
   finds nothing once the app asks something else there). Other notifications' buttons are as quick as ever.
 - **What the compositor draws over the panels** hides a question too, wherever it is on that screen: the window switcher, its hint
   "No windows open", the question on an empty desktop, and the picture of something I drag (on any screen); an X11 program's menu or
