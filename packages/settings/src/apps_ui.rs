@@ -5,7 +5,7 @@ use std::collections::HashMap;
 
 use eframe::egui::{self, pos2, vec2, Align2, CornerRadius, FontId, Rect, RichText, Sense, Stroke, UiBuilder};
 use yggdrasil_conf::size::human_size;
-use yggdrasil_ui::theme::Palette;
+use yggdrasil_ui::{sysicon, theme::Palette};
 
 use crate::appmgr::{self, AppInfo, AppPolicy, Kind, NetMode};
 use crate::icons::Icon;
@@ -20,7 +20,8 @@ pub enum Confirm {
     ClearData(String),
 }
 
-pub const SORTS: [&str; 3] = ["A to Z", "Usage", "Size"];
+/// (The last one only where an app's bytes are counted.)
+pub const SORTS: [&str; 4] = ["A to Z", "Usage", "Size", "Internet"];
 
 fn span(secs: u64) -> String {
     match secs {
@@ -40,6 +41,7 @@ fn ago(last: u64) -> String {
         0..=89 => "just now".into(),
         90..=5399 => format!("{} min ago", s / 60),
         5400..=129_599 => format!("{} h ago", s / 3600),
+        129_600..=172_799 => "yesterday".into(),
         _ => format!("{} days ago", s / 86_400),
     }
 }
@@ -47,17 +49,13 @@ fn ago(last: u64) -> String {
 /// The app's icon: its picture, or a coloured tile with its first letter when the pack has none.
 fn app_icon(ui: &mut egui::Ui, pal: &Palette, a: &AppInfo, size: f32) {
     let (rect, _) = ui.allocate_exact_size(vec2(size, size), Sense::hover());
-    match &a.icon_path {
-        Some(p) => {
-            egui::Image::new(format!("file://{}", p.display())).fit_to_exact_size(vec2(size, size)).paint_at(ui, rect);
-        }
-        None => {
-            let fill = pal.tint(0.55);
-            ui.painter().rect_filled(rect, CornerRadius::same((size * 0.24) as u8), fill);
-            let l: String = a.name.chars().next().map(|c| c.to_uppercase().to_string()).unwrap_or_default();
-            ui.painter().text(rect.center(), Align2::CENTER_CENTER, l, FontId::proportional(size * 0.5), pal.on(fill));
-        }
+    if a.icon_path.as_ref().is_some_and(|file| sysicon::paint_file(ui.painter(), rect, file)) {
+        return;
     }
+    let fill = pal.tint(0.55);
+    ui.painter().rect_filled(rect, CornerRadius::same((size * 0.24) as u8), fill);
+    let l: String = a.name.chars().next().map(|c| c.to_uppercase().to_string()).unwrap_or_default();
+    ui.painter().text(rect.center(), Align2::CENTER_CENTER, l, FontId::proportional(size * 0.5), pal.on(fill));
 }
 
 fn sorted<'a>(apps: &'a [AppInfo], sort: usize, sizes: &HashMap<String, u64>, filter: &str, system: bool) -> Vec<&'a AppInfo> {
@@ -80,6 +78,7 @@ fn sorted<'a>(apps: &'a [AppInfo], sort: usize, sizes: &HashMap<String, u64>, fi
         2 => v.sort_by(|a, b| {
             sizes.get(&b.id).unwrap_or(&0).cmp(sizes.get(&a.id).unwrap_or(&0)).then(a.name.to_lowercase().cmp(&b.name.to_lowercase()))
         }),
+        3 => v.sort_by_key(|a| (std::cmp::Reverse(a.bytes.map_or(0, |(got, sent)| got.saturating_add(sent))), a.name.to_lowercase())),
         _ => v.sort_by_key(|a| a.name.to_lowercase()),
     }
     v
@@ -140,8 +139,11 @@ impl App {
         ui::field(ui, pal, &mut self.app_filter, "Search apps", ui.available_width() - 22.0, false).accessible_name("Search apps");
         ui.add_space(6.0);
         ui::line(ui, |ui| {
+            // (as high as the choice beside it, so that the words stand in the middle)
+            ui.set_min_height(32.0);
             ui.label(RichText::new("Sort by").color(pal.dim));
-            if let Some(i) = ui::segmented(ui, pal, &SORTS, self.app_sort) {
+            let counted = apps.iter().any(|a| a.bytes.is_some());
+            if let Some(i) = ui::segmented(ui, pal, &SORTS[..SORTS.len() - usize::from(!counted)], self.app_sort) {
                 self.app_sort = i;
             }
             ui.add_space(8.0);
@@ -262,6 +264,9 @@ impl App {
         let size = self.app_sizes.get(&a.id).map(|b| human_size(*b)).unwrap_or_default();
         if !size.is_empty() && size != "0 B" {
             bits.push(size);
+        }
+        if let Some((got, sent)) = a.bytes.filter(|_| self.app_sort == 3) {
+            bits.push(format!("{} of internet", human_size(got.saturating_add(sent))));
         }
         if a.net != NetMode::Allow {
             bits.push(match a.net {
@@ -459,6 +464,10 @@ impl App {
                     }));
                 },
             );
+            if let Some((got, sent)) = a.bytes {
+                let words = format!("{} received and {} sent in the last 30 days", human_size(got), human_size(sent));
+                ui::row(ui, pal, false, "Internet", Some(&words), |_| {});
+            }
         });
 
         let dirs = appmgr::data_dirs(&a);
@@ -775,5 +784,29 @@ mod tests {
         // the search narrows the list first
         let list = sorted(&apps, 0, &HashMap::new(), "bu", true);
         assert_eq!(by_letter(&list).len(), 1);
+    }
+
+    #[test]
+    fn apps_are_sorted_by_their_bytes_where_they_are_counted() {
+        let with = |name: &str, bytes| AppInfo { bytes, ..app(name) };
+        let mut apps = [with("Web", Some((3 << 30, 1 << 20))), app("Calculator"), with("Sync", Some((0, 5 << 30)))];
+        let names: Vec<String> = sorted(&apps, 3, &HashMap::new(), "", true).iter().map(|a| a.name.clone()).collect();
+        assert_eq!(names, ["Sync", "Web", "Calculator"]);
+        let mut a = App::bare();
+        a.app_sort = 3;
+        assert_eq!(a.known_of(&apps[0]), "not opened from here yet · 3.0 GB of internet");
+        a.app_sort = 0;
+        assert_eq!(a.known_of(&apps[0]), "not opened from here yet");
+
+        // the choice is there only when something is counted
+        let (ctx, pal) = (egui::Context::default(), yggdrasil_ui::theme::palette(true));
+        let mut offered = |apps: &[AppInfo]| {
+            a.data.installed = Some(apps.to_vec());
+            ui::headless::frame(&ctx, vec![], |ui| a.page_apps(ui, &pal, &ctx));
+            ui::headless::frame(&ctx, vec![], |ui| a.page_apps(ui, &pal, &ctx)).iter().any(|(t, _)| t == "Internet")
+        };
+        assert!(offered(&apps));
+        apps.iter_mut().for_each(|a| a.bytes = None);
+        assert!(!offered(&apps));
     }
 }

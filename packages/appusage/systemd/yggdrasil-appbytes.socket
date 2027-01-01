@@ -1,0 +1,21 @@
+# Where labyrinth-appusage asks how much each app sent and received (Settings > Apps). Anybody may ask, and is told of their own
+# apps alone. The package links it into sockets.target.wants, so it is there from the next start of the computer.
+#
+# It has none of the usual dependencies, so that a shutdown leaves it alone until the end: the last question comes while the
+# sessions are being closed, and a socket that is about to be stopped answers nobody.
+[Unit]
+Description=Bytes each app sent and received (Settings > Apps)
+Documentation=file:///usr/share/doc/yggdrasil-appusage/README.md
+ConditionPathExists=/usr/bin/nft
+DefaultDependencies=no
+After=sysinit.target
+Before=sockets.target
+
+[Socket]
+ListenStream=/run/yggdrasil-appbytes.sock
+SocketMode=0666
+Accept=yes
+MaxConnections=16
+MaxConnectionsPerSource=2
+# many questions at once wait a moment (PollLimit); the socket is never given up for them
+TriggerLimitIntervalSec=0

@@ -202,7 +202,7 @@ pub fn signal_bars(ui: &mut egui::Ui, pal: &Palette, signal: u8) {
         let h = 5.0 + 4.0 * i as f32;
         let x = rect.left() + 1.0 + 5.0 * i as f32;
         let bar = egui::Rect::from_min_max(egui::pos2(x, rect.bottom() - h), egui::pos2(x + 3.0, rect.bottom()));
-        ui.painter().rect_filled(bar, CornerRadius::same(1), if i < lit { pal.text } else { pal.hover });
+        ui.painter().rect_filled(bar, CornerRadius::same(1), if i < lit { pal.text } else { pal.border });
     }
 }
 

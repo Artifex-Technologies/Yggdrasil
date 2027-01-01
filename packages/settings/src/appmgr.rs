@@ -75,6 +75,8 @@ pub struct AppInfo {
     pub last_used: u64,
     /// How long it has been running in total (the launcher's usage file says).
     pub seconds: u64,
+    /// What it received and sent in the last 30 days, where that is counted.
+    pub bytes: Option<(u64, u64)>,
     pub net: NetMode,
     /// A technical tool (settings panels, network helpers) rather than an app people open, hidden unless asked for.
     pub system: bool,
@@ -326,14 +328,18 @@ unsafe fn libc_getuid() -> u32 {
     getuid()
 }
 
-pub fn load_usage() -> HashMap<String, (u64, u64, u64)> {
+/// How often and when last an app was opened, for how many seconds it ran, and its bytes.
+type Usage = (u64, u64, u64, Option<(u64, u64)>);
+
+pub fn load_usage() -> HashMap<String, Usage> {
     let Some(file) = rules().and_then(|r| r.path("usage")) else { return HashMap::new() };
     let v = read_json(&file);
     v.as_object()
         .map(|m| {
             m.iter()
                 .map(|(k, e)| {
-                    (k.clone(), (e["launches"].as_u64().unwrap_or(0), e["last"].as_u64().unwrap_or(0), e["seconds"].as_u64().unwrap_or(0)))
+                    let n = |key: &str| e[key].as_u64().unwrap_or(0);
+                    (k.clone(), (n("launches"), n("last"), n("seconds"), labyrinth_appusage::appbytes::last_30_days(&e["net"])))
                 })
                 .collect()
         })
@@ -406,7 +412,7 @@ pub fn list_apps(icon_theme: &str) -> Vec<AppInfo> {
             }
             seen.insert(id.clone());
             let icon = d.get("Icon").cloned().unwrap_or_default();
-            let (launches, last_used, seconds) = usage.get(&id).copied().unwrap_or((0, 0, 0));
+            let (launches, last_used, seconds, bytes) = usage.get(&id).copied().unwrap_or_default();
             out.push(AppInfo {
                 name: d.get("Name").cloned().unwrap_or_else(|| id.clone()),
                 comment: d.get("Comment").cloned().unwrap_or_default(),
@@ -418,6 +424,7 @@ pub fn list_apps(icon_theme: &str) -> Vec<AppInfo> {
                 launches,
                 last_used,
                 seconds,
+                bytes,
                 net: rules.get(&id).copied().unwrap_or_default(),
                 system: d
                     .get("Categories")

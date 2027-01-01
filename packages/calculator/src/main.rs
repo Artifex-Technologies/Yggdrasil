@@ -345,14 +345,16 @@ fn key_button(ui: &mut egui::Ui, pal: &Palette, rect: Rect, key: Key, angle: Ang
         Style::Func => (pal.hover, pal.text),
         Style::Equals => (pal.accent, pal.on_accent()),
     };
-    let fill = if resp.is_pointer_button_down_on() {
-        fill.gamma_multiply(0.8)
-    } else if resp.hovered() {
-        lighten(fill)
-    } else {
-        fill
+    let dark = ui.visuals().dark_mode;
+    let fill = match (resp.is_pointer_button_down_on(), resp.hovered()) {
+        (true, _) if dark => fill.gamma_multiply(0.8),
+        (true, _) => toward(fill, Color32::BLACK, 0.14),
+        (_, true) => toward(fill, if dark { Color32::WHITE } else { Color32::BLACK }, if dark { 0.10 } else { 0.05 }),
+        _ => fill,
     };
-    ui.painter().rect_filled(rect.shrink(2.0), CornerRadius::same(10), fill);
+    // (the edge every button has: none in the dark style)
+    let edge = ui.visuals().widgets.inactive.bg_stroke;
+    ui.painter().rect(rect.shrink(2.0), CornerRadius::same(10), fill, edge, egui::StrokeKind::Inside);
     let size = if key.style == Style::Digit {
         20.0
     } else if key.label.chars().count() > 2 {
@@ -388,9 +390,10 @@ fn key_button(ui: &mut egui::Ui, pal: &Palette, rect: Rect, key: Key, angle: Ang
     resp.clicked()
 }
 
-fn lighten(c: Color32) -> Color32 {
-    let f = |v: u8| (v as f32 + (255.0 - v as f32) * 0.10) as u8;
-    Color32::from_rgb(f(c.r()), f(c.g()), f(c.b()))
+/// `share` of the way from `c` to `to`.
+fn toward(c: Color32, to: Color32, share: f32) -> Color32 {
+    let f = |v: u8, to: u8| (v as f32 + (to as f32 - v as f32) * share) as u8;
+    Color32::from_rgb(f(c.r(), to.r()), f(c.g(), to.g()), f(c.b(), to.b()))
 }
 
 /// A grid of keys filling `rect`; returns the action of the key clicked, if any.
@@ -435,9 +438,9 @@ impl eframe::App for Calc {
         theme::apply_accessibility(ui.ctx());
         let ctx = ui.ctx().clone();
         chrome::resize_edges(&ctx);
-        let accent = theme::system_accent();
-        theme::apply(&ctx, true, accent);
-        let pal = theme::palette_for(true, accent);
+        let (dark, accent) = (theme::system_dark(), theme::system_accent());
+        theme::apply(&ctx, dark, accent);
+        let pal = theme::palette_for(dark, accent);
 
         // Enter evaluates, Escape clears. (On a key that Tab went to, Enter presses that key.)
         let display_id = egui::Id::unique("display");
@@ -551,9 +554,12 @@ impl eframe::App for Calc {
                 };
                 if let (true, Some(hr)) = (showing_history, hist_rect) {
                     let mut hui = ui.new_child(UiBuilder::new().max_rect(hr).layout(Layout::top_down(Align::Min)));
-                    egui::Frame::new().fill(pal.field).corner_radius(CornerRadius::same(12)).inner_margin(Margin::symmetric(10, 8)).show(
-                        &mut hui,
-                        |ui| {
+                    egui::Frame::new()
+                        .fill(pal.field)
+                        .stroke(ui.visuals().widgets.inactive.bg_stroke)
+                        .corner_radius(CornerRadius::same(12))
+                        .inner_margin(Margin::symmetric(10, 8))
+                        .show(&mut hui, |ui| {
                             ui.set_min_size(hr.size() - vec2(20.0, 16.0));
                             ui.set_max_size(hr.size() - vec2(20.0, 16.0));
                             ui.horizontal(|ui| {
@@ -589,8 +595,7 @@ impl eframe::App for Calc {
                                     ui.add_space(6.0);
                                 }
                             });
-                        },
-                    );
+                        });
                 }
                 if clear_history {
                     self.history.clear();

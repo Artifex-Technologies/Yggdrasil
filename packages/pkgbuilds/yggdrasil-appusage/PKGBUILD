@@ -5,11 +5,12 @@
 pkgname=yggdrasil-appusage
 pkgver=1.0.0
 pkgrel=1
-pkgdesc="How long each app has been running, for Settings > Apps (sort by usage)"
+pkgdesc="How long each app has been running and how much it sent and received, for Settings > Apps"
 arch=('x86_64')
 url="https://github.com/Artifex-Technologies/Yggdrasil"
 license=('MPL-2.0')
 depends=('gcc-libs' 'glibc' 'systemd')
+optdepends=('nftables: how much each app sent and received')
 makedepends=('cargo')
 provides=('labyrinth-appusage')
 options=('!lto')
@@ -36,5 +37,10 @@ package() {
   install -Dm755 "$srcdir/target/release/labyrinth-appusage" "$pkgdir/usr/bin/labyrinth-appusage"
   # on for every account: the installer enables it globally (systemctl --global enable labyrinth-appusage)
   install -Dm644 "$_src/systemd/labyrinth-appusage.service" "$pkgdir/usr/lib/systemd/user/labyrinth-appusage.service"
+  # the helper that reads the kernel's count of each app's bytes, for one question at a time; its socket is there from the next start
+  install -Dm755 "$srcdir/target/release/yggdrasil-appbytes" "$pkgdir/usr/lib/yggdrasil/yggdrasil-appbytes"
+  install -Dm644 -t "$pkgdir/usr/lib/systemd/system" "$_src/systemd/yggdrasil-appbytes.socket" "$_src/systemd/yggdrasil-appbytes@.service"
+  install -dm755 "$pkgdir/usr/lib/systemd/system/sockets.target.wants"
+  ln -s ../yggdrasil-appbytes.socket "$pkgdir/usr/lib/systemd/system/sockets.target.wants/yggdrasil-appbytes.socket"
   install -Dm644 "$_src/README.md" "$pkgdir/usr/share/doc/$pkgname/README.md"
 }
