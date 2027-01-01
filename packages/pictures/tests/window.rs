@@ -3,6 +3,7 @@
 
 use eframe::egui::{self, accesskit, pos2, vec2, Event, Key, Modifiers, PointerButton, Pos2, Rect};
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use yggdrasil_pictures::window::App;
 
@@ -16,6 +17,9 @@ struct Window {
     size: egui::Vec2,
     tree: Vec<(accesskit::Role, String, Option<Rect>)>,
     title: String,
+    /// After how long the last frame wants the next one.
+    again: Duration,
+    copied: Arc<Mutex<Vec<String>>>,
 }
 
 /// A folder with these pictures: a name, and how large.
@@ -34,7 +38,17 @@ impl Window {
         let ctx = egui::Context::default();
         ctx.enable_accesskit();
         let app = App::new(EXE.into(), file.map(|f| dir.join(f)), &ctx);
-        Window { dir, ctx, app, time: 0.0, size: vec2(1000.0, 700.0), tree: vec![], title: String::new() }
+        Window {
+            dir,
+            ctx,
+            app,
+            time: 0.0,
+            size: vec2(1000.0, 700.0),
+            tree: vec![],
+            title: String::new(),
+            again: Duration::ZERO,
+            copied: Arc::default(),
+        }
     }
 
     fn draw(&mut self, events: Vec<Event>) {
@@ -50,6 +64,7 @@ impl Window {
         let mut out = self.ctx.run_ui(raw, |ui| app.frame(ui));
         out.textures_delta.clear();
         for v in out.viewport_output.values() {
+            self.again = v.repaint_delay;
             for c in &v.commands {
                 if let egui::ViewportCommand::Title(t) = c {
                     self.title = t.clone();
@@ -289,21 +304,25 @@ fn reads(img: yggdrasil_words::GrayImage, languages: &str, _: &(dyn Fn() -> bool
     }
 }
 
-thread_local!(static COPIED: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(vec![]) });
-
 impl Window {
     fn with_reader(mut self) -> Window {
-        let copy = |text: &str| {
-            COPIED.with_borrow_mut(|c| c.push(text.into()));
+        let to = self.copied.clone();
+        let copy = move |text: &str| {
+            to.lock().unwrap().push(text.into());
             Ok(())
         };
-        self.app.reader = Some(yggdrasil_pictures::text::Reader { languages: "eng".into(), find: reads, copy });
+        self.app.reader = Some(yggdrasil_pictures::text::Reader { languages: "eng".into(), find: reads, copy: Arc::new(copy) });
         self
     }
 
     fn copied(&mut self) -> String {
         self.press(Key::C, Modifiers::COMMAND);
-        COPIED.with_borrow_mut(|c| c.pop()).unwrap_or_default()
+        self.came()
+    }
+
+    fn came(&mut self) -> String {
+        self.until(|w| !w.copied.lock().unwrap().is_empty() && w.says("Text copied"));
+        self.copied.lock().unwrap().pop().unwrap()
     }
 
     /// Presses at FROM, goes to TO in three steps, and lets go.
@@ -341,7 +360,7 @@ fn the_words_in_a_picture_are_chosen_and_copied() {
     w.pull(at(0.8, 0.3), at(0.8, 0.3));
     assert!(w.said("4 words"));
     w.click("Copy all");
-    assert_eq!(COPIED.with_borrow_mut(|c| c.pop()).as_deref(), Some("Lake Trail\n2.4 miles"));
+    assert_eq!(w.came(), "Lake Trail\n2.4 miles");
     // Ctrl+A, and the way back: first the words go, then nothing is left to leave
     w.press(Key::A, Modifiers::COMMAND);
     assert!(w.said("4 of 4 words"));
@@ -416,4 +435,149 @@ fn nothing_lies_over_another_in_the_smallest_window() {
             assert!(!at.shrink(1.0).intersects(there.shrink(1.0)), "{name} {at:?} lies over {other} {there:?}");
         }
     }
+}
+
+/// How many lines say that so many words are there, whatever is chosen.
+fn with_words(w: &Window, n: usize) -> bool {
+    w.said(&format!("{n} word")) || w.said(&format!("Text found: {n} word"))
+}
+
+#[test]
+fn words_belong_to_the_picture_that_is_shown() {
+    // (the third one is not read ahead; it is upright, and has one word)
+    let all = [("a.png", 1000, 500), ("b.png", 50, 50), ("c.png", 3000, 4000)];
+    let mut w = Window::open(folder("belong", &all), Some("a.png")).with_reader();
+    w.shows("a.png, 1000 by 500");
+    w.until(|w| w.says("1 of 3"));
+    w.press(Key::End, Modifiers::NONE);
+    w.press(Key::T, Modifiers::NONE);
+    w.until(|w| {
+        assert!(!with_words(w, 4), "those of the first picture: {:?}", w.words());
+        w.said("1 word: upright")
+    });
+    assert!(w.says("c.png, 3000 by 4000"));
+    // asked for and taken back before it is there
+    w.tap(Key::Home);
+    w.tap(Key::T);
+    w.tap(Key::T);
+    w.shows("a.png, 1000 by 500");
+    for _ in 0..30 {
+        w.draw(vec![]);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(!with_words(&w, 4) && w.says("Find text"), "{:?}", w.words());
+}
+
+#[test]
+fn asked_before_it_is_known_whether_it_can_be_read() {
+    let mut w = Window::open(folder("early", &[("a.png", 300, 200)]), Some("a.png"));
+    w.app.look_for_reader(&w.ctx);
+    w.tap(Key::T);
+    assert!(!w.said("Text recognition is not") || yggdrasil_words::ready().is_none());
+    // (on a computer with Tesseract the empty picture is read)
+    w.until(|w| w.said("Text recognition is not installed") || w.said("No text was found"));
+}
+
+#[test]
+fn in_full_screen_the_words_rest_and_nothing_lies_under_a_bar() {
+    let mut w = Window::open(folder("rest", &[("a.png", 1000, 500)]), Some("a.png")).with_reader();
+    w.shows("a.png, 1000 by 500");
+    w.tap(Key::F);
+    w.draw(vec![Event::PointerMoved(pos2(500.0, 350.0))]);
+    w.tap(Key::T);
+    w.until(|w| w.said("4 words"));
+    let at = |w: &Window, name: &str| w.tree.iter().find(|n| n.1.starts_with(name)).and_then(|n| n.2).unwrap();
+    assert!(at(&w, "Copy all").top() >= 44.0 && at(&w, "Leave full screen").bottom() <= 44.0);
+    assert_eq!(w.copied(), "Lake Trail\n2.4 miles");
+    assert!(at(&w, "Text copied").bottom() <= 700.0 - 44.0);
+    // (the line goes after 4 s; then no frame asks for another one)
+    std::thread::sleep(Duration::from_millis(4100));
+    (0..4).for_each(|_| w.draw(vec![]));
+    assert!(w.again > Duration::from_secs(60), "{:?}", w.again);
+    assert!(w.said("4 words") && w.says("Leave full screen"));
+}
+
+#[test]
+fn two_fingers_leave_the_choice_alone() {
+    let mut w = Window::open(folder("pinch", &[("a.png", 1000, 500)]), Some("a.png")).with_reader();
+    w.shows("a.png, 1000 by 500");
+    w.tap(Key::T);
+    w.until(|w| w.said("4 words"));
+    w.press(Key::A, Modifiers::COMMAND);
+    let touch = |id: u64, phase, pos| Event::Touch { device_id: egui::TouchDeviceId(1), id: egui::TouchId(id), phase, pos, force: None };
+    let b = |pos, pressed| Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+    // the first finger on "Trail" (it is the pointer too), and a little way with it alone
+    let at = pos2(350.0, 250.0);
+    w.draw(vec![touch(1, egui::TouchPhase::Start, at), Event::PointerMoved(at), b(at, true)]);
+    let on = at - vec2(30.0, 0.0);
+    w.draw(vec![touch(1, egui::TouchPhase::Move, on), Event::PointerMoved(on)]);
+    w.draw(vec![touch(2, egui::TouchPhase::Start, at + vec2(200.0, 0.0))]);
+    for i in 1..8 {
+        let (one, two) = (on - vec2(12.0 * i as f32, 0.0), at + vec2(200.0 + 12.0 * i as f32, 0.0));
+        w.draw(vec![touch(1, egui::TouchPhase::Move, one), Event::PointerMoved(one), touch(2, egui::TouchPhase::Move, two)]);
+    }
+    assert!(w.said("4 of 4 words"), "{:?}", w.words());
+    let end = on - vec2(84.0, 0.0);
+    w.draw(vec![touch(2, egui::TouchPhase::End, at + vec2(284.0, 0.0))]);
+    w.draw(vec![touch(1, egui::TouchPhase::End, end), b(end, false), Event::PointerGone]);
+    w.draw(vec![]);
+    assert!(w.said("4 of 4 words"), "{:?}", w.words());
+    assert!(!w.says("100%") && w.words().iter().any(|t| t.ends_with('%')), "it is larger now: {:?}", w.words());
+}
+
+#[test]
+fn escape_closes_the_menu_and_keeps_the_words() {
+    let mut w = Window::open(folder("menu", &[("a.png", 1000, 500)]), Some("a.png")).with_reader();
+    w.shows("a.png, 1000 by 500");
+    w.tap(Key::T);
+    w.until(|w| w.said("4 words"));
+    w.press(Key::ArrowRight, Modifiers::SHIFT);
+    let pos = pos2(600.0, 400.0);
+    let b = |pressed| Event::PointerButton { pos, button: PointerButton::Secondary, pressed, modifiers: Modifiers::NONE };
+    w.draw(vec![Event::PointerMoved(pos)]);
+    w.draw(vec![b(true)]);
+    w.draw(vec![b(false)]);
+    w.draw(vec![]);
+    assert!(w.said("Copy the chosen text"), "{:?}", w.words());
+    w.tap(Key::Escape);
+    assert!(!w.said("Copy the chosen text") && w.said("1 of 4 words: Lake"), "{:?}", w.words());
+    w.tap(Key::Escape);
+    assert!(!w.said("1 of 4 words"));
+}
+
+#[test]
+fn a_held_key_does_not_switch_to_and_fro() {
+    let mut w = Window::open(folder("held", &[("a.png", 1000, 500)]), Some("a.png")).with_reader();
+    w.shows("a.png, 1000 by 500");
+    let k = |repeat| Event::Key { key: Key::T, physical_key: None, pressed: true, repeat, modifiers: Modifiers::NONE };
+    w.draw(vec![k(false)]);
+    for _ in 0..5 {
+        w.draw(vec![k(true)]);
+        assert!(w.says("Hide the text"), "{:?}", w.words());
+    }
+    w.until(|w| w.said("4 words"));
+}
+
+#[test]
+fn enter_on_the_picture_keeps_what_is_chosen() {
+    let mut w = Window::open(folder("enter", &[("a.png", 1000, 500)]), Some("a.png")).with_reader();
+    w.shows("a.png, 1000 by 500");
+    w.tap(Key::T);
+    w.until(|w| w.says("Text found: 4 words"));
+    w.press(Key::ArrowRight, Modifiers::SHIFT);
+    assert!(w.says("Lake, 1 of 4 words chosen"), "what a screen reader says: {:?}", w.words());
+    w.tap(Key::Tab);
+    w.tap(Key::Enter);
+    assert!(w.said("1 of 4 words: Lake"), "{:?}", w.words());
+}
+
+#[test]
+fn a_clipboard_that_refuses_is_told() {
+    let mut w = Window::open(folder("refused", &[("a.png", 1000, 500)]), Some("a.png")).with_reader();
+    w.app.reader.as_mut().unwrap().copy = Arc::new(|_| Err("the clipboard did not take it".into()));
+    w.shows("a.png, 1000 by 500");
+    w.tap(Key::T);
+    w.until(|w| w.said("4 words"));
+    w.press(Key::C, Modifiers::COMMAND);
+    w.until(|w| w.says("Not copied: the clipboard did not take it"));
 }

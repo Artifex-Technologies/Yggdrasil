@@ -2,7 +2,7 @@
 //! `find` every word of any picture with its place (the Picture Viewer).
 //!
 //! The picture never becomes a file: it goes to tesseract through a pipe, and tesseract runs in a box (bubblewrap) that has the
-//! system's programs to read, no network, no home and nothing to write to. A picture can come from anyone.
+//! system's programs to read, no network, no home, nothing to write to and limits for memory and time. A picture can come from anyone.
 //!
 //! Letters on a screen are small for tesseract, which was made for scanned paper. Measured on pictures of our own programs, dark
 //! and light: three times the size reads nearly everything (at the plain size it lost whole lines), more brings nothing.
@@ -13,7 +13,7 @@ use std::sync::mpsc::{channel, RecvTimeoutError};
 use std::time::{Duration, Instant};
 
 pub use image::{imageops as turn, GrayImage};
-use image::{imageops, Luma};
+use image::{imageops::invert, Luma};
 
 /// How many times its size a part of a screen at 100 % is read at.
 const LARGER: f64 = 3.0;
@@ -30,6 +30,12 @@ const SOON: Duration = Duration::from_millis(700);
 const OFTEN: Duration = Duration::from_millis(50);
 /// A whole 3440x1440 screen took 4 s with one language and 7 s with three.
 const LONGEST: Duration = Duration::from_secs(90);
+/// More than the words of any picture need, in bytes: one that takes tesseract over shall not fill this program's memory with its output.
+const MOST_SAID: u64 = 8 << 20;
+/// The same for what tesseract complains about.
+const MOST_ERRORS: u64 = 64 << 10;
+/// What tesseract may use in its box: memory (bytes), processor time (seconds), files it writes (none), and threads.
+const LIMITS: [&str; 5] = ["--as=4294967296", "--cpu=100", "--fsize=0", "--core=0", "--nproc=32"];
 
 /// The languages of the desktop by tesseract's names for them (`tesseract-data-NAME`).
 const NAMES: [(&str, &str); 38] = [
@@ -101,7 +107,10 @@ fn languages(list: &str, locale: &str) -> Option<String> {
 
 /// The languages to read with here. None: tesseract or a language for it is not installed.
 pub fn ready() -> Option<String> {
-    let out = Command::new("tesseract").arg("--list-langs").stdin(Stdio::null()).stderr(Stdio::null()).output().ok()?;
+    // (the box has the system's own languages only, whatever the person's settings name)
+    let list =
+        Command::new("tesseract").arg("--list-langs").env_remove("TESSDATA_PREFIX").stdin(Stdio::null()).stderr(Stdio::null()).output();
+    let out = list.ok()?;
     let locale = ["LC_ALL", "LC_MESSAGES", "LANG"].iter().filter_map(|v| std::env::var(v).ok()).find(|v| !v.is_empty());
     languages(&String::from_utf8_lossy(&out.stdout), &locale.unwrap_or_default())
 }
@@ -113,13 +122,29 @@ pub fn gray_of_bgra(bgra: &[u8], w: u32, h: u32) -> GrayImage {
 }
 
 /// The pixels of a picture (red, green, blue, and how solid: the colors are already multiplied by it) as gray ones. What is see-through
-/// becomes white, or black where what is solid is mostly light: a logo's white letters would be gone on white.
-pub fn gray_of_rgba(rgba: &[u8], w: u32, h: u32) -> GrayImage {
+/// becomes white, or black where what is solid is mostly light: a logo's white letters would be gone on white. Of a picture with more than
+/// MOST pixels, several become one.
+pub fn gray_of_rgba(rgba: &[u8], w: u32, h: u32, most: u64) -> GrayImage {
     let all = rgba.as_chunks::<4>().0;
     let (light, solid) = all.iter().fold((0u64, 0u64), |(light, solid), p| (light + shade(p[0], p[1], p[2]) as u64, solid + p[3] as u64));
     let behind = if light * 2 > solid && solid < all.len() as u64 * 250 { 0 } else { 255u32 };
     let gray = |p: &[u8; 4]| (shade(p[0], p[1], p[2]) as u32 + behind * (255 - p[3] as u32) / 255).min(255) as u8;
-    GrayImage::from_raw(w, h, all.iter().map(gray).collect()).unwrap_or_default()
+    let by = (1..).find(|by| w.div_ceil(*by) as u64 * h.div_ceil(*by) as u64 <= most.max(1)).unwrap_or(1);
+    if by == 1 {
+        return GrayImage::from_raw(w, h, all.iter().map(gray).collect()).unwrap_or_default();
+    }
+    let (wide, by) = (w as usize, by as usize);
+    let (mut out, mut sum) = (Vec::with_capacity(all.len() / (by * by) + wide), vec![(0u32, 0u32); wide.div_ceil(by)]);
+    for rows in all.chunks(wide * by) {
+        sum.fill((0, 0));
+        for row in rows.chunks(wide) {
+            for (s, few) in sum.iter_mut().zip(row.chunks(by)) {
+                *s = (s.0 + few.iter().map(|p| gray(p) as u32).sum::<u32>(), s.1 + few.len() as u32);
+            }
+        }
+        out.extend(sum.iter().map(|(sum, n)| (sum / (*n).max(1)) as u8));
+    }
+    GrayImage::from_raw(w.div_ceil(by as u32), h.div_ceil(by as u32), out).unwrap_or_default()
 }
 
 fn shade(r: u8, g: u8, b: u8) -> u8 {
@@ -141,19 +166,59 @@ fn dark_on_light(img: &mut GrayImage) -> u8 {
         .position(|sum| sum > half)
         .unwrap_or(255) as u8;
     if ground < 128 {
-        imageops::invert(img);
+        invert(img);
         return 255 - ground;
     }
     ground
 }
 
-/// The picture BY times as large (or as much smaller), with some room around it.
-fn sized(img: &GrayImage, by: f64, ground: u8) -> GrayImage {
+/// For each of TO places along a side of FROM pixels: the first pixel that counts for it, and how much that one and the next ones count
+/// (Lanczos, three pixels to each side; of a picture that becomes smaller as many more as it is smaller).
+fn shares(from: u32, to: u32) -> Vec<(usize, Vec<f32>)> {
+    let step = from as f32 / to as f32;
+    let wide = step.max(1.0);
+    let sinc = |x: f32| if x == 0.0 { 1.0 } else { (x * std::f32::consts::PI).sin() / (x * std::f32::consts::PI) };
+    let lanczos = |x: f32| if x.abs() < 3.0 { sinc(x) * sinc(x / 3.0) } else { 0.0 };
+    let one = |i: u32| {
+        let middle = (i as f32 + 0.5) * step;
+        let first = ((middle - 3.0 * wide).floor().max(0.0) as u32).min(from - 1);
+        let end = ((middle + 3.0 * wide).ceil() as u32).clamp(first + 1, from);
+        let mut of: Vec<f32> = (first..end).map(|p| lanczos((p as f32 + 0.5 - middle) / wide)).collect();
+        let sum: f32 = of.iter().sum();
+        of.iter_mut().for_each(|v| *v /= sum);
+        (first as usize, of)
+    };
+    (0..to).map(one).collect()
+}
+
+/// The picture BY times as large (or as much smaller), with some room around it. None: GO_ON said no. (Row by row, so that it needs no
+/// memory but the new picture's, and ends at once when it is not wanted any more.)
+fn sized(img: &GrayImage, by: f64, ground: u8, go_on: &dyn Fn() -> bool) -> Option<GrayImage> {
     let size = |v: u32| ((v as f64 * by).round() as u32).max(1);
-    let img = imageops::resize(img, size(img.width()), size(img.height()), imageops::FilterType::Lanczos3);
-    let mut out = GrayImage::from_pixel(img.width() + 2 * MARGIN, img.height() + 2 * MARGIN, Luma([ground]));
-    imageops::replace(&mut out, &img, MARGIN as i64, MARGIN as i64);
-    out
+    let (w, h) = (size(img.width()), size(img.height()));
+    let mut out = GrayImage::from_pixel(w + 2 * MARGIN, h + 2 * MARGIN, Luma([ground]));
+    if img.is_empty() {
+        return Some(out);
+    }
+    let (from, to, room) = (img.width() as usize, out.width() as usize, MARGIN as usize);
+    let across = shares(img.width(), w);
+    let mut row = vec![0f32; from];
+    for (y, (first, of)) in shares(img.height(), h).into_iter().enumerate() {
+        if !go_on() {
+            return None;
+        }
+        row.fill(0.0);
+        for (k, share) in of.iter().enumerate() {
+            let line = &img.as_raw()[(first + k) * from..][..from];
+            row.iter_mut().zip(line).for_each(|(sum, p)| *sum += share * *p as f32);
+        }
+        let line = &mut out.as_mut()[(y + room) * to + room..][..w as usize];
+        for (p, (first, of)) in line.iter_mut().zip(&across) {
+            // (`as` keeps it within 0 to 255)
+            *p = (row[*first..].iter().zip(of).map(|(v, share)| v * share).sum::<f32>() + 0.5) as u8;
+        }
+    }
+    Some(out)
 }
 
 /// BY, but not more than what gives MOST pixels or a side that tesseract refuses.
@@ -167,7 +232,7 @@ fn at_most(by: f64, img: &GrayImage, most: f64) -> f64 {
 pub fn prepared(mut img: GrayImage, scale: f64) -> GrayImage {
     let ground = dark_on_light(&mut img);
     let by = at_most((LARGER / scale.max(1.0)).max(1.0), &img, MOST_PIXELS);
-    sized(&img, by, ground)
+    sized(&img, by, ground, &|| true).unwrap_or_default()
 }
 
 /// tesseract in its box, reading a picture from its input and writing the text to its output, or with PLACES a table of the words.
@@ -175,9 +240,10 @@ fn boxed(languages: &str, places: bool) -> Command {
     let mut c = Command::new("bwrap");
     c.args(["--ro-bind", "/usr", "/usr", "--symlink", "usr/bin", "/bin", "--symlink", "usr/lib", "/lib"]);
     c.args(["--symlink", "usr/lib", "/lib64", "--ro-bind-try", "/etc/ld.so.cache", "/etc/ld.so.cache", "--dev", "/dev"]);
+    c.args(["--remount-ro", "/dev", "--remount-ro", "/"]);
     c.args(["--unshare-all", "--die-with-parent", "--new-session", "--clearenv", "--setenv", "PATH", "/usr/bin"]);
     // (one thread: more made nothing faster)
-    c.args(["--setenv", "OMP_THREAD_LIMIT", "1", "--"]);
+    c.args(["--setenv", "OMP_THREAD_LIMIT", "1", "--", "prlimit"]).args(LIMITS);
     c.args(["tesseract", "stdin", "stdout", "--dpi", "300", "--psm", "3", "-l", languages]);
     if places {
         c.args(["-c", "tessedit_create_tsv=1"]);
@@ -188,38 +254,56 @@ fn boxed(languages: &str, places: bool) -> Command {
 const TOO_LONG: &str = "it took too long";
 
 /// Runs C on the picture and gives what it writes. GO_ON is asked again and again, with how long it has been, and ends it with false.
-fn run(mut c: Command, img: &GrayImage, go_on: &mut dyn FnMut(Duration) -> bool) -> Result<String, String> {
+fn run(mut c: Command, img: GrayImage, go_on: &mut dyn FnMut(Duration) -> bool) -> Result<String, String> {
+    if !go_on(Duration::ZERO) {
+        return Err(TOO_LONG.into());
+    }
     c.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
     let mut child = c.spawn().map_err(|e| format!("bwrap could not be started: {e}"))?;
-    let (mut to, mut from, mut err) = (child.stdin.take().unwrap(), child.stdout.take().unwrap(), child.stderr.take().unwrap());
-    let mut pgm = format!("P5\n{} {}\n255\n", img.width(), img.height()).into_bytes();
-    pgm.extend_from_slice(img);
-    std::thread::spawn(move || to.write_all(&pgm));
+    let (mut to, from, err) = (child.stdin.take().unwrap(), child.stdout.take().unwrap(), child.stderr.take().unwrap());
+    std::thread::spawn(move || {
+        let head = format!("P5\n{} {}\n255\n", img.width(), img.height());
+        to.write_all(head.as_bytes()).and_then(|()| to.write_all(&img))
+    });
     let (tell, told) = channel();
     std::thread::spawn(move || {
         let mut text = vec![];
-        let _ = from.read_to_end(&mut text);
+        let _ = from.take(MOST_SAID + 1).read_to_end(&mut text);
         let _ = tell.send(text);
     });
     let said = std::thread::spawn(move || {
-        let mut text = vec![];
-        let _ = err.read_to_end(&mut text);
+        let (mut text, mut err) = (vec![], err);
+        let _ = err.by_ref().take(MOST_ERRORS).read_to_end(&mut text);
+        // (it would wait for ever if nobody took the rest)
+        let _ = std::io::copy(&mut err, &mut std::io::sink());
         String::from_utf8_lossy(&text).trim().lines().last().unwrap_or_default().to_string()
     });
     let since = Instant::now();
+    let mut wanted = || since.elapsed() < LONGEST && go_on(since.elapsed());
     let text = loop {
         match told.recv_timeout(OFTEN) {
-            Ok(text) => break Some(text),
-            Err(RecvTimeoutError::Timeout) if since.elapsed() < LONGEST && go_on(since.elapsed()) => {}
-            Err(_) => break None,
+            Ok(text) if text.len() as u64 > MOST_SAID => break Err("it has more text than a picture can have"),
+            Ok(text) => break Ok(text),
+            Err(RecvTimeoutError::Timeout) if wanted() => {}
+            Err(_) => break Err(TOO_LONG),
         }
     };
-    let Some(text) = text else {
-        let _ = child.kill();
-        let _ = child.wait();
-        return Err(TOO_LONG.into());
+    // (it can have closed its output and go on all the same)
+    let text = text.and_then(|text| loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break Ok((text, status)),
+            Ok(None) if wanted() => std::thread::sleep(Duration::from_millis(2)),
+            _ => break Err(TOO_LONG),
+        }
+    });
+    let (text, status) = match text {
+        Ok(done) => done,
+        Err(why) => {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(why.into());
+        }
     };
-    let status = child.wait().map_err(|e| e.to_string())?;
     if !status.success() {
         return Err(said.join().ok().filter(|s| !s.is_empty()).unwrap_or_else(|| format!("tesseract ended with {status}")));
     }
@@ -227,7 +311,7 @@ fn run(mut c: Command, img: &GrayImage, go_on: &mut dyn FnMut(Duration) -> bool)
 }
 
 /// The text in the picture. `slow` is called once when it takes a moment.
-pub fn read(img: &GrayImage, languages: &str, slow: &mut dyn FnMut()) -> Result<String, String> {
+pub fn read(img: GrayImage, languages: &str, slow: &mut dyn FnMut()) -> Result<String, String> {
     let mut told = false;
     let text = run(boxed(languages, false), img, &mut |since| {
         if since >= SOON && !std::mem::replace(&mut told, true) {
@@ -256,15 +340,34 @@ pub struct Word {
 /// enlarged whole lines, and it took 15 s; a screenshot at 3 million had a third of its letters wrong that three times its size has right.)
 const PHOTO: f64 = 3e6;
 const LARGE: f64 = 12e6;
-/// More pixels than the largest screens have: that is a photo.
-const SCREEN: f64 = 9e6;
+/// From this many pixels on it is looked at whether it is a photo.
+const MANY: f64 = 9e6;
 const SCREEN_LARGE: f64 = 45e6;
-/// When one of the two ways is done, the other gets this much longer.
+/// When one of the two ways has found something, the other gets this much longer, or three times as long as the first one took.
 const OTHER: Duration = Duration::from_secs(8);
+
+/// Whether the picture was drawn by a computer, as a screenshot is: most pixels are exactly like the one beside them. Those of a photo
+/// hardly ever are.
+fn drawn(img: &GrayImage) -> bool {
+    let wide = img.width().max(1) as usize;
+    let (mut same, mut all) = (0, 0);
+    for row in img.as_raw().chunks(wide).step_by(7) {
+        same += row.windows(2).filter(|p| p[0] == p[1]).count();
+        all += row.len() - 1;
+    }
+    same * 2 > all
+}
+
+/// Whether the reading of a picture at BY times its size may end the other one, which is at work still. Not when the picture is DRAWN and
+/// was made smaller for it: the letters of a screenshot are as small as they can be read, so that one finds the headings at most.
+/// (Measured on one of 5120x2880: 8 sure letters at 0.45 times its size after a second, 1528 at 1.75 times after half a minute.)
+fn ends_the_other(by: f64, drawn: bool) -> bool {
+    by >= 1.0 || !drawn
+}
 
 /// The two sizes a picture is read at, as how many times its own.
 fn sizes(img: &GrayImage) -> Vec<f64> {
-    let most = if img.len() as f64 > SCREEN { LARGE } else { SCREEN_LARGE };
+    let most = if img.len() as f64 > MANY && !drawn(img) { LARGE } else { SCREEN_LARGE };
     let (small, large) = (at_most(LARGER, img, PHOTO), at_most(LARGER, img, most));
     if large < small * 1.3 {
         return vec![large];
@@ -274,16 +377,22 @@ fn sizes(img: &GrayImage) -> Vec<f64> {
 
 /// Every word in the picture, in the order of reading. GO_ON is asked again and again: false ends it.
 pub fn find(mut img: GrayImage, languages: &str, go_on: &(dyn Fn() -> bool + Sync)) -> Result<Vec<Word>, String> {
+    if !go_on() {
+        return Err(TOO_LONG.into());
+    }
     let ground = dark_on_light(&mut img);
-    let done = std::sync::Mutex::new(None::<Instant>);
+    let drawn = drawn(&img);
+    let since = Instant::now();
+    // when the other one has to be done
+    let end = std::sync::Mutex::new(None::<Instant>);
+    let wanted = || go_on() && end.lock().unwrap().is_none_or(|end| Instant::now() < end);
     let one = |by: f64| {
-        let ready = sized(&img, by, ground);
-        let text =
-            run(boxed(languages, true), &ready, &mut |_| go_on() && done.lock().unwrap().is_none_or(|d: Instant| d.elapsed() < OTHER))?;
+        let ready = sized(&img, by, ground, &wanted).ok_or(TOO_LONG)?;
         let size = [ready.width() - 2 * MARGIN, ready.height() - 2 * MARGIN];
-        let words = words_of(&text, size);
-        if !words.is_empty() {
-            done.lock().unwrap().get_or_insert_with(Instant::now);
+        let words = words_of(&run(boxed(languages, true), ready, &mut |_| wanted())?, size);
+        // (one that found nothing sure says nothing about how long the better one may take)
+        if worth(&words) > 0 && ends_the_other(by, drawn) {
+            end.lock().unwrap().get_or_insert_with(|| Instant::now() + OTHER.max(since.elapsed() * 3));
         }
         Ok(words)
     };
@@ -295,25 +404,23 @@ pub fn find(mut img: GrayImage, languages: &str, go_on: &(dyn Fn() -> bool + Syn
     best(all)
 }
 
-/// Of what was read in the two ways the one with more sure letters; of two alike the first.
+/// How good a reading is: its sure letters without the unsure ones.
+fn worth(words: &[Word]) -> i64 {
+    let letters = |w: &Word| w.text.chars().filter(|c| c.is_alphanumeric()).count() as i64;
+    words.iter().map(|w| if w.sure >= 60.0 { letters(w) } else { -letters(w) }).sum()
+}
+
+/// Whether it has a word at all that is not just a speck taken for a letter.
+fn has_words(words: &[Word]) -> bool {
+    words.iter().any(|w| w.sure >= 40.0 && w.text.chars().filter(|c| c.is_alphanumeric()).count() >= 2)
+}
+
+/// Of what was read in the two ways the one with more sure letters; of two alike the first. Unsure words are better than none.
 fn best(all: Vec<Result<Vec<Word>, String>>) -> Result<Vec<Word>, String> {
-    let worth = |words: &[Word]| -> i64 {
-        words
-            .iter()
-            .map(|w| {
-                let letters = w.text.chars().filter(|c| c.is_alphanumeric()).count() as i64;
-                if w.sure >= 60.0 {
-                    letters
-                } else {
-                    -letters
-                }
-            })
-            .sum()
-    };
     let mut kept: Result<Vec<Word>, String> = Err(String::new());
     for one in all {
         let better = match (&kept, &one) {
-            (Ok(a), Ok(b)) => worth(b) > worth(a),
+            (Ok(a), Ok(b)) => (has_words(b), worth(b)) > (has_words(a), worth(a)),
             (Err(_), _) => true,
             (Ok(_), Err(_)) => false,
         };
@@ -510,7 +617,87 @@ mod tests {
         assert_eq!(at(400, 300), [3.0], "a small one once, three times as large");
         assert_eq!(at(1920, 1080), [1.2, 3.0]);
         assert_eq!(at(3440, 1440), [0.78, 3.0]);
-        assert_eq!(at(4000, 3000), [0.5, 1.0], "a photo is not enlarged");
+        assert_eq!(at(5120, 2880), [0.45, 1.75], "a large screen");
+        let photo = |w, h| GrayImage::from_fn(w, h, |x, y| Luma([(x * 3 + y) as u8]));
+        let by: Vec<_> = sizes(&photo(4000, 3000)).into_iter().map(|by| (by * 100.0).round() / 100.0).collect();
+        assert_eq!(by, [0.5, 1.0], "a photo is not enlarged");
+        // the quick one of a large screenshot does not end the good one
+        assert!(drawn(&GrayImage::new(5120, 2880)) && !drawn(&photo(4000, 3000)));
+        assert_eq!([(0.45, true), (1.2, true), (0.5, false)].map(|(by, drawn)| ends_the_other(by, drawn)), [false, true, true]);
+    }
+
+    /// Letters are what matters, so it is compared where there is something to see: bars of all widths.
+    #[test]
+    fn the_new_size_is_what_the_image_library_makes_of_it() {
+        let img = GrayImage::from_fn(97, 61, |x, y| Luma([if (x * x / 40 + y / 5) % 3 == 0 { 20 } else { 235 }]));
+        for by in [0.31, 0.78, 1.0, 1.7, 3.0] {
+            let ours = sized(&img, by, 255, &|| true).unwrap();
+            let (w, h) = (ours.width() - 2 * MARGIN, ours.height() - 2 * MARGIN);
+            let theirs = image::imageops::resize(&img, w, h, image::imageops::FilterType::Lanczos3);
+            for (x, y, p) in theirs.enumerate_pixels() {
+                let off = p.0[0].abs_diff(ours.get_pixel(x + MARGIN, y + MARGIN).0[0]);
+                assert!(off <= 2, "{by}: {off} at {x}, {y}");
+            }
+        }
+        assert!(sized(&img, 3.0, 255, &|| false).is_none());
+        assert_eq!(sized(&GrayImage::new(0, 0), 3.0, 255, &|| true).unwrap().width(), 1 + 2 * MARGIN);
+    }
+
+    #[test]
+    fn of_a_very_large_picture_several_pixels_become_one() {
+        let px = |v: u8| [v, v, v, 255];
+        let all: Vec<u8> = (0..5 * 3).flat_map(|i| px(if i % 5 < 2 { 100 } else { 200 })).collect();
+        let gray = gray_of_rgba(&all, 5, 3, 6);
+        assert_eq!((gray.width(), gray.height(), gray.into_raw()), (3, 2, vec![100, 200, 200, 100, 200, 200]));
+        assert_eq!(gray_of_rgba(&all, 5, 3, 15).width(), 5);
+    }
+
+    /// A stand-in for the box: SCRIPT runs in its place.
+    fn sh(script: &str) -> Command {
+        let mut c = Command::new("sh");
+        c.args(["-c", script]);
+        c
+    }
+
+    #[test]
+    fn what_goes_wrong_in_the_box_stays_there() {
+        let img = || GrayImage::new(20, 20);
+        let since = Instant::now();
+        let err = run(sh("cat > /dev/null; exec yes"), img(), &mut |_| true).unwrap_err();
+        assert!(err.contains("more text"), "{err}");
+        // one that closes its output and stays, and one that says much about its errors
+        let err = run(sh("cat > /dev/null; exec >&- ; exec sleep 60"), img(), &mut |t| t < Duration::from_millis(300)).unwrap_err();
+        assert_eq!(err, TOO_LONG);
+        let err = run(sh("cat > /dev/null; head -c 300000 /dev/zero | tr '\\0' 'x\\n' >&2; exit 3"), img(), &mut |_| true).unwrap_err();
+        assert!(!err.is_empty());
+        assert_eq!(run(sh("cat > /dev/null; echo good"), img(), &mut |_| true).unwrap(), "good\n");
+        assert!(since.elapsed() < Duration::from_secs(20), "{:?}", since.elapsed());
+    }
+
+    #[test]
+    fn what_is_not_wanted_any_more_is_not_begun() {
+        let begun = std::env::temp_dir().join(format!("yggdrasil-words-begun-{}", std::process::id()));
+        assert!(run(sh(&format!("touch '{}'", begun.display())), GrayImage::new(2, 2), &mut |_| false).is_err());
+        assert!(!begun.exists());
+        let since = Instant::now();
+        assert!(find(GrayImage::new(3440, 1440), "eng", &|| false).is_err());
+        assert!(since.elapsed() < Duration::from_secs(1));
+    }
+
+    /// With the real box: nothing can be written in it, and its limits hold.
+    #[test]
+    fn the_box_has_nothing_to_write_to() {
+        let real = boxed("eng", true);
+        let args: Vec<_> = real.get_args().map(|a| a.to_owned()).collect();
+        let until = args.iter().position(|a| a == "tesseract").unwrap();
+        let mut c = Command::new("bwrap");
+        let script =
+            "for f in /x /dev/x /dev/shm/x /usr/x; do (echo a > $f) 2>/dev/null && echo $f; done; echo b > /dev/null; ulimit -v; ulimit -f";
+        let out = c.args(&args[..until]).args(["sh", "-c", script]).output();
+        match out {
+            Ok(out) if out.status.success() => assert_eq!(String::from_utf8_lossy(&out.stdout), "4194304\n0\n"),
+            other => eprintln!("skipped: no box can be made here: {other:?}"),
+        }
     }
 
     #[test]
@@ -522,13 +709,17 @@ mod tests {
         assert_eq!(one(vec![Err("no".into()), Ok(words(90.0, "few"))]).unwrap(), "few");
         assert_eq!(one(vec![Ok(words(90.0, "few")), Err("no".into())]).unwrap(), "few");
         assert_eq!(best(vec![Err("a".into()), Err("no".into())]), Err("no".into()));
+        for all in [vec![Ok(vec![]), Ok(words(55.0, "Exit"))], vec![Ok(words(55.0, "Exit")), Ok(vec![])]] {
+            assert_eq!(one(all).unwrap(), "Exit", "unsure is better than nothing");
+        }
+        assert_eq!(best(vec![Ok(vec![]), Ok(words(25.0, "a"))]), Ok(vec![]), "a speck is not");
     }
 
     #[test]
     fn what_is_see_through_does_not_hide_the_letters() {
         // black letters on nothing get a white ground, white ones a black one
         let (none, black, white) = ([0, 0, 0, 0], [0, 0, 0, 255], [255, 255, 255, 255]);
-        let gray = |p: [[u8; 4]; 3]| gray_of_rgba(&p.concat(), 3, 1).into_raw();
+        let gray = |p: [[u8; 4]; 3]| gray_of_rgba(&p.concat(), 3, 1, u64::MAX).into_raw();
         assert_eq!(gray([none, black, none]), [255, 0, 255]);
         assert_eq!(gray([none, white, none]), [0, 255, 0]);
         assert_eq!(gray([white, black, white]), [255, 0, 255], "a solid one stays as it is");
@@ -549,8 +740,8 @@ mod tests {
         };
         let file = concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/screenshots/settings-about.png");
         let img = image::open(file).unwrap().crop_imm(720, 420, 760, 480).to_rgba8();
-        let gray = gray_of_rgba(&img, img.width(), img.height());
-        let text = read(&prepared(gray.clone(), 1.0), &langs, &mut || ()).unwrap();
+        let gray = gray_of_rgba(&img, img.width(), img.height(), u64::MAX);
+        let text = read(prepared(gray.clone(), 1.0), &langs, &mut || ()).unwrap();
         let found = find(gray, &langs, &|| true).unwrap();
         let memory = found.iter().find(|w| w.text == "Memory").expect("with its place");
         assert!(memory.at[2] < 0.4 && memory.at[0] < memory.at[2] && memory.at[1] < memory.at[3], "{memory:?}");

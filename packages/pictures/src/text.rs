@@ -10,24 +10,32 @@ use std::time::Instant;
 use yggdrasil_ui::theme::Palette;
 use yggdrasil_words::{turn, GrayImage, Word};
 
-/// More pixels than this are not looked at: a smaller copy of the picture is.
-const MOST: u64 = 16_000_000;
+/// More pixels than this are not looked at: a smaller copy of the picture is. (An 8K screen has 33 million, a photo is read at 12 at most.)
+const MOST: u64 = 34_000_000;
 
 /// Reads every word of a picture; asked whether to go on, it ends with false.
 pub type Find = fn(GrayImage, &str, &(dyn Fn() -> bool + Sync)) -> Result<Vec<Word>, String>;
+
+/// Takes text to the clipboard.
+pub type Copy = dyn Fn(&str) -> Result<(), String> + Send + Sync;
 
 /// What reads the words, and what takes them. (The tests have their own.)
 #[derive(Clone)]
 pub struct Reader {
     pub languages: String,
     pub find: Find,
-    pub copy: fn(&str) -> Result<(), String>,
+    /// Puts text on the clipboard; called on a thread of its own, as it can take a moment.
+    pub copy: Arc<Copy>,
 }
 
 impl Reader {
     /// None: Tesseract or a language for it is not installed.
     pub fn here() -> Option<Reader> {
-        yggdrasil_words::ready().map(|languages| Reader { languages, find: yggdrasil_words::find, copy: crate::picker::copy_text })
+        yggdrasil_words::ready().map(|languages| Reader {
+            languages,
+            find: yggdrasil_words::find,
+            copy: Arc::new(crate::picker::copy_text),
+        })
     }
 }
 
@@ -53,17 +61,23 @@ impl Finding {
             Some(f) => f.pixels,
             None => *pic.made.levels.iter().find(small).unwrap_or(&pic.made.levels[pic.made.levels.len() - 1]),
         };
-        let gray = yggdrasil_words::gray_of_rgba(pic.pixels(&pixels), pixels.w, pixels.h);
+        let pixels = pic.shared(&pixels);
         let (reader, turns, ended) = (reader.clone(), view.turns, Arc::new(AtomicBool::new(false)));
         let ((tx, found), stop) = (channel(), ended.clone());
         std::thread::spawn(move || {
+            let wanted = || !stop.load(Ordering::Relaxed);
+            if !wanted() {
+                return;
+            }
+            let gray = yggdrasil_words::gray_of_rgba(pixels.pixels(), pixels.w, pixels.h, MOST);
+            drop(pixels);
             let gray = match turns {
                 0 => gray,
                 1 => turn::rotate90(&gray),
                 2 => turn::rotate180(&gray),
                 _ => turn::rotate270(&gray),
             };
-            let _ = tx.send((reader.find)(gray, &reader.languages, &|| !stop.load(Ordering::Relaxed)));
+            let _ = tx.send((reader.find)(gray, &reader.languages, &wanted));
             done();
         });
         Finding { found, ended, turns, since: Instant::now() }
@@ -81,8 +95,8 @@ pub struct Text {
     at: Vec<(Rect, Rect)>,
     /// From which word to which: where the choosing began, and where it is now.
     chosen: Option<(usize, usize)>,
-    /// The pointer is choosing.
-    pub held: bool,
+    /// The pointer is choosing; with what was chosen before.
+    held: Option<Option<(usize, usize)>>,
 }
 
 /// A way with the keyboard.
@@ -113,7 +127,7 @@ impl Text {
             (stored(w.at), stored(joined))
         };
         let at = words.iter().enumerate().map(place).collect();
-        Text { words, at, chosen: None, held: false }
+        Text { words, at, chosen: None, held: None }
     }
 
     pub fn len(&self) -> usize {
@@ -148,6 +162,32 @@ impl Text {
     /// One end of what is chosen goes to the word at I, and with ANEW the other one too.
     pub fn to(&mut self, i: usize, anew: bool) {
         self.chosen = Some((self.chosen.filter(|_| !anew).map_or(i, |c| c.0), i));
+    }
+
+    /// The pointer goes over the words from the one at I on, and chooses until it is let go.
+    pub fn hold(&mut self, i: usize, anew: bool) {
+        self.held = Some(self.chosen);
+        self.to(i, anew);
+    }
+
+    pub fn held(&self) -> bool {
+        self.held.is_some()
+    }
+
+    pub fn let_go(&mut self) {
+        self.held = None;
+    }
+
+    /// It was no choosing: what was chosen before is chosen again.
+    pub fn take_back(&mut self) {
+        if let Some(before) = self.held.take() {
+            self.chosen = before;
+        }
+    }
+
+    /// The word that the choosing is at, as a screen reader says it.
+    pub fn last(&self) -> Option<&str> {
+        self.chosen.map(|(_, i)| self.words[i].text.as_str())
     }
 
     /// The whole line of the word at I.

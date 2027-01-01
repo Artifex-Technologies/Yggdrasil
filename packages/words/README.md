@@ -9,4 +9,4 @@ What "Text from the screen" (`packages/lock`, `yggdrasil-shot --text`) and the P
   size, and nothing tells beforehand which of the two a picture is: it is read both ways at once, and what has more sure letters is kept.
 
 The picture goes to Tesseract through a pipe and never becomes a file. Tesseract runs in a box (bubblewrap) that has the system's
-programs to read, no network, no home and nothing to write to: a picture can come from anyone.
+programs to read, no network, no home, nothing to write to, and limits for memory and time: a picture can come from anyone.

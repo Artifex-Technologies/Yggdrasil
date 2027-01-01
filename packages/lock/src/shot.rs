@@ -461,7 +461,7 @@ fn copy_text(img: &Img, r: R, scale: f64, languages: &str) {
     }
     let mut note = Note::default();
     let part = words::prepared(words::gray_of_bgra(&part, r.w as u32, r.h as u32), scale);
-    match words::read(&part, languages, &mut || note.say("Reading the text…", "")) {
+    match words::read(part, languages, &mut || note.say("Reading the text…", "")) {
         Ok(text) if text.is_empty() => note.say("No text found", "There was nothing to read in what you chose."),
         Ok(text) if copied(&text) => note.say("Text copied", &beginning(&text)),
         Ok(_) => note.say("The text could not be copied", ""),

@@ -27,7 +27,7 @@ const LONGEST: Duration = Duration::from_secs(60);
 /// A picture that was read.
 pub struct Picture {
     pub made: Made,
-    memory: Memory,
+    memory: std::sync::Arc<Memory>,
 }
 
 /// What the other process wrote; nothing can change it any more.
@@ -52,9 +52,28 @@ impl Memory {
     }
 }
 
+/// Some of a picture's pixels, whether or not the picture is still shown.
+pub struct Shared {
+    memory: std::sync::Arc<Memory>,
+    at: usize,
+    pub w: u32,
+    pub h: u32,
+}
+
+impl Shared {
+    pub fn pixels(&self) -> &[u8] {
+        &self.memory.bytes()[self.at..][..self.w as usize * self.h as usize * 4]
+    }
+}
+
 impl Picture {
     pub fn pixels(&self, p: &Pixels) -> &[u8] {
         &self.memory.bytes()[p.at as usize..][..p.w as usize * p.h as usize * 4]
+    }
+
+    /// The same for another thread: they stay there as long as it has them.
+    pub fn shared(&self, p: &Pixels) -> Shared {
+        Shared { memory: self.memory.clone(), at: p.at as usize, w: p.w, h: p.h }
     }
 
     /// How much memory it holds.
@@ -74,7 +93,7 @@ impl Picture {
         }
         let memory = Memory { at: at as *const u8, len };
         let made = told(memory.bytes()).ok_or(NOTHING)?;
-        Ok(Picture { made, memory })
+        Ok(Picture { made, memory: memory.into() })
     }
 }
 

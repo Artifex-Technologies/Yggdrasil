@@ -95,6 +95,9 @@ enum Do {
     Choose(Way),
 }
 
+/// How a copy to the clipboard went, once it is known, and what is said when it went well.
+type Copying = (Receiver<Result<(), String>>, &'static str);
+
 pub struct App {
     exe: PathBuf,
     shown: Option<Shown>,
@@ -119,7 +122,11 @@ pub struct App {
     pub reader: Option<Reader>,
     asked: Option<Receiver<Option<Reader>>>,
     finding: Option<Finding>,
+    /// The words are asked for, but the picture or the answer whether they can be read is not there yet.
+    wanted: bool,
     text: Option<Text>,
+    /// Something is being put on the clipboard: how it went, and what is said when it went well.
+    copying: Option<Copying>,
     full: bool,
     moved: Instant,
     pointer: Option<Pos2>,
@@ -151,7 +158,9 @@ impl App {
             reader: None,
             asked: None,
             finding: None,
+            wanted: false,
             text: None,
+            copying: None,
             full: false,
             moved: Instant::now(),
             pointer: None,
@@ -174,7 +183,12 @@ impl App {
     }
 
     fn no_text(&mut self) {
-        (self.finding, self.text) = (None, None);
+        (self.finding, self.text, self.wanted) = (None, None, false);
+    }
+
+    /// The words are shown or being looked for.
+    fn with_text(&self) -> bool {
+        self.text.is_some() || self.finding.is_some() || self.wanted
     }
 
     fn start(&self, path: PathBuf, ctx: &egui::Context) -> Reading {
@@ -216,6 +230,8 @@ impl App {
 
     fn show(&mut self, path: PathBuf, pic: Result<Picture, String>, ctx: &egui::Context) {
         ctx.send_viewport_cmd(egui::ViewportCommand::Title(format!("{} - {NAME}", name_of(&path))));
+        // (they were those of the picture before it)
+        (self.finding, self.text) = (None, None);
         match pic {
             Ok(pic) => {
                 if pic.made.cut {
@@ -269,6 +285,10 @@ impl App {
         if let Some(reader) = self.asked.as_ref().and_then(|rx| rx.try_recv().ok()) {
             (self.reader, self.asked) = (reader, None);
         }
+        if let Some((done, went_well)) = self.copying.as_ref().and_then(|(rx, says)| Some((rx.try_recv().ok()?, *says))) {
+            self.copying = None;
+            self.say(done.map_or_else(|why| format!("Not copied: {why}"), |()| went_well.into()));
+        }
         if let Some(text) = self.finding.as_ref().and_then(|f| f.done()) {
             self.finding = None;
             match text {
@@ -285,6 +305,10 @@ impl App {
             let r = self.ahead.take().unwrap();
             // (what cannot be read says so when it is its turn)
             self.next = pic.ok().map(|p| (r.path.clone(), p));
+        }
+        if self.wanted && self.reading.is_none() && self.asked.is_none() {
+            self.wanted = false;
+            self.find_text(ctx);
         }
         let dropped = ctx.input(|i| i.raw.dropped_files.iter().map(|f| f.path().to_path_buf()).find(|p| !p.as_os_str().is_empty()));
         if let Some(p) = dropped {
@@ -318,7 +342,12 @@ impl App {
             (Key::Delete, Do::Trash),
         ];
         let text = self.text.is_some();
+        // (Escape closes the menu first)
+        let menu = egui::Popup::is_any_open(ctx);
         ctx.input_mut(|i| {
+            // what goes on and off does not flicker while its key is held
+            let switch = |k: &Key| matches!(k, Key::T | Key::F | Key::F11 | Key::P | Key::I);
+            i.events.retain(|e| !matches!(e, egui::Event::Key { key, pressed: true, repeat: true, .. } if switch(key)));
             let ctrl = [(Key::Z, Do::Undo), (Key::C, Do::Copy), (Key::O, Do::Open), (Key::Plus, Do::Larger), (Key::Minus, Do::Smaller)];
             let mut all: Vec<Do> = ctrl.into_iter().filter(|(k, _)| i.consume_key(Modifiers::COMMAND, *k)).map(|(_, d)| d).collect();
             // (the copy key arrives as an event of its own)
@@ -342,7 +371,13 @@ impl App {
             if i.consume_key(Modifiers::SHIFT, Key::R) {
                 all.push(Do::TurnLeft);
             }
-            all.extend(plain.into_iter().filter(|(k, _)| i.consume_key(Modifiers::NONE, *k)).map(|(_, d)| d));
+            all.extend(
+                plain
+                    .into_iter()
+                    .filter(|(k, _)| !(menu && *k == Key::Escape))
+                    .filter(|(k, _)| i.consume_key(Modifiers::NONE, *k))
+                    .map(|(_, d)| d),
+            );
             if free && i.consume_key(Modifiers::NONE, Key::Space) {
                 all.push(Do::Step(1));
             }
@@ -366,7 +401,7 @@ impl App {
                     self.go(p, ctx);
                 }
             }
-            Do::Leave if self.text.is_some() || self.finding.is_some() => self.no_text(),
+            Do::Leave if self.with_text() => self.no_text(),
             Do::Leave if self.full => self.full_screen(ctx),
             Do::Leave if self.details => self.details = false,
             Do::Leave => {}
@@ -375,11 +410,11 @@ impl App {
             Do::Trash => self.trash(ctx),
             Do::Undo => self.undo(ctx),
             Do::Copy => match self.text.as_ref().map(Text::text) {
-                Some(text) => self.copy_text(&text),
-                None => self.copy(),
+                Some(text) => self.copy_text(text, ctx),
+                None => self.copy(ctx),
             },
-            Do::CopyPicture => self.copy(),
-            Do::Text if self.text.is_some() || self.finding.is_some() => self.no_text(),
+            Do::CopyPicture => self.copy(ctx),
+            Do::Text if self.with_text() => self.no_text(),
             Do::Text => self.find_text(ctx),
             Do::AllText => self.text.iter_mut().for_each(Text::all),
             Do::Choose(way) => self.text.iter_mut().for_each(|t| t.go(way)),
@@ -418,6 +453,10 @@ impl App {
 
     /// Looks for the words in the picture as it is shown. A moving one stops for it.
     fn find_text(&mut self, ctx: &egui::Context) {
+        if self.reading.is_some() || self.asked.is_some() {
+            self.wanted = true;
+            return;
+        }
         let Some(s) = &mut self.shown else { return };
         let Some(reader) = &self.reader else {
             return self.say("Text recognition is not installed. Agora has it.");
@@ -428,10 +467,19 @@ impl App {
         self.says = None;
     }
 
-    fn copy_text(&mut self, text: &str) {
-        let Some(reader) = &self.reader else { return };
-        let done = (reader.copy)(text);
-        self.say(done.map_or_else(|why| format!("Not copied: {why}"), |()| "Text copied".into()));
+    fn copy_text(&mut self, text: String, ctx: &egui::Context) {
+        let Some(copy) = self.reader.as_ref().map(|r| r.copy.clone()) else { return };
+        self.put("Text copied", move || copy(&text), ctx);
+    }
+
+    /// Something goes to the clipboard, and WENT_WELL is said when it is there.
+    fn put(&mut self, went_well: &'static str, put: impl FnOnce() -> Result<(), String> + Send + 'static, ctx: &egui::Context) {
+        let ((tx, rx), ctx) = (channel(), ctx.clone());
+        std::thread::spawn(move || {
+            let _ = tx.send(put());
+            ctx.request_repaint();
+        });
+        self.copying = Some((rx, went_well));
     }
 
     fn full_screen(&mut self, ctx: &egui::Context) {
@@ -475,10 +523,10 @@ impl App {
         }
     }
 
-    fn copy(&mut self) {
+    fn copy(&mut self, ctx: &egui::Context) {
         let Some(s) = &self.shown else { return };
-        let done = picker::copy(&s.path, &s.pic.made.format);
-        self.say(done.map_or_else(|why| format!("Not copied: {why}"), |()| "Copied".into()));
+        let (path, format) = (s.path.clone(), s.pic.made.format.clone());
+        self.put("Copied", move || picker::copy(&path, &format), ctx);
     }
 
     fn folder(&mut self) {
@@ -552,26 +600,33 @@ impl App {
         let Some(place) = self.place(ctx.pixels_per_point()) else { return false };
         let (Some(t), Some(s)) = (&mut self.text, &self.shown) else { return false };
         let (now, began, shift) = ctx.input(|i| (i.pointer.latest_pos(), i.pointer.press_origin(), i.modifiers.shift));
+        // (two fingers make the picture larger or move it; the first one alone looked like the pointer)
+        if ctx.input(|i| i.multi_touch().is_some()) {
+            t.take_back();
+            return false;
+        }
         if r.drag_started_by(egui::PointerButton::Primary) {
             if let Some(i) = began.and_then(|p| t.at(p, &s.view, place)) {
-                t.held = true;
-                t.to(i, !shift);
+                t.hold(i, !shift);
             }
         }
-        if t.held {
+        if t.held() {
             ctx.set_cursor_icon(CursorIcon::Text);
             if let Some(i) = now.and_then(|p| t.nearest(p, &s.view, place)).filter(|_| r.dragged()) {
                 t.to(i, false);
             }
-            t.held = r.dragged();
+            if !r.dragged() {
+                t.let_go();
+            }
             return true;
         }
         let under = now.filter(|_| r.hovered()).and_then(|p| t.at(p, &s.view, place));
         if under.is_some() {
             ctx.set_cursor_icon(CursorIcon::Text);
         }
-        if r.clicked() {
-            match r.interact_pointer_pos().and_then(|p| t.at(p, &s.view, place)) {
+        // (Enter on the picture is a click without a place)
+        if let Some(p) = r.interact_pointer_pos().filter(|_| r.clicked_by(egui::PointerButton::Primary)) {
+            match t.at(p, &s.view, place) {
                 Some(i) if r.double_clicked() => t.line(i),
                 Some(i) => t.to(i, !shift),
                 None => t.none(),
@@ -686,7 +741,7 @@ impl App {
                 button(ui, pal, asks, (icon, name, &format!("{name} (P)")), true, Do::Play);
             }
             if self.reader.is_some() {
-                let on = self.text.is_some() || self.finding.is_some();
+                let on = self.with_text();
                 let name = if on { "Hide the text" } else { "Find text" };
                 button(ui, pal, asks, (Icon::Text, name, &format!("{name} (T)")), there, Do::Text);
             }
@@ -732,7 +787,8 @@ impl App {
         v
     }
 
-    fn middle(&mut self, ui: &mut egui::Ui, pal: &Palette, asks: &mut Vec<Do>) {
+    /// The picture and what is said over it. FREE: where no bar lies over it.
+    fn middle(&mut self, ui: &mut egui::Ui, pal: &Palette, free: Rect, asks: &mut Vec<Do>) {
         let ctx = ui.ctx().clone();
         let (rect, px) = (ui.max_rect(), ctx.pixels_per_point());
         self.room = Rect::from_min_max((rect.min.to_vec2() * px).to_pos2(), (rect.max.to_vec2() * px).to_pos2());
@@ -757,24 +813,24 @@ impl App {
         if let Some((_, since)) = &self.reading {
             match PATIENT.checked_sub(since.elapsed()) {
                 Some(rest) => ctx.request_repaint_after(rest),
-                None => note(ui, pal, rect, "Reading the picture"),
+                None => note(ui, pal, free, "Reading the picture"),
             }
         } else if let Some(f) = &self.finding {
             match PATIENT.checked_sub(f.since.elapsed()) {
                 Some(rest) => ctx.request_repaint_after(rest),
-                None => note(ui, pal, rect, "Looking for text"),
+                None => note(ui, pal, free, "Looking for text"),
             }
         } else if let Some((says, since)) = &self.says {
             match Duration::from_secs(4).checked_sub(since.elapsed()) {
                 Some(rest) => {
-                    note(ui, pal, rect, says);
+                    note(ui, pal, free, says);
                     ctx.request_repaint_after(rest);
                 }
                 None => self.says = None,
             }
         }
         if let Some(t) = &self.text {
-            card(ui, pal, rect, t, asks);
+            card(ui, pal, free, t, asks);
         }
         if let Some(s) = self.shown.as_ref().filter(|_| self.details) {
             let lines = self.about(s);
@@ -844,7 +900,8 @@ impl App {
             let near = pointer.is_some_and(|p| above.contains(p) || below.contains(p)) || ctx.memory(|m| m.focused().is_some());
             let bars_there = !self.full || self.moved.elapsed() < IDLE || near || self.text.is_some();
             let room = if self.full { screen } else { Rect::from_min_max(above.left_bottom(), below.right_top()) };
-            ui.scope_builder(egui::UiBuilder::new().max_rect(room), |ui| self.middle(ui, &pal, &mut asks));
+            let free = if self.full && bars_there { Rect::from_min_max(above.left_bottom(), below.right_top()) } else { room };
+            ui.scope_builder(egui::UiBuilder::new().max_rect(room), |ui| self.middle(ui, &pal, free, &mut asks));
             if bars_there {
                 let fill = if self.full { pal.strip.gamma_multiply(0.92) } else { pal.strip };
                 for r in [above, below] {
@@ -852,8 +909,9 @@ impl App {
                 }
                 ui.scope_builder(egui::UiBuilder::new().max_rect(above), |ui| self.top(ui, &pal, &mut asks));
                 ui.scope_builder(egui::UiBuilder::new().max_rect(below), |ui| self.bottom(ui, &pal, &mut asks));
-                if self.full && !near {
-                    ctx.request_repaint_after(IDLE.saturating_sub(self.moved.elapsed()));
+                // (with the words the bars stay, and nothing is left to wait for)
+                if let Some(rest) = IDLE.checked_sub(self.moved.elapsed()).filter(|rest| self.full && !near && !rest.is_zero()) {
+                    ctx.request_repaint_after(rest);
                 }
             } else {
                 ctx.set_cursor_icon(CursorIcon::None);
@@ -890,6 +948,11 @@ fn card(ui: &mut egui::Ui, pal: &Palette, rect: Rect, t: &Text, asks: &mut Vec<D
     let r = Rect::from_min_size(pos2(rect.center().x - size.x / 2.0, rect.top() + 12.0), size);
     // (a click beside its buttons is not one on the picture under it)
     ui.interact(r, egui::Id::unique("words"), Sense::click_and_drag());
+    // what a screen reader says by itself: that there are words, then each one that the choosing comes to
+    let now = t.last().map_or_else(|| format!("Text found: {says}"), |word| format!("{word}, {says} chosen"));
+    let heard = ui.interact(r.shrink(1.0), egui::Id::unique("words-heard"), Sense::hover());
+    heard.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, &now));
+    ui.ctx().accesskit_node_builder(heard.id, |n| n.set_live(egui::accesskit::Live::Polite));
     ui.painter().rect(r, 10.0, pal.strip, egui::Stroke::new(1.0, pal.border), egui::StrokeKind::Inside);
     ui.scope_builder(egui::UiBuilder::new().max_rect(r.shrink2(vec2(14.0, 6.0))).layout(Layout::left_to_right(Align::Center)), |ui| {
         ui.add(egui::Label::new(RichText::new(&says).color(pal.text)).selectable(false))
