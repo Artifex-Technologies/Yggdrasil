@@ -56,7 +56,7 @@ impl Hold {
         match (self.update, self.who.as_str(), self.why.as_str()) {
             (true, ..) => ["Updates in progress.", &self.how_far()].join(" ").trim_end().to_string(),
             (_, _, "") => format!("Waiting for {}.", self.name("an app")),
-            (_, _, why) => format!("{}: {}.", self.name("An app"), ended(why)),
+            (_, _, why) => format!("{}: {}", self.name("An app"), ended(why)),
         }
     }
 
@@ -94,9 +94,12 @@ pub fn others(held: &[Hold]) -> String {
     }
 }
 
-/// A program's own words without the full stop at their end: ours follows.
-fn ended(why: &str) -> &str {
-    why.trim_end_matches(['.', ' '])
+/// A program's own words as a sentence: with one full stop at the end, and none after words that were cut short.
+fn ended(why: &str) -> String {
+    match why.trim_end_matches(['.', ' ']) {
+        why if why.ends_with(['\u{2026}', '!', '?']) => why.to_string(),
+        why => format!("{why}."),
+    }
 }
 
 /// How many programs a box names before it counts the rest.
@@ -108,7 +111,7 @@ pub fn titled(held: &[Hold]) -> (String, String) {
     match held {
         [h, ..] if h.update => ("Updates in progress".into(), [h.how_far(), others(held)].join(" ").trim().to_string()),
         [h] => {
-            let why = if h.why.is_empty() { String::new() } else { format!("{}.", ended(&h.why)) };
+            let why = if h.why.is_empty() { String::new() } else { ended(&h.why) };
             (format!("Waiting for {}", h.name("an app")), why)
         }
         _ => {
@@ -660,6 +663,10 @@ mod tests {
         assert_eq!(when_done("reboot", &held), "Your computer will restart when they're finished.");
         assert_eq!(when_done("logout", &shutdown(&[UPDATING])), "You'll be logged out when the updates are finished.");
         assert_eq!(when_done("poweroff", &shutdown(&[copy])), "Your computer will shut down when it's finished.");
+        // one full stop, whatever the program wrote
+        for (why, shown) in [("Saving.", "Saving."), ("Saving...", "Saving."), ("Saving\u{2026}", "Saving\u{2026}"), ("Save?", "Save?")] {
+            assert_eq!(ended(why), shown);
+        }
         // the title and what stands under it
         let titled = |list: &[&str]| titled(&shutdown(list));
         let pair = |title: &str, text: &str| (title.to_string(), text.to_string());

@@ -435,6 +435,8 @@ fn with_a_silent_logind_the_button_is_the_way_on() {
         // pressed before the box says so: it says so first
         w.press("anyway");
         w.until(20, "the box again", |w| w.boxes() == 2 && w.read("box").lines().last().unwrap().contains("respond"));
+        // (that the system is only asked once more is no news)
+        assert!(!w.read("calls").contains("[Checking if"), "{}", w.read("calls"));
         w.waits(3, &mut child);
         assert!(!w.read("calls").contains("pkcheck"), "{}", w.read("calls"));
         w.press("anyway");
