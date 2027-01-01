@@ -2131,7 +2131,8 @@ impl Bus {
         cmd.arg(format!("--config-file={}", conf.display())).arg("--nofork").env_clear().stdout(Stdio::null()).stderr(Stdio::null());
         let child = dies_with_test(&mut cmd).spawn().expect("dbus-daemon (the dbus package) runs");
         let deadline = Instant::now() + Duration::from_secs(10);
-        while !socket.exists() {
+        // (its socket is there a moment before anybody listens on it)
+        while UnixStream::connect(&socket).is_err() {
             assert!(Instant::now() < deadline, "the test's session bus did not start");
             std::thread::sleep(Duration::from_millis(20));
         }
