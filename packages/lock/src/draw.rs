@@ -48,9 +48,18 @@ pub fn text_width(font: &FontVec, size: f32, s: &str) -> f32 {
     w
 }
 
+/// How far the letters of a line reach above its middle, and below it.
+pub fn letters(font: &FontVec, size: f32, s: &str) -> (f32, f32) {
+    let f = font.as_scaled(PxScale::from(size));
+    let (middle, scale) = ((f.ascent() + f.descent()) / 2.0, f.v_scale_factor());
+    let bounds = s.chars().filter_map(|c| font.outline(font.glyph_id(c))).map(|o| o.bounds);
+    // (in the font's own units, upward from the line: the smaller y is the upper one)
+    bounds.fold((0.0, 0.0), |r, b| (f32::max(r.0, b.min.y * scale - middle), f32::max(r.1, middle - b.max.y * scale)))
+}
+
 pub fn draw_text(pix: &mut Pixmap, font: &FontVec, size: f32, x: f32, cy: f32, c: Rgba, s: &str) {
     #[cfg(test)]
-    let mut under = Vec::new();
+    let (mut under, mut place) = (Vec::new(), None::<(f32, f32, f32, f32)>);
     let f = font.as_scaled(PxScale::from(size));
     let baseline = cy + (f.ascent() + f.descent()) / 2.0;
     let mut cursor = x;
@@ -66,6 +75,15 @@ pub fn draw_text(pix: &mut Pixmap, font: &FontVec, size: f32, x: f32, cy: f32, c
         prev = Some(g.id);
         if let Some(o) = font.outline_glyph(g) {
             let b = o.px_bounds();
+            #[cfg(test)]
+            {
+                let p = place.unwrap_or((b.min.x, b.min.y, b.max.x, b.max.y));
+                place = Some((p.0.min(b.min.x), p.1.min(b.min.y), p.2.max(b.max.x), p.3.max(b.max.y)));
+                if crate::readable::tests::PLACES.with_borrow(Option::is_some) {
+                    cursor += adv;
+                    continue;
+                }
+            }
             let pixels = pix.pixels_mut();
             o.draw(|gx, gy, cov| {
                 let px = b.min.x as i32 + gx as i32;
@@ -89,7 +107,12 @@ pub fn draw_text(pix: &mut Pixmap, font: &FontVec, size: f32, x: f32, cy: f32, c
         cursor += adv;
     }
     #[cfg(test)]
-    crate::readable::tests::UNDER.with_borrow_mut(|all| all.push((s.into(), size, c, under)));
+    {
+        crate::readable::tests::UNDER.with_borrow_mut(|all| all.push((s.into(), size, c, under)));
+        if let Some((x0, y0, x1, y1)) = place {
+            crate::readable::tests::placed(s, size, (x0, y0, x1 - x0, y1 - y0));
+        }
+    }
 }
 
 fn rounded(x: f32, y: f32, w: f32, h: f32, r: f32) -> Option<tiny_skia::Path> {

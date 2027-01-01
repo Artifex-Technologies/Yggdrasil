@@ -124,6 +124,7 @@ pub struct Library {
     pub import: Arc<Mutex<Import>>,
     pub samples: Arc<Mutex<Samples>>,
     pub textures: HashMap<String, Option<egui::TextureHandle>>,
+    pub sizes: Sizes,
     /// The file guard can check new files (None: not looked yet).
     pub guard: Option<Result<(), fontlib::GuardMissing>>,
     /// Files are being dragged over the window.
@@ -312,21 +313,65 @@ fn styles(f: &Family) -> String {
     }
 }
 
-/// How wide the words beside "···" can be on a card, and how high such a card is: its sample and its words each as high as they
-/// are in the font of the window.
-fn card_size(ui: &egui::Ui, lib: &Library, f: &Family, width: f32) -> (f32, f32) {
-    let space = ui.spacing().item_spacing;
-    let room = width - 2.0 * CARD_EDGE.x;
-    let words = (room - ui::width_of(ui, DOTS, 16.0) - 2.0 * ui.spacing().button_padding.x - space.x).max(0.0);
-    let high = |text: &str, size: f32, width: f32| {
-        ui.painter().layout(text.to_string(), egui::FontId::proportional(size), egui::Color32::WHITE, width).size().y
-    };
+/// The measures of the cards, which are kept: a computer can have a thousand fonts, and the page is drawn again at every move of the
+/// pointer.
+#[derive(Default)]
+pub struct Sizes {
+    /// What they were taken with: the width of a card, and how a line looks that the window's font and text size change.
+    at: [f32; 4],
+    /// How wide the words beside "···" can be, and how high the sample is before it is drawn.
+    words: f32,
+    dots: f32,
+    /// How high the words of each family are, with what they say besides its name ([`styles`]).
+    lines: HashMap<String, (usize, bool, f32)>,
+    /// How many cards were measured.
+    #[cfg(test)]
+    measured: usize,
+}
+
+impl Sizes {
+    /// Forgets them when they are for cards of another width, or for another font or text size.
+    fn fit(&mut self, ui: &egui::Ui, width: f32) {
+        let (line, space) = (text_size(ui, CARD_SAMPLE, 14.0, f32::INFINITY), ui.spacing().item_spacing);
+        let at = [width, ui.ctx().pixels_per_point(), line.x, line.y];
+        if self.at == at {
+            return;
+        }
+        let room = width - 2.0 * CARD_EDGE.x;
+        self.words = (room - ui::width_of(ui, DOTS, 16.0) - 2.0 * ui.spacing().button_padding.x - space.x).max(0.0);
+        self.dots = text_size(ui, "…", 16.0, room).y;
+        self.at = at;
+        self.lines.clear();
+    }
+
+    /// How high the words on the card of `f` are.
+    fn lines(&mut self, ui: &egui::Ui, f: &Family) -> f32 {
+        if let Some((.., lines)) = self.lines.get(&f.name).filter(|(faces, yours, _)| (*faces, *yours) == (f.faces, f.yours)) {
+            return *lines;
+        }
+        #[cfg(test)]
+        {
+            self.measured += 1;
+        }
+        let space = ui.spacing().item_spacing.y;
+        let lines = text_size(ui, &f.name, 14.0, self.words).y + space + text_size(ui, &styles(f), 12.0, self.words).y;
+        self.lines.insert(f.name.clone(), (f.faces, f.yours, lines));
+        lines
+    }
+}
+
+/// How big a text is in the font of the window, in lines of this width.
+fn text_size(ui: &egui::Ui, text: &str, size: f32, width: f32) -> egui::Vec2 {
+    ui.painter().layout(text.to_string(), egui::FontId::proportional(size), egui::Color32::WHITE, width).size()
+}
+
+/// How high a card is: its sample and its words each as high as they are.
+fn card_height(ui: &egui::Ui, lib: &mut Library, f: &Family) -> f32 {
     let sample = match lib.textures.get(&f.name) {
         Some(Some(tex)) => tex.resolution_vec2().y / ui.ctx().pixels_per_point(),
-        _ => high("…", 16.0, room),
+        _ => lib.sizes.dots,
     };
-    let lines = high(&f.name, 14.0, words) + space.y + high(&styles(f), 12.0, words);
-    (words, sample + space.y + CARD_GAP + lines + 2.0 * CARD_EDGE.y)
+    sample + ui.spacing().item_spacing.y + CARD_GAP + lib.sizes.lines(ui, f) + 2.0 * CARD_EDGE.y
 }
 
 /// One installed family as a card: its sample, its name, how many styles, and "···" (Remove, for one you added).
@@ -368,7 +413,7 @@ fn card(ui: &mut egui::Ui, pal: &Palette, lib: &mut Library, f: &Family, size: e
         }
     }
     child.add_space(CARD_GAP);
-    let (words, _) = card_size(ui, lib, f, size.x);
+    let words = lib.sizes.words;
     child.horizontal(|ui| {
         ui.vertical(|ui| {
             ui.set_max_width(words);
@@ -1193,8 +1238,9 @@ impl App {
         let gap = 10.0;
         let cols = ((ui.available_width() + gap) / (240.0 + gap)).floor().max(1.0) as usize;
         let width = (ui.available_width() - gap * (cols - 1) as f32) / cols as f32;
+        lib.sizes.fit(ui, width);
         for row in shown.chunks(cols) {
-            let height = row.iter().map(|f| card_size(ui, lib, f, width).1).fold(104.0, f32::max);
+            let height = row.iter().map(|f| card_height(ui, lib, f)).fold(104.0, f32::max);
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = gap;
                 for f in row {
@@ -1573,6 +1619,35 @@ mod tests {
         p.app.back();
         p.click(CODE_TITLE, 0);
         assert!(p.app.app_sub == crate::AppSub::FontCode);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A thousand fonts are measured once, and not for every frame.
+    #[test]
+    fn the_cards_are_measured_once_for_a_width_a_text_size_and_a_list() {
+        let (dir, t) = scratch("measured", 0);
+        let mut p = Page::new(t);
+        let family = |i: usize| Family { name: format!("A family {i}"), faces: 1, files: vec![], yours: false, sample: None };
+        p.app.font_lib.list = Some((0..200).map(family).collect());
+        let measured = |p: &mut Page| {
+            p.frame(vec![]);
+            p.frame(vec![]);
+            std::mem::take(&mut p.app.font_lib.sizes.measured)
+        };
+        assert_eq!((measured(&mut p), measured(&mut p)), (200, 0));
+        // one that gets another style, and a new one
+        let list = p.app.font_lib.list.as_mut().unwrap();
+        list[3].faces = 2;
+        list.push(family(200));
+        assert_eq!((measured(&mut p), measured(&mut p)), (2, 0));
+        p.ctx.set_zoom_factor(1.5);
+        // (the page gets its new width a frame later)
+        assert!(measured(&mut p) >= 201 && measured(&mut p) == 0, "another text size");
+        // a name that needs more lines makes its card higher, and so does a narrow one
+        let top = |p: &mut Page, name: &str| p.frame(vec![]).iter().find(|(t, _)| t == name).unwrap().1.top();
+        let before = top(&mut p, "A family 19");
+        p.app.font_lib.list.as_mut().unwrap()[0].name = "A family with a very long name ".repeat(9);
+        assert!(top(&mut p, "A family 19") > before);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

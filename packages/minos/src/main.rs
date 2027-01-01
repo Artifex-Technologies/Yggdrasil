@@ -1130,6 +1130,7 @@ struct Ctx<'a> {
     st: &'a State,
     links: &'a [Link],
     reports: &'a BTreeMap<String, Report>,
+    drives: &'a cloudside::CloudDrives,
     clip_has: bool,
     pi: usize,
 }
@@ -1641,6 +1642,15 @@ fn drive_avail(st: &State, e: &Entry) -> Option<cloud::Avail> {
     } else {
         cloud::availability(root, &e.path, e.size)
     }
+}
+
+/// Whether all of a file is on this computer. What is only in a cloud drive is downloaded by being read.
+fn is_here(cx: &Ctx, e: &Entry) -> bool {
+    let avail = match cx.st.proton_mount.as_ref().filter(|root| e.path.starts_with(root)) {
+        Some(root) => cloud::availability(root, &e.path, e.size),
+        None => cx.drives.avail(&e.path, e.size),
+    };
+    !matches!(avail, Some(cloud::Avail::Cloud | cloud::Avail::Partial))
 }
 
 /// The Status column's marks, like Windows: a green ring with a check = on this computer; a blue cloud outline = in Proton Drive
@@ -2237,7 +2247,7 @@ fn draw_pane(
     pi: usize,
     focused: bool,
     st: &State,
-    cloud_ctx: (&[Link], &BTreeMap<String, Report>),
+    cloud_ctx: (&[Link], &BTreeMap<String, Report>, &cloudside::CloudDrives),
     clip_has: bool,
     actions: &mut Vec<Action>,
 ) {
@@ -2248,7 +2258,7 @@ fn draw_pane(
     }
     let hidden = st.show_hidden;
     let pal = palette_for(st.dark, st.accent()).translucent(st.opacity);
-    let cx = Ctx { st, links: cloud_ctx.0, reports: cloud_ctx.1, clip_has, pi };
+    let cx = Ctx { st, links: cloud_ctx.0, reports: cloud_ctx.1, drives: cloud_ctx.2, clip_has, pi };
 
     // with one pane the tabs are in the title strip and the navigation row runs across the window (App::ui); in split view
     // each pane has its own
@@ -2653,7 +2663,7 @@ fn draw_pane(
                             let img_rect = Rect::from_min_size(rect.min + vec2(6.0, 4.0), vec2(size, size));
                             let tint = st.color_for(&e.path).map(rgb);
                             let cut = is_cut(ui.ctx(), &e.path);
-                            let photo = photo(e).and_then(|key| thumbs::with(ui.ctx(), |t| t.get(key)));
+                            let photo = photo(e).and_then(|key| thumbs::with(ui.ctx(), |t| t.get(key, || is_here(&cx, e))));
                             if let Some(photo) = photo {
                                 let alpha = if cut { (255.0 * CUT_OPACITY) as u8 } else { 255 };
                                 let full = photo.resolution_vec2() / ui.pixels_per_point();
@@ -2706,16 +2716,14 @@ fn draw_pane(
                             entry_interact(ui.ctx(), &r, e, pos, &order, shown, selected, anchor, &cx, actions);
                         }
                     }
-                    // the photos of the next screen, then of the one before (those of a cloud drive would have to be fetched)
+                    // the photos of the next screen, then of the one before
                     let (after, before) =
                         (between(view.bottom(), view.bottom() + view.height()), between(view.top() - view.height(), view.top()));
                     thumbs::with(ui.ctx(), |t| {
                         for pos in after.chain(before.rev()).filter(|n| !in_sight.contains(n)).flat_map(|n| lines[n].clone()) {
                             let e = &shown[order[pos]];
-                            if drive_avail(cx.st, e).is_none() {
-                                if let Some(key) = photo(e) {
-                                    t.soon(key);
-                                }
+                            if let Some(key) = photo(e) {
+                                t.soon(key, || is_here(&cx, e));
                             }
                         }
                     });
@@ -5037,18 +5045,7 @@ impl App {
                         self.proton_busy = true;
                         let (tx, c) = (self.proton_tx.clone(), ctx.clone());
                         std::thread::spawn(move || {
-                            // the saved sign-in may have lapsed (a two-factor code or password no longer accepted): then ask again
-                            // any failure here (the service refused to start, or never mounted) means: stop it, and ask for the sign-in
-                            let r = cloud::start_proton_mount()
-                                .and_then(|_| cloud::wait_mounted(15).then_some(()).ok_or_else(String::new))
-                                .map_err(|_| {
-                                    cloud::stop_proton_mount();
-                                    format!(
-                                        "{}Proton Drive did not start with the saved sign-in. Please sign in again.",
-                                        cloud::SIGN_IN_AGAIN
-                                    )
-                                });
-                            let _ = tx.send(r);
+                            let _ = tx.send(cloud::reconnect_proton());
                             c.request_repaint();
                         });
                     } else {
@@ -6193,7 +6190,7 @@ impl eframe::App for App {
             }
         }
         let st = &self.st;
-        let cloud_ctx = (self.links.as_slice(), &self.reports);
+        let cloud_ctx = (self.links.as_slice(), &self.reports, &self.cloud_drives);
         let [left, right] = &mut self.panes;
         egui::CentralPanel::default().show(ui, |ui| {
             if split {
@@ -6413,7 +6410,7 @@ fn ui_pane(
     pi: usize,
     focused: bool,
     st: &State,
-    cloud_ctx: (&[Link], &BTreeMap<String, Report>),
+    cloud_ctx: (&[Link], &BTreeMap<String, Report>, &cloudside::CloudDrives),
     clip_has: bool,
     actions: &mut Vec<Action>,
 ) {
@@ -6584,7 +6581,7 @@ mod out_of_archive_tests {
         let screen_rect = Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(1200.0, 800.0)));
         at_once(|| {
             let mut drawn = ctx.run_ui(egui::RawInput { screen_rect, ..Default::default() }, |ui| {
-                ui_pane(ui, &mut app.panes[0], 0, true, &app.st, (&[], &BTreeMap::new()), false, &mut vec![]);
+                ui_pane(ui, &mut app.panes[0], 0, true, &app.st, (&app.links, &app.reports, &app.cloud_drives), false, &mut vec![]);
             });
             drawn.textures_delta.clear();
         });

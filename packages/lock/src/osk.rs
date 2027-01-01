@@ -156,7 +156,7 @@ impl Keyboard {
     }
 
     /// What is drawn on a key.
-    fn label(&self, cap: Cap) -> String {
+    pub fn label(&self, cap: Cap) -> String {
         match cap {
             // words, not signs: the system's reading fonts need not have arrows
             Cap::Shift => "Shift".into(),
@@ -206,6 +206,8 @@ pub fn draw(pix: &mut Pixmap, fonts: &Fonts, kb: &Keyboard, keys: &[Placed], k: 
         let label = kb.label(p.cap);
         let size = kh * if label.chars().count() > 1 { 0.34 } else { 0.46 };
         let font = &fonts.regular;
+        // (on a narrow screen "Backspace" is wider than its key)
+        let size = size * ((kw - 2.0) / draw::text_width(font, size, &label).max(1.0)).min(1.0);
         let tw = draw::text_width(font, size, &label);
         draw::draw_text(pix, font, size, x + (kw - tw) / 2.0, y + kh / 2.0, text, &label);
         if p.cap == Cap::Space {

@@ -16,7 +16,7 @@ use serde_json::Value;
 use yggdrasil_clouddrives::{self as cd, Drive, Kind};
 
 use crate::held::{self, short, Traits};
-use crate::{cloud, fileops, places};
+use crate::{cloud, fileops, inuse, places};
 
 pub struct CloudDrive {
     /// Its name, its folder, and what a person calls it.
@@ -39,6 +39,8 @@ struct Note {
     empty: Vec<Id>,
     /// Where rclone's cache has its files, when that is not under its name: an alias stands for a folder of another remote.
     cache: Option<PathBuf>,
+    /// Whether "Notes.txt" and "notes.txt" are one file in its cloud.
+    fold: bool,
 }
 
 /// A folder's number, and the nanosecond it was made in: a new folder may get the number of one that was deleted. The number of its disk
@@ -63,6 +65,22 @@ fn real(mountinfo: &str, folder: &Path) -> PathBuf {
 pub fn mounted(mountinfo: &str, drive: &Drive) -> bool {
     let is = |m: places::Mount| if drive.is_proton() { m.is_proton() } else { m.fstype == "fuse.rclone" };
     places::mounted_at(mountinfo, drive.path()).is_some_and(is)
+}
+
+/// Whether the folder `dir` is in a drive whose cloud has one file for "Notes.txt" and "notes.txt", while rclone's mount shows two.
+/// What is known of the drives is in `state`.
+pub fn fold(state: &Path, mountinfo: &str, dir: &Path) -> bool {
+    let dir = real(mountinfo, dir);
+    let drive = places::mount_of(mountinfo, &dir).filter(|m| m.fstype == "fuse.rclone").and_then(|m| m.source.split_once(':'));
+    drive.is_some_and(|(name, _)| read_note(&note_file(state, name)).fold)
+}
+
+fn note_file(state: &Path, name: &str) -> PathBuf {
+    state.join(format!("minos-drive-{name}.json"))
+}
+
+fn read_note(file: &Path) -> Note {
+    fs::read(file).ok().and_then(|text| serde_json::from_slice(&text).ok()).unwrap_or_default()
 }
 
 /// All cloud drives of this account.
@@ -178,11 +196,11 @@ impl CloudDrive {
 
     /// None for Proton Drive, of which nothing has to be noted.
     fn note_file(&self) -> Option<PathBuf> {
-        (!self.drive.is_proton()).then(|| yggdrasil_conf::dirs::state().join(format!("minos-drive-{}.json", self.drive.name)))
+        (!self.drive.is_proton()).then(|| note_file(&yggdrasil_conf::dirs::state(), &self.drive.name))
     }
 
     fn note(&self) -> Note {
-        self.note_file().and_then(|f| serde_json::from_slice(&fs::read(f).ok()?).ok()).unwrap_or_default()
+        self.note_file().map(|f| read_note(&f)).unwrap_or_default()
     }
 
     fn set_note(&self, note: &Note) {
@@ -199,13 +217,14 @@ impl CloudDrive {
         Some((root.join("vfs").join(&name), root.join("vfsMeta").join(&name)))
     }
 
-    /// Notes that, once the drive is on and its rclone can say it.
+    /// Notes that and what its cloud makes of capitals, once the drive is on and its rclone can say it.
     pub fn note_cache(&self) {
         let ask = |fs: &str| cloud::rc_at(&self.socket, "operations/fsinfo", &[("fs", fs.as_ref())], Duration::from_secs(10)).ok();
         let info = self.note_file().and_then(|_| serde_json::from_str::<Value>(&ask(&self.remote)?).ok()).unwrap_or_default();
         let (Some(name), Some(root)) = (info["Name"].as_str(), info["Root"].as_str()) else { return };
         let cache = Path::new(name).join(root.trim_start_matches('/'));
-        self.set_note(&Note { cache: (cache != Path::new(&self.drive.name)).then_some(cache), ..self.note() });
+        let fold = info["Features"]["CaseInsensitive"] == true;
+        self.set_note(&Note { cache: (cache != Path::new(&self.drive.name)).then_some(cache), fold, ..self.note() });
     }
 
     // ---------------------------------------------------------------- its folder
@@ -221,14 +240,15 @@ impl CloudDrive {
 
     /// Another drive that has the same folder, or one in it or around it.
     fn clash(&self) -> Option<Drive> {
+        // ~/ProtonDrive is nobody else's
+        if self.drive.is_proton() {
+            return None;
+        }
         cd::clash(&places::mountinfo(), &all(), &self.drive).cloned()
     }
 
     /// Why nobody can say that what is in the folder was saved for this drive, and what helps, as the person reads it. None when it was.
     pub fn stranger(&self) -> Option<String> {
-        if self.drive.is_proton() {
-            return None;
-        }
         let folder = short(self.folder());
         if let Some(other) = self.clash() {
             return Some(format!(
@@ -245,6 +265,9 @@ impl CloudDrive {
                  mount the drive again.",
                 short(&m.point)
             ));
+        }
+        if self.drive.is_proton() {
+            return None;
         }
         let note = self.note();
         let known = if note.folder == self.folder() {
@@ -274,9 +297,6 @@ impl CloudDrive {
 
     /// Before the mount: whether what is in the folder may be taken. When not, the person is told why.
     pub fn check_folder(&self) -> io::Result<()> {
-        if self.drive.is_proton() {
-            return Ok(());
-        }
         if fs::read_dir(self.folder())?.next().is_some() {
             if let Some(why) = self.stranger() {
                 self.stays_off(&why);
@@ -285,7 +305,9 @@ impl CloudDrive {
         } else if self.clash().is_some() {
             return Ok(());
         }
-        self.own_folder();
+        if !self.drive.is_proton() {
+            self.own_folder();
+        }
         Ok(())
     }
 
@@ -308,8 +330,9 @@ impl CloudDrive {
         Ok(taken)
     }
 
+    /// Where [`cd::why`] finds it.
     fn why_file(&self) -> PathBuf {
-        self.socket.with_extension("why")
+        self.env_file().with_extension("why")
     }
 
     /// How many files were saved in the folder for the drive while it was off.
@@ -381,17 +404,33 @@ impl CloudDrive {
         Some((held::not_in_drive(&self.places, self.folder(), here, cached).files, to))
     }
 
+    /// The other drives that have files in the same place of rclone's cache: one of the two is an alias into the other.
+    fn same_cache(&self, data: &Path) -> Vec<CloudDrive> {
+        let others = all().into_iter().filter(|d| d.name != self.drive.name).filter_map(CloudDrive::new);
+        others.filter(|o| o.cache().is_some_and(|(theirs, _)| theirs.starts_with(data) || data.starts_with(theirs))).collect()
+    }
+
     /// Moves them there, and forgets what is known of the drive: rclone, and this program, would send them into the next one that gets
-    /// its name.
+    /// its name. The copies of what the cloud has are deleted, unless they may be another one's too.
     pub fn move_out(&self) -> io::Result<()> {
         if self.in_use() {
             return Err(io::Error::other("it is still mounted"));
         }
         let (data, meta) = self.cache().ok_or(io::ErrorKind::NotFound)?;
+        let others = self.same_cache(&data);
+        // whose the uploads are is not known then, and that one's rclone is at work on them
+        if let Some(on) = others.iter().find(|o| o.in_use()).filter(|_| !held::pending(&data, &meta).is_empty()) {
+            return Err(io::Error::other(format!("{} has its files in the same cloud folder. Unmount that one first", on.drive.label())));
+        }
         if self.taken_along() > 0 {
             held::take_folder(self.folder(), &self.places)?;
         }
         held::move_out(&data, &meta, &self.places, &self.out())?;
+        let alone = others.is_empty() && self.note().cache.is_none();
+        // (an rclone that somebody started by hand)
+        if alone && inuse::look(std::slice::from_ref(&data), &[]).users.is_empty() {
+            held::forget_copies(&data, &meta);
+        }
         for file in self.note_file().into_iter().chain([self.why_file()]) {
             let _ = fs::remove_file(file);
         }
@@ -402,7 +441,7 @@ impl CloudDrive {
     fn stays_off(&self, why: &str) {
         let (file, shown) = (self.why_file(), format!("{why}\n"));
         // the line has its end once it was shown: right after a login there may be no desktop yet
-        if self.drive.is_proton() || fs::read_to_string(&file).is_ok_and(|text| text == shown) {
+        if fs::read_to_string(&file).is_ok_and(|text| text == shown) {
             return;
         }
         let _ = fs::write(&file, why);

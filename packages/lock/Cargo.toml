@@ -83,3 +83,5 @@ opt-level = 3
 opt-level = 3
 [profile.dev.package.ab_glyph_rasterizer]
 opt-level = 3
+[profile.dev.package.ttf-parser]
+opt-level = 3

@@ -414,7 +414,7 @@ mod tests {
             initials: Some("E"),
             accent: (40, 160, 120, 255),
             power,
-            drops: 0.0,
+            drops: (0.0, 0.0),
             field_focus: false,
             look,
             characters: None,

@@ -46,14 +46,15 @@ A section with a name or folder that is not allowed (a relative path, `..`, quot
 
 ## State
 
-Mounted (the folder is in `/proc/self/mountinfo`), Mounting (the unit is starting), Error (the unit failed), Not signed in (a
-browser sign-in that was not finished: the remote has no token), Not mounted; a sync app's folder is Ready or Folder missing.
-Settings reads the mount table and one `systemctl --user show` every 3 seconds while its page is open and in front, and
-rclone's remotes when the page opens, after a change and while a sign-in is awaited. Minos reads the mount
-table and the line that says why a drive stays off, on a thread every 3 seconds while it has a remote or Proton Drive to watch.
-Every 30 seconds, and when a drive comes or goes, it also counts the files that are not in a drive yet, for which it asks the
-rclone of a mounted one what it still has to upload. It draws again only when something changed, and starts rclone for the sidebar
-only to ask how full a mounted drive is, every five minutes at most.
+Mounted (the folder, or what it leads to as a link, is in `/proc/self/mountinfo`), Mounting (the unit is starting),
+Error (the unit failed), Not signed in (a browser sign-in that was not finished: the remote has no token), Not mounted;
+a sync app's folder is Ready or Folder missing. Settings reads the mount table and one `systemctl --user show` every 3
+seconds while its page is open and in front, and rclone's remotes when the page opens, after a change and while a
+sign-in is awaited. Minos reads the mount table and the line that says why a drive stays off, on a thread every 3
+seconds while it has a remote or Proton Drive to watch. Every 30 seconds, and when a drive comes or goes, it also counts
+the files that are not in a drive yet, for which it asks the rclone of a mounted one what it still has to upload. It
+draws again only when something changed, and starts rclone for the sidebar only to ask how full a mounted drive is,
+every five minutes at most.
 
 ## Adding
 
