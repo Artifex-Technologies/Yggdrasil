@@ -414,7 +414,7 @@ fn with_the_real_cryptsetup_a_recovery_key_stays() {
         eprintln!("skipped: cryptsetup or systemd-cryptenroll not found");
         return;
     }
-    let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("kept-encrypted-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("kept-encrypted-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let (image, old, new) = (dir.join("home.img"), dir.join("old.key"), dir.join("new.key"));
     std::fs::File::create(&image).unwrap().set_len(64 << 20).unwrap();
