@@ -11,6 +11,7 @@ pub const SMALL: f32 = contrast::STATUS;
 pub const LARGE: f32 = contrast::LINES;
 
 /// A line of text, its middle at `cy`.
+#[derive(Clone)]
 pub struct Words<'a> {
     pub font: &'a FontVec,
     pub size: f32,
@@ -27,6 +28,13 @@ type Area = (f32, f32, f32, f32);
 impl Words<'_> {
     pub fn area(&self) -> Area {
         (self.x, self.cy - self.size / 2.0, draw::text_width(self.font, self.size, self.text), self.size)
+    }
+
+    /// As wide as the line, and as high as its letters are.
+    pub fn letters(&self) -> Area {
+        let (above, below) = draw::letters(self.font, self.size, self.text);
+        let (top, bottom) = ((self.cy - above).floor(), (self.cy + below).ceil());
+        (self.x, top, draw::text_width(self.font, self.size, self.text), bottom - top)
     }
 
     pub fn draw(&self, pix: &mut Pixmap) {
@@ -135,6 +143,13 @@ pub mod tests {
     thread_local! {
         /// Every text that was drawn: its size, its colour, and what was under its letters.
         pub static UNDER: RefCell<Vec<Said>> = const { RefCell::new(Vec::new()) };
+        /// While there is a list, a text is not painted but put into it: its size, and where its letters are. So are the picture of
+        /// the account and the logo, without a size.
+        pub static PLACES: RefCell<Option<Vec<(String, f32, Area)>>> = const { RefCell::new(None) };
+    }
+
+    pub fn placed(what: &str, size: f32, area: Area) {
+        PLACES.with_borrow_mut(|all| all.iter_mut().for_each(|all| all.push((what.into(), size, area))));
     }
 
     /// How well a text reads: its least contrast to what is under its letters, a fiftieth of it left out.
@@ -171,7 +186,7 @@ pub mod tests {
                 initials: None,
                 accent: (124, 84, 214, 255),
                 power: &[],
-                drops: 0.0,
+                drops: (0.0, 0.0),
                 field_focus: true,
                 look,
                 characters: None,
@@ -227,6 +242,11 @@ pub mod tests {
             }
         }
         everything_reads(&fonts, &mixed, "white and black");
+        // (upright, with large text, Split's clock stands on its pane, over the sky)
+        let mut sky = Pixmap::new(768, 1024).unwrap();
+        sky.fill(Color::BLACK);
+        sky.pixels_mut()[..768 * 340].fill(tiny_skia::PremultipliedColorU8::from_rgba(255, 255, 255, 255).unwrap());
+        everything_reads(&fonts, &sky, "a white sky over dark land");
     }
 
     #[test]
