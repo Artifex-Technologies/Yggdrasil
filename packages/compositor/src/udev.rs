@@ -49,8 +49,10 @@
 //!   where its callbacks go out (`pacing::held`); a program's commit after a change made by input, or a new frame of the full
 //!   screen window, is drawn at once all the same.
 //!   Under variable refresh with a full screen window (a game) only its frames start a refresh: the pointer, the panels and
-//!   the rest go out with its next frame, at most 1/24 s after its last one (`vrr_flip`).
-//!   Nothing is drawn and no timer runs while nothing changes.
+//!   the rest go out with its next frame, at most 1/24 s after its last one (`vrr_flip`). At a fixed refresh they wait for it until
+//!   shortly before the vblank they would go out at anyway (`pacing::Late`).
+//!   Nothing is drawn and no timer runs while nothing changes; only a game that stands still under variable refresh has its frame
+//!   sent again, so the screen does not sink to its lowest rate (`repeat_at`).
 //! - **Input**: libinput (keyboards, mice, touchpads, TrackPoints, the touchscreen and pen, a virtual machine's tablet), named
 //!   by input.rs's `device_name`; Settings > Peripherals' input.conf sets libinput's speed, profile, natural scrolling,
 //!   left-handed buttons and a touchpad's taps, click method, scrolling and the rest per device and per kind (input.rs), and
@@ -127,7 +129,8 @@ use smithay::output::{Mode, Output, PhysicalProperties, Subpixel};
 use smithay::reexports::calloop::generic::Generic;
 use smithay::reexports::calloop::timer::{TimeoutAction, Timer};
 use smithay::reexports::calloop::{EventLoop, Interest, LoopHandle, Mode as LoopMode, PostAction, RegistrationToken};
-use smithay::reexports::drm::control::{connector, crtc, property, Device as _, ModeTypeFlags, ResourceHandle};
+use smithay::reexports::drm::control::atomic::AtomicModeReq;
+use smithay::reexports::drm::control::{connector, crtc, plane, property, AtomicCommitFlags, Device as _, ModeTypeFlags, ResourceHandle};
 use smithay::reexports::drm::{Device as _, DriverCapability};
 use smithay::reexports::input::{AccelProfile, DeviceCapability, Libinput};
 use smithay::reexports::wayland_protocols::wp::presentation_time::server::wp_presentation_feedback::Kind as FeedbackKind;
@@ -294,8 +297,14 @@ struct Screen {
     /// while a full screen window covers the screen and is copied: the last reason logged (`why_held`), and how many were
     held: Option<String>,
     held_told: u32,
-    /// its frames paced by its full screen window's under variable refresh (`vrr_flip`)
+    /// its frames paced by its full screen window's: under variable refresh (`vrr_flip`), and at a fixed one
     pacer: Pacer,
+    late: crate::pacing::Late,
+    /// its frame sent again while a game stands still under variable refresh (`repeat_frame`): its primary plane with that plane's
+    /// FB_ID property, None where that cannot be done; the lowest rate its EDID gives; and whether the queued flip is such a one
+    repeats: Option<(plane::Handle, property::Handle)>,
+    lowest_hz: Option<u32>,
+    repeated: bool,
     /// tearing (tearing.rs): whether its last frame flipped asynchronously; while a full screen game asks, the hold last told
     /// and how many were; the picture the GPU refused for an asynchronous flip in this full screen spell; and the spell's
     /// start, flips, asynchronous flips and whether their count was told (`tear_log`)
@@ -444,8 +453,11 @@ pub struct Udev {
     flip_watch: bool,
     /// the note that names the stuck screens (`note_stuck`)
     stuck: crate::ladder::StuckNote,
-    /// the timer for screens whose frame waits for their full screen game's next one (`vrr_flip`): when it fires, and its source
-    vrr_timer: Option<(Instant, RegistrationToken)>,
+    /// the timer for screens whose frame waits for their full screen game's next one (`vrr_flip`, `pacing::Late`): when it fires, and
+    /// its source
+    wait_timer: Option<(Instant, RegistrationToken)>,
+    /// the timer for screens whose frame is sent again (`repeat_at`): when it fires, and its source
+    repeat_timer: Option<(Instant, RegistrationToken)>,
     /// the virtual screens (virtuals.rs), and the timer for their next vblank: when it fires, and its source
     virtuals: Vec<crate::virtuals::Screen>,
     virtual_timer: Option<(Instant, RegistrationToken)>,
@@ -504,7 +516,8 @@ pub fn run(run: Vec<Vec<String>>) -> Result<(), Box<dyn std::error::Error>> {
         hold_timer: None,
         flip_watch: false,
         stuck: crate::ladder::StuckNote::new(),
-        vrr_timer: None,
+        wait_timer: None,
+        repeat_timer: None,
         virtuals: vec![],
         virtual_timer: None,
         pointer: None,
@@ -1078,16 +1091,15 @@ fn vrr_wanted(policy: VrrPolicy, fullscreen: bool) -> bool {
 }
 
 /// How long a change that is not the game's own frame waits for that frame under variable refresh: 1/24 s, a fixed bound
-/// rather than one from the screen's lowest VRR rate. KMS tells only that a screen can vary its rate, not its range (that is
-/// in the EDID's range descriptor, which Smithay does not read), and the range is not what this bound is for: with no flip
-/// the screen shows its last frame again at its lowest rate by itself (some drivers double frames below it: low framerate
+/// rather than one from the screen's lowest rate (`lowest_rate`), which is not what this bound is for: with no flip
+/// the screen shows its last frame again at that rate by itself (some drivers double frames below it: low framerate
 /// compensation). The bound is how long the pointer and the panels may lag behind a game that slows or stops: a game at 24
 /// frames a second or more carries them with its own frames, a slower or paused one (a menu that does not redraw) lets them
 /// refresh the screen themselves. It is a frame at 30 a second (33.3 ms) and a quarter more, so that a game capped at 30, the
 /// most common cap below 60, stays paced: its frames come a millisecond or more late now and then, and with the bound at
 /// exactly 1/30 s (Valve's gamescope, its adaptive_sync_cursor_min_fps) such a frame would come just after the pointer's own
-/// flip and wait for the refresh that flip started (up to 7 ms at 144 Hz), the judder this is for. A bound from the lowest rate (48 Hz on many monitors) would let the pointer break the
-/// pace of every game running between 30 and 48 frames a second.
+/// flip and wait for the refresh that flip started (up to 7 ms at 144 Hz), the judder this is for. A bound from the lowest rate
+/// (48 Hz on many monitors) would let the pointer break the pace of every game running between 30 and 48 frames a second.
 const GAME_WAIT: Duration = Duration::from_nanos(1_000_000_000 / 24);
 
 /// Whether a screen's frame goes out now or waits for its game's next one.
@@ -1141,6 +1153,59 @@ impl Pacer {
         }
         flip
     }
+}
+
+/// The rate a screen is kept at while a game stands still under variable refresh, when its EDID gives no lowest rate: a quarter over
+/// 48 Hz, the lowest rate of most monitors that are not lower still.
+const KEPT_HZ: u32 = 60;
+
+/// How far apart the flips are at the lowest when a game stands still under variable refresh. Left alone the screen sinks to the
+/// lowest rate it can, where some panels flicker in their brightness. Its frame is sent again a quarter faster than that rate
+/// (`lowest_hz`, from the EDID): right at it a flip and the screen's own repeat would come at the same moment and push each other
+/// about. Never faster than the mode.
+fn kept_period(lowest_hz: Option<u32>, mode_mhz: i32) -> Duration {
+    let mhz = lowest_hz.map_or(KEPT_HZ * 1000, |hz| hz.saturating_mul(1250));
+    crate::pacing::period_of(i32::try_from(mhz).unwrap_or(i32::MAX).min(mode_mhz))
+}
+
+/// When the frame on a screen is sent again: `kept` after its last flip, once the game on it has not committed for `GAME_WAIT`
+/// (until then its next frame is waited for, and a repeat would be in its way), and not before `held`: the end of the hold of a pass
+/// that drew nothing, whose programs are answered then (the repeat's flip would take that from them). None, and no timer, unless
+/// the screen is `paced` (`vrr_paced`), or with no flip or no game's frame to count from.
+fn repeat_at(
+    paced: bool,
+    last_flip: Option<Instant>,
+    game_last: Option<Instant>,
+    kept: Duration,
+    held: Option<Instant>,
+) -> Option<Instant> {
+    let at = (last_flip.filter(|_| paced)? + kept).max(game_last? + GAME_WAIT);
+    Some(held.map_or(at, |h| h.max(at)))
+}
+
+/// `repeat_at` for a screen as it is now. Not while it is dark or the session does not show on it: the lock, a screensaver or a black
+/// screen over the game leaves it to sink. With a frame on its way it is counted from `now`.
+fn screen_repeats_at(app: &App, s: &Screen, now: Instant) -> Option<Instant> {
+    s.repeats.filter(|_| s.vrr_capable && !s.off && s.stuck_told.is_none() && s.rest.is_none())?;
+    let vrr = match &s.drm {
+        Out::Gles(o) => o.with_compositor(|c| c.vrr_enabled()),
+        Out::Pixman(o) => o.with_compositor(|c| c.vrr_enabled()),
+    };
+    let shows = || app.heads.list.iter().any(|h| h.output == s.output && h.shown_since.is_some());
+    let paced = vrr_paced(vrr, true, app.fullscreen_on(&s.output), app.locked) && shows();
+    let from = if s.queued || s.dirty { Some(now) } else { s.last_flip };
+    let held = s.hold.filter(|_| s.callbacks_due).map(|h| h.until);
+    repeat_at(paced, from, app.game_commits(&s.output).last, kept_period(s.lowest_hz, s.mode.refresh), held)
+}
+
+/// Flip a screen to the picture it shows already: an atomic commit of its primary plane with the framebuffer it has. Smithay sends no
+/// frame in which nothing changed. Nothing is drawn, and its flip comes as any other (`frame_shown`).
+fn repeat_frame(drm: &DrmDevice, (plane, fb_id): (plane::Handle, property::Handle)) -> std::io::Result<()> {
+    let props = drm.get_properties(plane)?;
+    let fb = props.iter().find(|(id, _)| **id == fb_id).map(|(_, v)| *v).filter(|v| *v != 0);
+    let mut req = AtomicModeReq::new();
+    req.add_raw_property(plane.into(), fb_id, fb.ok_or(std::io::ErrorKind::NotFound)?);
+    drm.atomic_commit(AtomicCommitFlags::PAGE_FLIP_EVENT | AtomicCommitFlags::NONBLOCK, req)
 }
 
 /// The GPU that draws, and that programs render on: the one YGGDRASIL_COMPOSITOR_GPU names (`/dev/dri/card1`, or `card1`);
@@ -1616,6 +1681,13 @@ fn scan(
                     Out::Pixman(o) => o.with_compositor(|c| c.vrr_supported(conn.handle()).ok()),
                 };
                 let vrr_capable = matches!(vrr, Some(VrrSupport::Supported));
+                let (legacy, plane) = match &drm {
+                    Out::Gles(o) => o.with_compositor(|c| (c.surface().is_legacy(), c.plane())),
+                    Out::Pixman(o) => o.with_compositor(|c| (c.surface().is_legacy(), c.plane())),
+                };
+                let gpu = gpu_drm(&dev.gpu);
+                let repeats = (vrr_capable && !legacy).then(|| property(gpu, plane, "FB_ID")).flatten().map(|(p, _)| (plane, p.handle()));
+                let lowest_hz = edid_on(gpu, conn.handle()).and_then(|e| lowest_rate(&e));
                 if vrr_capable {
                     output.user_data().insert_if_missing(|| crate::outputs::VariesRate);
                 }
@@ -1625,7 +1697,11 @@ fn scan(
                     _ => None,
                 };
                 match vrr {
-                    Some(VrrSupport::Supported) => eprintln!("yggdrasil-compositor: {name} can use variable refresh"),
+                    Some(VrrSupport::Supported) => eprintln!(
+                        "yggdrasil-compositor: {name} can use variable refresh ({}; kept at {:.1} Hz while a game stands still)",
+                        lowest_hz.map_or("its EDID gives no lowest rate".into(), |hz| format!("from {hz} Hz")),
+                        1.0 / kept_period(lowest_hz, mode.refresh).as_secs_f64()
+                    ),
                     Some(VrrSupport::RequiresModeset) => {
                         eprintln!(
                             "yggdrasil-compositor: {name}: variable refresh needs a modeset here: not used (the screen would go dark)"
@@ -1681,6 +1757,10 @@ fn scan(
                         held: None,
                         held_told: 0,
                         pacer: Pacer::default(),
+                        late: Default::default(),
+                        repeats,
+                        lowest_hz,
+                        repeated: false,
                         tearing: false,
                         tear_hold: None,
                         tear_told: 0,
@@ -1875,10 +1955,11 @@ fn rest_screen(app: &App, s: &mut Screen, before: Option<crate::ladder::Rest>, b
 /// What the frame carried is dropped with it: nobody is told that it was shown. Smithay takes it for the one on the screen from
 /// then on, so the next one must be drawn whole. False: no frame was on its way.
 fn give_up(s: &mut Screen) -> bool {
-    let waits = match &s.drm {
-        Out::Gles(o) => o.with_pending_frame(|f| f.is_some()),
-        Out::Pixman(o) => o.with_pending_frame(|f| f.is_some()),
-    };
+    let waits = std::mem::take(&mut s.repeated)
+        || match &s.drm {
+            Out::Gles(o) => o.with_pending_frame(|f| f.is_some()),
+            Out::Pixman(o) => o.with_pending_frame(|f| f.is_some()),
+        };
     if waits {
         s.owed.give_up();
         // (nothing is queued behind it: a screen that waits is not drawn)
@@ -2033,8 +2114,23 @@ fn device_removed(udev: &Rc<RefCell<Udev>>, app: &mut App, node: DrmNode) {
 
 /// The monitor on a connector, from its EDID; None when it cannot be read.
 fn monitor_on(drm: &DrmDevice, conn: connector::Handle) -> Option<Monitor> {
+    parse_edid(&edid_on(drm, conn)?)
+}
+
+fn edid_on(drm: &DrmDevice, conn: connector::Handle) -> Option<Vec<u8>> {
     let blob = property(drm, conn, "EDID").map(|(_, v)| v).filter(|v| *v != 0)?;
-    parse_edid(&drm.get_property_blob(blob).ok()?)
+    drm.get_property_blob(blob).ok()
+}
+
+/// The lowest refresh rate an EDID gives, in hertz: its range descriptor (tag 0xFD, among the four from byte 54), whose bytes 5 and 6
+/// are the lowest and the highest vertical rate, each 255 more when byte 4 says so (bits 0 and 1). None without one, or with a
+/// range that is none.
+fn lowest_rate(e: &[u8]) -> Option<u32> {
+    parse_edid(e)?;
+    let d = (0..4).map(|i| &e[54 + i * 18..72 + i * 18]).find(|d| d[..3] == [0, 0, 0] && d[3] == 0xfd)?;
+    let more = |said: bool| if said { 255 } else { 0 };
+    let (low, high) = (u32::from(d[5]) + more(d[4] & 3 == 3), u32::from(d[6]) + more(d[4] & 2 != 0));
+    (low > 0 && low < high).then_some(low)
 }
 
 /// The monitor of an EDID block: bytes 8-9 are the manufacturer (three letters of 5 bits), 10-11 the product code, 12-15 the
@@ -2188,7 +2284,7 @@ fn draw_all(udev: &Rc<RefCell<Udev>>, app: &mut App) {
             .map(|(n, c, _)| (n, c))
             .collect()
     };
-    // a screen whose frame waits for its game (`vrr_flip`) is not drawn: nothing follows a frame for it
+    // a screen whose frame waits for its game (`vrr_flip`, `pacing::Late`) is not drawn: nothing follows a frame for it
     let mut drew = false;
     let mut waits: Option<Instant> = None;
     for (n, c) in todo {
@@ -2228,9 +2324,10 @@ fn draw_all(udev: &Rc<RefCell<Udev>>, app: &mut App) {
     if drew {
         after_frame(app);
     }
-    draw_timer(udev, app, |b| &mut b.vrr_timer, waits);
+    draw_timer(udev, app, |b| &mut b.wait_timer, waits);
+    repeat_frames(udev, app);
     // the earliest hold still ahead of a screen that is to be drawn or owes its callbacks (one that ended let its screen be
-    // drawn in this pass, or waits for its game: `vrr_timer` has that one)
+    // drawn in this pass, or waits for its game: `wait_timer` has that one)
     let held = {
         let b = udev.borrow();
         b.devices
@@ -2246,12 +2343,51 @@ fn draw_all(udev: &Rc<RefCell<Udev>>, app: &mut App) {
     watch_flips(udev, app);
 }
 
+/// The frames that are due are sent again (`repeat_at`), and the timer set for the next. It is not moved with every flip of a game
+/// that runs: it looks again when it fires.
+fn repeat_frames(udev: &Rc<RefCell<Udev>>, app: &App) {
+    let (now, sent) = (Instant::now(), app.mono_now());
+    let mut next: Option<Instant> = None;
+    {
+        let mut b = udev.borrow_mut();
+        for dev in b.devices.values_mut() {
+            for s in dev.screens.values_mut() {
+                let Some(mut at) = screen_repeats_at(app, s, now) else { continue };
+                // (one that owes its callbacks still pays them first, in the pass this timer makes at once)
+                if at <= now && !s.callbacks_due {
+                    if let Some(Err(e)) = s.repeats.map(|r| repeat_frame(gpu_drm(&dev.gpu), r)) {
+                        // the seat was taken away before its pause reached us: nothing wrong with the screen, which is drawn when it
+                        // comes back
+                        if e.kind() == std::io::ErrorKind::PermissionDenied {
+                            continue;
+                        }
+                        // told once: not tried again on this screen
+                        eprintln!(
+                            "yggdrasil-compositor: {}: its frame cannot be sent again while a game stands still: {e}",
+                            s.output.name()
+                        );
+                        s.repeats = None;
+                        continue;
+                    }
+                    (s.queued, s.queued_at, s.sent, s.repeated) = (true, Some(now), sent, true);
+                    at = now + kept_period(s.lowest_hz, s.mode.refresh);
+                }
+                next = Some(next.map_or(at, |n| n.min(at)));
+            }
+        }
+        if let (Some((set, _)), Some(at)) = (b.repeat_timer, next) {
+            next = Some(at.min(set).max(now));
+        }
+    }
+    draw_timer(udev, app, |b| &mut b.repeat_timer, next);
+}
+
 /// Where one of draw_all's timers is kept in the backend.
 type TimerSlot = fn(&mut Udev) -> &mut Option<(Instant, RegistrationToken)>;
 
-/// One of the timers that run draw_all: the one for screens whose frames wait for their game (`vrr_flip`, in `vrr_timer`)
-/// or the one for screens held after a pass that drew nothing (`hold_timer`). Set for the earliest of them (`at`), moved
-/// when that changes, and taken away when none waits: nothing is armed while nothing waits.
+/// One of the timers that run draw_all: the one for screens whose frames wait for their game (`wait_timer`), the one for frames sent
+/// again (`repeat_timer`) or the one for screens held after a pass that drew nothing (`hold_timer`). Set for the earliest of them
+/// (`at`), moved when that changes, and taken away when none waits: nothing is armed while nothing waits.
 fn draw_timer(udev: &Rc<RefCell<Udev>>, app: &App, slot: TimerSlot, at: Option<Instant>) {
     let mut b = udev.borrow_mut();
     let kept = slot(&mut b);
@@ -2704,7 +2840,7 @@ fn serve_copies(udev: &Rc<RefCell<Udev>>, app: &mut App) {
 }
 
 /// Draw one screen; one that is not lit has its CRTC switched off instead (once), and is lit again with a whole frame. Under
-/// variable refresh a frame may wait for the full screen game's next one instead (`vrr_flip`): then the screen stays to be
+/// a full screen window a frame may wait for that game's next one instead (`vrr_flip`, `pacing::Late`): then the screen stays to be
 /// drawn, and the time it waits until at the latest is given back.
 fn draw(udev: &Rc<RefCell<Udev>>, app: &mut App, node: DrmNode, crtc: crtc::Handle) -> Option<Instant> {
     let mut guard = udev.borrow_mut();
@@ -2808,10 +2944,21 @@ fn draw(udev: &Rc<RefCell<Udev>>, app: &mut App, node: DrmNode, crtc: crtc::Hand
     let game = app.game_commits(&screen.output);
     // this pass takes the full screen window's new commits: if it draws nothing, its hold is the game's own (`Hold::by_game`)
     let by_game = game.count != screen.pacer.game_drawn;
-    if let Flip::Wait(at) = screen.pacer.flip(paced, game, Instant::now()) {
+    // at a fixed refresh anything else waits until shortly before the vblank; not for a frame that switches variable refresh, nor
+    // while the game tears (its flips are not at the vblanks)
+    let fixed = full && !app.locked && !now_vrr && !want_vrr && !screen.tearing;
+    let now = Instant::now();
+    let flip = match screen.pacer.flip(paced, game, now) {
+        Flip::Now => {
+            let period = crate::pacing::period_of(screen.mode.refresh);
+            screen.late.wait(fixed, by_game, screen.last_flip, period, now).map_or(Flip::Now, Flip::Wait)
+        }
+        wait => wait,
+    };
+    if let Flip::Wait(at) = flip {
         (screen.dirty, screen.commit_dirty) = (true, by_commit);
         // told once for each wait, not at every mouse event during it
-        if b.vrr_timer.is_none_or(|(t, _)| t != at) && std::env::var_os("YGGDRASIL_COMPOSITOR_DEBUG").is_some() {
+        if b.wait_timer.is_none_or(|(t, _)| t != at) && std::env::var_os("YGGDRASIL_COMPOSITOR_DEBUG").is_some() {
             eprintln!(
                 "frame {} at {:?}: waits for the full screen window's next frame, until {:?} at the latest",
                 screen.output.name(),
@@ -2850,6 +2997,7 @@ fn draw(udev: &Rc<RefCell<Udev>>, app: &mut App, node: DrmNode, crtc: crtc::Hand
     };
     let dev = b.devices.get_mut(&node)?;
     let screen = dev.screens.get_mut(&crtc)?;
+    screen.late.drew(began.elapsed());
     if std::env::var_os("YGGDRASIL_COMPOSITOR_DEBUG").is_some() {
         eprintln!(
             "frame {} at {:?}: {:?}",
@@ -3152,7 +3300,7 @@ fn frame_shown(udev: &Rc<RefCell<Udev>>, app: &mut App, node: DrmNode, crtc: crt
     let now_mono = app.mono_now();
     let (flip_mono, how) = crate::timing::flip_time(meta.as_ref(), now_mono);
     let flipped = Instant::now().checked_sub(now_mono - flip_mono).unwrap_or_else(Instant::now);
-    let (again, output, record, lock) = {
+    let (again, repeats, output, record, lock) = {
         let mut b = udev.borrow_mut();
         let Some(dev) = b.devices.get_mut(&node) else { return };
         let Some(screen) = dev.screens.get_mut(&crtc) else { return };
@@ -3209,6 +3357,8 @@ fn frame_shown(udev: &Rc<RefCell<Udev>>, app: &mut App, node: DrmNode, crtc: crt
             }
         }
         let frame = done.ok();
+        // (a frame sent again is none of Smithay's)
+        let repeated = std::mem::take(&mut screen.repeated);
         let game_frame = frame.as_ref().is_some_and(|f| f.game_frame);
         let mut lock = frame.as_ref().and_then(|f| f.lock);
         if lock.is_some_and(|l| !screen.owed.answers(l)) {
@@ -3226,7 +3376,7 @@ fn frame_shown(udev: &Rc<RefCell<Udev>>, app: &mut App, node: DrmNode, crtc: crt
             game_since: screen.last_game_flip.map(|l| flip_mono.saturating_sub(l)),
             commit_to_flip: frame.as_ref().and_then(|f| f.game.last).map(|c| flipped.saturating_duration_since(c)),
             direct: frame.as_ref().is_some_and(|f| f.direct),
-            vrr: frame.as_ref().is_some_and(|f| f.vrr),
+            vrr: frame.as_ref().map_or(repeated, |f| f.vrr),
         });
         screen.last_flip_mono = Some(flip_mono);
         if game_frame {
@@ -3234,7 +3384,7 @@ fn frame_shown(udev: &Rc<RefCell<Udev>>, app: &mut App, node: DrmNode, crtc: crt
         }
         // the programs that asked how their picture was shown are told (present.rs), and the vblank grid is kept with the
         // output for timed commits
-        let vrr = frame.as_ref().is_some_and(|f| f.vrr);
+        let vrr = frame.as_ref().map_or(repeated, |f| f.vrr);
         let seq = meta.map(|m| u64::from(m.sequence)).unwrap_or_else(|| crate::timing::vblanks(&screen.output).seq + 1);
         crate::timing::flipped(&screen.output, flip_mono, seq, vrr);
         if let Some(f) = frame {
@@ -3256,8 +3406,9 @@ fn frame_shown(udev: &Rc<RefCell<Udev>>, app: &mut App, node: DrmNode, crtc: crt
         screen.queued_at = None;
         screen.stuck_told = None;
         screen.last_flip = Some(flipped);
+        screen.late.flipped(flipped, crate::pacing::period_of(screen.mode.refresh));
         screen.callbacks_due = false;
-        let shown = (screen.dirty, screen.output.clone(), record, lock);
+        let shown = (screen.dirty, vrr && screen.repeats.is_some(), screen.output.clone(), record, lock);
         // a screen in the watchdog's note is taken out of it once its flip came (or it was reset meanwhile)
         if !b.stuck.is_empty() {
             note_stuck(&mut b, Instant::now(), false);
@@ -3269,6 +3420,10 @@ fn frame_shown(udev: &Rc<RefCell<Udev>>, app: &mut App, node: DrmNode, crtc: crt
     app.lock_frame_shown(&output, lock);
     if let Some(r) = record {
         app.frame_times.push(&output.name(), &r);
+    }
+    // (the pass that drew it may have been before the session showed on the screen again)
+    if repeats && udev.borrow().repeat_timer.is_none() {
+        repeat_frames(udev, app);
     }
     if again {
         schedule(udev, &app.loop_handle.clone());
@@ -3771,6 +3926,78 @@ mod tests {
         assert_eq!(parse_edid(&edid(None, None)), Some(monitor("0x1234", "")), "no name: the product code; no serial in words");
         assert_eq!(parse_edid(&[0u8; 128]), None, "not an EDID");
         assert_eq!(parse_edid(&edid(None, None)[..100]), None, "too short");
+    }
+
+    #[test]
+    fn a_monitor_s_lowest_rate_is_read_from_its_edid() {
+        use super::lowest_rate;
+        let range = |offsets: u8, low: u8, high: u8| {
+            let mut e = edid(Some("Test Screen"), None);
+            e[108 + 3..108 + 7].copy_from_slice(&[0xfd, offsets, low, high]);
+            e
+        };
+        assert_eq!(lowest_rate(&range(0, 48, 144)), Some(48));
+        // over 255 Hz: the highest alone 255 more, or both
+        assert_eq!(lowest_rate(&range(2, 48, 105)), Some(48));
+        assert_eq!(lowest_rate(&range(3, 1, 105)), Some(256));
+        // (bits 2 and 3 are of the horizontal rates)
+        assert_eq!(lowest_rate(&range(0b1100, 30, 120)), Some(30));
+        // no such descriptor, a range that is none, no EDID
+        assert_eq!(lowest_rate(&edid(Some("Test Screen"), None)), None);
+        assert_eq!(lowest_rate(&range(0, 0, 144)), None);
+        assert_eq!(lowest_rate(&range(0, 60, 60)), None);
+        assert_eq!(lowest_rate(&range(0, 48, 144)[..100]), None);
+        // a timing whose numbers look like the tag is no descriptor
+        let mut timing = edid(None, None);
+        timing[54..61].copy_from_slice(&[0x10, 0x20, 0, 0xfd, 0, 48, 144]);
+        assert_eq!(lowest_rate(&timing), None);
+    }
+
+    #[test]
+    fn a_screen_is_kept_a_quarter_over_its_lowest_rate() {
+        use super::kept_period;
+        let hz = |low, mode| 1.0 / kept_period(low, mode).as_secs_f64();
+        for (low, mode, want) in [
+            (Some(48), 144_000, 60.0),
+            (Some(30), 120_000, 37.5),
+            (Some(1), 120_000, 1.25),
+            (None, 144_000, 60.0),
+            // never faster than the mode
+            (Some(48), 50_000, 50.0),
+            (None, 30_000, 30.0),
+            (Some(u32::MAX), 60_000, 60.0),
+        ] {
+            assert!((hz(low, mode) - want).abs() < 0.01, "{low:?} at {mode}: {} Hz", hz(low, mode));
+        }
+    }
+
+    #[test]
+    fn a_frame_is_sent_again_only_while_a_game_under_variable_refresh_stands_still() {
+        use super::{kept_period, repeat_at, GAME_WAIT};
+        let t0 = std::time::Instant::now();
+        let ms = |n: u64| t0 + std::time::Duration::from_millis(n);
+        let kept = kept_period(Some(48), 144_000);
+        // variable refresh off, nothing in full screen or the lock on (`vrr_paced`): never, so no timer
+        assert_eq!(repeat_at(false, Some(t0), Some(t0), kept, None), None);
+        // dark, or no frame of a game yet
+        assert_eq!(repeat_at(true, None, Some(t0), kept, None), None);
+        assert_eq!(repeat_at(true, Some(t0), None, kept, None), None);
+        // the game's next frame is waited for first, as the pointer waits for it
+        assert_eq!(repeat_at(true, Some(ms(1)), Some(t0), kept, None), Some(t0 + GAME_WAIT));
+        // then again and again, each counted from the flip before it
+        let mut flip = t0 + GAME_WAIT;
+        for _ in 0..10 {
+            let next = repeat_at(true, Some(flip), Some(t0), kept, None).unwrap();
+            assert_eq!(next - flip, kept);
+            flip = next;
+        }
+        // a game that draws, if only 30 times a second, is never in time for one: it is always further off than the next frame
+        for i in 1..60u64 {
+            assert!(repeat_at(true, Some(ms(i * 33 + 2)), Some(ms(i * 33)), kept, None) > Some(ms((i + 1) * 33)));
+        }
+        // a pass that drew nothing holds the screen: after that, when it ends later
+        let at = |held| repeat_at(true, Some(ms(100)), Some(t0), kept, Some(ms(held)));
+        assert_eq!((at(130), at(110)), (Some(ms(130)), Some(ms(100) + kept)));
     }
 
     #[test]

@@ -719,14 +719,15 @@ pub struct Output {
 }
 
 impl Output {
-    /// Its size in the space of all screens (logical pixels): the mode over the scale, turned when it is turned. A screen that is
-    /// off and says no mode takes its largest one.
+    /// Its size in the space of all screens (logical pixels): the mode over the scale the compositor draws it at, turned when it is
+    /// turned. A screen that is off and says no mode takes its largest one.
     pub fn logical(&self) -> (i32, i32) {
         let (w, h) = match self.current_mode().filter(|m| m.width > 0 && m.height > 0) {
             Some(m) => (m.width, m.height),
             None => self.resolutions().first().copied().unwrap_or((1920, 1080)),
         };
         let s = if self.scale.is_finite() && self.scale > 0.1 { self.scale } else { 1.0 };
+        let s = yggdrasil_conf::display::covering_scale(s, (w as i32, h as i32));
         let (w, h) = ((w as f64 / s).round() as i32, (h as f64 / s).round() as i32);
         if self.transform % 2 == 1 {
             (h, w)
@@ -892,7 +893,7 @@ pub fn outputs_from(screens: &[yggdrasil_wm::Screen], main: Option<&yggdrasil_co
                 // (the compositor lists a copy as off: it is no part of the desktop)
                 enabled: !m.disabled || m.copy_of.is_some(),
                 primary: false,
-                scale: m.scale.unwrap_or(1.0),
+                scale: yggdrasil_conf::display::chosen_scale(m.scale.unwrap_or(1.0), (w as i32, h as i32)),
                 current,
                 modes,
                 x: m.x as i64,
@@ -1948,6 +1949,18 @@ mod tests {
         assert_eq!(main(&outputs_from(&moved, Some(&c))).as_deref(), Some("HDMI-A-1"), "and moves with the monitor");
         let off = j("DP-3", false);
         assert_eq!(main(&outputs_from(&off, Some(&c))).as_deref(), Some("DP-1"), "switched off: the top left again");
+    }
+
+    #[test]
+    fn a_scale_moved_to_cover_the_screen_is_shown_and_saved_as_chosen() {
+        // 175 % at 1280x720, as the compositor lists it (212/120)
+        let line = "eDP-1\t0,0\t1280x720\t1.7666666666666666\t0,0,0,0\tfocused\t60.00\t1280x720@60.00Hz,1920x1080@60.00Hz\ton\tA\tB";
+        let mut o = outputs_from(&screens_of(line), None);
+        assert_eq!((o[0].scale, o[0].logical()), (1.75, (725, 408)));
+        assert!(monitors_lua(&o).contains("scale = 1.75 "), "{}", monitors_lua(&o));
+        // another mode at the same choice
+        o[0].current = "1920x1080@60.00".into();
+        assert_eq!(o[0].logical(), (1097, 617));
     }
 
     #[test]
