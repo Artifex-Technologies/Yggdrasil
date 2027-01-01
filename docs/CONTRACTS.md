@@ -17,6 +17,10 @@ The `bar-item` with the id `screen-sharing` is a sign: the panel shows it with i
 but `"state": "off"`, and `~/.config/yggdrasil/bar-hidden` does not count for it ([INTEGRATIONS.md](INTEGRATIONS.md), "The screen
 sharing item"). An older Yggdrasil treats it like any other add-on. Used by: yggdrasil-portal.
 
+The installer integration's `graphics` names a program of the OS that writes a line for each graphics chip with the driver it will
+get, and `NOTE:` lines ([INSTALLER.md](INSTALLER.md)). An older Yggdrasil ignores the key. Used by: Labyrinth OS
+(`labyrinth-hardware-setup --named`).
+
 The installer integration's `extras` file (its optional parts, also the device list the installed system offers from:
 [INSTALLER.md](INSTALLER.md), packages/device-offers) ticks an entry by `chosen_if_exists`, `chosen_if_usb` (+ `usb_kind`) and
 `chosen_if_machine`. `chosen_if_machine` may be a list of rules of which any one will do, and a rule may say
@@ -119,7 +123,9 @@ What a system installed on systemd-boot looks like, for the programs that keep i
   each has a line in `/etc/crypttab`, `<name> UUID=<LUKS UUID> /etc/cryptsetup-keys.d/<name>.key`, without `x-initrd.attach` (swap's has the option `headless`, as there is no password to
   ask for); its key file on / (0400, the folder 0700); `/dev/mapper/<name>` in `/etc/fstab`; and the LUKS label `<OS>-<part>-crypt`. `<name>` is `<id>-home`, `<id>-var`,
   `<id>-srv`, `<id>-opt`, `<id>-swap`, and `<id>-swap2` and so on for further swap partitions. The disk's password opens each too, but for swap. A LUKS2
-  token of the type `yggdrasil-keyfile` names the key file's slot: only a slot with that mark is the installer's to remove. Nothing
+  token of the type `yggdrasil-keyfile` names the key file's slot and has the `salt` of the key in it, as `cryptsetup luksDump --dump-json-metadata` shows it:
+  only a slot with that mark and that salt is the installer's to remove. An encrypted partition that an install keeps (its password is typed) gets the
+  same line, key file and mark, and keeps its own password: the disk's does not open it. It keeps a LUKS label that is not an installer's, too (one that does not end in `-crypt`). In a system that is not encrypted its line has `none` for the key file, and each start asks for its password (or a key in the TPM that an earlier system set up opens it). Nothing
   can be resumed from such a swap partition: the OS's finishing program leaves it out when it chooses where to hibernate to, and writes `noresume` when there
   is nothing else (on GRUB the installer writes it). What repairs the system from outside opens these partitions with the keys on /.
 - The main unified kernel images are `/boot/EFI/Linux/<id>-<pkgbase>.efi` (`<id>` is os-release's `ID`). The OS writes the

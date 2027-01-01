@@ -145,6 +145,7 @@ integration file and
 | `prefetch` | `yes`: the window runs `COMMAND --prefetch` (with pkexec) while the person chooses, once online (below) | nothing is fetched beforehand |
 | `updates` | `yes`: while the install goes on, the updates since the medium was made are fetched onto the new disk (below) and installed as soon as all of them are in, or not at all | no updates are fetched |
 | `check_medium` | `yes`: the window runs `COMMAND --check-medium` (with pkexec) as it opens: the medium's image is read and checked while the person chooses (below) | the medium is not checked |
+| `graphics` | a program and its arguments that says which driver each graphics chip of this computer will get. The window runs it as it opens, as the live user, and it only looks. Each line it writes is a chip, for the Summary's Graphics line ("NVIDIA, driver nvidia-open"); a line that begins with `NOTE:` is shown there as a note (a card that no driver is there for). When it ends with an error nothing is shown and the install's log says why | no Graphics line |
 | `components` | what each optional part installs and switches on | |
 | `first_login` | where chosen parts the medium lacks are written down (`{"user", "components"}`) for the OS's own first-login program | they are left for Agora |
 | `base_packages` | the OS's base system: one package name a line, `#` comments (Labyrinth's `packages.base`). A part not chosen never takes one of these away, even when its component names it | a part not chosen takes all of its packages that no chosen part needs |
@@ -319,11 +320,11 @@ it is left alone, and neither the question nor the Summary names it.
 - *What is said before anything is changed.* The question behind Next names every disk that is changed or used, by its model, size and
   device, with what is done on each under it, and says that the system needs all it has partitions on to start; a disk that can be unplugged (USB,
   or removable) is named, in amber on the page. The Summary, which comes after the disk work has begun, lists the same under "Changes to the disks".
-- *Encryption*, as with one disk, is for every partition that is formatted, swap too, but for the EFI partition and /boot. One that is kept as it is stays
-  unencrypted; the page says in amber which, and so does the Summary's "Encryption".
+- *Encryption*, as with one disk, is for every partition that is formatted, swap too, but for the EFI partition and /boot. One that is kept without
+  encryption stays unencrypted; the page says in amber which, and so does the Summary's "Encryption". An encrypted one is kept encrypted, with its password typed (below).
 - *Erase the disk* is always the one disk chosen at the top. "New partition table" is for the disk shown.
 - *When it fails.* Step 1 looks at every disk before the first is changed (below), so a disk that is missing, read-only or in use, a partition
-  that cannot be used as it is (an encrypted one, below, or one with Windows' file system as /home) and an old partition table that cannot take
+  that cannot be used as it is (an encrypted one without its password, below, or one with Windows' file system as /home) and an old partition table that cannot take
   the change stop the install with nothing changed. When a disk fails after that, while it is partitioned, encrypted, formatted or mounted, the
   install ends, and the reason names it and says whether the others were already changed; nothing is undone. Back then reads the disks again and the partitions are chosen anew.
 - *Look again* keeps the choices on the disks that are as they were. What was chosen on a disk that was taken out, or that is another one now under the
@@ -1266,8 +1267,8 @@ open --test-passphrase` opened it with the password, typed as a line or given wh
 password; a second `luksRemoveKey` with the key exited 2.
 
 **The other encrypted partitions** (YGG-785). When the system is encrypted, each partition that the install formats for it is, whichever disk it is
-on: `/home`, `/var`, `/srv`, `/opt` and swap. The EFI partition and a boot partition are not, since the firmware or systemd-boot reads them. Nor is one
-that is kept as it is.
+on: `/home`, `/var`, `/srv`, `/opt` and swap. The EFI partition and a boot partition are not, since the firmware or systemd-boot reads them. One that
+is kept as it is stays what it was: unencrypted, or encrypted with its own password (below).
 
 - Its old contents are discarded first, as those of / are. It gets a key file of its own (4096 random bytes, slot 0, PBKDF2 at 1000 rounds) and, but for
   swap, the disk's password in slot 1 (Argon2id calibrated to 2 s, cryptsetup's own threads and memory with either boot loader).
@@ -1275,8 +1276,9 @@ that is kept as it is.
   start, by its line in `/etc/crypttab`: `<name> UUID=<LUKS UUID> /etc/cryptsetup-keys.d/<name>.key` (swap's with the option
   `headless`). So the password is still typed once. The line has no `x-initrd.attach`: neither it nor the key gets into a start-up image
   (on systemd-boot those lie unencrypted, on the EFI partition or the boot partition).
-- A LUKS2 token marks the key file's slot, `{"type":"yggdrasil-keyfile","keyslots":["0"]}` (`cryptsetup luksDump` lists it). Nothing else tells that
-  slot for certain: a recovery key from `systemd-cryptenroll` has 1000 rounds of PBKDF2 as well.
+- A LUKS2 token marks the key file's slot, `{"type":"yggdrasil-keyfile","keyslots":["0"],"salt":"..."}` (`cryptsetup luksDump` lists it). Nothing else tells that
+  slot for certain: a recovery key from `systemd-cryptenroll` has 1000 rounds of PBKDF2 as well. The salt is that of the key in the slot. Each new key has
+  another, so a slot that `cryptsetup luksChangeKey` gave a key of your own under the old number is not taken for the key file's.
 - The names are `<id>-home`, `<id>-var`, `<id>-srv`, `<id>-opt`, `<id>-swap`, and `<id>-swap2` for a second swap partition. `/etc/fstab` has
   `/dev/mapper/<name>`. The LUKS label is the disk label of / with the part before `-crypt` (`Example-home-crypt`; / is `Example-crypt`).
 - The password is there for the day / is lost or another system is installed: `cryptsetup open /dev/PARTITION home` on any Linux asks for it. When a key
@@ -1294,26 +1296,41 @@ that is kept as it is.
   `noresume` to the kernel's options, so that the system does not offer to hibernate. On systemd-boot the OS's `finish` program has to see to that
   (Labyrinth's uses a swap file on /, or writes `noresume`).
 - Whoever changes the password has to change it on each of these partitions: / and every line of `/etc/crypttab` whose key is in
-  `/etc/cryptsetup-keys.d/`, but for swap.
+  `/etc/cryptsetup-keys.d/`, but for swap and for a partition that was kept, which has its own password.
 - Step 1 closes what an earlier try left open under one of these names, also when the new choices do not need it: it would hold its disk. When that is in
   use and in the way, the install stops there with nothing changed. An install that stops later closes all that it had opened.
 
-An encrypted partition cannot be kept by the next install: the page and step 1 say so, and do not advise formatting it, which would erase the files. To
-go on using an encrypted /home, leave it out while installing. Then, in the new system, in a root shell (`run0`; `/dev/PARTITION` is the encrypted partition,
-which `lsblk -f` shows as `crypto_LUKS`, with its UUID; `/dev/DISK` and `NUMBER` are its disk and its number there). The first line is for a GPT: it gives the
-partition the plain type, for the reason above, and leaves its contents alone.
+**Keeping an encrypted partition when installing again.** In "Choose partitions" an encrypted partition can be used as `/home`, `/var` or `/srv` without
+formatting it (a plan can name `/opt` too). The page then has a field for its password. Its files and its password stay as they are.
 
-    sfdisk --part-type /dev/DISK NUMBER linux
-    install -d -m 700 /etc/cryptsetup-keys.d
-    (umask 377; head -c 4096 /dev/urandom > /etc/cryptsetup-keys.d/old-home.key)
-    cryptsetup luksAddKey /dev/PARTITION /etc/cryptsetup-keys.d/old-home.key
-    echo "old-home UUID=UUID-OF-THE-PARTITION /etc/cryptsetup-keys.d/old-home.key" >> /etc/crypttab
+- Step 1 opens it with that password, without writing, and looks what is inside: that is judged like a partition without encryption. Then it closes it again. With a
+  wrong password the install stops there, and nothing has changed on any disk; only what was typed counts, not a key that this computer's TPM has for the partition.
+  The same goes for one whose content cannot be used and, when the new system is encrypted, for one that has no room for another key (LUKS1 has eight;
+  in LUKS2 large tokens can fill the header before its 32 slots are used).
+- When `cryptsetup reencrypt` was begun on the partition and has not ended, the install stops before it opens it, in a system without encryption too. Finish that first
+  (`cryptsetup reencrypt --resume-only /dev/PARTITION`), and remove no key before: until then part of the partition has the old key and part the new one.
+- When the new system is encrypted, step 3 gives the partition a key file of the new system in a free key slot and marks that slot, as above. The start then asks for one
+  password, the new system's. When the new system is not encrypted, there is no key file, since anyone with the disk could read it: `/etc/crypttab` has `none`, and
+  each start asks for the partition's password. When an earlier system gave this computer's TPM a key for it (`systemd-cryptenroll`), that key opens it without a
+  question, for anyone who starts this computer: `systemd-cryptenroll --wipe-slot=tpm2 /dev/PARTITION` takes it out.
+- The new system's password does not open the partition. When its key file is lost, the start asks for the partition's own password.
+- The partition gets the plain Linux type (on a disk with a GPT), and the new system's label (`Example-home-crypt`) when it has none or one that an installer wrote (it
+  ends in `-crypt`). A label of your own stays. LUKS1 has no label.
+- At the very end the earlier system's key goes: nobody has it any more once the old / is gone. Only a slot with the installer's mark is removed, and only when
+  its token names no other slot, no other token names the slot, the key in it is still the one that was marked, and the typed password does not open it. So the password, a recovery key and a security key stay. A
+  partition without a mark (from another system, or with LUKS1, which has no tokens) keeps all its keys, and the install says so.
+- An install that stops before that leaves the earlier system its key. What goes wrong while the key is removed is said, and does not stop the finished install.
+- Two systems that share the partition: when the key of the one that was not installed anew had the installer's mark, it is gone. Its start then asks for the partition's
+  password, unless the one typed for its / opens it too (systemd-boot). It has to find the partition by its UUID, as the systems
+  that this installer makes do: the type is another one then, and maybe the label. The page says so.
+- Swap and / cannot be kept this way; they are made anew.
+- On any `/home` that is kept, encrypted or not, the new account may have a folder from before (`/home/NAME`). It then gets the number that the folder belongs to, so that the
+  folder is its own again. When another account has that number, or it is not a person's (1000 to 60000), the folder stays as it is, and the install says how to give it to
+  the account: `chown -R NAME: /home/NAME`, as root. A link there stays as it is, and the install says so: the folder that it leads to gets another owner with
+  `chown -RH NAME: /home/NAME`.
 
-This is for a new system that is encrypted itself. Otherwise the key file would lie where anyone who has the disk can read it: leave out the three lines
-that deal with it, and write `none` instead of its path in the last one; the password is then asked for at each start.
-
-In both cases the line of `/home` in `/etc/fstab` is replaced by `/dev/mapper/old-home /home FILE-SYSTEM noatime 0 2`. From the next start on `/home` is the old one. The
-account's folder there has to belong to the new account (`chown -R NAME: /home/NAME`).
+Tests: `packages/install-system/tests/kept_encrypted.rs`, one of them with the real cryptsetup and systemd-cryptenroll on a file (skipped without them);
+`key_slots.rs` for which slots go; `the_password_of_an_encrypted_partition_is_asked_for` for the page.
 
 Tests: `every_partition_of_an_encrypted_system_is_encrypted` (two disks, two swap partitions, both boot loaders: every call, crypttab, fstab, the keys' modes, the
 password nowhere but on standard input), `a_kept_partition_is_not_encrypted_and_a_formatted_one_gets_the_plain_type`,
