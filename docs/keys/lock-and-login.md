@@ -14,6 +14,9 @@ the power buttons: Enter or Space on one asks, once more does it, and Esc or typ
 | Enter | The whole screen the pointer is on |
 | Esc or right-click | Cancel |
 
+The picture is there at once, also on a very busy computer. The window under the pointer then lights up a little later, and a click
+before that waits for it.
+
 **Text from the screen** (Win + Shift + T): the same keys, but the words in what you choose are copied instead of its picture, from
 a program, a video or a scan that lets nobody mark its text. A notification shows how the text begins, and no picture is kept. The
 text is read on this computer by Tesseract, in a sealed box without a network. It is not on every installation: without it the

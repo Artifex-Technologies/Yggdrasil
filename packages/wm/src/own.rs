@@ -2,12 +2,23 @@
 //! $WAYLAND_DISPLAY.ctl): one command per connection, answered with lines and then "ok" or "error: ...". The commands are its
 //! desktop commands (src/wmctl.rs there); windows are named by the number `clients` gives them.
 
+use std::cell::Cell;
 use std::path::PathBuf;
 use std::time::Duration;
 
 use crate::{Desktops, LockState, Rect, Screen, Window};
 
-const TIMEOUT: Duration = Duration::from_secs(2);
+thread_local! {
+    /// How long an answer may take (`patience`).
+    static TIMEOUT: Cell<Duration> = const { Cell::new(Duration::from_secs(2)) };
+}
+
+/// An answer may take this long from now on, asked from this thread: for one that does nothing else, so that nobody waits for it. A
+/// compositor that is busy answers when it comes to it.
+pub fn patience(time: Duration) {
+    TIMEOUT.set(time);
+}
+
 /// The answers are a line per window or output: far below this.
 const MAX_REPLY: usize = 1 << 20;
 
@@ -29,14 +40,17 @@ pub fn plain_word(s: &str) -> bool {
 impl Own {
     /// One command; its lines, or what went wrong.
     pub fn ask(&self, command: &str) -> Result<Vec<String>, String> {
-        let answer = crate::sock::request_limited(&self.ctl, format!("{command}\n").as_bytes(), TIMEOUT, MAX_REPLY)
-            .ok_or_else(|| format!("{}: no answer", self.ctl.display()))?;
+        let answer = self.request(command).ok_or_else(|| format!("{}: no answer", self.ctl.display()))?;
         let mut lines: Vec<String> = answer.lines().map(str::to_string).collect();
         match lines.pop().as_deref() {
             Some("ok") => Ok(lines),
             Some(e) => Err(e.trim_start_matches("error: ").to_string()),
             None => Err("an empty answer".into()),
         }
+    }
+
+    fn request(&self, command: &str) -> Option<String> {
+        crate::sock::request_limited(&self.ctl, format!("{command}\n").as_bytes(), TIMEOUT.get(), MAX_REPLY)
     }
 
     fn act(&self, command: &str) -> bool {
@@ -84,8 +98,8 @@ impl Own {
     }
 
     pub fn shown_for(&self, screen: &str) -> Option<Duration> {
-        let answer = plain_word(screen).then(|| self.ask(&format!("shown {screen}")).ok())??;
-        answer.first()?.parse().ok().map(Duration::from_millis)
+        let answer = plain_word(screen).then(|| self.request(&format!("shown {screen}")))?;
+        shown_time(answer.as_deref())
     }
 
     pub fn cursor(&self) -> Option<(f64, f64)> {
@@ -344,6 +358,17 @@ pub fn parse_workspaces(lines: &[String]) -> Desktops {
     Desktops { ids, at }
 }
 
+/// The `shown` answer: how long the screen has shown the desktop. No time when there was no answer or not all of it, for then it may
+/// not show it. None: the compositor says that it cannot tell.
+fn shown_time(answer: Option<&str>) -> Option<Duration> {
+    let mut lines = answer.unwrap_or_default().lines();
+    match lines.next_back() {
+        Some("ok") => lines.next()?.parse().ok().map(Duration::from_millis),
+        Some(e) if e.starts_with("error") => None,
+        _ => Some(Duration::ZERO),
+    }
+}
+
 /// The `transform` answer: each screen's name and its turn (wl_output's numbers, 0 to 7); a line that is not one is skipped.
 pub fn parse_turns(lines: &[String]) -> Vec<(String, u32)> {
     lines
@@ -420,6 +445,17 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn a_screen_that_nobody_answers_for_shows_the_desktop_since_just_now() {
+        assert_eq!(shown_time(Some("1500\nok\n")), Some(Duration::from_millis(1500)));
+        assert_eq!(shown_time(Some("error: unknown command\n")), None, "one from before that question");
+        for cut in [None, Some(""), Some("1500\n"), Some("15")] {
+            assert_eq!(shown_time(cut), Some(Duration::ZERO), "{cut:?}");
+        }
+        let nobody = Own { ctl: std::env::temp_dir().join("ygg-wm-no-such-socket") };
+        assert_eq!((nobody.shown_for("DP-1"), nobody.shown_for("DP 1")), (Some(Duration::ZERO), None));
+    }
 
     #[test]
     fn who_holds_the_lock_is_read() {

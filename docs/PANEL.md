@@ -359,6 +359,25 @@ of its surfaces (the bar, the dock, a pop-up ...) again, and it draws only those
 With `YGGDRASIL_PANEL_DEBUG` set, `busctl --user call org.yggdrasil.Panel /Panel org.yggdrasil.Panel.Debug Pictures` counts the pictures
 of each surface.
 
+## When the compositor is busy
+
+Some things only the compositor knows: which screen has the focus, where the pointer is, which window is in front at a place, since
+when a screen shows the desktop. Until YGG-815 the panel waited for each answer, up to two seconds a question, and drew nothing
+meanwhile. Now it does not wait (`packages/panel/src/asks.rs`): the thread that listens to the compositor asks as well, one thing
+after the other, and the answer comes back to the panel like any other event. There is no thread more for it, and nothing ticks.
+
+- **The bar goes on with what it knew.** The desktops, and whether the bar and the dock make way for a full-screen window, stay as they
+  were until the answer is there. An answer gets a minute. What is asked again and again (where the pointer is) is on its way once at most.
+- **What I asked for comes late, not never**: another desktop, the shortcuts, the spotlight on the pointer, the zones and the windows
+  offered after them.
+- **A press on a question answers it only once it is known how long it was in sight** ([NOTIFICATIONS.md](NOTIFICATIONS.md)). After ten
+  seconds without an answer the press is forgotten.
+
+Where the screens are the panel does not ask at all: Wayland says it by itself.
+
+Tested in `packages/compositor/tests/apps/silent.rs` with a stand-in that keeps the compositor's answers back for more than five seconds:
+the panel starts, shows a question and opens its list meanwhile.
+
 ## Idle when nothing happens
 
 No timer ticks, no program is started, nothing is looked at. The panel's short timers run only during what they are for (a

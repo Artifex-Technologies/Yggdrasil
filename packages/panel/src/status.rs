@@ -7,6 +7,10 @@
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
+use yggdrasil_wm::own::patience;
+
+use crate::asks::{Asked, PATIENCE};
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum Net {
     /// No connection.
@@ -199,17 +203,23 @@ const LONGEST: Duration = Duration::from_secs(1);
 /// reading that differs from the one before. A network that wants a sign-in first (a shop's guest Wi-Fi) gets one notification
 /// with a Sign in button, and is preferred until it is online, so the portal's drop after the terms does not end on another
 /// network.
-/// `said`: what the compositor tells the panel alone.
-pub fn spawn(tx: calloop::channel::Sender<Status>, said: impl Fn(yggdrasil_wm::PanelWord) + Send + 'static) {
+/// `said`: what the compositor tells the panel alone. `asked`: what the panel asks the compositor, and tells it (asks.rs).
+pub fn spawn(tx: calloop::channel::Sender<Status>, asked: Asked, said: impl Fn(yggdrasil_wm::PanelWord) + Send + 'static) {
     let (wake, woken) = mpsc::channel::<Parts>();
     {
         let wake = wake.clone();
         std::thread::spawn(move || watch_system_bus(wake));
     }
-    if let Some(desk) = yggdrasil_wm::Desk::detect() {
-        std::thread::spawn(move || watch_compositor(desk, wake, said));
-    }
     std::thread::spawn(move || {
+        patience(PATIENCE);
+        if let Some(desk) = yggdrasil_wm::Desk::detect() {
+            watch_compositor(desk, &asked, wake, said);
+        }
+        // (on another compositor there is nothing to hear)
+        asked.until(None, None);
+    });
+    std::thread::spawn(move || {
+        patience(PATIENCE);
         let desk = yggdrasil_wm::Desk::detect();
         let mut now = Status::default();
         let mut connectivity = String::new();
@@ -227,7 +237,11 @@ pub fn spawn(tx: calloop::channel::Sender<Status>, said: impl Fn(yggdrasil_wm::P
         };
         loop {
             if parts.desktops {
-                (now.desktops, now.current) = desktops(desk.as_ref());
+                let found = desktops(desk.as_ref());
+                // (one is shown at least: with none there was no answer, and the bar keeps what it has)
+                if !found.0.is_empty() {
+                    (now.desktops, now.current) = found;
+                }
                 now.changes = now.changes.wrapping_add(1);
                 // the desktops go at once: the network and Bluetooth below run programs that can take seconds (bluetoothctl
                 // waits up to 2 s twice), and the bar's desktop buttons do nothing until it knows the desktops (YGG-129)
@@ -405,9 +419,10 @@ pub fn signal_parts(path: &str, iface: &str, keys: &[&str], strength: Option<u8>
 }
 
 /// The compositor's events (yggdrasil-wm): the desktops are read again when one can have moved them. Blocks on the connection;
-/// if the compositor restarts, it is waited for and listened to again.
-fn watch_compositor(desk: yggdrasil_wm::Desk, wake: mpsc::Sender<Parts>, said: impl Fn(yggdrasil_wm::PanelWord)) {
+/// if the compositor restarts, it is waited for and listened to again. Between its events it is asked what the panel wants to know.
+fn watch_compositor(desk: yggdrasil_wm::Desk, asked: &Asked, wake: mpsc::Sender<Parts>, said: impl Fn(yggdrasil_wm::PanelWord)) {
     use std::io::BufRead;
+    use std::os::fd::AsFd;
     let mut old = false;
     loop {
         if let Some(stream) = if old { desk.events() } else { desk.panel_events() } {
@@ -415,6 +430,9 @@ fn watch_compositor(desk: yggdrasil_wm::Desk, wake: mpsc::Sender<Parts>, said: i
             let (mut line, was_old) = (String::new(), old);
             loop {
                 line.clear();
+                if lines.buffer().is_empty() {
+                    asked.until(Some(lines.get_ref().as_fd()), None);
+                }
                 // one event per line; a line past 64 KB is not one (and is not kept growing)
                 match std::io::Read::take(&mut lines, 64 * 1024).read_line(&mut line) {
                     Ok(0) | Err(_) => break,
@@ -448,7 +466,7 @@ fn watch_compositor(desk: yggdrasil_wm::Desk, wake: mpsc::Sender<Parts>, said: i
         if wake.send(Parts { moving: Some(false), ..Default::default() }).is_err() {
             return;
         }
-        std::thread::sleep(Duration::from_secs(5));
+        asked.until(None, Some(Duration::from_secs(5)));
         if wake.send(Parts { desktops: true, ..Default::default() }).is_err() {
             return;
         }
@@ -554,7 +572,8 @@ mod tests {
             });
             let (wake, woken) = mpsc::channel();
             let (say, said) = mpsc::channel();
-            std::thread::spawn(move || watch_compositor(desk.unwrap(), wake, move |w| say.send(w).unwrap()));
+            let (asks, questions) = crate::asks::pair(calloop::channel::channel::<crate::asks::Then<()>>().0);
+            std::thread::spawn(move || watch_compositor(desk.unwrap(), &questions, wake, move |w| say.send(w).unwrap()));
             let asked = |answer: &str| {
                 let mut s = listener.accept().unwrap().0;
                 let mut line = String::new();
@@ -576,6 +595,10 @@ mod tests {
                 s
             };
             assert_eq!(woken.recv_timeout(wait), Ok(Parts { desktops: true, ..Default::default() }), "old {old}");
+            // while nothing is said it is asked what the panel wants to know
+            let (tell, answer) = mpsc::channel();
+            asks.tell(move || tell.send("asked").unwrap());
+            assert_eq!(answer.recv_timeout(wait), Ok("asked"));
             assert!(said.try_recv().is_err());
             std::fs::remove_dir_all(&run).unwrap();
         }

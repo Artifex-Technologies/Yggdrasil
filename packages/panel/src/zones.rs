@@ -13,6 +13,9 @@
 //! ends at that same release, and the panel hears it from the mouse it already holds (a mouse unplugged mid-drag counts as let go;
 //! one opened again, or whose events the kernel dropped, is asked for its button). A sheet that hears no drop closes after 8 s of a
 //! still pointer ([`STALE`]).
+//!
+//! The compositor is asked on a thread of its own (asks.rs), and never twice at a time: one that is busy makes the sheet late, and
+//! the panel goes on drawing.
 
 use resvg::tiny_skia::Pixmap;
 use yggdrasil_conf::zones::{self, Layout, Monitor, Rect, ZonesConf};
@@ -238,6 +241,16 @@ pub struct Spotter {
     /// The folder of input devices, and whether window zones are on (only then are its mice open).
     dir: std::path::PathBuf,
     on: bool,
+    /// What the button is held on, and for which press that is.
+    drag: Drag,
+    press: u32,
+    /// The compositor is being asked.
+    looking: bool,
+}
+
+/// What may be a window's drag: the window in front at the press and where it was, and whether it has reached the notch.
+#[derive(Clone, Default)]
+pub struct Drag {
     start: Option<(String, (f64, f64))>,
     told: bool,
 }
@@ -245,7 +258,7 @@ pub struct Spotter {
 impl Spotter {
     /// The mice in `dir`, open while window zones are `on`.
     pub fn new(dir: std::path::PathBuf, on: bool) -> Spotter {
-        let mut s = Spotter { events: ButtonEvents::with(vec![]), dir, on, start: None, told: false };
+        let mut s = Spotter { events: ButtonEvents::with(vec![]), dir, on, drag: Drag::default(), press: 0, looking: false };
         s.devices_changed();
         s
     }
@@ -264,7 +277,7 @@ impl Spotter {
         self.forget_released();
     }
 
-    /// While this is true the panel calls `tick` (every 60 ms): the left button is held.
+    /// While this is true the panel looks where the window is (`look`, every 60 ms): the left button is held.
     pub fn held(&self) -> bool {
         self.events.held()
     }
@@ -278,18 +291,31 @@ impl Spotter {
     /// The button is up: the next press starts a new drag.
     fn forget_released(&mut self) {
         if !self.events.held() {
-            self.start = None;
-            self.told = false;
+            self.drag = Drag::default();
+            self.press = self.press.wrapping_add(1);
         }
     }
 
-    /// Call every tick while the button is held. True once per drag, when a floating window being dragged has reached the notch
-    /// of its screen.
-    pub fn tick(&mut self) -> bool {
-        if !self.events.held() {
-            self.forget_released();
+    /// The press and its drag, to be looked at (`Drag::look`) and given back to `seen`. None while the last look is not back.
+    pub fn look(&mut self) -> Option<(u32, Drag)> {
+        (!std::mem::replace(&mut self.looking, true)).then(|| (self.press, self.drag.clone()))
+    }
+
+    /// What the look found. True when the drag goes on and has reached the notch.
+    pub fn seen(&mut self, press: u32, drag: Drag, notch: bool) -> bool {
+        self.looking = false;
+        if press != self.press {
             return false;
         }
+        self.drag = drag;
+        notch
+    }
+}
+
+impl Drag {
+    /// Asks the compositor where the window is now. True once per drag, when a floating window being dragged has reached the notch of
+    /// its screen.
+    pub fn look(&mut self) -> bool {
         let Some(desk) = Desk::detect() else { return false };
         let Some(win) = desk.active_window() else { return false };
         let Some(at) = win.at else { return false };
@@ -536,7 +562,14 @@ mod tests {
     #[test]
     fn the_left_button_wakes_the_spotter_and_its_release_ends_the_ticking() {
         let (mouse, mut kernel) = fake_mouse();
-        let mut s = Spotter { events: ButtonEvents::with(vec![mouse]), dir: std::path::PathBuf::new(), on: true, start: None, told: false };
+        let mut s = Spotter {
+            events: ButtonEvents::with(vec![mouse]),
+            dir: std::path::PathBuf::new(),
+            on: true,
+            drag: Drag::default(),
+            press: 0,
+            looking: false,
+        };
         let epoll = s.events.poll_fd().unwrap();
         assert!(!s.held() && !ready(&epoll), "nothing held, nothing to read: no ticks");
         // pressed: the event loop is woken, and the spotter wants its ticks
@@ -546,7 +579,11 @@ mod tests {
         s.read();
         assert!(s.held(), "held: the 60 ms ticks run");
         assert!(!ready(&epoll), "read: not woken again until the next press or release");
-        s.start = Some(("0x1".into(), (10.0, 10.0)));
+        s.drag.start = Some(("0x1".into(), (10.0, 10.0)));
+        let (press, drag) = s.look().unwrap();
+        assert!(s.look().is_none(), "one look at a time");
+        assert!(s.seen(press, drag.clone(), true));
+        assert!(s.look().is_some());
         // another button, as a mouse without masks would still report it: changes nothing
         send(&mut kernel, EV_KEY, 0x111, 1);
         s.read();
@@ -556,7 +593,8 @@ mod tests {
         assert!(ready(&epoll));
         s.read();
         assert!(!s.held(), "let go: no ticks");
-        assert!(s.start.is_none(), "the next press starts a new drag");
+        assert!(s.drag.start.is_none(), "the next press starts a new drag");
+        assert!(!s.seen(press, drag, true) && s.drag.start.is_none(), "what was seen of the last one is out of date");
     }
 
     /// A folder of the test's own in place of /dev/input, removed at the end.

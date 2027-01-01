@@ -1,7 +1,8 @@
 //! yggdrasil-shot: a screenshot of anything on the screen, open menus included (as Snagit does it).
 //!
 //! The screens are captured first, the moment it starts (the Print key goes to the compositor, so a program's open menu is still
-//! there), and the choosing happens on that frozen picture: nothing on the screen can close or change while you choose.
+//! there), and the choosing happens on that frozen picture: nothing on the screen can close or change while you choose. Where the
+//! windows are only the compositor knows. The picture does not wait for that; a click does.
 //!   drag            an area
 //!   click           the window under the pointer (it is lit up as the pointer moves), or the whole screen where there is none
 //!   Enter           the whole screen the pointer is on
@@ -29,7 +30,11 @@ use yggdrasil_words as words;
 
 use std::os::fd::AsFd;
 use std::process::{Command, Stdio};
+use std::time::Duration;
 
+use calloop::channel::{channel, Event};
+use calloop::EventLoop;
+use calloop_wayland_source::WaylandSource;
 use memmap2::MmapMut;
 use wayland_client::globals::{registry_queue_init, GlobalListContents};
 use wayland_client::protocol::{
@@ -60,6 +65,8 @@ use wayland_protocols_wlr::layer_shell::v1::client::{
 const DIM: u32 = 110; // of 256
 /// A press that moves less than this (in the picture's pixels) is a click.
 const DRAG: f64 = 5.0;
+/// How long the compositor may take for each thing it is asked about its windows.
+const PATIENCE: Duration = Duration::from_secs(10);
 const KEY_ESC: u32 = 1;
 const KEY_ENTER: u32 = 28;
 const KEY_KP_ENTER: u32 = 96;
@@ -118,6 +125,12 @@ struct Screen {
     dirty: bool,
 }
 
+/// Each screen's windows by its name, in its picture's pixels.
+type Windows = std::collections::HashMap<String, Vec<R>>;
+
+/// A place on a screen, in its picture's pixels.
+type At = (usize, (f64, f64));
+
 struct App {
     compositor: WlCompositor,
     shm: WlShm,
@@ -127,8 +140,12 @@ struct App {
     pointer: Option<WlPointer>,
     keyboard: Option<WlKeyboard>,
     /// The screen the pointer is on, and where (in its picture's pixels).
-    at: Option<(usize, (f64, f64))>,
-    press: Option<(usize, (f64, f64))>,
+    at: Option<At>,
+    press: Option<At>,
+    /// The compositor has said where the windows are, or that it cannot.
+    windows_known: bool,
+    /// A click from before that: the screen it was pressed on, and where it was.
+    clicked: Option<(usize, At)>,
     accent: (u8, u8, u8),
     /// The pointer's shape over the frozen picture.
     shape: Shape,
@@ -138,12 +155,13 @@ struct App {
 /// What would be taken now: the area being dragged, else the window under the pointer.
 fn choice(app: &App) -> Option<(usize, R)> {
     let (i, p) = app.at?;
-    if let Some((pi, start)) = app.press {
-        if pi == i && ((p.0 - start.0).abs() > DRAG || (p.1 - start.1).abs() > DRAG) {
-            return Some((i, R::from_corners(start, p)));
-        }
-    }
-    window_at(&app.screens[i].windows, p).map(|r| (i, r))
+    dragged(app.press, app.at).or_else(|| window_at(&app.screens[i].windows, p).map(|r| (i, r)))
+}
+
+/// The area between the press and the pointer. None: it is a click so far.
+fn dragged(press: Option<At>, at: Option<At>) -> Option<(usize, R)> {
+    let ((pi, start), (i, p)) = (press?, at?);
+    (pi == i && ((p.0 - start.0).abs() > DRAG || (p.1 - start.1).abs() > DRAG)).then(|| (i, R::from_corners(start, p)))
 }
 
 /// The smallest window under the point (a dialog over its main window, not the main window).
@@ -220,11 +238,16 @@ impl Dispatch<WlPointer, ()> for App {
                     app.result = Some(None);
                 } else if button == BTN_LEFT {
                     match st {
-                        wl_pointer::ButtonState::Pressed => app.press = app.at,
+                        wl_pointer::ButtonState::Pressed => (app.press, app.clicked) = (app.at, None),
                         wl_pointer::ButtonState::Released => {
-                            if let Some((i, _)) = app.press {
-                                let whole = app.screens[i].img.as_ref().map(|m| R { x: 0, y: 0, w: m.w as i32, h: m.h as i32 });
-                                app.result = Some(choice(app).or(whole.map(|r| (i, r))));
+                            if let (Some((i, _)), Some(at)) = (app.press, app.at) {
+                                if let Some(area) = dragged(app.press, app.at) {
+                                    app.result = Some(Some(area));
+                                } else {
+                                    app.clicked = Some((i, at));
+                                    app.take_clicked();
+                                }
+                                app.press = None;
                             }
                         }
                         _ => {}
@@ -252,8 +275,7 @@ impl Dispatch<WlKeyboard, ()> for App {
                 KEY_ESC => app.result = Some(None),
                 KEY_ENTER | KEY_KP_ENTER => {
                     let i = app.at.map(|a| a.0).unwrap_or(0);
-                    app.result =
-                        Some(app.screens.get(i).and_then(|s| s.img.as_ref()).map(|m| (i, R { x: 0, y: 0, w: m.w as i32, h: m.h as i32 })));
+                    app.result = Some(app.whole(i));
                 }
                 _ => {}
             }
@@ -303,6 +325,33 @@ impl Dispatch<WlBuffer, (usize, usize)> for App {
 }
 
 impl App {
+    /// All of a screen.
+    fn whole(&self, i: usize) -> Option<(usize, R)> {
+        let m = self.screens.get(i)?.img.as_ref()?;
+        Some((i, R { x: 0, y: 0, w: m.w as i32, h: m.h as i32 }))
+    }
+
+    /// The click takes the window it was on, or the whole screen where there is none, once it is known where the windows are.
+    fn take_clicked(&mut self) {
+        if let Some((pressed, (i, p))) = self.clicked.filter(|_| self.windows_known) {
+            let window = window_at(&self.screens[i].windows, p).map(|r| (i, r));
+            self.result = Some(window.or_else(|| self.whole(pressed)));
+        }
+    }
+
+    /// The compositor has answered: the window under the pointer is lit up from now on, and a click that waited is done.
+    fn windows_are(&mut self, mut windows: Windows, qh: &QueueHandle<App>) {
+        self.windows_known = true;
+        for s in &mut self.screens {
+            s.windows = windows.remove(&s.name).unwrap_or_default();
+        }
+        self.take_clicked();
+        if let Some((i, _)) = choice(self) {
+            self.screens[i].dirty = true;
+            self.draw(i, qh);
+        }
+    }
+
     /// A position on a surface (logical units) in its picture's pixels.
     fn to_px(&self, i: usize, x: f64, y: f64) -> (f64, f64) {
         let s = &self.screens[i];
@@ -421,18 +470,17 @@ fn from_ppm(data: &[u8]) -> Option<Img> {
 
 /// The windows on each screen, from the compositor (through yggdrasil-wm), in each screen's picture's pixels. Empty when it does
 /// not answer: then a click takes the screen.
-fn compositor_windows() -> std::collections::HashMap<String, Vec<R>> {
-    let Some(d) = yggdrasil_wm::Desk::detect() else { return Default::default() };
-    let screens = d.screens();
-    match d.try_windows() {
-        Some(windows) if !screens.is_empty() => windows_on_screens(&screens, &windows),
-        _ => Default::default(),
-    }
+fn compositor_windows() -> Windows {
+    yggdrasil_wm::own::patience(PATIENCE);
+    let desk = yggdrasil_wm::Desk::detect();
+    desk.and_then(|d| Some((d.try_windows()?, d.screens())))
+        .map(|(windows, screens)| windows_on_screens(&screens, &windows))
+        .unwrap_or_default()
 }
 
 /// Each screen's windows on the desktop it shows, not hidden or unmapped ones.
-fn windows_on_screens(screens: &[yggdrasil_wm::Screen], windows: &[yggdrasil_wm::Window]) -> std::collections::HashMap<String, Vec<R>> {
-    let mut out = std::collections::HashMap::new();
+fn windows_on_screens(screens: &[yggdrasil_wm::Screen], windows: &[yggdrasil_wm::Window]) -> Windows {
+    let mut out = Windows::new();
     for m in screens {
         let (mx, my, scale) = (m.x as f64, m.y as f64, m.scale.unwrap_or(1.0));
         let mut v = vec![];
@@ -602,6 +650,8 @@ fn main() {
         keyboard: None,
         at: None,
         press: None,
+        windows_known: false,
+        clicked: None,
         accent: (accent.0, accent.1, accent.2),
         // (over text the pointer is a text cursor everywhere: so it is here, and it tells the two ways apart)
         shape: if text.is_some() { Shape::Text } else { Shape::Crosshair },
@@ -628,15 +678,16 @@ fn main() {
         });
     }
     let _ = queue.roundtrip(&mut app);
+    // the windows are asked for meanwhile: where they are in the picture
+    let (found, windows) = channel();
+    std::thread::spawn(move || found.send(compositor_windows()));
     // capture every screen at once, before anything of ours is on it
     let names: Vec<String> = app.screens.iter().map(|s| s.name.clone()).collect();
     let shots: Vec<Option<Img>> = std::thread::scope(|sc| {
         names.iter().map(|n| sc.spawn(move || capture(n))).collect::<Vec<_>>().into_iter().map(|h| h.join().ok().flatten()).collect()
     });
-    let mut windows = compositor_windows();
     for (s, img) in app.screens.iter_mut().zip(shots) {
         s.img = img;
-        s.windows = windows.remove(&s.name).unwrap_or_default();
     }
     if app.screens.iter().all(|s| s.img.is_none()) {
         eprintln!("yggdrasil-shot: could not capture the screen (is grim installed?)");
@@ -671,11 +722,16 @@ fn main() {
     if seat.is_none() {
         eprintln!("yggdrasil-shot: no seat");
     }
-    while app.result.is_none() {
-        if queue.blocking_dispatch(&mut app).is_err() {
-            break;
+    let Ok(mut event_loop) = EventLoop::<App>::try_new() else { std::process::exit(1) };
+    let answered = event_loop.handle().insert_source(windows, move |event, _, app| {
+        if let Event::Msg(windows) = event {
+            app.windows_are(windows, &qh);
         }
+    });
+    if answered.is_err() || WaylandSource::new(conn.clone(), queue).insert(event_loop.handle()).is_err() {
+        std::process::exit(1);
     }
+    while app.result.is_none() && event_loop.dispatch(None, &mut app).is_ok() {}
     // away at once, then save (the picture is already taken)
     for s in &app.screens {
         if let Some(l) = &s.layer {

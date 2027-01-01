@@ -47,14 +47,19 @@ impl Desk {
         Some(Desk { comp, tool, way, dir, path })
     }
 
-    fn start(&self) -> App {
-        App::start_with(&self.comp, &self.tool, None, &[("PATH", &self.path)], &[self.way])
+    fn start(&self, env: &[(&str, &str)]) -> App {
+        App::start_with(&self.comp, &self.tool, None, &[&[("PATH", self.path.as_str())], env].concat(), &[self.way])
     }
 
     /// The tool with the frozen screen in sight.
     pub fn choosing(&self) -> App {
+        self.choosing_on(&[])
+    }
+
+    /// The same, with more variables for the tool.
+    pub fn choosing_on(&self, env: &[(&str, &str)]) -> App {
         let name = self.tool.file_name().unwrap().to_str().unwrap();
-        let mut app = self.start();
+        let mut app = self.start(env);
         wait_for(&self.comp, &mut app, 20, "the frozen screen", |c| layer(&c.layers(), name).is_some_and(|l| l.size.0 > 0));
         app
     }
@@ -76,7 +81,7 @@ impl Desk {
     }
 
     /// The size of the picture tesseract was given, and a point of it.
-    fn picture(&self) -> ((usize, usize), impl Fn(usize, usize) -> u8) {
+    pub fn picture(&self) -> ((usize, usize), impl Fn(usize, usize) -> u8) {
         let data = self.file("picture").expect("a picture for tesseract");
         let head: Vec<&[u8]> = data.splitn(4, |b| *b == b'\n').collect();
         assert_eq!((head[0], head[2]), (&b"P5"[..], &b"255"[..]), "a gray picture");
@@ -142,7 +147,7 @@ fn escape_reads_nothing_and_without_tesseract_agora_is_offered() {
     // a tesseract without a language: nothing is frozen, and the notification's button opens Agora at its page
     write_script(&d.dir.join("tesseract"), "#!/bin/sh\necho 'List of available languages (1):'\necho osd\n");
     std::fs::write(d.dir.join("answer"), "get\n").unwrap();
-    let mut app = d.start();
+    let mut app = d.start(&[]);
     assert_eq!(app.wait_exit(20), Some(1), "{}", app.log());
     assert!(d.words("said").contains("|get=Show in Agora|Text recognition is not installed|"), "{}", d.words("said"));
     d.comp.wait(10, "Agora", |_| d.file("shown").is_some());

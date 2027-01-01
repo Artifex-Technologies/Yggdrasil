@@ -12,6 +12,7 @@ mod a11y;
 mod addons;
 mod apps;
 mod appwatch;
+mod asks;
 mod assist;
 mod assistant;
 mod barkeys;
@@ -466,15 +467,6 @@ struct Assets {
     icons: paint::Icons,
 }
 
-/// Which screen does what (the compositor's screens, the tiling setting).
-#[derive(Clone, Debug, Default, PartialEq)]
-struct Layout {
-    tiling: Vec<String>,
-    /// Each enabled output's place in the global space, in logical pixels (name, x, y, width, height), for
-    /// placing the dock.
-    sizes: Vec<(String, i32, i32, u32, u32)>,
-}
-
 struct State {
     qh: QueueHandle<State>,
     conn: Connection,
@@ -495,12 +487,20 @@ struct State {
     /// What each bar and taskbar (by its `Surf::id`) had room for when it was last drawn, and what is behind its arrow.
     folds: HashMap<usize, barplan::Fold>,
     outputs: HashMap<u32, Out>,
-    layout: Layout,
-    /// The screens changed (a Wayland event) or the tiling file did: read the layout again before the next draw.
-    layout_stale: bool,
+    /// The screens that tile (the tiling setting).
+    tiling: Vec<String>,
+    /// The surfaces are made for the screens and settings there are; false: they are to be made anew.
+    built: bool,
+    /// What is asked of the compositor (asks.rs), and the questions that come up again and again: whether the screens are covered,
+    /// whether the pop-ups' corner is, and where the pointer is (`check_dock_peek`, `zones_follow`).
+    asks: asks::Asks<State>,
+    cover_asked: asks::Turn,
+    corner_asked: asks::Turn,
+    pointer_asked: asks::Turn,
+    /// The screen that had the focus when the compositor was last asked (`at_focus`).
+    in_use: Option<u32>,
     /// The main display chosen in Settings > Displays (None: the screen at the top left).
     main_choice: Option<yggdrasil_conf::display::MainDisplay>,
-    built_for: Option<Layout>,
     pointer_surface: Option<usize>,
     /// Screens where the focused window is full screen: the bar and the dock step aside there (own session only).
     covered: Vec<u32>,
@@ -646,7 +646,7 @@ struct State {
     toasts: notify::Toasts,
     /// A question's pop-up has only the time of any other now, and comes back after (`check_toasts`).
     toasts_pass: bool,
-    /// The pop-ups lie over a full-screen window (`over_full_screen`), and whether to look again: a window, a desktop or a screen
+    /// The pop-ups lie over a full-screen window (`look_under_toasts`), and whether to look again: a window, a desktop or a screen
     /// changed, or a question came.
     toasts_covered: bool,
     toasts_stale: bool,
@@ -801,27 +801,6 @@ fn user_name() -> String {
             first
         }
     }
-}
-
-/// The screens from the compositor (sizes in logical pixels) and the tiling setting. Which one is the main one is the panel's own
-/// choice (`State::main_output`).
-fn screens_layout(screens: &[yggdrasil_wm::Screen]) -> Layout {
-    let mut sizes: Vec<(String, i32, i32, u32, u32)> = screens
-        .iter()
-        .filter(|m| !m.disabled)
-        .map(|m| {
-            let scale = m.scale.unwrap_or(1.0).max(0.5);
-            let (w, h) = (m.width as f64, m.height as f64);
-            let (w, h) = if m.transform % 2 == 1 { (h, w) } else { (w, h) };
-            (m.name.clone(), m.x, m.y, (w / scale).round() as u32, (h / scale).round() as u32)
-        })
-        .collect();
-    sizes.sort_by_key(|s| (s.1, s.2));
-    Layout { tiling: yggdrasil_conf::tiling::outputs(), sizes }
-}
-
-fn read_layout() -> Layout {
-    screens_layout(&yggdrasil_wm::Desk::detect().map(|d| d.screens()).unwrap_or_default())
 }
 
 /// The Identify card's size (logical pixels).
@@ -1143,13 +1122,9 @@ impl State {
         }
     }
 
-    /// An output's place in the global space (x, y, width, height in logical pixels): from the compositor (xdg-output) when it says,
-    /// else from its list of screens (yggdrasil-wm).
+    /// An output's place in the global space (x, y, width, height in logical pixels), once the compositor has said it (xdg-output).
     fn area_of(&self, output: u32) -> Option<(i32, i32, u32, u32)> {
-        let o = self.outputs.get(&output)?;
-        o.logical
-            .filter(|(_, _, w, h)| *w > 0 && *h > 0)
-            .or_else(|| self.layout.sizes.iter().find(|(n, ..)| *n == o.name).map(|(_, x, y, w, h)| (*x, *y, *w, *h)))
+        self.outputs.get(&output)?.logical.filter(|(_, _, w, h)| *w > 0 && *h > 0)
     }
 
     /// The main display: the monitor chosen in Settings > Displays when it is connected, else the screen at the top left of the
@@ -1171,7 +1146,7 @@ impl State {
     /// Which output the dock goes on: the main display unless it is a tiling one.
     fn dock_output(&self) -> Option<u32> {
         let ready = || self.outputs.iter().filter(|(_, o)| o.ready && !o.name.is_empty());
-        let is_tiling = |o: &Out| self.layout.tiling.contains(&o.name);
+        let is_tiling = |o: &Out| self.tiling.contains(&o.name);
         let main = self.main_output();
         ready()
             .find(|(k, o)| Some(**k) == main && !is_tiling(o))
@@ -1180,12 +1155,13 @@ impl State {
             .map(|(k, _)| *k)
     }
 
-    /// In Yggdrasil's own session, the screens whose focused window is full screen (a game, a video). The bar and the dock are
-    /// taken away there while it is: any surface above a full-screen window, even one it hides, can make a compositor draw every
-    /// frame itself instead of handing the game's frames straight to the monitor (more input delay).
-    fn covered_outputs(&self) -> Vec<u32> {
+    /// Looks for the screens whose focused window is full screen (a game, a video), in Yggdrasil's own session. The bar and the dock
+    /// are taken away there while it is: any surface above a full-screen window, even one it hides, can make a compositor draw every
+    /// frame itself instead of handing the game's frames straight to the monitor (more input delay). What only the compositor knows
+    /// is asked, and until it has answered everything stays as it is.
+    fn look_for_covered(&mut self) {
         if !yggdrasil_conf::own_session() {
-            return vec![];
+            return self.cover(vec![]);
         }
         let full: Vec<&Win> = self.model.wins.iter().filter(|w| w.fills_the_screen()).collect();
         let mut keys: Vec<u32> = full
@@ -1195,20 +1171,56 @@ impl State {
             .collect();
         // the compositor's window list does not say which screen a window is on (no output_enter): the focused window is on the
         // focused screen
-        if full.iter().any(|w| w.outputs.is_empty()) {
-            if let Some(name) = wm::focused_monitor() {
-                keys.extend(self.outputs.iter().filter(|(_, o)| o.name == name).map(|(k, _)| *k));
-            }
+        let mut focused = full.iter().any(|w| w.outputs.is_empty());
+        if let Some(only) = self.only_output().filter(|_| focused) {
+            keys.push(only);
+            focused = false;
         }
         // no window has the focus: a menu or list of the panel's own has it, or just gave it back. What was covered still is while
         // the window in front there is full screen
+        let mut places = vec![];
         if !self.model.wins.iter().any(Win::active) {
-            let middle = |k| self.area_of(k).map(|(x, y, w, h)| (x + w as i32 / 2, y + h as i32 / 2));
-            keys.extend(self.covered.iter().filter(|k| middle(**k).and_then(wm::full_screen_at).unwrap_or(false)));
+            let middle = |k: &u32| self.area_of(*k).map(|(x, y, w, h)| (*k, (x + w as i32 / 2, y + h as i32 / 2)));
+            places = self.covered.iter().filter_map(middle).collect();
         }
-        keys.sort_unstable();
-        keys.dedup();
-        keys
+        if !focused && places.is_empty() {
+            self.cover_asked.late();
+            return self.cover(keys);
+        }
+        if !self.cover_asked.go() {
+            return;
+        }
+        let question = move || {
+            let full: Vec<_> = places.into_iter().map(|(k, at)| (k, wm::full_screen_at(at))).collect();
+            (focused.then(wm::focused_monitor), full)
+        };
+        self.asks.ask(question, move |st, (name, full)| {
+            if st.cover_asked.back() {
+                return st.check_covered();
+            }
+            // (where there was no answer, it stays as it was)
+            match name {
+                Some(Some(name)) => keys.extend(st.outputs.iter().filter(|(_, o)| o.name == name).map(|(k, _)| *k)),
+                Some(None) => keys.extend(&st.covered),
+                None => {}
+            }
+            keys.extend(full.iter().filter(|(_, full)| full.unwrap_or(true)).map(|(k, _)| *k));
+            st.cover(keys);
+        });
+    }
+
+    /// These screens are covered. An open list of the kept notifications stays until it is closed, which looks here again: over a
+    /// full-screen window it is where a question is answered (to make the bar and the dock come or go everything is made anew).
+    fn cover(&mut self, mut now: Vec<u32>) {
+        now.sort_unstable();
+        now.dedup();
+        if now == self.covered || self.list_open() && self.built {
+            return;
+        }
+        let names: Vec<&str> = now.iter().filter_map(|k| self.outputs.get(k)).map(|o| o.name.as_str()).collect();
+        eprintln!("yggdrasil-panel: full-screen window focused on {names:?}: the bar and the dock step aside there");
+        self.covered = now;
+        self.built = false;
     }
 
     /// Every tenth of a second while the dock's screen has a full-screen window in front: the pointer pushed against the
@@ -1222,6 +1234,23 @@ impl State {
     /// opened is open.
     fn check_dock_peek(&mut self) {
         let Some(out) = self.dock_output() else { return };
+        if self.peeks(out).is_none() {
+            if self.dock_peek.take().is_some() {
+                self.glide = None;
+                self.built = false;
+            }
+        } else if self.pointer_asked.go() {
+            self.asks.ask(zones::cursor, |st, cursor| {
+                st.pointer_asked.back();
+                if let (Some(cursor), Some(out)) = (cursor, st.dock_output()) {
+                    st.peek_at(out, cursor);
+                }
+            });
+        }
+    }
+
+    /// The edge the dock or taskbar of this screen comes out from while it hides, and how near to it the pointer keeps it out.
+    fn peeks(&self, out: u32) -> Option<(TaskbarEdge, f32)> {
         let c = &self.model.conf;
         let (active, edge, reach) = if self.windows_layout() {
             (c.taskbar_autohide && !self.covered.contains(&out), c.taskbar_edge, taskbar::thickness(c) as f32 + 24.0)
@@ -1232,16 +1261,12 @@ impl State {
                 dock::thickness(c.dock_icon) as f32 + dock::rise(c.dock_icon, shell::dock_grow(c)) + c.dock_gap as f32 + 24.0,
             )
         };
-        if !active {
-            if self.dock_peek.take().is_some() {
-                self.glide = None;
-                self.built_for = None;
-            }
-            return;
-        }
-        let Some(name) = self.outputs.get(&out).map(|o| o.name.clone()) else { return };
-        let Some(&(_, x, y, w, h)) = self.layout.sizes.iter().find(|s| s.0 == name) else { return };
-        let Some(cursor) = zones::cursor() else { return };
+        active.then_some((edge, reach))
+    }
+
+    /// The pointer is there (`check_dock_peek`).
+    fn peek_at(&mut self, out: u32, cursor: (f64, f64)) {
+        let (Some((edge, reach)), Some((x, y, w, h))) = (self.peeks(out), self.area_of(out)) else { return };
         let peeking = self.dock_peek.is_some();
         let want = shell::dock_peeks(edge, (x as f32, y as f32, w as f32, h as f32), reach, (cursor.0 as f32, cursor.1 as f32), peeking)
             || (peeking && self.keys.is_some())
@@ -1278,7 +1303,7 @@ impl State {
     /// The auto-hidden taskbar or dock comes out (`to`: `dock_peek`) or goes: the surfaces are made anew, but for the pop-ups.
     fn peek(&mut self, to: Option<(u32, Option<Instant>)>) {
         self.slides_out(to);
-        self.only_peek = self.built_for.take().is_some();
+        self.only_peek = std::mem::take(&mut self.built);
     }
 
     /// `dock_peek` is `to` for the surfaces made next: what comes out slides out.
@@ -1394,17 +1419,35 @@ impl State {
         }
     }
 
-    /// Whether the pop-ups lie over a full-screen window: the one in front in their corner is full screen. Their own screen counts,
-    /// whichever has the keyboard. The panel's list does not say where a window is, so the compositor is asked, but only while a
-    /// question waits and a window is full screen.
-    fn over_full_screen(&self) -> bool {
+    /// The middle of the pop-ups' corner, when a full-screen window may lie under them: a question waits and a window is full screen.
+    fn toasts_middle(&self) -> Option<(i32, i32)> {
         if !self.model.notifs.waits() || !self.model.wins.iter().any(Win::full_screen) {
-            return false;
+            return None;
         }
-        let Some((x, y, w, h)) = self.dock_output().and_then(|o| self.area_of(o)) else { return false };
+        let (x, y, w, h) = self.dock_output().and_then(|o| self.area_of(o))?;
         let (cw, ch) = self.zoomed(notify::TOAST_W, notify::CORNER_H as u32);
-        let middle = (x + w as i32 - TOAST_MARGIN - cw as i32 / 2, y + h as i32 - TOAST_MARGIN - ch as i32 / 2);
-        wm::full_screen_at(middle).unwrap_or_else(|| self.full_screen())
+        Some((x + w as i32 - TOAST_MARGIN - cw as i32 / 2, y + h as i32 - TOAST_MARGIN - ch as i32 / 2))
+    }
+
+    /// Looks whether the pop-ups lie over a full-screen window: the one in front in their corner is full screen. Their own screen
+    /// counts, whichever has the keyboard. The panel's list does not say where a window is, so the compositor is asked.
+    fn look_under_toasts(&mut self) {
+        let Some(middle) = self.toasts_middle() else {
+            self.corner_asked.late();
+            self.toasts_covered = false;
+            return;
+        };
+        if self.corner_asked.go() {
+            self.asks.ask(
+                move || wm::full_screen_at(middle),
+                |st, full| {
+                    st.toasts_stale |= st.corner_asked.back();
+                    if !st.toasts_stale {
+                        st.toasts_covered = full.unwrap_or_else(|| st.full_screen());
+                    }
+                },
+            );
+        }
     }
 
     /// Whether something of the panel's own is open in the pop-ups' corner (`corner_taken`).
@@ -1491,7 +1534,7 @@ impl State {
     /// changed, the questions on screen go if they had their ordinary time, or the ones that had it come back.
     fn check_toasts(&mut self) {
         if std::mem::take(&mut self.toasts_stale) {
-            self.toasts_covered = self.over_full_screen();
+            self.look_under_toasts();
         }
         let Some(taken) = self.corner_taken() else { return };
         let pass = taken || self.toasts_covered;
@@ -1508,18 +1551,7 @@ impl State {
         if self.quiet() {
             self.hush_toasts();
         }
-        // an open list of the kept notifications stays until it is closed, which looks here again: over a full-screen window it is
-        // where a question is answered (to make the bar and the dock come or go everything is made anew)
-        if self.list_open() && self.built_for.is_some() {
-            return;
-        }
-        let now = self.covered_outputs();
-        if now != self.covered {
-            let names: Vec<&str> = now.iter().filter_map(|k| self.outputs.get(k)).map(|o| o.name.as_str()).collect();
-            eprintln!("yggdrasil-panel: full-screen window focused on {names:?}: the bar and the dock step aside there");
-            self.covered = now;
-            self.built_for = None;
-        }
+        self.look_for_covered();
     }
 
     /// The Windows-style layout (Settings > Appearance > Layout): the taskbar instead of the bar and the dock.
@@ -1527,14 +1559,19 @@ impl State {
         self.model.conf.layout == DesktopLayout::Windows
     }
 
+    /// Whether there is a screen to make surfaces for; at the start, whether all of them are known.
+    fn screens_known(&self) -> bool {
+        self.outputs.values().any(|o| o.ready && !o.name.is_empty()) && (!self.surfs.is_empty() || self.outputs.values().all(|o| o.ready))
+    }
+
     /// Make the surfaces match the screens and the layout: a bar on each and the dock on one, or (the Windows-style layout) the
     /// taskbar on the main display and no bar.
     fn build_surfaces(&mut self) {
-        let ready: Vec<(u32, String)> =
-            self.outputs.iter().filter(|(_, o)| o.ready && !o.name.is_empty()).map(|(k, o)| (*k, o.name.clone())).collect();
-        if ready.is_empty() || self.outputs.values().any(|o| !o.ready) && self.surfs.is_empty() && ready.len() < self.outputs.len() {
+        if !self.screens_known() {
             return;
         }
+        let ready: Vec<(u32, String)> =
+            self.outputs.iter().filter(|(_, o)| o.ready && !o.name.is_empty()).map(|(k, o)| (*k, o.name.clone())).collect();
         // the pop-ups stay as they are, where they are, when only the taskbar comes or goes beside them (a dock that comes over a
         // full-screen window can lie over them)
         let stay = std::mem::take(&mut self.only_peek) && self.covered.is_empty();
@@ -1561,7 +1598,7 @@ impl State {
             self.walls.forget();
         }
         for (key, name) in sorted {
-            let slim = self.layout.tiling.contains(&name);
+            let slim = self.tiling.contains(&name);
             if own_wall {
                 self.add_wallpaper(key);
             }
@@ -1604,7 +1641,7 @@ impl State {
         // the pop-ups still up went with the other surfaces (a question asked over a game is there when I leave the game, YGG-320),
         // and one can have come before the first screen was known, at sign-in
         self.sync_toasts();
-        self.built_for = Some(self.layout.clone());
+        self.built = true;
     }
 
     /// The wallpaper: a layer-shell surface on the background layer that fills the screen, drawn from the picture in
@@ -2753,7 +2790,11 @@ impl State {
         if !self.finder_taps.tap(Instant::now()) || !yggdrasil_conf::tools::ToolsConf::load().find_mouse {
             return;
         }
-        let Some((name, x, y)) = finder::locate() else { return };
+        self.asks.ask(finder::locate, |st, at| at.into_iter().for_each(|at| st.show_finder(at)));
+    }
+
+    /// The spotlight on the pointer, which is there on the screen of this name.
+    fn show_finder(&mut self, (name, x, y): (String, f32, f32)) {
         let Some(output) = self.outputs.iter().find(|(_, o)| o.name == name).map(|(k, _)| *k) else { return };
         self.finder = Some(finder::Spot { x, y, start: Instant::now() });
         // a new spotlight replaces one still showing (on whichever screen)
@@ -2778,8 +2819,16 @@ impl State {
             self.close_cheat();
             return;
         }
-        let Some(output) = self.focused_output().or_else(|| self.dock_output()) else { return };
-        self.cheat = Some(cheatsheet::load());
+        self.at_focus(|st| st.asks.ask(cheatsheet::load, State::show_shortcuts));
+    }
+
+    fn show_shortcuts(&mut self, list: Vec<yggdrasil_conf::shortcuts::Shortcut>) {
+        // (asked for twice before the compositor answered)
+        if self.cheat.is_some() {
+            return;
+        }
+        let Some(output) = self.screen_in_use() else { return };
+        self.cheat = Some(list);
         self.add_overlay(output, Kind::Cheat, "yggdrasil-shortcuts", true);
         self.dirty = true;
     }
@@ -2966,16 +3015,35 @@ impl State {
 
     /// Log out, restart or shut down after a countdown (Yggdrasil's own session).
     fn start_confirm(&mut self, act: shell::PowerAct) {
-        self.confirm = Some(confirm::Confirm::new(act));
-        self.confirm_at = Instant::now();
-        self.add_confirm_surface();
-        self.dirty = true;
+        // (it counts from when it is there to be seen)
+        self.at_focus(move |st| {
+            st.confirm = Some(confirm::Confirm::new(act));
+            st.confirm_at = Instant::now();
+            st.add_confirm_surface();
+            st.dirty = true;
+        });
     }
 
-    /// The screen that has the focus (the compositor says which); None when it cannot be asked.
-    fn focused_output(&self) -> Option<u32> {
-        let name = wm::focused_monitor()?;
-        self.outputs.iter().find(|(_, o)| o.name == name).map(|(k, _)| *k)
+    /// The screen, when there is one alone.
+    fn only_output(&self) -> Option<u32> {
+        self.outputs.keys().next().copied().filter(|_| self.outputs.len() == 1)
+    }
+
+    /// Does `then` once it is known which screen has the focus (`screen_in_use`): with more than one the compositor is asked.
+    fn at_focus(&mut self, then: impl FnOnce(&mut State) + Send + 'static) {
+        if let Some(only) = self.only_output() {
+            self.in_use = Some(only);
+            return then(self);
+        }
+        self.asks.ask(wm::focused_monitor, |st, name| {
+            st.in_use = st.outputs.iter().find(|(_, o)| Some(&o.name) == name.as_ref()).map(|(k, _)| *k);
+            then(st);
+        });
+    }
+
+    /// The screen that had the focus when that was last asked, else the dock's.
+    fn screen_in_use(&self) -> Option<u32> {
+        self.in_use.filter(|k| self.outputs.contains_key(k)).or_else(|| self.dock_output())
     }
 
     /// The countdown card: in the middle of the focused screen (the dock's when unknown), above everything, with the keyboard.
@@ -2983,7 +3051,7 @@ impl State {
         if self.surfs.iter().any(|s| s.kind == Kind::Confirm) {
             return;
         }
-        let Some(output) = self.focused_output().or_else(|| self.dock_output()) else { return };
+        let Some(output) = self.screen_in_use() else { return };
         let Some(out) = self.outputs.get(&output) else { return };
         let id = self.next_surf;
         self.next_surf += 1;
@@ -3101,10 +3169,10 @@ impl State {
                 {
                     // the wallpaper surface comes or goes, the dock or the taskbar moves to another edge, or the bar and the dock
                     // make way for the taskbar (or the other way round)
-                    self.built_for = None;
+                    self.built = false;
                 }
                 // (surfaces that are made anew have the new size: asked for by a taskbar still at its old edge, it would be a mistake)
-                if self.built_for.is_some() && paint::zoom(&self.model.conf) != paint::zoom(&old) {
+                if self.built && paint::zoom(&self.model.conf) != paint::zoom(&old) {
                     self.rezoom();
                 }
                 if self.model.conf.own_wallpaper != old.own_wallpaper {
@@ -3173,11 +3241,17 @@ impl State {
                 if c != self.main_choice {
                     hand_main_display_to_login_screen(c.as_ref());
                     self.main_choice = c;
-                    self.built_for = None;
+                    self.built = false;
                 }
             }
             // Settings > Displays: the screens that tile
-            "tiling" => self.layout_stale = true,
+            "tiling" => {
+                let tiling = yggdrasil_conf::tiling::outputs();
+                if tiling != self.tiling {
+                    self.tiling = tiling;
+                    self.built = false;
+                }
+            }
             // the wallpaper chosen (here, in Settings, or by the slideshow)
             "wallpaper" => {
                 if yggdrasil_conf::wallpaper() != self.slide_set {
@@ -3254,7 +3328,7 @@ impl State {
         }
         let drawn_here = self.model.conf.own_wallpaper || yggdrasil_conf::own_session();
         if drawn_here && cur.is_some() != self.surfs.iter().any(|s| s.kind == Kind::Wallpaper) {
-            self.built_for = None;
+            self.built = false;
         }
         self.model.fylgja.wall_current = cur;
         self.dirty = true;
@@ -3630,7 +3704,7 @@ impl State {
     /// The parts the keyboard goes to, in this order: the pop-ups, the dock or taskbar, and the bar, on the screen that is in use
     /// where there are several.
     fn keys_parts(&self) -> Vec<usize> {
-        let here = self.focused_output().or_else(|| self.dock_output());
+        let here = self.screen_in_use();
         let find = |of: fn(Kind) -> bool| {
             let all = || self.surfs.iter().enumerate().filter(|(_, s)| of(s.kind));
             all().find(|(_, s)| Some(s.output) == here).or_else(|| all().next()).map(|(i, _)| i)
@@ -3644,7 +3718,16 @@ impl State {
     fn keys_start(&mut self) {
         if self.keys_at().is_some() {
             self.keys_part(false);
-            return;
+        } else {
+            self.at_focus(State::keys_first);
+        }
+    }
+
+    /// The keyboard goes to the first part there is.
+    fn keys_first(&mut self) {
+        // (asked for twice before the compositor answered)
+        if self.keys_at().is_some() {
+            return self.keys_part(false);
         }
         if self.popup.is_some() {
             self.close_popup();
@@ -3755,11 +3838,18 @@ impl State {
     fn keys_press(&mut self, i: usize, on: Option<Action>, menu: bool, at: Instant) {
         let Some(h) = on.and_then(|on| self.surfs[i].hits.iter().position(|h| h.action == on)) else { return };
         let hit = self.surfs[i].hits[h].clone();
-        // a question takes a key as it takes a click: only once it could be read where it is
-        if notify::toast_part(&hit.action).is_some_and(|part| !self.takes(i, &part, at)) {
+        let out = self.surfs[i].output;
+        // a question takes a key as it takes a click: only once it could be read where it is (and it has no menu)
+        if let Some(part) = notify::toast_part(&hit.action) {
+            if !menu {
+                self.if_taken(i, &part, at, move |st| {
+                    st.keys_end();
+                    st.click_output = Some(out);
+                    st.click(hit.action);
+                });
+            }
             return;
         }
-        let out = self.surfs[i].output;
         let along = (hit.rect.0 + hit.rect.2 / 2.0) / self.scale_of(&self.surfs[i]);
         let app = self.dock_item_at(i, Some(h));
         if menu && app.is_none() && !matches!(hit.action, Action::Workspace(_) | Action::Desktops | Action::Tray(_)) {
@@ -3817,9 +3907,14 @@ impl State {
         match key {
             // as a press on a button (`takes`): not to a question that only just became another one, and the text stays
             28 | 96 => {
-                let toasts = self.surfs.iter().position(|s| s.kind == Kind::Toast);
-                if toasts.is_some_and(|i| self.takes(i, &notify::NAct::Row(id), at)) {
-                    self.reply_send(id);
+                let text = self.reply.as_ref().map(|r| r.text.clone());
+                if let Some(i) = self.surfs.iter().position(|s| s.kind == Kind::Toast) {
+                    self.if_taken(i, &notify::NAct::Row(id), at, move |st| {
+                        // (not what was typed after the key)
+                        if st.reply.as_ref().map(|r| &r.text) == text.as_ref() {
+                            st.reply_send(id);
+                        }
+                    });
                 }
             }
             1 => self.reply_leave(),
@@ -3933,11 +4028,12 @@ impl State {
             }
             RowAct::Choose(key, id) if key.starts_with("ws:") => {
                 self.close_popup();
-                if let Some(d) = key["ws:".len()..].parse::<usize>().ok().and_then(|i| self.model.status.desktops.get(i)).cloned() {
+                let all = self.model.status.desktops.clone();
+                if let Some(d) = key["ws:".len()..].parse::<usize>().ok().and_then(|i| all.get(i)).cloned() {
                     match id {
-                        1 => wm::show_desktop(&d.id),
+                        1 => self.asks.tell(move || wm::show_desktop(&d.id)),
                         // its windows move to the desktop before it
-                        2 => wm::remove_desktop(&d.id, &self.model.status.desktops),
+                        2 => self.asks.tell(move || wm::remove_desktop(&d.id, &all)),
                         _ => {}
                     }
                 }
@@ -4245,9 +4341,20 @@ impl State {
                 return false;
             }
             1 => self.model.notifs.go(id, notify::On::Reply),
-            28 | 96 if self.shows(&notify::NAct::Send(id), at) => self.list_send(id),
-            // (out of sight: the list shows it first)
-            28 | 96 => _ = self.model.notifs.type_reply(id),
+            28 | 96 => {
+                let text = self.model.notifs.reply.as_ref().map(|r| r.text.clone());
+                let sent = self.if_shown(&notify::NAct::Send(id), at, move |st| {
+                    // (not what was typed after the key)
+                    if st.model.notifs.reply.as_ref().map(|r| &r.text) == text.as_ref() {
+                        st.list_send(id);
+                        st.dirty = true;
+                    }
+                });
+                if !sent {
+                    // (out of sight: the list shows it first)
+                    self.model.notifs.type_reply(id);
+                }
+            }
             _ => {
                 let typed = self.xkb.as_ref().map(|x| x.key_get_utf8(xkb::Keycode::new(key + 8))).unwrap_or_default();
                 if let Some(r) = &mut self.model.notifs.reply {
@@ -4493,7 +4600,7 @@ impl State {
         let before = self.model.conf.taskbar_edge;
         self.change_conf(f);
         if self.model.conf.taskbar_edge != before {
-            self.built_for = None;
+            self.built = false;
         }
         self.dirty = true;
     }
@@ -5016,10 +5123,22 @@ impl State {
             }
             return;
         }
-        let Some(sess) = zones::begin(mode) else {
-            zones::note("no window in front to place");
+        self.asks.ask(
+            move || zones::begin(mode),
+            |st, sheet| match sheet {
+                Some(sess) => st.zones_sheet(sess),
+                None => zones::note("no window in front to place"),
+            },
+        );
+    }
+
+    /// The sheet for this window.
+    fn zones_sheet(&mut self, sess: zones::Session) {
+        let mode = sess.mode;
+        // (asked for twice before the compositor answered, or dropped since)
+        if matches!(self.popup, Some(Popup { kind: PopupKind::Zones(_), .. })) || mode == zones::Mode::Drag && !self.zone_spotter.held() {
             return;
-        };
+        }
         zones::note(&format!("sheet open ({mode:?}) for {} on {}", sess.address, sess.monitor.name));
         if self.popup.is_some() {
             self.close_popup();
@@ -5033,8 +5152,28 @@ impl State {
     /// button's release, `zones_button_seen`). The sheet shows that zone, not the pointer, so it is drawn again only when the
     /// pointer goes to another zone (it was drawn, with the bar and the dock, on every tick the pointer moved).
     fn zones_follow(&mut self) {
+        if self.pointer_asked.go() {
+            self.asks.ask(zones::cursor, |st, at| {
+                st.pointer_asked.back();
+                at.into_iter().for_each(|at| st.zones_light(at));
+            });
+        }
+    }
+
+    /// The sheet, while a window is dragged over it.
+    fn dragged_over(&self) -> Option<&zones::Session> {
+        match &self.popup {
+            Some(Popup { kind: PopupKind::Zones(z), .. }) if z.mode == zones::Mode::Drag => Some(z),
+            _ => None,
+        }
+    }
+
+    /// The pointer is there while a window is dragged over the sheet.
+    fn zones_light(&mut self, g: (f64, f64)) {
         let Some(Popup { kind: PopupKind::Zones(z), .. }) = &mut self.popup else { return };
-        let Some(g) = zones::cursor() else { return };
+        if z.mode != zones::Mode::Drag {
+            return;
+        }
         let p = zones::to_surface(z, g);
         let hover = zones::hit_at(&self.zone_hits, p);
         if z.pointer != Some(p) {
@@ -5059,14 +5198,16 @@ impl State {
         if self.zone_spotter.held() {
             return;
         }
-        let Some(Popup { kind: PopupKind::Zones(z), .. }) = &self.popup else { return };
-        if z.mode != zones::Mode::Drag {
+        if self.dragged_over().is_none() {
             return;
         }
         // where the pointer is as the button comes up (the last 30 ms tick may have seen it a zone away)
-        let hover = zones::cursor().map(|g| zones::hit_at(&self.zone_hits, zones::to_surface(z, g))).unwrap_or(z.hover);
-        zones::note(&format!("drop seen by the panel: the left button came up over {hover:?}"));
-        self.zones_dropped(hover);
+        self.asks.ask(zones::cursor, |st, at| {
+            let Some(z) = st.dragged_over() else { return };
+            let hover = at.map(|g| zones::hit_at(&st.zone_hits, zones::to_surface(z, g))).unwrap_or(z.hover);
+            zones::note(&format!("drop seen by the panel: the left button came up over {hover:?}"));
+            st.zones_dropped(hover);
+        });
     }
 
     /// The drag ended (the button came up): the window goes to the zone it was let go over, if any, then Snap Assist.
@@ -5084,7 +5225,7 @@ impl State {
     /// layout's other zones are offered to the other windows on that screen (Snap Assist).
     fn zones_placed(&mut self, z: zones::Session, hit: (usize, usize), wait: Duration) {
         let zz = z.clone();
-        std::thread::spawn(move || {
+        self.asks.tell(move || {
             std::thread::sleep(wait);
             zones::apply(&zz, hit);
         });
@@ -5094,26 +5235,29 @@ impl State {
             self.assist_after = Some((z, hit, Instant::now() + Duration::from_millis(350)));
             return;
         }
-        self.assist_open(&z, hit);
+        self.assist_open(z, hit);
     }
 
     /// Snap Assist for the zones left in `z`'s layout after `hit`, if there are windows to offer.
-    fn assist_open(&mut self, z: &zones::Session, hit: (usize, usize)) {
-        if let Some(a) = assist::begin(z, hit) {
-            if self.popup.is_some() {
-                self.close_popup();
-            }
-            self.click_output = self.outputs.iter().find(|(_, o)| o.name == a.monitor.name).map(|(k, _)| *k);
-            self.toggle_popup(PopupKind::Assist(a));
-            self.dirty = true;
-        }
+    fn assist_open(&mut self, z: zones::Session, hit: (usize, usize)) {
+        self.asks.ask(
+            move || assist::begin(&z, hit),
+            |st, offer| {
+                // (not in place of something opened meanwhile)
+                if let Some(a) = offer.filter(|_| st.popup.is_none()) {
+                    st.click_output = st.outputs.iter().find(|(_, o)| o.name == a.monitor.name).map(|(k, _)| *k);
+                    st.toggle_popup(PopupKind::Assist(a));
+                    st.dirty = true;
+                }
+            },
+        );
     }
 
     /// Snap Assist: window `w` goes into the zone whose turn it is; the overlay closes when nothing is left to offer.
     fn assist_take(&mut self, w: usize) {
         let Some(Popup { kind: PopupKind::Assist(a), .. }) = &mut self.popup else { return };
         let Some(((address, rect), more)) = a.take(w) else { return };
-        std::thread::spawn(move || zones::place(&address, rect));
+        self.asks.tell(move || zones::place(&address, rect));
         if !more {
             self.close_popup();
         }
@@ -5371,14 +5515,24 @@ impl State {
             }
             ListKey::Press(id, On::Caret) => self.notif_act(NAct::Whole(id)),
             // a button that is out of sight, or only just came there, is not pressed: the list shows it, with the keyboard on it
-            ListKey::Press(id, on @ On::Button(i)) if !self.shows(&NAct::Button(id, i), at) => self.model.notifs.go(id, on),
-            ListKey::Press(id, On::Reply) => self.notif_act(NAct::Reply(id)),
-            // answered: the keyboard goes back to the title, not on to the next question, so Enter pressed twice answers one
-            ListKey::Press(id, On::Button(i)) => {
-                self.model.notifs.focus = None;
-                title = Some(fylgja::NOTIFS);
-                self.notif_act(NAct::Button(id, i));
+            ListKey::Press(id, on @ On::Button(i)) => {
+                self.model.notifs.go(id, on);
+                if let Some(Popup { kind: PopupKind::Fylgja(st), .. }) = &mut self.popup {
+                    st.focus = None;
+                }
+                self.if_shown(&NAct::Button(id, i), at, move |st| {
+                    // answered: the keyboard goes back to the title, not on to the next question, so Enter pressed twice answers one
+                    st.model.notifs.focus = None;
+                    if let Some(Popup { kind: PopupKind::Fylgja(st), .. }) = &mut st.popup {
+                        st.focus = Some(fylgja::NOTIFS);
+                    }
+                    st.notif_act(NAct::Button(id, i));
+                    st.dirty = true;
+                });
+                self.dirty = true;
+                return true;
             }
+            ListKey::Press(id, On::Reply) => self.notif_act(NAct::Reply(id)),
             ListKey::Leave => {
                 self.model.notifs.leave();
                 title = Some(fylgja::NOTIFS);
@@ -5438,8 +5592,10 @@ impl State {
                 None
             }
             Go::Press => {
-                if let Some(act) = on.filter(|a| !matches!(a, CAct::N(a) if !self.shows(a, at))) {
-                    self.centre_act(act);
+                match on {
+                    Some(CAct::N(a)) => _ = self.if_shown(&a.clone(), at, move |st| st.notif_act(a)),
+                    Some(act) => self.centre_act(act),
+                    None => {}
                 }
                 return true;
             }
@@ -5461,17 +5617,18 @@ impl State {
         let Some(n) = self.model.notifs.get(id) else { return false };
         let act = if on == On::Fold { NAct::ClearGroup(n.group_key()) } else { NAct::Dismiss(id) };
         let list = self.surfs.iter().position(|s| s.kind == Kind::Popup);
-        if (on != On::Fold && n.asks.is_some()) || !list.is_some_and(|i| self.takes(i, &act, at)) {
-            return true;
+        if let Some(i) = list.filter(|_| on == On::Fold || n.asks.is_none()) {
+            self.if_taken(i, &act.clone(), at, |st| {
+                let row = st.model.notifs.row().unwrap_or(0);
+                st.notif_act(act);
+                if !st.model.notifs.fall(row) {
+                    if let Some(Popup { kind: PopupKind::Centre(st), .. }) = &mut st.popup {
+                        st.on = Some(centre::CAct::N(NAct::ToggleDnd));
+                    }
+                }
+                st.dirty = true;
+            });
         }
-        let row = self.model.notifs.row().unwrap_or(0);
-        self.notif_act(act);
-        if !self.model.notifs.fall(row) {
-            if let Some(Popup { kind: PopupKind::Centre(st), .. }) = &mut self.popup {
-                st.on = Some(centre::CAct::N(NAct::ToggleDnd));
-            }
-        }
-        self.dirty = true;
         true
     }
 
@@ -5515,29 +5672,71 @@ impl State {
         }
     }
 
-    /// Whether the open list draws this button, and a press at `at` on it counts (`notify::Seen`). None does while a question that is
-    /// gone is still in the picture: the next one takes its place, and that picture may wait for the screen or for a buffer.
-    fn shows(&self, button: &notify::NAct, at: Instant) -> bool {
-        let list = self.surfs.iter().position(|s| s.kind == Kind::Popup && s.seen.all_wait(&self.model.notifs));
-        self.list_hits().iter().any(|(_, a)| a == button) && list.is_some_and(|i| self.takes(i, button, at))
+    /// Does `then` for a press at `at` on this button of the open list, if the list draws it and the press counts (`if_taken`). None
+    /// does while a question that is gone is still in the picture: the next one takes its place, and that picture may wait for the
+    /// screen or for a buffer.
+    fn if_shown(&mut self, button: &notify::NAct, at: Instant, then: impl FnOnce(&mut State) + Send + 'static) -> bool {
+        let list = |st: &State| st.surfs.iter().position(|s| s.kind == Kind::Popup && s.seen.all_wait(&st.model.notifs));
+        let drawn = self.list_hits().iter().any(|(_, a)| a == button);
+        list(self).filter(|_| drawn).is_some_and(|i| {
+            self.if_taken(i, button, at, move |st| {
+                // (one pressed before it may have been answered since)
+                if list(st).is_some() {
+                    then(st);
+                }
+            })
+        })
+    }
+
+    /// Does `then` for a press made at `at` on this part of a notification on surface `i`, if it counts (`takes`); false when it is
+    /// known at once that it does not. On a question it may depend on how long the screen shows the desktop: then the compositor is
+    /// asked, and the press counts or not once it has answered, if that is not too late (`PRESS_WAITS`).
+    fn if_taken(&mut self, i: usize, part: &notify::NAct, at: Instant, then: impl FnOnce(&mut State) + Send + 'static) -> bool {
+        let asks = std::cell::Cell::new(false);
+        let may = self.takes(i, part, at, || {
+            asks.set(true);
+            None
+        });
+        if !may || !asks.get() {
+            if may {
+                then(self);
+            }
+            return may;
+        }
+        let (surf, part, there) = (self.surfs[i].id, part.clone(), self.model.notifs.ids().collect::<Vec<_>>());
+        let screen = self.outputs.get(&self.surfs[i].output).map(|o| o.name.clone()).unwrap_or_default();
+        let on = part.question();
+        self.model.notifs.pressed.extend(on);
+        self.asks.ask(
+            move || wm::shown_since(&screen),
+            move |st, since| {
+                let pressed = &mut st.model.notifs.pressed;
+                pressed.iter().position(|id| Some(*id) == on).map(|i| pressed.remove(i));
+                let Some(i) = st.surfs.iter().position(|s| s.id == surf) else { return };
+                let same = notify::pressed_on(&part, &there, &st.model.notifs);
+                if same && at.elapsed() < PRESS_WAITS && st.takes(i, &part, at, || since) {
+                    then(st);
+                }
+            },
+        );
+        true
     }
 
     /// Whether surface `i` takes a press made at `at` on this part of a notification: on a question it does once it has been there to
     /// be read, on a screen that shows it (`notify::Seen`), and while nothing of the panel's own lies over any of it (some of that
-    /// takes no clicks: they go through it).
-    fn takes(&self, i: usize, part: &notify::NAct, at: Instant) -> bool {
+    /// takes no clicks: they go through it). `screen`: since when the screen shows the desktop (None: not known).
+    fn takes(&self, i: usize, part: &notify::NAct, at: Instant, screen: impl Fn() -> Option<Instant>) -> bool {
         let s = &self.surfs[i];
-        use notify::NAct;
-        if let NAct::Button(id, _) | NAct::Open(id) | NAct::Row(id) | NAct::Dismiss(id) | NAct::Send(id) = part {
+        if let Some(id) = part.question() {
             let over = |r: &notify::Rect| {
                 let r = self.place_from_corner(s, *r);
                 self.surfs[i + 1..].iter().any(|o| o.output == s.output && hidden(r, &o.hides))
             };
-            if s.seen.places(*id).iter().any(over) {
+            if s.seen.places(id).iter().any(over) {
                 return false;
             }
         }
-        s.seen.takes(&self.model.notifs, part, at, || wm::shown_since(&self.outputs.get(&s.output)?.name))
+        s.seen.takes(&self.model.notifs, part, at, screen)
     }
 
     /// A key was pressed (at `at`) while a popover has the keyboard.
@@ -6653,26 +6852,15 @@ impl State {
             }
             Action::Workspace(i) => {
                 // the bar draws desktop 1 before it has read the desktops: a click then reads them now, as "+" does (YGG-129)
-                let id = match self.model.status.desktops.get(i) {
-                    Some(d) => Some(d.id.clone()),
-                    None => status::desktops(yggdrasil_wm::Desk::detect().as_ref()).0.get(i).map(|d| d.id.clone()),
+                let Some(id) = self.model.status.desktops.get(i).map(|d| d.id.clone()) else {
+                    return self.asks.tell(move || wm::show_desktop_at(i));
                 };
-                if let Some(id) = id {
-                    wm::show_desktop(&id);
-                    self.model.status.current = i;
-                    self.dirty = true;
-                }
+                self.asks.tell(move || wm::show_desktop(&id));
+                self.model.status.current = i;
+                self.dirty = true;
             }
-            Action::NewWorkspace => {
-                // count the desktops now (not from the last refresh), so the new one always goes after the last
-                if let Some(d) = yggdrasil_wm::Desk::detect() {
-                    let (desktops, _) = status::desktops(Some(&d));
-                    let last = desktops.iter().filter_map(|d| d.id.parse::<usize>().ok()).max().unwrap_or(0);
-                    if last < d.max_desktops().min(status::MAX_DESKTOPS) {
-                        d.show_desktop(&(last + 1).to_string());
-                    }
-                }
-            }
+            // (the desktops are counted now, not from the last refresh, so the new one always goes after the last)
+            Action::NewWorkspace => self.asks.tell(wm::new_desktop),
             Action::Network => run(&["yggdrasil-settings", "network"]),
             Action::Bluetooth => run(&["yggdrasil-settings", "bluetooth"]),
             Action::Dock(app_id) => self.click_dock(&app_id),
@@ -6968,14 +7156,15 @@ impl State {
         }
     }
 
-    /// Whether a press made at `at` on this part of a notification, under the pointer, counts. The second of a double click on a caret
-    /// does not count on what the opened row brought there: that would put the notification away instead.
-    fn counts(&self, part: &notify::NAct, at: Instant) -> bool {
+    /// Does `then` for a press made at `at` on this part of a notification, under the pointer, if it counts (`if_taken`). The second of
+    /// a double click on a caret does not count on what the opened row brought there: that would put the notification away instead.
+    fn if_counts(&mut self, part: &notify::NAct, at: Instant, then: impl FnOnce(&mut State) + Send + 'static) -> bool {
         let again = |(pressed, (x, y)): (Instant, (f32, f32))| {
             let there = (self.pointer_pos.0 - x).hypot(self.pointer_pos.1 - y) <= 8.0;
             there && at.saturating_duration_since(pressed) < notify::seen_for()
         };
-        !self.whole_at.is_some_and(again) && self.pointer_surface.is_some_and(|i| self.takes(i, part, at))
+        let on = self.pointer_surface.filter(|_| !self.whole_at.is_some_and(again));
+        on.is_some_and(|i| self.if_taken(i, part, at, then))
     }
 
     /// Whether the pointer is on the open list of the kept notifications.
@@ -7017,9 +7206,7 @@ impl State {
     fn list_tapped(&mut self, t: ListTouch) {
         let Some(part) = t.part.filter(|p| !t.scrolls && self.list_part().as_ref() == Some(p)) else { return };
         self.notch_mouse();
-        if self.counts(&part, t.at) {
-            self.notif_act(part);
-        }
+        self.if_counts(&part.clone(), t.at, |st| st.notif_act(part));
     }
 
     /// The finger on the start menu moved: once it is no tap any more what it came down on scrolls with it, a row at a time.
@@ -7161,8 +7348,7 @@ impl Dispatch<WlRegistry, GlobalListContents> for State {
                 state.outputs.insert(name, Out::new(wl, xdg));
             }
             wl_registry::Event::GlobalRemove { name } if state.outputs.remove(&name).is_some() => {
-                state.built_for = None; // a screen went away: rebuild
-                state.layout_stale = true;
+                state.built = false; // a screen went away: rebuild
             }
             _ => {}
         }
@@ -7176,7 +7362,7 @@ impl Dispatch<WlOutput, u32> for State {
             wl_output::Event::Name { name } => o.name = name,
             wl_output::Event::Geometry { make, model, .. } => {
                 if o.ready && (o.make != make || o.model != model) {
-                    state.built_for = None; // another monitor behind the same output: it may be the main one now, or no longer
+                    state.built = false; // another monitor behind the same output: it may be the main one now, or no longer
                 }
                 o.make = make;
                 o.model = model;
@@ -7185,13 +7371,9 @@ impl Dispatch<WlOutput, u32> for State {
                 o.scale = factor.max(1);
                 state.dirty = true;
             }
-            wl_output::Event::Done => {
-                if !o.ready {
-                    o.ready = true;
-                    state.built_for = None;
-                }
-                // a screen came, or its mode, scale or place changed: the compositor's list of screens is read again
-                state.layout_stale = true;
+            wl_output::Event::Done if !o.ready => {
+                o.ready = true;
+                state.built = false;
             }
             _ => {}
         }
@@ -7219,7 +7401,7 @@ impl Dispatch<ZxdgOutputV1, u32> for State {
         let new = Some((x, y, w, h));
         if new != o.logical && w > 0 && h > 0 {
             o.logical = new;
-            state.built_for = None; // the screen's size or place changed: place the dock and the popups again
+            state.built = false; // the screen's size or place changed: place the dock and the popups again
             state.dirty = true;
         } else if w == 0 || h == 0 {
             o.logical = new;
@@ -7849,8 +8031,10 @@ fn pointer_event(state: &mut State, event: wl_pointer::Event) {
                                 .rev()
                                 .find(|h| px >= h.rect.0 && px < h.rect.0 + h.rect.2 && py >= h.rect.1 && py < h.rect.1 + h.rect.3)
                                 .cloned();
-                            if let Some(hit) = hit.filter(|h| !matches!(&h.act, fylgja::FAct::Notif(a) if !state.counts(a, at))) {
-                                if let fylgja::FAct::Slide(who) = &hit.act {
+                            if let Some(hit) = hit {
+                                if let fylgja::FAct::Notif(part) = hit.act {
+                                    state.if_counts(&part.clone(), at, |st| st.notif_act(part));
+                                } else if let fylgja::FAct::Slide(who) = &hit.act {
                                     // pressing on a slider sets the level at once and then follows the pointer
                                     state.drag = Some((who.clone(), hit.rect));
                                     state.drag_sent.1 = 101;
@@ -7874,8 +8058,10 @@ fn pointer_event(state: &mut State, event: wl_pointer::Event) {
                         } else if matches!(state.popup, Some(Popup { kind: PopupKind::Centre(_), .. })) {
                             // the last drawn is on top (a notification's x over the notification)
                             let hit = state.centre_hits.iter().rev().find(|h| quick::over((px, py), h.rect)).map(|h| h.act.clone());
-                            if let Some(act) = hit.filter(|h| !matches!(h, centre::CAct::N(a) if !state.counts(a, at))) {
-                                state.centre_act(act);
+                            match hit {
+                                Some(centre::CAct::N(part)) => _ = state.if_counts(&part.clone(), at, |st| st.notif_act(part)),
+                                Some(act) => state.centre_act(act),
+                                None => {}
                             }
                         } else if matches!(state.popup, Some(Popup { kind: PopupKind::Start(_), .. })) {
                             // the last drawn is on top (the power choices over the list)
@@ -7934,9 +8120,8 @@ fn pointer_event(state: &mut State, event: wl_pointer::Event) {
                                 .rev()
                                 .find(|(r, _)| px >= r.0 && px < r.0 + r.2 && py >= r.1 && py < r.1 + r.3)
                                 .map(|(_, a)| a.clone());
-                            if let Some(a) = hit.filter(|a| state.counts(a, at)) {
-                                state.notif_act(a);
-                            } else if py < shell::pane_list(0.0, 0.0, false).1 {
+                            let counts = hit.is_some_and(|part| state.if_counts(&part.clone(), at, |st| st.notif_act(part)));
+                            if !counts && py < shell::pane_list(0.0, 0.0, false).1 {
                                 // the date, over a list that the month made way for
                                 state.click(Action::Month(0));
                             }
@@ -7983,8 +8168,9 @@ fn pointer_event(state: &mut State, event: wl_pointer::Event) {
                                         return;
                                     }
                                 }
-                                if notify::toast_part(&hit.action).is_none_or(|a| state.counts(&a, at)) {
-                                    state.click(hit.action);
+                                match notify::toast_part(&hit.action) {
+                                    Some(part) => _ = state.if_counts(&part, at, |st| st.click(hit.action)),
+                                    None => state.click(hit.action),
                                 }
                             }
                         }
@@ -8121,8 +8307,19 @@ impl Dispatch<ZwlrForeignToplevelHandleV1, ()> for State {
             E::OutputLeave { output } => state.model.wins[pos].outputs.retain(|o| *o != output),
             E::Done => {
                 let m = &mut state.model;
-                m.wins[pos].ready = true;
-                m.wins[pos].look_up_game(&m.apps);
+                if m.wins[pos].may_be_a_game(&m.apps) {
+                    let id = m.wins[pos].app_id.clone();
+                    state.asks.ask(
+                        move || (wm::steam_game_of(&id), id),
+                        |st, (game, id)| {
+                            // (it is in the dock from now on, and not as something else before)
+                            for w in st.model.wins.iter_mut().filter(|w| w.steam_for == id) {
+                                (w.ready, w.steam) = (true, game.clone());
+                            }
+                            st.dirty = true;
+                        },
+                    );
+                }
             }
             // the handle is destroyed with the window (WinHandle's Drop)
             E::Closed => drop(state.model.wins.remove(pos)),
@@ -8265,6 +8462,8 @@ fn main() {
     let (voice_tx, voice_rx) = calloop::channel::channel::<Result<String, String>>();
     let (heard_tx, heard_rx) = calloop::channel::channel::<String>();
     let (say_tx, say_rx) = calloop::channel::channel::<String>();
+    let (answered, answers) = calloop::channel::channel::<asks::Then<State>>();
+    let (to_compositor, asked) = asks::pair(answered);
     let (saved_tx, saved_rx) = calloop::channel::channel::<()>();
     let saver = saver::Saver::start(move || {
         let _ = saved_tx.send(());
@@ -8333,10 +8532,14 @@ fn main() {
         folds: HashMap::new(),
         next_surf: 0,
         outputs: HashMap::new(),
-        layout: read_layout(),
-        layout_stale: false,
+        tiling: yggdrasil_conf::tiling::outputs(),
+        asks: to_compositor,
+        cover_asked: Default::default(),
+        corner_asked: Default::default(),
+        pointer_asked: Default::default(),
+        in_use: None,
         main_choice,
-        built_for: None,
+        built: false,
         pointer_surface: None,
         covered: vec![],
         dock_peek: None,
@@ -8779,7 +8982,7 @@ fn main() {
 
     // Desktops, network and Bluetooth are read on a worker thread when they change; it sends what it read
     let (status_tx, status_rx) = calloop::channel::channel::<status::Status>();
-    status::spawn(status_tx, move |word| {
+    status::spawn(status_tx, asked, move |word| {
         _ = match word {
             yggdrasil_wm::PanelWord::Start => from_compositor.send(BusMsg::ToggleStart),
             yggdrasil_wm::PanelWord::StartOpen => from_compositor.send(BusMsg::StartMenu(true)),
@@ -8802,6 +9005,15 @@ fn main() {
             }
         })
         .expect("status channel");
+    // what the compositor answered
+    event_loop
+        .handle()
+        .insert_source(answers, |event, _, st| {
+            if let calloop::channel::Event::Msg(then) = event {
+                then(st);
+            }
+        })
+        .expect("answers channel");
     // the power saver comes into use, or goes: calm mode with it
     let (calm_tx, calm_rx) = calloop::channel::channel::<bool>();
     calm::watch(move |on| calm_tx.send(on).is_ok());
@@ -8910,7 +9122,7 @@ fn main() {
         Err(e) => eprintln!("yggdrasil-panel: /dev/input cannot be watched ({e}); a mouse plugged in later is not seen at the notch"),
     }
     // Settings writes ~/.config/yggdrasil (panel.conf, appearance.conf, display.conf, tiling, zones.conf) and Agora pins apps in
-    // its dock file: the folder is watched, and a change is taken up as it is written. Screens are Wayland events (layout_stale).
+    // its dock file: the folder is watched, and a change is taken up as it is written. Screens are Wayland events.
     match config_watch() {
         Ok(fd) => {
             event_loop
@@ -8978,16 +9190,8 @@ fn main() {
         }
         st.leave_popup();
         st.arm_timers();
-        if st.layout_stale {
-            st.layout_stale = false;
-            let l = read_layout();
-            if l != st.layout {
-                st.layout = l;
-                st.built_for = None;
-            }
-        }
         // after a window changed, or the screens did (their names may come after the windows)
-        if st.covered_stale || st.built_for.is_none() {
+        if st.covered_stale || !st.built && st.screens_known() {
             st.covered_stale = false;
             st.toasts_stale = true;
             st.check_covered();
@@ -8995,7 +9199,7 @@ fn main() {
             st.look_after_the_game();
         }
         st.check_toasts();
-        if st.built_for.is_none() {
+        if !st.built {
             st.build_surfaces();
         }
         st.grow_dock();
@@ -9066,6 +9270,8 @@ const DOCK_CARD_GAP: f32 = 4.0;
 const HOVER: Duration = Duration::from_millis(400);
 /// A finger held on a dock app this long is a long press: the app's menu opens, as with a right click.
 const HOLD: Duration = Duration::from_millis(500);
+/// So long a press on a question waits for the compositor to say whether the question was in sight. After that it is forgotten.
+const PRESS_WAITS: Duration = Duration::from_secs(10);
 const SLIDE: Duration = Duration::from_millis(fylgja::SLIDE_MS as u64);
 /// How often the voice island's wave takes a step.
 const VIZ_STEP: Duration = Duration::from_millis(33);
@@ -9073,7 +9279,7 @@ const VIZ_STEP: Duration = Duration::from_millis(33);
 impl State {
     fn tick_wanted(&self, t: Tick) -> bool {
         match t {
-            Tick::Follow => matches!(self.popup, Some(Popup { kind: PopupKind::Zones(ref z), .. }) if z.mode == zones::Mode::Drag),
+            Tick::Follow => self.dragged_over().is_some(),
             // only while the compositor says a window is being moved: a held button alone wakes nothing (YGG-145)
             Tick::Spot => self.popup.is_none() && self.zone_spotter.held() && self.model.status.moving,
             // the dock's peek over a full-screen window; the auto-hidden taskbar or dock only while it is out
@@ -9086,10 +9292,16 @@ impl State {
         match t {
             Tick::Follow => self.zones_follow(),
             Tick::Spot => {
-                if self.zone_spotter.tick() {
-                    zones::note("drag reached the notch (seen by the panel)");
-                    self.zones_open(zones::Mode::Drag);
-                }
+                let Some((press, mut drag)) = self.zone_spotter.look() else { return };
+                self.asks.ask(
+                    move || (drag.look(), drag),
+                    move |st, (notch, drag)| {
+                        if st.zone_spotter.seen(press, drag, notch) && st.popup.is_none() {
+                            zones::note("drag reached the notch (seen by the panel)");
+                            st.zones_open(zones::Mode::Drag);
+                        }
+                    },
+                );
             }
             Tick::Peek => self.check_dock_peek(),
             Tick::Ask => {
@@ -9147,7 +9359,7 @@ impl State {
         if self.assist_after.as_ref().is_some_and(|(_, _, at)| now >= *at) {
             if let Some((z, hit, _)) = self.assist_after.take() {
                 if self.popup.is_none() {
-                    self.assist_open(&z, hit);
+                    self.assist_open(z, hit);
                 }
             }
         }
@@ -9487,23 +9699,6 @@ mod layout_tests {
         );
         let on_taskbar = |pinned| super::dock_menu_items(false, pinned, true).last().map(|i| i.label.clone());
         assert_eq!((on_taskbar(true), on_taskbar(false)), (Some("Unpin from taskbar".into()), Some("Pin to taskbar".into())));
-    }
-
-    #[test]
-    fn the_compositors_screens_become_the_layout() {
-        // the compositor's `screens all` lines; the third is switched off
-        let lines = [
-            "DP-3\t3440,0\t2560x2880\t1\t0,0,0,0\t-\t60.00\t2560x2880@60.00Hz\ton",
-            "DP-1\t0,0\t3440x1440\t1\t0,28,0,70\tfocused\t144.00\t3440x1440@144.00Hz\ton",
-            "HDMI-A-1\t6000,0\t1920x1080\t1\t0,0,0,0\t-\t60.00\t1920x1080@60.00Hz\toff",
-        ];
-        let screens: Vec<yggdrasil_wm::Screen> =
-            lines.iter().enumerate().filter_map(|(i, l)| yggdrasil_wm::own::parse_screen(i, l, Some(1))).collect();
-        assert_eq!(screens.len(), 3);
-        let l = super::screens_layout(&screens);
-        assert_eq!(l.sizes[0].0, "DP-1", "left to right");
-        assert_eq!(l.sizes[1], ("DP-3".to_string(), 3440, 0, 2560, 2880));
-        assert_eq!(l.sizes.len(), 2, "a screen switched off is not laid out");
     }
 
     #[test]
