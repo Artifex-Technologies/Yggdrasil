@@ -110,8 +110,9 @@ scroll bar shows all the time, beside the content, not only under the pointer; B
 ## yggdrasil-install-system
 
 It partitions (the
-whole disk: a 1 GiB EFI partition (2 GiB on systemd-boot) and the rest; or the partitions chosen by hand), encrypts / with LUKS2
-if asked (one password, typed in GRUB, or on systemd-boot at the start-up image's prompt), makes btrfs with the subvolumes `@`, `@home`, `@cache`, `@log` (ext4 or XFS by hand),
+whole disk: a 1 GiB EFI partition (2 GiB on systemd-boot) and the rest; or the partitions chosen by hand), encrypts with LUKS2, if asked, / and
+every other partition that it formats (one password, typed in GRUB, or on systemd-boot at the start-up image's prompt; "The other encrypted
+partitions", below), makes btrfs with the subvolumes `@`, `@home`, `@cache`, `@log` (ext4 or XFS by hand),
 copies the medium's system, sets up language, keyboard, time zone, the computer's name and the account (an administrator
 through sudo; root stays locked), switches on greetd, builds the start-up image and installs the boot loader: GRUB, or
 systemd-boot for an OS whose integration file names it ("On systemd-boot", below). The networks joined in the live session (NetworkManager's
@@ -148,6 +149,7 @@ integration file and
 | `first_login` | where chosen parts the medium lacks are written down (`{"user", "components"}`) for the OS's own first-login program | they are left for Agora |
 | `base_packages` | the OS's base system: one package name a line, `#` comments (Labyrinth's `packages.base`). A part not chosen never takes one of these away, even when its component names it | a part not chosen takes all of its packages that no chosen part needs |
 | `secure_boot` | `yes`: the install sets Secure Boot up where the computer allows it: its own keys (sbctl) with Microsoft's kept, everything the firmware starts signed (on GRUB a GRUB built for it, GRUB, the kernels and memtest; on systemd-boot its program, while the OS's `finish` program signs the unified kernel images and memtest), all of it looked at after that program, the keys enrolled at the new system's first start ("Secure Boot", below). The OS's image carries sbctl and no sbctl keys (`/var/lib/sbctl/keys`) | nothing of it, and the same with any other value, such as `no`: no sbctl program runs, the boot loader is installed as above and neither the window nor the log says anything of a set-up |
+| `on_root` | mount points (`/home`, `/var`, `/srv`, `/opt`; space between) that get no partition of their own, since the OS's snapshots of / or its package database count on what is in them: Choose partitions does not list them, and a plan that names one is refused before anything is changed | each can have one |
 | `boot_files_from_medium` | packages (names, space between) whose files in /boot the system image lacks and the install medium carries at the same path: copied from the medium and checked against the package's record (below) | such a package stays without its /boot files until its next update |
 
 Paths are absolute, without `..`.
@@ -317,11 +319,11 @@ it is left alone, and neither the question nor the Summary names it.
 - *What is said before anything is changed.* The question behind Next names every disk that is changed or used, by its model, size and
   device, with what is done on each under it, and says that the system needs all it has partitions on to start; a disk that can be unplugged (USB,
   or removable) is named, in amber on the page. The Summary, which comes after the disk work has begun, lists the same under "Changes to the disks".
-- *Encryption* is for / alone, as with one disk: when /home, /var, /srv or swap has a partition of its own, the page says in
-  amber which are not encrypted, and so does the Summary's "Encryption".
+- *Encryption*, as with one disk, is for every partition that is formatted, swap too, but for the EFI partition and /boot. One that is kept as it is stays
+  unencrypted; the page says in amber which, and so does the Summary's "Encryption".
 - *Erase the disk* is always the one disk chosen at the top. "New partition table" is for the disk shown.
 - *When it fails.* Step 1 looks at every disk before the first is changed (below), so a disk that is missing, read-only or in use, a partition
-  that cannot be used as it is (an encrypted one, or one with Windows' file system as /home) and an old partition table that cannot take
+  that cannot be used as it is (an encrypted one, below, or one with Windows' file system as /home) and an old partition table that cannot take
   the change stop the install with nothing changed. When a disk fails after that, while it is partitioned, encrypted, formatted or mounted, the
   install ends, and the reason names it and says whether the others were already changed; nothing is undone. Back then reads the disks again and the partitions are chosen anew.
 - *Look again* keeps the choices on the disks that are as they were. What was chosen on a disk that was taken out, or that is another one now under the
@@ -818,14 +820,14 @@ yet.
   could not be checked), to write the ISO to the stick again, another stick if this one is old, after checking the ISO file
   against its published checksum, and then unsquashfs's own words; with a medium checked whole, or an image archiso copied
   into memory, it says unsquashfs's words alone (YGG-281, `a_failed_copy_from_an_unchecked_stick_says_it_may_be_damaged`).
-- `COMMAND --preflight` is the install's step 1 alone, changing nothing; the window asks it so that what step 1 would refuse is
+- `COMMAND --preflight` is the install's step 1 alone, changing nothing on any disk; the window asks it so that what step 1 would refuse is
   said before anything is agreed. With nothing on standard input and without root it checks only that the computer started with
   UEFI: `DONE`, or `ERROR this computer started without UEFI; ...` (exit code 2); the window asks this as it opens and says it on
   the Welcome page, where Next waits. As root (`pkexec COMMAND --preflight`) with the plan or a two-part plan's first line on
   standard input it runs step 1's checks: UEFI, the image to copy, the check of the medium (waiting for it to finish, `ERROR` when
   the image is damaged), the disk (it exists, is big enough, nothing of it mounted for an erase), Windows' partition to be shrunk
   read again, a manual layout that fits in the room (on each of its disks), and that nothing holds a disk or partition it is to
-  change or mount; `DONE`, or `ERROR why` (exit code 1). The Disk page's Next runs it on the
+  change or mount (an encrypted partition that an earlier try left open under one of the installer's names, and that nobody uses, is closed); `DONE`, or `ERROR why` (exit code 1). The Disk page's Next runs it on the
   plan the confirmation would send ("Checking the computer…" beside Next, or "Checking the computer: " and the check's latest
   `INFO` line once it wrote one; Back waits meanwhile); a refusal is said on the Disk page ("The install cannot start: ...", gone
   when another disk is chosen or Next is clicked again) and the question before the disk work does not open; a pass opens it,
@@ -930,7 +932,7 @@ yet.
   (`what_an_old_partition_table_does_not_allow`, `new_partitions_beside_and_in_an_extended_one`,
   `free_space_behind_an_extended_partition`). A table of another kind (an old Mac's) can only be used as it is or made new, and a new
   partition cannot begin before the first sector that a GPT table gives out (`a_table_that_cannot_take_the_change_is_found_in_step_1`).
-  Encryption applies to / only. An EFI partition that is kept (Windows' own, for one) gets the OS's boot loader beside what is
+  Encryption applies to every partition that is formatted, but for the EFI partition and /boot. An EFI partition that is kept (Windows' own, for one) gets the OS's boot loader beside what is
   on it, and its firmware fallback file is left alone; when it holds Windows' boot manager, the boot menu gets an entry for
   Windows ("Windows in the boot menu", below).
   A kept partition with a FAT file system is checked before it is mounted (`fsck.fat -a`), as each start of the new system does it
@@ -969,7 +971,7 @@ yet.
   (otherwise it stops: "the disk's choices changed after it was prepared"). Standard input ending first (the window closed)
   ends the copy at once and else stops it before its next step, from step 2 to 7 ("stopped before step 5 (copying the system): the installer was closed
   before the rest of the choices came"), or at `READY` ("stopped before the rest of the choices came"), with everything
-  unmounted and an encrypted / closed, as for any other stop; the steps already done stay done (tests:
+  unmounted and every encrypted partition closed, as for any other stop; the steps already done stay done (tests:
   `a_window_closed_during_the_disk_part_stops_the_install_before_its_next_step`,
   `the_first_part_alone_stops_after_the_copy_and_unmounts`). Without `"stage"`, the plan is the whole of standard input, as before, and the same ten steps run
   in one go.
@@ -1036,7 +1038,7 @@ partition (2 GiB on systemd-boot) and the rest for the system (then `udevadm set
 up to 10 s, until its device is the kernel's; no fixed wait), optionally LUKS2 (the partition's old contents discarded first with `blkdiscard`, where the drive supports it, since
 neither luksFormat nor mkfs's TRIM inside the encryption clears them; two key slots, made before the copy, as the next
 paragraph says; the key file waits in a root-only folder in `/run` until the new system has it, on systemd-boot until its slot
-is removed at the end of step 9), btrfs with `@`, `@home`, `@cache`, `@log`, copies the system from the
+is removed at the end of step 9; those of other encrypted partitions until then, with GRUB until the install ends), btrfs with `@`, `@home`, `@cache`, `@log`, copies the system from the
 medium (`unsquashfs`), sets it up inside (the OS's `cleanup` program, language (built with `localedef` only when the image's
 `localedef --list-archive` lacks it, and then only that one; `/etc/locale.gen` still lists it), keyboard, time zone, name, the account in `wheel`
 with sudo; root stays locked; greetd as the login screen), builds the start-up images (`sd-encrypt` or `encrypt`, whichever the
@@ -1069,7 +1071,7 @@ above:
   system's.
 - Step 3, for an encrypted disk: the password's key slot is Argon2id calibrated to 2 s with cryptsetup's own threads and
   memory (`--pbkdf argon2id --iter-time 2000`), since GRUB never reads it ("The encrypted disk's key slots", below).
-- Step 6, fstab: what is on the encrypted disk goes by the name it is opened under, `/dev/mapper/<id>-root`, on every boot loader.
+- Step 6, fstab: what is encrypted goes by the name it is opened under, `/dev/mapper/<id>-root` for /, on every boot loader.
   By its UUID a file system on any other disk, a stick's for one, could be mounted at `/home` in its place.
 - Step 6, right after fstab: `/etc/kernel/cmdline`, one line (0644): the OS's `kernel_options`, `root=UUID=<uuid>` (on an
   encrypted disk `root=/dev/mapper/<id>-root`, the name the disk is opened under, and no `rd.luks` words),
@@ -1078,10 +1080,11 @@ above:
   `copytoram=...`) stops the install. Only the installer writes this file (the contract in CONTRACTS.md, "systemd-boot
   installs").
 - Step 6, after the OS's `cleanup`, for an encrypted disk: `/etc/crypttab` (0600) is written anew, a comment line and the
-  disk's line `<id>-root UUID=<LUKS UUID> none x-initrd.attach` (whatever the image's file held goes). `sd-encrypt` copies
+  disk's line `<id>-root UUID=<LUKS UUID> none x-initrd.attach` (whatever the image's file held goes), then one for each other encrypted
+  partition ("The other encrypted partitions", below). `sd-encrypt` copies
   the lines marked `x-initrd.attach` into every start-up image, where systemd asks for the password (with `sd-vconsole`
   among the hooks, as in mkinitcpio's own `mkinitcpio.conf`, in the keyboard layout chosen: the new system's
-  `vconsole.conf`). No key file goes into the new system, and the drop-in `/etc/mkinitcpio.conf.d/<id>-encrypt.conf` places
+  `vconsole.conf`). No key file for / goes into the new system, and the drop-in `/etc/mkinitcpio.conf.d/<id>-encrypt.conf` places
   `sd-encrypt` before `resume` and `filesystems` without a `FILES` line.
 - Step 7, before any image: every `/etc/mkinitcpio.d/*.preset` sets `default_uki` to `/boot/EFI/Linux/<id>-<kernel>.efi`
   (`<id>` is os-release's `ID`), where loader.conf's default finds it, or sets none but a `default_image`, from which the OS's
@@ -1261,6 +1264,62 @@ a 4096-byte random key file and the arguments above, `luksAddKey` of a password 
 --key-file KEY IMAGE`): `luksDump` then listed one key slot, slot 1, Argon2id with 1048576 KiB and four threads; `cryptsetup
 open --test-passphrase` opened it with the password, typed as a line or given whole, and refused the key file and a wrong
 password; a second `luksRemoveKey` with the key exited 2.
+
+**The other encrypted partitions** (YGG-785). When the system is encrypted, each partition that the install formats for it is, whichever disk it is
+on: `/home`, `/var`, `/srv`, `/opt` and swap. The EFI partition and a boot partition are not, since the firmware or systemd-boot reads them. Nor is one
+that is kept as it is.
+
+- Its old contents are discarded first, as those of / are. It gets a key file of its own (4096 random bytes, slot 0, PBKDF2 at 1000 rounds) and, but for
+  swap, the disk's password in slot 1 (Argon2id calibrated to 2 s, cryptsetup's own threads and memory with either boot loader).
+- The key file is `/etc/cryptsetup-keys.d/<name>.key` on the encrypted / (0400, the folder 0700). systemd opens the partition with it at each
+  start, by its line in `/etc/crypttab`: `<name> UUID=<LUKS UUID> /etc/cryptsetup-keys.d/<name>.key` (swap's with the option
+  `headless`). So the password is still typed once. The line has no `x-initrd.attach`: neither it nor the key gets into a start-up image
+  (on systemd-boot those lie unencrypted, on the EFI partition or the boot partition).
+- A LUKS2 token marks the key file's slot, `{"type":"yggdrasil-keyfile","keyslots":["0"]}` (`cryptsetup luksDump` lists it). Nothing else tells that
+  slot for certain: a recovery key from `systemd-cryptenroll` has 1000 rounds of PBKDF2 as well.
+- The names are `<id>-home`, `<id>-var`, `<id>-srv`, `<id>-opt`, `<id>-swap`, and `<id>-swap2` for a second swap partition. `/etc/fstab` has
+  `/dev/mapper/<name>`. The LUKS label is the disk label of / with the part before `-crypt` (`Example-home-crypt`; / is `Example-crypt`).
+- The password is there for the day / is lost or another system is installed: `cryptsetup open /dev/PARTITION home` on any Linux asks for it. When a key
+  file is lost or does not fit, systemd takes the password that was typed for / (systemd-boot: nothing more is asked), or asks for it (GRUB, which asks for the
+  first one itself). Swap has no password; when its key is lost, the system starts without it (`headless`: nothing is
+  asked for), and it has to be formatted again.
+- The header of the encryption takes the first 16 MB of each. Step 1 refuses a partition that is too small for it and its file system
+  (`a_partition_too_small_for_its_file_system_is_found_in_step_1`).
+- Each has the plain Linux type: a new swap partition too, and an existing one that is formatted gets it (on a disk with a GPT). With the type of a home
+  partition systemd would also open it by itself, under a name of its own and with a question for its password.
+- Without the disk that `/home`, `/var`, `/srv` or `/opt` is on, the system does not finish starting: after a minute and a half it stops at the emergency page,
+  and nothing is written to the empty `/home` on /. With the disk there again, the next start is a normal one. (An unencrypted `/home` on a disk that is missing
+  does the same.) When only a swap partition is on the missing disk, the start waits as long and then goes on without that swap.
+- Nothing can be resumed from an encrypted swap partition, since the start-up image has no key for it. With GRUB the install therefore adds
+  `noresume` to the kernel's options, so that the system does not offer to hibernate. On systemd-boot the OS's `finish` program has to see to that
+  (Labyrinth's uses a swap file on /, or writes `noresume`).
+- Whoever changes the password has to change it on each of these partitions: / and every line of `/etc/crypttab` whose key is in
+  `/etc/cryptsetup-keys.d/`, but for swap.
+- Step 1 closes what an earlier try left open under one of these names, also when the new choices do not need it: it would hold its disk. When that is in
+  use and in the way, the install stops there with nothing changed. An install that stops later closes all that it had opened.
+
+An encrypted partition cannot be kept by the next install: the page and step 1 say so, and do not advise formatting it, which would erase the files. To
+go on using an encrypted /home, leave it out while installing. Then, in the new system, in a root shell (`run0`; `/dev/PARTITION` is the encrypted partition,
+which `lsblk -f` shows as `crypto_LUKS`, with its UUID; `/dev/DISK` and `NUMBER` are its disk and its number there). The first line is for a GPT: it gives the
+partition the plain type, for the reason above, and leaves its contents alone.
+
+    sfdisk --part-type /dev/DISK NUMBER linux
+    install -d -m 700 /etc/cryptsetup-keys.d
+    (umask 377; head -c 4096 /dev/urandom > /etc/cryptsetup-keys.d/old-home.key)
+    cryptsetup luksAddKey /dev/PARTITION /etc/cryptsetup-keys.d/old-home.key
+    echo "old-home UUID=UUID-OF-THE-PARTITION /etc/cryptsetup-keys.d/old-home.key" >> /etc/crypttab
+
+This is for a new system that is encrypted itself. Otherwise the key file would lie where anyone who has the disk can read it: leave out the three lines
+that deal with it, and write `none` instead of its path in the last one; the password is then asked for at each start.
+
+In both cases the line of `/home` in `/etc/fstab` is replaced by `/dev/mapper/old-home /home FILE-SYSTEM noatime 0 2`. From the next start on `/home` is the old one. The
+account's folder there has to belong to the new account (`chown -R NAME: /home/NAME`).
+
+Tests: `every_partition_of_an_encrypted_system_is_encrypted` (two disks, two swap partitions, both boot loaders: every call, crypttab, fstab, the keys' modes, the
+password nowhere but on standard input), `a_kept_partition_is_not_encrypted_and_a_formatted_one_gets_the_plain_type`,
+`an_encrypted_install_that_stops_at_a_later_partition_closes_them_all`, `a_name_that_is_still_open_is_closed_first_or_stops_the_install`,
+`a_pacman_that_broke_off_has_the_system_made_again_without_the_updates` (the keys are there the second time), and for random plans
+`manual_plans_touch_the_chosen_disk_only`: an encrypted system never gets a file system or swap in the clear.
 
 **The image hook while the OS cleans up.** The OS's `cleanup` program may remove or install packages (Labyrinth removes the
 graphics drivers the computer does not need there). Each such pacman run would rebuild every start-up image through

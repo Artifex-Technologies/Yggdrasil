@@ -62,7 +62,8 @@ fn the_whole_disk_unencrypted() {
         f.program_calls("grub-install").iter().any(|(a, _)| a.contains(&"--removable".to_string())),
         "a fallback copy on an EFI partition made now"
     );
-    assert_eq!(f.calls.last().unwrap().0, ["cryptsetup", "close", "example-root"]);
+    assert_eq!(f.calls.last().unwrap().0, ["umount", "-R", &live.target()]);
+    assert!(f.program_calls("cryptsetup").is_empty(), "nothing is encrypted, and nothing of that name is the install's to close");
 }
 
 #[test]
@@ -126,7 +127,7 @@ fn passwords_only_on_standard_input() {
     let discard = f.calls.iter().position(|(a, _)| a[0] == "blkdiscard").expect("blkdiscard");
     assert_eq!(f.calls[discard].0, ["blkdiscard", "-f", "/dev/vdz2"]);
     assert_eq!(f.calls[discard + 1].0[..2], ["cryptsetup", "luksFormat"]);
-    assert!(f.out.contains(&"INFO the partition's old contents discarded before encrypting".to_string()));
+    assert!(f.out.contains(&"INFO the old contents of /dev/vdz2 discarded before encrypting".to_string()));
     for line in f.out.iter().chain(f.err.iter()) {
         assert!(!line.contains(ACCOUNT_PW) && !line.contains(DISK_PW), "{line}");
     }
@@ -207,7 +208,7 @@ fn a_drive_without_discard_still_installs_encrypted() {
     f.fail.push(vec!["blkdiscard".into()]);
     let p = plan_with(&[("encrypt", "true"), ("encrypt_password", &format!("\"{DISK_PW}\""))]);
     assert_eq!(live.run(&mut f, &[], &p), 0, "{:?}", f.out);
-    assert!(f.out.contains(&"INFO the drive does not discard: the partition's old contents stay under the encryption".to_string()));
+    assert!(f.out.contains(&"INFO the drive does not discard: the old contents of /dev/vdz2 stay under the encryption".to_string()));
     assert_eq!(plain(&f.out).last().unwrap(), "DONE");
 }
 
@@ -783,9 +784,7 @@ fn a_failure_stops_and_unmounts() {
     f.fail.push(vec!["mkfs.btrfs".into()]);
     assert_eq!(live.run(&mut f, &[], &plan().dumps()), 1);
     assert_eq!(f.out.last().unwrap(), "ERROR mkfs.btrfs -f -L failed: failed (made up)");
-    let tail: Vec<&Vec<String>> = f.calls.iter().rev().take(2).map(|(a, _)| a).collect();
-    assert_eq!(tail[1], &["umount", "-R", &live.target()]);
-    assert_eq!(tail[0], &["cryptsetup", "close", "example-root"]);
+    assert_eq!(f.calls.last().unwrap().0, ["umount", "-R", &live.target()]);
 }
 
 #[test]
@@ -1339,7 +1338,7 @@ fn left_mounted_rather_than_unmounted_unsafely() {
 #[test]
 fn the_install_mounts_in_a_namespace_of_its_own() {
     let encrypted = plan_with(&[("encrypt", "true"), ("encrypt_password", &format!("\"{DISK_PW}\""))]);
-    for p in [plan().dumps(), encrypted] {
+    for (p, crypt) in [(plan().dumps(), false), (encrypted, true)] {
         let live = Live::new();
         let mut f = live.fake();
         assert_eq!(live.run(&mut f, &[], &p), 0);
@@ -1354,7 +1353,7 @@ fn the_install_mounts_in_a_namespace_of_its_own() {
         assert!(f.calls.iter().rposition(|(a, _)| a[0] == "chroot").unwrap() < sync, "after the new system's last program");
         assert!(sync < at(&["mount", "--make-rslave", &target]));
         assert!(at(&["mount", "--make-rslave", &target]) < at(&["umount", "-R", &target]));
-        assert!(at(&["umount", "-R", &target]) < at(&["cryptsetup", "close"]));
+        assert!(!crypt || at(&["umount", "-R", &target]) < at(&["cryptsetup", "close"]));
         let out = plain(&f.out);
         assert_eq!(out.last().unwrap(), "DONE");
         assert!(!out.iter().any(|l| l.starts_with("WARN the new system")), "{out:?}");
@@ -2662,7 +2661,7 @@ fn the_second_disk_is_checked_before_the_first_is_changed() {
         (
             used(|f| f.held.push("/dev/vdy".into())),
             two_disks(&[]),
-            "/dev/vdy is in use (something on it is open: an encrypted partition, an LVM or a RAID, say); nothing was changed",
+            "/dev/vdy is in use (something on it is open: an encrypted partition, an LVM or a RAID, say); nothing was changed. Close it, or restart the computer, and install again",
         ),
         (used(|_| {}), big, "a new partition does not fit in the free space on /dev/vdy"),
         (used(|_| {}), nine, "there is no partition 9 to delete on /dev/vdy"),
@@ -2770,7 +2769,7 @@ fn a_kept_partition_that_cannot_serve_is_found_in_step_1() {
         (
             "crypto_LUKS",
             "/srv",
-            "/dev/vdy3 holds no file system that can be used as /srv (crypto_LUKS): format it or choose another partition",
+            "/dev/vdy3 is encrypted, and an encrypted partition cannot be kept as /srv: leave it out here, and add it to the new system by hand afterwards",
         ),
         (
             "LVM2_member",
@@ -4245,7 +4244,11 @@ const KEY_SEEN_FROM_TARGET: &str = "../keys/crypto_keyfile.bin";
 
 /// Every file of the new system that holds the install key's bytes.
 fn files_with_the_key(live: &Live) -> Vec<String> {
-    let key = vec![INSTALL_KEY; 4096];
+    files_with(live, &[INSTALL_KEY; 4096])
+}
+
+/// Every file of the new system that holds these bytes, in order.
+fn files_with(live: &Live, key: &[u8]) -> Vec<String> {
     let mut found = vec![];
     let mut todo = vec![std::path::PathBuf::from(live.target())];
     while let Some(p) = todo.pop() {
@@ -4255,7 +4258,306 @@ fn files_with_the_key(live: &Live) -> Vec<String> {
             found.push(p.display().to_string());
         }
     }
+    found.sort();
     found
+}
+
+/// The cryptsetup calls, each as its words, with "KEYS" for the folder in memory that has the key files.
+fn crypt_calls(live: &Live, f: &fake::Fake) -> Vec<String> {
+    f.program_calls("cryptsetup").iter().map(|(a, _)| a.join(" ").replace(&live.host.keys, "KEYS")).collect()
+}
+
+/// The system on /dev/vdz with a swap partition, and on /dev/vdy /home, /var and a second swap partition; encrypted.
+fn encrypted_on_two_disks() -> String {
+    encrypted(&two_disks(&[
+        (
+            "create",
+            r#"[{"id": "e", "start": 1048576, "size": 2147483648, "kind": "efi"},
+                {"id": "r", "start": 2148532224, "size": 107374182400, "kind": "linux"},
+                {"id": "s", "start": 109522714624, "size": 4294967296, "kind": "swap"}]"#,
+        ),
+        (
+            "more_disks",
+            r#"[{"disk": "/dev/vdy", "new_table": true, "delete": [],
+                 "create": [{"id": "h", "start": 1048576, "size": 107374182400, "kind": "linux"},
+                            {"id": "v", "start": 107375230976, "size": 21474836480, "kind": "linux"},
+                            {"id": "t", "start": 128850067456, "size": 4294967296, "kind": "swap"}]}]"#,
+        ),
+        (
+            "use",
+            r#"[{"part": "new:e", "mount": "/boot/efi", "format": "vfat"}, {"part": "new:s", "mount": "swap", "format": "swap"},
+                {"part": "new:h", "mount": "/home", "format": "ext4"}, {"part": "new:r", "mount": "/", "format": "btrfs"},
+                {"part": "new:v", "mount": "/var", "format": "btrfs"}, {"part": "new:t", "mount": "swap", "format": "swap"}]"#,
+        ),
+    ]))
+}
+
+/// YGG-785: every partition that is formatted for an encrypted system is encrypted, whatever its disk, but for the EFI partition. Each has a
+/// key file of its own that opens it from the opened / at each start, and the disk's password as a second way in; swap has the key alone.
+/// Neither the lines in /etc/crypttab nor the key files are marked for the start-up image.
+#[test]
+fn every_partition_of_an_encrypted_system_is_encrypted() {
+    use std::os::unix::fs::PermissionsExt;
+    for grub in [true, false] {
+        let (live, mut f) = if grub { on_grub() } else { on_systemd_boot("") };
+        f.disks = vec![Disk::empty("/dev/vdz", 500 * GB), Disk::empty("/dev/vdy", 300 * GB)];
+        assert_eq!(live.run(&mut f, &[], &encrypted_on_two_disks()), 0, "{:?}", f.out);
+        let made = |name: &str, label: &str, key: &str, dev: &str| {
+            let limits = if grub && name == "root" { "--pbkdf-parallel 1 --pbkdf-memory 524288 " } else { "" };
+            let mut calls = vec![format!("cryptsetup luksFormat --batch-mode --type luks2 --pbkdf pbkdf2 --pbkdf-force-iterations 1000 --label {label} --key-file KEYS/{key} {dev}")];
+            if name != "root" {
+                calls.push(format!("cryptsetup token import {dev}"));
+            }
+            if !name.starts_with("swap") {
+                calls.push(format!(
+                    "cryptsetup luksAddKey --batch-mode --pbkdf argon2id {limits}--iter-time 2000 --key-file KEYS/{key} {dev} -"
+                ));
+            }
+            calls.push(format!("cryptsetup open --key-file KEYS/{key} {dev} example-{name}"));
+            calls
+        };
+        let mut want = [
+            made("swap", "Example-swap-crypt", "example-swap.key", "/dev/vdz3"),
+            made("home", "Example-home-crypt", "example-home.key", "/dev/vdy1"),
+            made("root", "Example-crypt", "crypto_keyfile.bin", "/dev/vdz2"),
+            made("var", "Example-var-crypt", "example-var.key", "/dev/vdy2"),
+            made("swap2", "Example-swap2-crypt", "example-swap2.key", "/dev/vdy3"),
+        ]
+        .concat();
+        if !grub {
+            want.push("cryptsetup luksRemoveKey --batch-mode --key-file KEYS/crypto_keyfile.bin /dev/vdz2".into());
+        }
+        want.extend(["swap2", "var", "root", "home", "swap"].map(|name| format!("cryptsetup close example-{name}")));
+        assert_eq!(crypt_calls(&live, &f), want);
+        // the slot of each key file that stays is marked as the installer's, so that a later install can tell it from a person's own
+        let marks: Vec<_> = f.program_calls("cryptsetup").iter().filter(|(a, _)| a[1] == "token").map(|(_, stdin)| stdin.clone()).collect();
+        assert_eq!(marks, vec![Some(r#"{"type":"yggdrasil-keyfile","keyslots":["0"]}"#.to_string()); 4]);
+        // none has a type by which systemd would open it by itself
+        let typed: Vec<_> =
+            f.program_calls("sfdisk").iter().filter_map(|(_, stdin)| stdin.clone()).filter(|s| s.contains("type=swap")).collect();
+        assert!(typed.is_empty(), "{typed:?}");
+        // each partition's old contents go first
+        let discarded: Vec<_> = f.program_calls("blkdiscard").iter().map(|(a, _)| a[2].clone()).collect();
+        assert_eq!(discarded, ["/dev/vdz3", "/dev/vdy1", "/dev/vdz2", "/dev/vdy2", "/dev/vdy3"]);
+        // the password: on standard input alone, in no line that is printed and in no file of the new system
+        for (argv, stdin) in &f.calls {
+            assert!(!argv.iter().any(|a| a.contains(DISK_PW)), "{argv:?}");
+            assert!(
+                !stdin.as_deref().is_some_and(|s| s.contains(DISK_PW)) || (argv[1] == "luksAddKey" && stdin.as_deref() == Some(DISK_PW))
+            );
+        }
+        assert!(!f.out.iter().chain(&f.err).any(|l| l.contains(DISK_PW)));
+        assert_eq!(files_with(&live, DISK_PW.as_bytes()), Vec::<String>::new());
+        // file systems and swap are made inside, and named by what they are opened as
+        let inside = |dev: &str| f.calls.iter().any(|(a, _)| (a[0].starts_with("mkfs") || a[0] == "mkswap") && a.last().unwrap() == dev);
+        assert!(["root", "home", "var", "swap", "swap2"].iter().all(|name| inside(&format!("/dev/mapper/example-{name}"))));
+        let fstab = live.read("etc/fstab");
+        for line in [
+            "/dev/mapper/example-home /home ext4 noatime 0 2",
+            "/dev/mapper/example-var /var btrfs compress=zstd:1,noatime 0 0",
+            "/dev/mapper/example-swap none swap defaults 0 0",
+            "/dev/mapper/example-swap2 none swap defaults 0 0",
+        ] {
+            assert!(fstab.lines().any(|l| l == line), "{line}: {fstab}");
+        }
+        assert_eq!(fstab.matches("UUID=").count(), 1, "the EFI partition's alone: {fstab}");
+        // /etc/crypttab, and the keys that root alone reads
+        let root = if grub { "" } else { "example-root UUID=UUID-OF-_dev_vdz2 none x-initrd.attach\n" };
+        assert_eq!(
+            live.read("etc/crypttab"),
+            format!(
+                "# Written by yggdrasil-install-system. <name> <device> <key file> <options>
+{root}example-swap UUID=UUID-OF-_dev_vdz3 /etc/cryptsetup-keys.d/example-swap.key headless
+example-home UUID=UUID-OF-_dev_vdy1 /etc/cryptsetup-keys.d/example-home.key
+example-var UUID=UUID-OF-_dev_vdy2 /etc/cryptsetup-keys.d/example-var.key
+example-swap2 UUID=UUID-OF-_dev_vdy3 /etc/cryptsetup-keys.d/example-swap2.key headless
+"
+            )
+        );
+        let mode = |p: &str| std::fs::metadata(format!("{}/{p}", live.target())).unwrap().permissions().mode() & 0o777;
+        assert_eq!((mode("etc/crypttab"), mode("etc/cryptsetup-keys.d")), (0o600, 0o700));
+        let keys = ["home", "swap", "swap2", "var"].map(|name| format!("etc/cryptsetup-keys.d/example-{name}.key"));
+        assert!(keys.iter().all(|key| mode(key) == 0o400));
+        assert_eq!(f.random_calls, 5, "a key of its own for each");
+        assert!(!std::path::Path::new(&live.host.keys).exists(), "and none stays in memory");
+        // no start-up image gets one of them, and with GRUB nothing hibernates into a swap that no start-up image opens (elsewhere the
+        // OS's own finishing program decides that)
+        let dropin = live.read("etc/mkinitcpio.conf.d/example-encrypt.conf");
+        assert!(!dropin.contains("cryptsetup-keys.d"), "{dropin}");
+        if grub {
+            assert!(live.read("etc/default/grub").contains("root=/dev/mapper/example-root noresume'"), "{}", live.read("etc/default/grub"));
+        } else {
+            assert_eq!(files_with_the_key(&live), keys.map(|key| format!("{}/{key}", live.target())), "the install key is not among them");
+            assert_eq!(live.read("etc/kernel/cmdline"), "quiet root=/dev/mapper/example-root rootflags=subvol=@ rw\n");
+        }
+    }
+}
+
+/// YGG-808: what the OS keeps on / (`on_root`) gets no partition of its own, kept or made: the plan is refused before anything runs, also
+/// as the first part of a two-part plan. The rest is as for an OS that says nothing.
+#[test]
+fn what_the_os_keeps_on_its_root_gets_no_partition() {
+    let refused = "ERROR /var cannot have a partition of its own: Example's snapshots and its package database count on it being part of /";
+    for (more, home_is, code) in [("on_root = /opt /var\n", "/var", 2), ("on_root = /opt /var\n", "/home", 0), ("", "/var", 0)] {
+        for first in [false, true] {
+            let (live, mut f) = on_systemd_boot(more);
+            f.disks = vec![Disk::empty("/dev/vdz", 500 * GB), Disk::empty("/dev/vdy", 300 * GB)];
+            let plan = two_disks(&[]).replace(r#""/home""#, &format!(r#""{home_is}""#));
+            let input = if first { format!("{}\n{plan}\n", first_part(&plan)) } else { plan };
+            assert_eq!(live.run(&mut f, &[], &input), code, "{more}{home_is}: {:?}", f.out);
+            if code == 2 {
+                assert_eq!((f.out.last().unwrap().as_str(), f.calls.len()), (refused, 0));
+            }
+        }
+    }
+}
+
+/// What is kept stays as it is, and is named; an existing partition that is formatted loses a type by which systemd would open it by itself.
+#[test]
+fn a_kept_partition_is_not_encrypted_and_a_formatted_one_gets_the_plain_type() {
+    let use_ = |home: &str| {
+        format!(
+            r#"[{{"part": "new:e", "mount": "/boot/efi", "format": "vfat"}}, {{"part": "new:r", "mount": "/", "format": "btrfs"}},
+                {{"part": "/dev/vdy3", "mount": "/home", "format": {home}}}]"#
+        )
+    };
+    // (sfdisk knows no Apple partition map, and systemd looks at the types of a GPT only)
+    for (format, kept, table) in
+        [("null", true, "gpt"), (r#""ext4""#, false, "gpt"), (r#""ext4""#, false, "dos"), (r#""ext4""#, false, "mac")]
+    {
+        for crypt in [true, false] {
+            let mut other = Disk { table: table.into(), ..Disk::windows("/dev/vdy") };
+            other.parts[2].fstype = "ext4".into();
+            let (live, mut f) = with_second(other);
+            let p = two_disks(&[("more_disks", r#"[{"disk": "/dev/vdy"}]"#), ("use", &use_(format))]);
+            assert_eq!(live.run(&mut f, &[], &if crypt { encrypted(&p) } else { p }), 0, "{:?}", f.out);
+            let changed =
+                changes_made(&f).into_iter().filter(|c| c.contains("/dev/vdy")).map(|c| c.split(" --").next().unwrap().to_string());
+            let changed: Vec<String> = changed.collect();
+            match (kept, crypt) {
+                (true, _) => assert_eq!(changed, Vec::<String>::new()),
+                (false, false) => assert_eq!(changed, ["mkfs.ext4 -F -L Home /dev/vdy3"]),
+                (false, true) => {
+                    let typed: Vec<String> =
+                        changes_made(&f).into_iter().filter(|c| c.starts_with("sfdisk --part-type /dev/vdy")).collect();
+                    let plain = ["sfdisk --part-type /dev/vdy 3 linux"];
+                    assert_eq!(typed, &plain[usize::from(table != "gpt")..], "{table}: {changed:?}")
+                }
+            }
+            let named = f.out.contains(&"INFO /home (/dev/vdy3) is kept as it is and not encrypted".to_string());
+            assert_eq!(named, kept && crypt, "{:?}", f.out);
+            let fstab = live.read("etc/fstab");
+            let home = if crypt && !kept { "/dev/mapper/example-home" } else { "UUID=UUID-OF-_dev_vdy3" };
+            assert!(fstab.contains(&format!("\n{home} /home ext4 noatime 0 2\n")), "{fstab}");
+        }
+    }
+}
+
+/// An install that stops at a later partition closes what it had opened by then, forgets every key, and names the disk.
+#[test]
+fn an_encrypted_install_that_stops_at_a_later_partition_closes_them_all() {
+    for (program, words, closes) in [
+        ("cryptsetup", vec!["luksFormat"], vec![]),
+        ("cryptsetup", vec!["token", "import", "/dev/vdy1"], vec!["swap"]),
+        ("cryptsetup", vec!["open", "--key-file", "KEYS/example-home.key"], vec!["swap"]),
+        ("cryptsetup", vec!["open", "--key-file", "KEYS/example-swap2.key"], vec!["var", "root", "home", "swap"]),
+        ("mkfs.ext4", vec!["-F", "-L", "Home"], vec!["swap2", "var", "root", "home", "swap"]),
+    ] {
+        let (live, mut f) = on_systemd_boot("");
+        f.disks = vec![Disk::empty("/dev/vdz", 500 * GB), Disk::empty("/dev/vdy", 300 * GB)];
+        let words = words.iter().map(|w| w.replace("KEYS", &live.host.keys));
+        f.fail.push([program.to_string()].into_iter().chain(words).collect());
+        assert_eq!(live.run(&mut f, &[], &encrypted_on_two_disks()), 1, "{:?}", f.out);
+        let closed: Vec<String> = crypt_calls(&live, &f).into_iter().filter(|c| c.starts_with("cryptsetup close")).collect();
+        assert_eq!(closed, closes.iter().map(|name| format!("cryptsetup close example-{name}")).collect::<Vec<_>>(), "{program}");
+        assert!(!std::path::Path::new(&live.host.keys).exists(), "{program}: the keys are forgotten");
+        let on = if closes.is_empty() { "/dev/vdz" } else { "/dev/vdy" };
+        let said = f.out.iter().find(|l| l.starts_with("ERROR ")).unwrap();
+        assert!(said.contains(&format!("(on {on}; ")), "{said}");
+    }
+    // what cannot be closed is named
+    let (live, mut f) = on_systemd_boot("");
+    f.disks = vec![Disk::empty("/dev/vdz", 500 * GB), Disk::empty("/dev/vdy", 300 * GB)];
+    f.fail.extend(["home", "var"].map(|name| ["cryptsetup", "close", &format!("example-{name}")].map(String::from).to_vec()));
+    assert_eq!(live.run(&mut f, &[], &encrypted_on_two_disks()), 0, "{:?}", f.out);
+    let left = "WARN the new system's encryption (example-var, example-home) stays open until the computer restarts";
+    assert!(f.out.contains(&left.to_string()), "{:?}", f.out);
+}
+
+/// A name that an earlier try left open is closed in step 1; one that is in use stops the install there, before any disk is changed.
+#[test]
+fn a_name_that_is_still_open_is_closed_first_or_stops_the_install() {
+    for (left, plan, needed) in [
+        ("example-root", encrypted(&plan().dumps()), true),
+        ("example-swap2", encrypted_on_two_disks(), true),
+        // not a name of this plan, but it could hold a disk that the plan changes
+        ("example-srv", encrypted_on_two_disks(), false),
+        ("example-home", encrypted(&plan().dumps()), false),
+        ("example-root", plan().dumps(), false),
+    ] {
+        for in_use in [false, true] {
+            let (live, mut f) = on_systemd_boot("");
+            f.disks = vec![Disk::empty("/dev/vdz", 500 * GB), Disk::empty("/dev/vdy", 300 * GB)];
+            live.dir.write(&format!("dev/mapper/{left}"), "");
+            if in_use {
+                f.fail.push(["cryptsetup", "close", left].map(String::from).to_vec());
+            }
+            let code = live.run(&mut f, &[], &plan);
+            let first = crypt_calls(&live, &f).first().cloned().unwrap_or_default();
+            assert_eq!(first, format!("cryptsetup close {left}"));
+            assert_eq!(f.out.contains(&format!("INFO closed {left}, an encrypted partition that was still open")), !in_use, "{:?}", f.out);
+            assert_eq!(code, i32::from(needed && in_use), "{left}: {:?}", f.out);
+            if code == 1 {
+                assert_eq!(f.out.last().unwrap(), &format!("ERROR an encrypted partition is open and in use as {left}, a name that the new system needs; nothing was changed. Close what uses it, or restart the computer, and install again"));
+                assert!(changes_made(&f).is_empty(), "{:?}", changes_made(&f));
+            }
+        }
+    }
+    // somebody else's stays as it is; and what still holds the disk that is erased stops the install before that
+    let (live, mut f) = on_systemd_boot("");
+    for name in ["control", "luks-1234", "example-data", "example-swapfile", "examplehome"] {
+        live.dir.write(&format!("dev/mapper/{name}"), "");
+    }
+    f.held.push("/dev/vdz".into());
+    assert_eq!(live.run(&mut f, &[], &plan().dumps()), 1, "{:?}", f.out);
+    let said = "ERROR /dev/vdz is in use (something on it is open: an encrypted partition, an LVM or a RAID, say); nothing was changed. Close it, or restart the computer, and install again";
+    assert_eq!(f.out.last().unwrap(), said);
+    assert!(crypt_calls(&live, &f).is_empty() && changes_made(&f).is_empty(), "{:?}", f.calls);
+}
+
+/// What a file system needs at least, and the encryption's header with it, is looked at before anything is changed.
+#[test]
+fn a_partition_too_small_for_its_file_system_is_found_in_step_1() {
+    let mb = 1i64 << 20;
+    for (mount, format, crypt, least) in [
+        ("/home", "xfs", false, 300),
+        ("/home", "xfs", true, 316),
+        ("/srv", "btrfs", true, 125),
+        ("/srv", "ext4", true, 17),
+        ("swap", "swap", true, 17),
+    ] {
+        for short in [0, 1] {
+            let (live, mut f) = on_systemd_boot("");
+            f.disks = vec![Disk::empty("/dev/vdz", 500 * GB), Disk::empty("/dev/vdy", 300 * GB)];
+            let kind = if mount == "swap" { "swap" } else { "linux" };
+            let size = (least - short) * mb;
+            let more = format!(
+                r#"[{{"disk": "/dev/vdy", "new_table": true, "create": [{{"id": "h", "start": 1048576, "size": {size}, "kind": "{kind}"}}]}}]"#
+            );
+            let using = format!(
+                r#"[{{"part": "new:e", "mount": "/boot/efi", "format": "vfat"}}, {{"part": "new:r", "mount": "/", "format": "btrfs"}},
+                    {{"part": "new:h", "mount": "{mount}", "format": "{format}"}}]"#
+            );
+            let p = two_disks(&[("more_disks", &more), ("use", &using)]);
+            assert_eq!(live.run(&mut f, &[], &if crypt { encrypted(&p) } else { p }), short as i32, "{:?}", f.out);
+            if short == 1 {
+                let what = if crypt { "encrypted and formatted" } else { "formatted" };
+                let said = format!("ERROR the partition for {mount} is too small to be {what} as {format}: it needs at least {least} MB");
+                assert_eq!(f.out.last().unwrap(), &said);
+                assert!(changes_made(&f).is_empty(), "{:?}", changes_made(&f));
+            }
+        }
+    }
 }
 
 /// An encrypted disk on systemd-boot: the install key's slot made first and the password's without GRUB's limits (cryptsetup's

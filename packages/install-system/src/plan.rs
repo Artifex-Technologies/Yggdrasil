@@ -221,6 +221,13 @@ pub fn check_plan(p: &Py, os: &Os, ask: &mut Ask) -> Option<String> {
         if let Some(problem) = check_manual(p, os.boot_loader) {
             return Some(problem);
         }
+        let uses = p.at("use").as_list().unwrap_or(&[]).iter();
+        if let Some(mount) = uses.filter_map(|u| u.at("mount").as_str()).find(|m| os.on_root.iter().any(|r| r == m)) {
+            return Some(format!(
+                "{mount} cannot have a partition of its own: {}'s snapshots and its package database count on it being part of /",
+                os.name
+            ));
+        }
     } else if *p.at("more_disks") != Py::None {
         return Some("the whole disk is erased on one disk only: choose partitions by hand to use more than one".into());
     }
