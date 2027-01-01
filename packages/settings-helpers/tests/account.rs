@@ -132,6 +132,7 @@ fn accounts() -> World {
         ("YGGDRASIL_PASSWD".into(), p("passwd")),
         ("YGGDRASIL_GROUP".into(), p("group")),
         ("YGGDRASIL_ACCOUNT_TEST".into(), "1".into()),
+        ("YGGDRASIL_HOMES".into(), p("homes")),
         ("PKEXEC_UID".into(), "1000".into()),
         ("YGGDRASIL_PROTECTED_ACCOUNTS".into(), p("protected-accounts")),
     ]);
@@ -217,7 +218,7 @@ fn test_add_standard_user_never_puts_the_password_on_a_command_line() {
     let r = w.run(&["add", "example", "--full-name", "Example: The Great\nroot"], "correct horse 9\n", &[], &[]);
     assert_eq!(r.code, 0, "{}", r.stderr);
     let c = w.calls();
-    assert!(c.contains("useradd -m -s /bin/bash -c Example  The Great root -G users,audio,video,storage,lp example"), "{c}");
+    assert!(c.contains("useradd -m -u 1003 -s /bin/bash -c Example  The Great root -G users,audio,video,storage,lp example"), "{c}");
     assert!(!c.split("chpasswd").next().unwrap().contains("wheel"));
     assert!(c.contains("chpasswd example:correct horse 9"));
     assert!(!c.split("chpasswd").next().unwrap().contains("correct horse"));
@@ -248,6 +249,61 @@ fn test_a_failed_password_rolls_the_account_back() {
     let r = w.run(&["add", "example"], "longenough1\n", &[("CHPASSWD_FAIL", "1")], &[]);
     assert_ne!(r.code, 0);
     assert!(w.calls().contains("userdel -r example"));
+}
+
+/// A folder in /home whose account is gone keeps its number for itself, and is the same name's again. With a made-up owner where
+/// that may be done (root, as in CI), else with the number of whoever runs the test.
+#[test]
+fn a_new_account_never_gets_somebody_else_s_folder() {
+    use std::os::unix::fs::{lchown, MetadataExt};
+    let w = accounts();
+    let kept = w.d.join("homes/kim");
+    fs::create_dir_all(&kept).unwrap();
+    _ = lchown(&kept, Some(1003), Some(1003));
+    let number = fs::metadata(&kept).unwrap().uid();
+    if number == 0 {
+        assert_eq!(w.run(&["add", "kim"], "longenough1\n", &[], &[]).code, 1);
+        return;
+    }
+    if !(1003..59000).contains(&number) {
+        // (an account of this test's own list has the number of whoever runs it: it is that one's folder, and nobody's again)
+        let r = w.run(&["add", "kim"], "longenough1\n", &[], &[]);
+        assert!(r.code == 1 && r.stderr.contains(&format!("homes/kim is there already and belongs to number {number}, ")), "{}", r.stderr);
+        assert_eq!(w.calls(), "");
+        w.write("passwd", "robin:x:900:900::/home/robin:/bin/bash\n");
+    }
+    if !(1000..59999).contains(&number) {
+        return;
+    }
+    // another name: a number above the folder's
+    assert_eq!(w.run(&["add", "lee"], "longenough1\n", &[], &[]).code, 0);
+    assert!(w.calls().contains(&format!("useradd -m -u {} ", number + 1)), "{}", w.calls());
+    // the same name: the folder's own, and it stays when the account does not
+    let r = w.run(&["add", "kim"], "longenough1\n", &[("CHPASSWD_FAIL", "1")], &[]);
+    assert_eq!(r.code, 1);
+    let calls = w.calls();
+    assert!(calls.contains(&format!("useradd -m -u {number} ")) && calls.contains("userdel kim\n"), "{calls}");
+    assert!(!calls.contains("userdel -r"), "{calls}");
+    // somebody else left a folder of that number too: nobody gets both
+    fs::create_dir(w.d.join("homes/lee")).unwrap();
+    _ = lchown(w.d.join("homes/lee"), Some(number), Some(number));
+    let r = w.run(&["add", "kim"], "longenough1\n", &[], &[]);
+    assert!(r.code == 1 && r.stderr.contains("homes/lee\" does, which kim would get too"), "{}", r.stderr);
+    assert_eq!(w.calls(), calls);
+}
+
+/// Without a look at /home no number is certain to be free: no account then.
+#[test]
+fn no_account_when_home_cannot_be_read() {
+    let w = accounts();
+    w.write("homes", "");
+    let r = w.run(&["add", "example"], "longenough1\n", &[], &[]);
+    assert!(
+        r.code == 1 && r.stderr.starts_with("account: could not create the account: ") && r.stderr.contains("cannot be read"),
+        "{}",
+        r.stderr
+    );
+    assert_eq!(w.calls(), "");
 }
 
 #[test]

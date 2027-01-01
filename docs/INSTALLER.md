@@ -1327,9 +1327,12 @@ formatting it (a plan can name `/opt` too). The page then has a field for its pa
   that this installer makes do: the type is another one then, and maybe the label. The page says so.
 - Swap and / cannot be kept this way; they are made anew.
 - On any `/home` that is kept, encrypted or not, the new account may have a folder from before (`/home/NAME`). It then gets the number that the folder belongs to, so that the
-  folder is its own again. When another account has that number, or it is not a person's (1000 to 60000), the folder stays as it is, and the install says how to give it to
+  folder is its own again. When another account or a group has that number, or it is not a person's (1000 to 59999), the folder stays as it is, and the install says how to give it to
   the account: `chown -R NAME: /home/NAME`, as root. A link there stays as it is, and the install says so: the folder that it leads to gets another owner with
-  `chown -RH NAME: /home/NAME`.
+  `chown -RH NAME: /home/NAME`. When something else in `/home` has the number too, the install names it: it is the new account's then, and may be another person's.
+- Without a folder of its own, the new account gets a number that nothing in `/home` belongs to. Otherwise the first account of the new system would own the folder of the first
+  account of the earlier one. The install says that such folders are there, and how to give one to the new account when the same person has chosen another name. Settings >
+  Users does the same for an account that was deleted without its folder (`yggdrasil_conf::account_number`). When `/home` cannot be read, no account is made.
 
 Tests: `packages/install-system/tests/kept_encrypted.rs`, one of them with the real cryptsetup and systemd-cryptenroll on a file (skipped without them);
 `key_slots.rs` for which slots go; `the_password_of_an_encrypted_partition_is_asked_for` for the page.
