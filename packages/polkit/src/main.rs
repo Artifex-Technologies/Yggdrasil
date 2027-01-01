@@ -7,6 +7,8 @@
 //!   yggdrasil-polkit --process PID   serve only that process (for testing: `pkexec` run from PID asks this agent)
 //!   yggdrasil-polkit --wait          the box of a waiting restart, for yggdrasil-logout: what it shows comes on stdin (wait.rs)
 //!
+//! It signs up with each of the three services when it starts and again whenever one of them does (service.rs).
+//!
 //! When something asks for administrator rights, polkit calls this program; it shows a password box, hands the password to polkit's
 //! own helper (which checks it through PAM and tells polkit the result), and wipes the password from memory. It never decides
 //! anything itself.
@@ -16,6 +18,7 @@ mod btagent;
 mod early;
 mod helper;
 mod netagent;
+mod service;
 mod ui;
 mod wait;
 
@@ -52,39 +55,16 @@ fn main() -> eframe::Result {
             std::process::exit(2);
         }
     };
-    let uid = unsafe { libc::getuid() };
-    let polkit = match agent::register(agent::Agent { uid, child: std::sync::Arc::new(Mutex::new(None)) }, subject) {
-        Ok(c) => {
-            eprintln!("yggdrasil-polkit: registered as the authentication agent");
-            Some(c)
-        }
-        Err(e) if e.contains("already exists") => {
-            // another desktop's agent already answers password requests: not a failure; the other questions are still ours
-            eprintln!("yggdrasil-polkit: another authentication agent is already running; leaving administrator passwords to it");
-            None
-        }
-        Err(e) => {
-            eprintln!("yggdrasil-polkit: could not register as the authentication agent: {e}");
-            None
-        }
-    };
-    // Wi-Fi and VPN passwords; Bluetooth pairing. Each may be missing (no NetworkManager, no Bluetooth): then that one is skipped.
-    let net = netagent::register().map_err(|e| eprintln!("yggdrasil-polkit: no Wi-Fi/VPN password agent: {e}")).ok();
-    let bt = btagent::register().map_err(|e| eprintln!("yggdrasil-polkit: no Bluetooth pairing agent: {e}")).ok();
-    if polkit.is_none() && net.is_none() && bt.is_none() {
-        std::process::exit(0);
+    // No window here: each request opens the password box as a process of its own. A service that is not there (no NetworkManager, no
+    // Bluetooth) may come later, so this goes on without any of them too: it sleeps until the bus has something to say.
+    let end = zbus::blocking::Connection::system().and_then(|conn| {
+        let services = [agent::service(&conn, subject)?, netagent::service(&conn)?, btagent::service(&conn)?];
+        service::serve(&conn, services)
+    });
+    if let Err(e) = end {
+        eprintln!("yggdrasil-polkit: ended: {e}");
     }
-    if net.is_some() {
-        eprintln!("yggdrasil-polkit: registered as the Wi-Fi and VPN password agent");
-    }
-    if bt.is_some() {
-        eprintln!("yggdrasil-polkit: registered as the Bluetooth pairing agent");
-    }
-    let _keep = (polkit, net, bt);
-    // no window here: each request opens the password box as a process of its own
-    loop {
-        std::thread::park();
-    }
+    Ok(())
 }
 
 /// Ends the password box's process at once. The box exists for one request; when it is over there is nothing to save, and a normal
