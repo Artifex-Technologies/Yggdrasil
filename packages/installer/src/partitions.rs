@@ -1675,7 +1675,9 @@ mod tests {
     fn the_number_to_enter_in_windows_is_enough() {
         let (kib, start) = (1024, 101 * MIB);
         let offs = [0, 4, 16, 512, 1000, 1020];
-        for (needs, loader) in [(30 * GB, Loader::Grub), (31 * GB, Loader::SystemdBoot), (21 * GB, Loader::SystemdBoot)] {
+        // (25 and 50 GB are full hundreds of MB already, so rounding up alone adds nothing to them)
+        let needs = [30, 31, 21, 25, 50].map(|gb| gb * GB);
+        for (needs, loader) in needs.into_iter().flat_map(|n| [(n, Loader::Grub), (n, Loader::SystemdBoot)]) {
             let hint = make_room_hint(needs, 0);
             let mb: u64 = hint.split("enter at least ").nth(1).unwrap().split(' ').next().unwrap().parse().unwrap();
             let least = needs - if loader == Loader::SystemdBoot { GB } else { 0 };
