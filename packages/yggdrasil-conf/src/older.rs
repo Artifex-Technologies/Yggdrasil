@@ -9,7 +9,7 @@
 use std::path::{Path, PathBuf};
 
 /// What both say of it, above `Older::says`.
-pub const TITLE: &str = "You are in an older version";
+pub const TITLE: &str = "You're using a restore point";
 
 /// The mounts as this program sees them, and the kernel's command line.
 const MOUNTS: &str = "/proc/self/mountinfo";
@@ -55,15 +55,17 @@ impl Older {
     /// What that means, in a few sentences. What can be lost for good comes first.
     pub fn says(&self) -> String {
         let of = match self.taken {
-            Some(t) => format!("This is the system as it was on {}.", date(t)),
-            None => "This is an earlier state of the system.".into(),
+            Some(t) => format!("This is your system as it was on {}.", date(t)),
+            None => "This is an earlier version of your system.".into(),
         };
         let lost = if self.home_stays {
-            format!("{of} Programs you install and system settings you change here are gone after a restart. Your own files are kept.")
+            format!(
+                "{of} Apps you install and system settings you change here will be lost when you restart. Your personal files are kept."
+            )
         } else {
-            format!("Files you save here are gone after a restart, like programs you install and system settings you change. {of}")
+            format!("Files you save here will be lost when you restart, and so will apps you install and system settings you change. {of}")
         };
-        let next = if self.normal_next { " The next start is the normal system again." } else { "" };
+        let next = if self.normal_next { " The next restart takes you back to your current system." } else { "" };
         lost + next
     }
 }
@@ -290,17 +292,17 @@ mod tests {
         let mut is = Older { taken: None, home_stays: true, normal_next: true };
         assert_eq!(
             is.says(),
-            "This is an earlier state of the system. Programs you install and system settings you change here are gone after a restart. \
-             Your own files are kept. The next start is the normal system again."
+            "This is an earlier version of your system. Apps you install and system settings you change here will be lost when you \
+             restart. Your personal files are kept. The next restart takes you back to your current system."
         );
         (is.home_stays, is.normal_next) = (false, false);
         assert_eq!(
             is.says(),
-            "Files you save here are gone after a restart, like programs you install and system settings you change. This is an earlier \
-             state of the system."
+            "Files you save here will be lost when you restart, and so will apps you install and system settings you change. This is \
+             an earlier version of your system."
         );
         is.taken = Some(1_798_484_709);
-        assert!(is.says().ends_with(&format!("This is the system as it was on {}.", date(1_798_484_709))));
+        assert!(is.says().ends_with(&format!("This is your system as it was on {}.", date(1_798_484_709))));
     }
 
     #[test]

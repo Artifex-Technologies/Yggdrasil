@@ -91,13 +91,13 @@ fn matters(what: &str, h: &Hold, uid: u32) -> bool {
     what != "logout" || h.update || h.uid == uid
 }
 
-/// The words for each way to end: the same as `hold::when_done` in a few seconds, what it is to do it now, and the button that does.
+/// The words for each way to end: what it is called, the button that does it, and the same while something is in the way.
 fn words(what: &str) -> [&'static str; 3] {
     match what {
-        "reboot" => ["The computer restarts in a few seconds.", "Restarting now", "Restart anyway"],
-        "poweroff" => ["The computer shuts down in a few seconds.", "Shutting down now", "Shut down anyway"],
-        "hibernate" => ["The computer hibernates in a few seconds.", "Hibernating now", "Hibernate anyway"],
-        _ => ["You are logged out in a few seconds.", "Logging out now", "Log out anyway"],
+        "reboot" => ["restart", "Restart now", "Restart anyway"],
+        "poweroff" => ["shut down", "Shut down now", "Shut down anyway"],
+        "hibernate" => ["hibernate", "Hibernate now", "Hibernate anyway"],
+        _ => ["log out", "Log out now", "Log out anyway"],
     }
 }
 
@@ -135,41 +135,37 @@ struct Shown {
     part: Option<u32>,
 }
 
-/// The box for what is in the way now, or for the moment after `last` was.
-fn shown(what: &str, now: &InTheWay, last: Option<&InTheWay>) -> Shown {
-    let [soon, doing, button] = words(what);
+/// The box for what is in the way now, or for the moment after something was.
+fn shown(what: &str, now: &InTheWay) -> Shown {
+    let [name, now_then, anyway] = words(what);
     let line = |parts: &[&str]| parts.iter().filter(|p| !p.is_empty()).copied().collect::<Vec<_>>().join(" ");
-    let (holds, then) = (hold::says(&now.held), hold::when_done(what, now.held.len() > 1));
+    let (holds, then) = (hold::says(&now.held), hold::when_done(what, &now.held));
     // what ending now can do
     let warning = match (what, now.held.len()) {
-        ("logout", _) if now.note.is_some() => format!("{doing} can end at a black screen."),
-        ("logout", _) if now.update() => format!("{doing} can end at a black screen and leave this computer unable to start."),
-        _ if now.note.is_some() || now.update() => format!("{doing} can leave this computer unable to start."),
+        ("logout", _) if now.note.is_some() => format!("If you {name} now, you might get a black screen."),
+        ("logout", _) if now.update() => {
+            format!("If you {name} now, you might get a black screen, and your computer might not start again.")
+        }
+        _ if now.note.is_some() || now.update() => format!("If you {name} now, your computer might not start again."),
         (_, 0) => String::new(),
-        (_, 1) => format!("{doing} can stop it halfway."),
-        _ => format!("{doing} can stop them halfway."),
+        _ => format!("If you {name} now, unfinished work could be lost."),
     };
-    let last_said = if holds.is_empty() { String::new() } else { format!("It last said: {holds}") };
+    let last_said = if holds.is_empty() { String::new() } else { format!("Last status: {holds}") };
     let (title, text) = match (&now.note, now.held.first(), now.silent) {
-        (Some(note), _, false) => (note.title.as_str(), line(&[&note.text, &holds])),
-        (Some(note), _, true) => (note.title.as_str(), line(&[&note.text, "The system does not answer.", &last_said])),
-        (_, Some(_), true) => ("The system does not answer", line(&[&last_said, &then])),
+        (Some(note), _, false) => (note.title.clone(), line(&[&note.text, &holds])),
+        (Some(note), _, true) => (note.title.clone(), line(&[&note.text, hold::NOT_RESPONDING, &last_said])),
+        (_, Some(_), true) => (hold::NOT_RESPONDING.trim_end_matches('.').into(), line(&[&last_said, &then])),
         (_, Some(_), _) => {
             let (title, text) = hold::titled(&now.held);
             (title, line(&[&text, &then]))
         }
         (_, None, silent) => {
-            let title = match last {
-                Some(l) if l.update() => "The update has ended",
-                // (the repair that took the note away may still hold)
-                Some(l) if l.note.is_some() && silent => "The system does not answer",
-                Some(l) if l.note.is_some() => "Nothing is in the way any more",
-                // (a service of the system may still be: `matters`)
-                _ if what == "logout" => "None of your programs is busy any more",
-                _ => "No program is busy any more",
-            };
-            // something may hold again by now
-            (title, if silent { "Waiting for the system to answer." } else { soon }.to_string())
+            // (something may hold again by now)
+            if silent {
+                (format!("Checking if it's safe to {name}"), "Waiting for the system to respond.".into())
+            } else {
+                (format!("Ready to {name}"), format!("{} in a few seconds.", hold::goes(what)))
+            }
         }
     };
     let part = match now.held.first() {
@@ -178,7 +174,8 @@ fn shown(what: &str, now: &InTheWay, last: Option<&InTheWay>) -> Shown {
         None => Some(1000),
     };
     let command = now.note.as_ref().map(|n| n.command.clone()).unwrap_or_default();
-    Shown { title: title.into(), text, command, warning, button, part }
+    let button = if now.is() || now.silent { anyway } else { now_then };
+    Shown { title, text, command, warning, button, part }
 }
 
 /// How to end the session or the computer.
@@ -207,7 +204,7 @@ fn press(what: &str, named: &InTheWay, now: &InTheWay) -> Option<Go> {
 fn tell(s: &Shown) {
     let mut words = vec![s.text.as_str()];
     if !s.command.is_empty() {
-        words.extend(["To repair it, run this in a terminal:", &s.command]);
+        words.extend([hold::TO_FIX, &s.command]);
     }
     let (title, text) = (s.title.clone(), words.join(" "));
     std::thread::spawn(move || run("notify-send", &["-a", "Desktop", "-u", "critical", "-i", "dialog-warning", &title, &text]));
@@ -237,7 +234,7 @@ impl WaitBox {
 
     fn show(&mut self, s: &Shown, refused: bool) {
         let part = s.part.map(|p| p.to_string()).unwrap_or_default();
-        let more = if refused { "An administrator has to allow that." } else { "" };
+        let more = if refused { "This needs an administrator." } else { "" };
         let warning = [s.warning.as_str(), more].join(" ");
         let line = format!("{}\t{}\t{}\t{}\t{}\t{part}\n", s.title, s.text, s.command, warning.trim(), s.button);
         if line == self.shows {
@@ -417,7 +414,7 @@ impl Call {
         if !self.known() {
             return Some(Go::On);
         }
-        let mut shows = shown(&self.what, &self.named, self.last.as_ref());
+        let mut shows = shown(&self.what, &self.named);
         let why = self.now.note.as_ref().map_or_else(|| hold::says(&self.now.held), Note::says);
         journal(&format!("{} waits: {}", self.what, if why.is_empty() { &shows.text } else { &why }));
 
@@ -485,7 +482,7 @@ impl Call {
             // a short silence is not worth a word, unless somebody acts on what the box says
             let short = self.now.is() && !self.named.silent && !pressed && self.heard.elapsed() < SILENCE;
             self.named = InTheWay { silent: self.now.silent && !short, ..self.now.clone() };
-            let before = std::mem::replace(&mut shows, shown(&self.what, &self.named, self.last.as_ref()));
+            let before = std::mem::replace(&mut shows, shown(&self.what, &self.named));
             refused &= press(&self.what, &self.named, &self.named) == Some(Go::Past);
             if shows.title != before.title && (self.named.note.is_some() || !self.named.is()) {
                 self.tell_once(&shows);
@@ -605,23 +602,23 @@ fn close_windows(desk: &Desk, what: &str, turn: &Turn) {
     let (why, text) = match left {
         Some(left) => {
             let left = names(&left);
-            let text = "did not close (it may be asking whether to save). The screen was locked instead; close it, then try again.";
+            let text = "didn't close. Check for unsaved work, close it, and try again. Your screen was locked in the meantime.";
             (format!("still open: {left}"), format!("{left} {text}"))
         }
         None => {
             let (command, does) = match what {
-                "poweroff" => ("systemctl poweroff", "shuts the computer down"),
-                _ => ("systemctl reboot", "restarts the computer"),
+                "poweroff" => ("systemctl poweroff", "shut down"),
+                _ => ("systemctl reboot", "restart"),
             };
             let text = format!(
-                "The desktop does not answer, so it is not known whether a program has something to save. Nothing was ended, and the \
-                 screen locks. Try again in a moment. If that does not help, {command} in a terminal {does} without asking the programs."
+                "The desktop isn't responding, so your apps couldn't be checked for unsaved work. Nothing was closed, and your screen \
+                 was locked. Try again in a moment. If that doesn't work, run {command} in a terminal to {does} without saving."
             );
             ("the compositor does not answer".into(), text)
         }
     };
     journal(&format!("{what} stopped: {why}"));
-    run("notify-send", &["-a", "Desktop", "-u", "critical", "-i", "dialog-warning", "Still signed in", &text]);
+    run("notify-send", &["-a", "Desktop", "-u", "critical", "-i", "dialog-warning", &format!("Couldn't {}", words(what)[0]), &text]);
     run("loginctl", &["lock-session"]);
     std::process::exit(1);
 }
@@ -665,9 +662,9 @@ fn needless() -> bool {
         return false;
     }
     journal("reboot stopped: the restore point for it has left the boot menu");
-    let text = "The restore point you chose has left the boot menu, because programs were changed. Settings > Restore points shows which \
-                ones can be started now.";
-    run("notify-send", &["-a", "Desktop", "-u", "critical", "-i", "dialog-warning", "The computer was not restarted", text]);
+    let text = "The restore point you chose is no longer in the boot menu because software was installed, updated, or removed. To choose \
+                another one, go to Settings > Restore points.";
+    run("notify-send", &["-a", "Desktop", "-u", "critical", "-i", "dialog-warning", "Your computer wasn't restarted", text]);
     true
 }
 
@@ -719,7 +716,7 @@ fn main() {
     }
     if what == "hibernate" {
         if let Err(why) = hold::sleep(&what) {
-            run("notify-send", &["-a", "Desktop", "-i", "dialog-information", "The computer stays awake", &why]);
+            run("notify-send", &["-a", "Desktop", "-i", "dialog-information", "Couldn't hibernate", &why]);
             std::process::exit(1);
         }
         return;
@@ -790,65 +787,64 @@ mod tests {
 
     #[test]
     fn the_box_says_what_goes_on_and_what_going_on_now_can_do() {
-        let all = |what: &str, now: &InTheWay, last: Option<&InTheWay>| {
-            let s = shown(what, now, last);
+        let all = |what: &str, now: &InTheWay| {
+            let s = shown(what, now);
             [s.title, s.text, s.command, s.warning].join("|") + &s.part.map(|p| format!("|{p}")).unwrap_or_default()
         };
         let (known, unknown) = (way(&[&update(Some((61, 290)))]), way(&[&update(None)]));
         assert_eq!(
-            all("reboot", &known, None),
-            "Updates in progress|61 of 290 are done. The computer restarts when it is done.||\
-             Restarting now can leave this computer unable to start.|210"
+            all("reboot", &known),
+            "Updates in progress|61 of 290 complete. Your computer will restart when the updates are finished.||\
+             If you restart now, your computer might not start again.|210"
         );
         assert_eq!(
-            all("logout", &unknown, None),
-            "Updates in progress|You are logged out when it is done.||\
-             Logging out now can end at a black screen and leave this computer unable to start."
+            all("logout", &unknown),
+            "Updates in progress|You'll be logged out when the updates are finished.||\
+             If you log out now, you might get a black screen, and your computer might not start again."
         );
         assert_eq!(
-            all("poweroff", &way(&[&program("Minos")]), None),
-            "A program is still busy|Minos keeps the computer on: \"Copying 3 files\". The computer shuts down when it is done.||\
-             Shutting down now can stop it halfway."
+            all("poweroff", &way(&[&program("Minos")])),
+            "Waiting for Minos|Copying 3 files. Your computer will shut down when it's finished.||\
+             If you shut down now, unfinished work could be lost."
         );
         let two = way(&[&program("Minos"), &program("Backup")]);
         assert_eq!(
-            all("poweroff", &two, None),
-            "Programs are still busy|Minos keeps the computer on: \"Copying 3 files\". Backup keeps the computer on too. The computer \
-             shuts down when all of that is done.||Shutting down now can stop them halfway."
+            all("poweroff", &two),
+            "Waiting for 2 apps|Minos: Copying 3 files. Backup: Copying 3 files. Your computer will shut down when they're \
+             finished.||If you shut down now, unfinished work could be lost."
         );
         // what an update left: the operating system's words and its command, and what holds besides
         assert_eq!(
-            all("hibernate", &left("May not start"), None),
-            "May not start|Repair it first.|run0 repair|Hibernating now can leave this computer unable to start."
+            all("hibernate", &left("May not start")),
+            "May not start|Repair it first.|run0 repair|If you hibernate now, your computer might not start again."
         );
         let both = InTheWay { held: way(&[&program("Minos")]).held, ..left("May not start") };
         assert_eq!(
-            all("logout", &both, None),
-            "May not start|Repair it first. Minos keeps the computer on: \"Copying 3 files\".|run0 repair|\
-             Logging out now can end at a black screen."
+            all("logout", &both),
+            "May not start|Repair it first. Minos: Copying 3 files.|run0 repair|\
+             If you log out now, you might get a black screen."
         );
         // a silent logind: what it said last, as that
         assert_eq!(
-            all("reboot", &silent(known.clone()), None),
-            "The system does not answer|It last said: Updates in progress. 61 of 290 are done. The computer restarts when it is \
-             done.||Restarting now can leave this computer unable to start."
+            all("reboot", &silent(known.clone())),
+            "The system isn't responding|Last status: Updates in progress. 61 of 290 complete. Your computer will restart when the \
+             updates are finished.||If you restart now, your computer might not start again."
         );
         assert_eq!(
-            all("reboot", &silent(both.clone()), None),
-            "May not start|Repair it first. The system does not answer. It last said: Minos keeps the computer on: \"Copying 3 files\".\
-             |run0 repair|Restarting now can leave this computer unable to start."
+            all("reboot", &silent(both.clone())),
+            "May not start|Repair it first. The system isn't responding. Last status: Minos: Copying 3 files.\
+             |run0 repair|If you restart now, your computer might not start again."
         );
-        // nothing any more: what was in the way last is what ended, and what a service of the system does is not known
-        for (last, what, title) in [
-            (&known, "reboot", "The update has ended"),
-            (&both, "reboot", "Nothing is in the way any more"),
-            (&two, "reboot", "No program is busy any more"),
-            (&two, "logout", "None of your programs is busy any more"),
+        // nothing any more
+        for (what, ready, then) in [
+            ("reboot", "Ready to restart", "Your computer will restart in a few seconds."),
+            ("poweroff", "Ready to shut down", "Your computer will shut down in a few seconds."),
+            ("hibernate", "Ready to hibernate", "Your computer will hibernate in a few seconds."),
+            ("logout", "Ready to log out", "You'll be logged out in a few seconds."),
         ] {
-            assert_eq!(all(what, &way(&[]), Some(last)), format!("{title}|{}|||1000", words(what)[0]));
-            // (what took a note away may hold still, which nobody has said then)
-            let title = if last.note.is_some() { "The system does not answer" } else { title };
-            assert_eq!(all(what, &silent(way(&[])), Some(last)), format!("{title}|Waiting for the system to answer.||"));
+            assert_eq!(all(what, &way(&[])), format!("{ready}|{then}|||1000"));
+            let checks = format!("Checking if it's safe to {}|Waiting for the system to respond.||", words(what)[0]);
+            assert_eq!(all(what, &silent(way(&[]))), checks);
         }
     }
 

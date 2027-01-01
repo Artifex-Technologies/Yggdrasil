@@ -33,6 +33,13 @@ struct Shown {
     part: Option<f32>,
 }
 
+impl Shown {
+    /// All that was waited for is done, and nothing warns of going on.
+    fn ready(&self) -> bool {
+        self.part == Some(1.0) && self.warning.is_empty()
+    }
+}
+
 fn parse(line: &str) -> Option<Shown> {
     let f: Vec<&str> = line.split('\t').collect();
     let [title, text, command, warning, button, part] = f[..] else { return None };
@@ -46,6 +53,9 @@ fn parse(line: &str) -> Option<Shown> {
 const WIDTH: f32 = 480.0;
 const HIGHEST: f32 = 340.0;
 const MARGIN: Margin = Margin { left: 24, right: 24, top: 24, bottom: 20 };
+/// The ring, and the room between it and the text.
+const RING: f32 = 56.0;
+const BESIDE: f32 = 10.0;
 /// How long the box says something new, in seconds, before its button counts.
 const READ: f64 = 0.7;
 /// By when the window has the height it was asked to have, in seconds, or as much of it as there is room for.
@@ -220,29 +230,40 @@ fn draw(ui: &mut egui::Ui, s: &Shown, pal: &theme::Palette) -> (Option<&'static 
     // which can be scrolled when there is more of it
     ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
         let row = vec2(ui.available_width(), 36.0);
-        ui.allocate_ui_with_layout(row, Layout::left_to_right(Align::Center), |ui| {
+        // (at the right, as in every question of ours)
+        ui.allocate_ui_with_layout(row, Layout::right_to_left(Align::Center), |ui| {
             let button = |text, w| egui::Button::new(text).corner_radius(CornerRadius::same(8)).min_size(vec2(w, 36.0));
-            if ui.add(button(RichText::new(&s.button).size(14.5).color(pal.red), 140.0)).clicked() {
+            // (nothing is in the way any more: it is what happens anyway, and not in red)
+            let does = match s.ready() {
+                true => button(RichText::new(&s.button).size(14.5).color(pal.on_accent()), 120.0).fill(pal.accent),
+                false => button(RichText::new(&s.button).size(14.5).color(pal.red), 140.0),
+            };
+            if ui.add(does).clicked() {
                 answer = Some("anyway");
             }
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if ui.add(button(RichText::new("Cancel").size(14.5), 96.0)).clicked() {
-                    answer = Some("cancel");
+            if ui.add(button(RichText::new("Cancel").size(14.5), 96.0)).clicked() {
+                answer = Some("cancel");
+            }
+        });
+        if !s.warning.is_empty() || !s.command.is_empty() {
+            ui.add_space(8.0);
+            // (below the text, not below the ring)
+            let words =
+                egui::Frame::new().inner_margin(Margin { left: (RING + BESIDE + ui.spacing().item_spacing.x) as i8, ..Margin::ZERO });
+            words.show(ui, |ui| {
+                ui.add(egui::Label::new(RichText::new(&s.warning).size(13.0).color(pal.dim)).wrap());
+                if !s.command.is_empty() {
+                    ui.add_space(8.0);
+                    // (it can be marked and copied, and copied by hand)
+                    ui.add(egui::Label::new(RichText::new(&s.command).monospace().size(14.0)).wrap().selectable(true));
+                    ui.label(RichText::new(yggdrasil_conf::hold::TO_FIX).size(13.0).color(pal.dim));
                 }
             });
-        });
-        ui.add_space(8.0);
-        ui.add(egui::Label::new(RichText::new(&s.warning).size(13.0).color(pal.dim)).wrap());
-        if !s.command.is_empty() {
-            ui.add_space(8.0);
-            // (it can be marked and copied, and copied by hand)
-            ui.add(egui::Label::new(RichText::new(&s.command).monospace().size(14.0)).wrap().selectable(true));
-            ui.label(RichText::new("To repair it, run this in a terminal:").size(13.0).color(pal.dim));
         }
         ui.add_space(8.0);
         ui.with_layout(Layout::left_to_right(Align::Min), |ui| {
             let high = ring(ui, s.part, pal);
-            ui.add_space(10.0);
+            ui.add_space(BESIDE);
             // (of itself it says it is 64 points high at least, also where it is not)
             let text = egui::ScrollArea::vertical().auto_shrink(false).min_scrolled_height(0.0).show(ui, |ui| {
                 ui.vertical(|ui| {
@@ -258,7 +279,7 @@ fn draw(ui: &mut egui::Ui, s: &Shown, pal: &theme::Palette) -> (Option<&'static 
 
 /// How far it is: a ring that fills up with the percentage in it, or three dots while that is not known. Its height.
 fn ring(ui: &mut egui::Ui, part: Option<f32>, pal: &theme::Palette) -> f32 {
-    let (r, _) = ui.allocate_exact_size(vec2(56.0, 56.0), Sense::hover());
+    let (r, _) = ui.allocate_exact_size(vec2(RING, RING), Sense::hover());
     let (p, c, rad) = (ui.painter(), r.center(), 24.0);
     p.circle_stroke(c, rad, Stroke::new(5.0, pal.border));
     let Some(part) = part else {
@@ -275,7 +296,7 @@ fn ring(ui: &mut egui::Ui, part: Option<f32>, pal: &theme::Palette) -> f32 {
     if steps > 0 {
         p.add(egui::Shape::line((0..=steps).map(at).collect(), Stroke::new(5.0, pal.accent)));
     }
-    p.text(c, Align2::CENTER_CENTER, format!("{:.0} %", (part * 100.0).floor()), FontId::proportional(13.0), pal.text);
+    p.text(c, Align2::CENTER_CENTER, format!("{:.0}%", (part * 100.0).floor()), FontId::proportional(13.0), pal.text);
     r.height()
 }
 
@@ -285,7 +306,7 @@ mod tests {
 
     #[test]
     fn a_line_says_what_the_box_shows() {
-        let s = parse("Updates in progress\t61 of 290 are done.\t\tCareful.\tRestart anyway\t210").unwrap();
+        let s = parse("Updates in progress\t61 of 290 complete.\t\tCareful.\tRestart anyway\t210").unwrap();
         assert_eq!((s.title.as_str(), s.button.as_str(), s.part), ("Updates in progress", "Restart anyway", Some(0.21)));
         assert_eq!((s.command.as_str(), s.warning.as_str()), ("", "Careful."));
         let left = parse("a\tb\trun0 repair\td\te\t").unwrap();
@@ -320,8 +341,8 @@ mod tests {
         // another program, and another note, with the same title and warning
         for (one, other) in [
             (
-                "A program is still busy\tMinos keeps the computer on.\t\tCan stop it.\tLog out anyway\t",
-                "A program is still busy\tBackup keeps the computer on.\t\tCan stop it.\tLog out anyway\t",
+                "Waiting for Minos\tCopying 3 files.\t\tCareful.\tLog out anyway\t",
+                "Waiting for Minos\tMoving 3 files.\t\tCareful.\tLog out anyway\t",
             ),
             (
                 "May not start\tThe kernel linux.\trepair\tCareful.\tLog out anyway\t",
@@ -341,11 +362,11 @@ mod tests {
         let line = |text: &str, command: &str| {
             high_for(&ctx, &parse(&format!("Updates in progress\t{text}\t{command}\tCareful.\tRestart anyway\t210")).unwrap())
         };
-        let short = line("61 of 290 are done.", "");
+        let short = line("61 of 290 complete.", "");
         assert!((150.0..200.0).contains(&short), "{short}");
-        let lines = line(&"Another program keeps the computer on too. ".repeat(4), "");
+        let lines = line(&"Also waiting for another app. ".repeat(4), "");
         assert!(short + 10.0 < lines && lines < HIGHEST, "{lines}");
-        assert!(line("61 of 290 are done.", "run0 repair") > short + 30.0);
+        assert!(line("61 of 290 complete.", "run0 repair") > short + 30.0);
         assert_eq!(line(&"word ".repeat(400), ""), HIGHEST);
         // drawn that high it wants no other height, and the ring beside a single line keeps clear of the warning
         let s = parse("Updates in progress\tShort.\t\tCareful.\tRestart anyway\t").unwrap();
@@ -383,7 +404,7 @@ mod tests {
     /// keeps some lines of its own.
     #[test]
     fn long_words_leave_the_command_and_the_buttons_in_sight() {
-        let short = "To repair it, run this in a terminal:";
+        let short = "To fix this, run this command in a terminal:";
         for (text, command) in
             [("Repair it first. ", "run0 labyrinth-package-hold repair"), (&"A word more. ".repeat(80), &"repair it ".repeat(20))]
         {
@@ -391,7 +412,7 @@ mod tests {
                 title: "This computer may not start again ".repeat(2).trim().into(),
                 text: text.trim().into(),
                 command: command.trim().into(),
-                warning: "Shutting down now can leave this computer unable to start. An administrator has to allow that.".into(),
+                warning: "If you shut down now, your computer might not start again. This needs an administrator.".into(),
                 button: "Shut down anyway".into(),
                 part: None,
             };

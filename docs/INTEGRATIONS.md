@@ -250,7 +250,7 @@ its icon. A field without a `hint` is only "Text".
 An operating system that shows its updates with a `file` item can count them there: `"packages": N`, how many packages are
 installed, updated or removed now, and `"done": M`, how many of them are, both whole numbers beside the other keys. A log-out,
 restart or shutdown that waits for the update ([PANEL.md](PANEL.md), "A restart while programs are updated") then says
-"61 of 290 are done." So does the login screen ([LOGIN_SCREEN.md](LOGIN_SCREEN.md)), when its own account may read the file.
+"61 of 290 complete." So does the login screen ([LOGIN_SCREEN.md](LOGIN_SCREEN.md)), when its own account may read the file.
 Without `done`, without the file or with anything odd in it, they say only that programs are being updated: whether they are is
 logind's word alone.
 
@@ -460,7 +460,7 @@ system has; it runs none of these:
   names it by its file name when it is in /usr/bin, else by its whole path (`run0` looks a bare name up on the caller's PATH).
 - With `boot_menu`, on a system that starts through systemd-boot (`/etc/kernel/cmdline` exists): to hold the space bar while
   the computer starts to try an older version from the boot menu, which offers what the key says (its words follow
-  "which offers").
+  "It lists").
 - With `boot_menu_grub`, on a system that starts through GRUB: to choose the older version in the boot menu, which offers what
   this key says. GRUB's menu has every snapshot (grub-btrfs), but one comes up with a desktop only where the operating system
   sees to it, so the words say which do not.
@@ -488,7 +488,7 @@ a word can ask for a password where `list` should not.
 It ends with 0, or with another number and a sentence on standard error. Settings restarts the computer after the choice. When
 that restart does not come about, also because I log out or shut down instead, the choice is taken back ([PANEL.md](PANEL.md), "A
 restart while programs are updated"). A choice made without that restart stays for the next start, also after a shutdown, and the page
-shows it with **Take back**, also to somebody who may not see the restore points.
+shows it with **Cancel**, also to somebody who may not see the restore points.
 
 Right before that restart `list` is asked once more, without waiting long for it. When `chosen` is null by then, because packages were
 changed and the restore point has left the boot menu, the computer is not restarted and a notification says why.

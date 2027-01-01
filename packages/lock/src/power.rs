@@ -12,7 +12,7 @@
 //! three this machine offers (CanSuspend, CanReboot, CanPowerOff) and then calls Suspend, Reboot or PowerOff with
 //! `interactive` false, so polkit never waits for a password nobody can type here. On Arch, polkit lets the active session
 //! on the seat (greetd's greeter session is one) do all three; logind refuses when a program holds a "block" inhibitor (an
-//! update, a burn) or polkit says no. A refusal is one line on the screen ("Shut down was refused"), with a box that says why
+//! update, a burn) or polkit says no. A refusal is one line on the screen ("Couldn't shut down"), with a box that says why
 //! when that can be found out (`why`), and nothing else.
 //!
 //! The test build (feature `test-auth`) never talks to logind at all: `YGGDRASIL_GREETER_TEST_POWER=FILE` is a stand-in that
@@ -70,15 +70,15 @@ impl Act {
 
     /// The line under the field while the question is up, or the last words of the box that is there with it.
     pub fn how_to_answer(self) -> String {
-        format!("{} Click it again or press Enter; Escape cancels", self.question())
+        format!("{} Click again or press Enter to confirm, or Esc to cancel", self.question())
     }
 
     /// The line when logind said no.
     pub fn refused(self) -> &'static str {
         match self {
-            Act::Suspend => "Suspend was refused",
-            Act::Reboot => "Restart was refused",
-            Act::PowerOff => "Shut down was refused",
+            Act::Suspend => "Couldn't suspend",
+            Act::Reboot => "Couldn't restart",
+            Act::PowerOff => "Couldn't shut down",
         }
     }
 
@@ -95,9 +95,8 @@ impl Act {
     fn held(self, held: &[Hold]) -> Notice {
         let (title, text) = hold::titled(held);
         let can = if self == Act::PowerOff { "shut down" } else { "restart" };
-        let done = if held.len() > 1 { "all of that is" } else { "it is" };
-        let text = format!("{text} The computer can {can} once {done} done.").trim_start().to_string();
-        Notice { title: title.into(), text, command: String::new(), answer: String::new(), broken: false }
+        let text = format!("{text} You can {can} when {}.", hold::finished(held)).trim_start().to_string();
+        Notice { title, text, command: String::new(), answer: String::new(), broken: false }
     }
 
     /// logind's methods: whether it may be done, and doing it.
@@ -494,7 +493,7 @@ mod tests {
         assert_eq!(c.press(Act::Reboot, t + ms(400)), Step::Look);
         assert_eq!(c.notice(), None);
         assert!(answered(&mut c, Answer::Held(vec![update(62)]), t + ms(500)));
-        assert_eq!(c.notice().unwrap().text, "62 of 290 are done. The computer can restart once it is done.");
+        assert_eq!(c.notice().unwrap().text, "62 of 290 complete. You can restart when the updates are finished.");
         // it goes when it is touched, with Escape, for another button, and after half a minute
         assert!(c.touched());
         assert_eq!(c.notice(), None);
@@ -578,7 +577,7 @@ mod tests {
         assert_eq!(c.press(Act::Reboot, t + ms(1000)), Step::Go);
         assert!(c.refused(Act::Reboot, why()));
         c.shown(t + ms(1100));
-        assert_eq!((c.asking(), title(&c), c.notice().unwrap().text.as_str()), (None, Some("Restart was refused"), why().as_str()));
+        assert_eq!((c.asking(), title(&c), c.notice().unwrap().text.as_str()), (None, Some("Couldn't restart"), why().as_str()));
         let n = c.notice().unwrap();
         assert!(n.answer.is_empty() && n.command.is_empty() && !n.broken, "nothing is asked and nothing is broken: {n:?}");
         assert_eq!(c.press(Act::Reboot, t + ms(1200)), Step::Nothing, "still the click that did it");
@@ -606,20 +605,16 @@ mod tests {
         };
         assert_eq!(
             text(Act::PowerOff, &[update(290)]),
-            "Updates in progress|The last steps are left. The computer can shut down once it is done."
+            "Updates in progress|Finishing up. You can shut down when the updates are finished."
         );
         assert_eq!(
             text(Act::Reboot, &[Hold { far: None, ..update(0) }, copy()]),
-            "Updates in progress|Minos keeps the computer on too. The computer can restart once all of that is done."
+            "Updates in progress|Also waiting for Minos. You can restart when they're finished."
         );
+        assert_eq!(text(Act::Reboot, &[copy()]), "Waiting for Minos|Copying 3 files. You can restart when it's finished.");
         assert_eq!(
-            text(Act::Reboot, &[copy()]),
-            "A program is still busy|Minos keeps the computer on: \"Copying 3 files\". The computer can restart once it is done."
-        );
-        assert_eq!(
-            text(Act::PowerOff, &[copy(), copy(), copy()]),
-            "Programs are still busy|Minos keeps the computer on: \"Copying 3 files\". 2 other programs keep the computer on too. \
-             The computer can shut down once all of that is done."
+            text(Act::PowerOff, &[copy(), Hold { who: "Backup".into(), why: String::new(), ..copy() }]),
+            "Waiting for 2 apps|Minos: Copying 3 files. Backup. You can shut down when they're finished."
         );
     }
 
@@ -629,17 +624,17 @@ mod tests {
         let t = Instant::now();
         assert_eq!(
             restart(broken(), t).says(),
-            "This computer may not start again. No kernel is installed.\nTo repair it, sign in and run this in a terminal:\n\
-             run0 labyrinth-package-hold repair\nRestart now? Click it again or press Enter; Escape cancels"
+            "This computer may not start again. No kernel is installed.\nTo fix this, sign in and run this command in a terminal:\n\
+             run0 labyrinth-package-hold repair\nRestart now? Click again or press Enter to confirm, or Esc to cancel"
         );
         assert_eq!(
             restart(Answer::Held(vec![update(61)]), t).says(),
-            "Updates in progress. 61 of 290 are done. The computer can restart once it is done."
+            "Updates in progress. 61 of 290 complete. You can restart when the updates are finished."
         );
         let unread = Note { title: "This computer may not start again".into(), text: "It cannot be read.".into(), command: String::new() };
         assert_eq!(
             restart(Answer::Broken(unread), t).says(),
-            "This computer may not start again. It cannot be read.\nRestart now? Click it again or press Enter; Escape cancels"
+            "This computer may not start again. It cannot be read.\nRestart now? Click again or press Enter to confirm, or Esc to cancel"
         );
     }
 
@@ -772,8 +767,8 @@ mod tests {
         assert!(!offered("no") && !offered("na") && !offered(""));
         assert_eq!(Act::PowerOff.question(), "Shut down now?");
         assert_eq!(Act::Reboot.label(), "Restart");
-        assert_eq!(Act::Suspend.refused(), "Suspend was refused");
+        assert_eq!(Act::Suspend.refused(), "Couldn't suspend");
         assert_eq!(ALL.map(Act::word), ["suspend", "reboot", "poweroff"]);
-        assert_eq!(Act::PowerOff.how_to_answer(), "Shut down now? Click it again or press Enter; Escape cancels");
+        assert_eq!(Act::PowerOff.how_to_answer(), "Shut down now? Click again or press Enter to confirm, or Esc to cancel");
     }
 }

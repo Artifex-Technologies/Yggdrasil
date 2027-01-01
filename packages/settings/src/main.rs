@@ -5462,9 +5462,9 @@ impl App {
             let list: &[restore::Snap] = if let restore::State::Ready(list) = &state { list } else { &[] };
             let sub = restore::chosen_says(n, list, clock_24h);
             let mut take_back = false;
-            ui::group(ui, pal, Some("The next start"), |ui| {
-                ui::row(ui, pal, true, "An older version is chosen", Some(&sub), |ui| {
-                    take_back = ui::quiet(ui, pal, "Take back").clicked();
+            ui::group(ui, pal, Some("Next restart"), |ui| {
+                ui::row(ui, pal, true, "Starting from a restore point", Some(&sub), |ui| {
+                    take_back = ui::quiet(ui, pal, "Cancel").clicked();
                 });
             });
             if take_back {
@@ -5474,7 +5474,7 @@ impl App {
         match state {
             restore::State::Unavailable(why) => {
                 ui::group(ui, pal, None, |ui| {
-                    ui::row(ui, pal, true, "Restore points are not available", Some(&why), |_| {});
+                    ui::row(ui, pal, true, "Restore points aren't available", Some(&why), |_| {});
                 });
             }
             restore::State::NoPermission => {
@@ -5484,10 +5484,10 @@ impl App {
                         ui,
                         pal,
                         true,
-                        "Restore points exist, but you are not allowed to see them yet",
-                        Some("One administrator question lets you list, create and delete them here"),
+                        "You don't have permission to view restore points",
+                        Some("An administrator can give you access to view, create, and delete them"),
                         |ui| {
-                            allow = ui::quiet(ui, pal, "Allow me…").clicked();
+                            allow = ui::quiet(ui, pal, "Get access…").clicked();
                         },
                     );
                 });
@@ -5499,15 +5499,14 @@ impl App {
                 let mut make = false;
                 let mut remove: Option<u64> = None;
                 ui::group(ui, pal, Some("Restore points"), |ui| {
-                    ui::row(ui, pal, true, "Make one now", Some("A copy of the system as it is: go back to it if an update or a change goes wrong. Your files in the home folder are not part of it"), |ui| {
-                        make = ui::quiet(ui, pal, "Make restore point").clicked();
+                    ui::row(ui, pal, true, "Create a restore point", Some("Saves the current state of your system, so you can go back if something goes wrong. Your personal files aren't included"), |ui| {
+                        make = ui::quiet(ui, pal, "Create").clicked();
                     });
                     if let Some(why) = &once.why {
-                        ui::row(ui, pal, false, "None can be started once right now", Some(why), |_| {});
+                        ui::row(ui, pal, false, "Start once isn't available right now", Some(why), |_| {});
                     }
                     for s in list.iter().take(40) {
-                        let sub =
-                            format!("{}{}", restore::made(s, clock_24h), if s.important { " · kept until you delete it" } else { "" });
+                        let sub = format!("{}{}", restore::made(s, clock_24h), if s.important { ", kept until you delete it" } else { "" });
                         ui::row(ui, pal, false, &restore::title(s), Some(&sub), |ui| {
                             if s.cleanup.is_empty() && ui.button("Delete").clicked() {
                                 remove = Some(s.number);
@@ -5523,7 +5522,7 @@ impl App {
                     ui.add(egui::Label::new(RichText::new(why).size(12.5).color(pal.dim)).wrap());
                 }
                 ui.add_space(8.0);
-                ui::group(ui, pal, Some("Going back to one"), |ui| {
+                ui::group(ui, pal, Some("How to restore"), |ui| {
                     let (title, how) = restore::going_back(restore::loader(), restore::recovery());
                     ui::row(ui, pal, true, title, Some(&how), |_| {});
                 });
@@ -5540,7 +5539,7 @@ impl App {
                     return;
                 };
                 let mut answer = None;
-                let escaped = ui::dialog(format!("Start \u{201c}{}\u{201d} once?", restore::title(s))).width(420.0).show(ctx, |ui| {
+                let escaped = ui::dialog(format!("Restart into \u{201c}{}\u{201d}?", restore::title(s))).width(420.0).show(ctx, |ui| {
                     for (i, text) in restore::once_question(s, &once, clock_24h, yggdrasil_conf::older::home_is_apart()).iter().enumerate()
                     {
                         if i > 0 {

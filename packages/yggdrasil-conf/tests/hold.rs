@@ -37,7 +37,7 @@ fn a_made_up_logind_is_asked_and_a_silent_one_is_not_waited_for() {
     // an update, how far it is, and the same with a damaged file, a folder and no file in the progress file's place
     tool("busctl", r#"echo 'a(ssssuu) 1 "shutdown:sleep" "Software update" "Programs are being updated" "block" 0 5'"#);
     std::fs::write(dir.join("state.json"), r#"{"packages":290,"done":61}"#).unwrap();
-    assert_eq!(held(ask(What::Shutdown)).says(), "Updates in progress. 61 of 290 are done.");
+    assert_eq!(held(ask(What::Shutdown)).says(), "Updates in progress. 61 of 290 complete.");
     assert_eq!(
         calls(),
         "busctl --system call org.freedesktop.login1 /org/freedesktop/login1 org.freedesktop.login1.Manager ListInhibitors\n"
@@ -70,10 +70,10 @@ fn a_made_up_logind_is_asked_and_a_silent_one_is_not_waited_for() {
     // nothing holds; a logind that refuses to answer; one that answers too late, with a child that keeps the pipe open
     tool("busctl", "echo 'a(ssssuu) 0'");
     assert_eq!(ask(What::Shutdown), Answer::Free);
-    assert_eq!(sleep("suspend").unwrap_err(), "The system refused it.");
+    assert_eq!(sleep("suspend").unwrap_err(), "The system didn't allow it.");
     tool("busctl", "exit 1");
     assert_eq!(ask(What::Shutdown), Answer::Silent);
-    assert_eq!(sleep("suspend").unwrap_err(), "The system does not answer.");
+    assert_eq!(sleep("suspend").unwrap_err(), "The system isn't responding.");
     // text that is no list, or not a whole one, is no answer either
     for odd in ["", "Failed", r#"a(ssssuu) 1 "shutdown:sleep" "Software up"#] {
         tool("busctl", &format!("echo '{odd}'"));
@@ -96,7 +96,10 @@ fn a_made_up_logind_is_asked_and_a_silent_one_is_not_waited_for() {
     tool("busctl", "echo 'a(ssssuu) 0'");
     assert_eq!(ask(What::Shutdown), Answer::Broken(good.clone()));
     // it is no reason of logind's
-    assert_eq!((refused(What::Shutdown), sleep("hibernate")), ("The system refused it.".into(), Err("The system refused it.".into())));
+    assert_eq!(
+        (refused(What::Shutdown), sleep("hibernate")),
+        ("The system didn't allow it.".into(), Err("The system didn't allow it.".into()))
+    );
     // its repair, and any other program: they come first, and one that does not matter to who asks hides nothing
     tool("busctl", r#"echo 'a(ssssuu) 1 "shutdown:sleep" "Software update" "x" "block" 0 5'"#);
     assert!(held(ask(What::Shutdown)).update);
@@ -115,11 +118,7 @@ fn a_made_up_logind_is_asked_and_a_silent_one_is_not_waited_for() {
 
     // one that cannot be read is there all the same, in words of our own; so is a folder, and a link to a device or to nothing
     tool("busctl", "echo 'a(ssssuu) 0'");
-    let unread = left(
-        "This computer may not start again",
-        "The last update left something to repair, and the note that says what cannot be read.",
-        "",
-    );
+    let unread = left("Your computer might not start", "The last update didn't finish correctly, and its details couldn't be read.", "");
     for odd in ["", "\n", "null", "{}", r#"{"title":"x"}"#, &format!("{{{words}")] {
         std::fs::write(&file, odd).unwrap();
         assert_eq!(ask(What::Shutdown), Answer::Broken(unread.clone()), "{odd}");

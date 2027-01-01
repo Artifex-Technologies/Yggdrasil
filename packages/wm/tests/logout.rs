@@ -158,7 +158,10 @@ impl World {
         assert!(!self.heard().contains(&"exit".to_string()), "the compositor is not told to end");
         assert_eq!(self.after(), None);
         assert!(!calls.contains("every window closed") && !calls.contains("systemctl ["), "{calls}");
-        assert!(calls.contains("[Still signed in] [The desktop does not answer"), "{calls}");
+        assert!(
+            calls.contains("[The desktop isn't responding, so your apps couldn't be checked for unsaved work. Nothing was closed"),
+            "{calls}"
+        );
         assert!(!calls.contains("did not close"), "it does not say that a window is open: {calls}");
         assert!(calls.contains("loginctl [lock-session]"), "{calls}");
     }
@@ -259,7 +262,7 @@ fn a_session_that_goes_on_has_no_order_waiting() {
     assert_eq!(code, Some(1));
     assert!(seen.try_iter().all(|there| !there));
     assert_eq!(w.heard().iter().filter(|c| *c == "close 7").count(), 1, "asked once");
-    assert!(calls.contains("[Still signed in] [notes.txt did not close"), "{calls}");
+    assert!(calls.contains("[Couldn't restart] [notes.txt didn't close"), "{calls}");
     assert_eq!(w.after(), None);
 }
 
@@ -439,7 +442,7 @@ fn the_mark_stays_until_the_choice_is_taken_back() {
     assert!(code == Some(1) && mark.exists() && calls.contains("the restore point for the next start stays chosen]"), "{calls}");
 }
 
-const LEFT: &str = "[The computer was not restarted] [The restore point you chose has left the boot menu, because programs were changed.";
+const LEFT: &str = "[Your computer wasn't restarted] [The restore point you chose is no longer in the boot menu because software was installed, updated, or removed.";
 
 /// Packages were changed while the restart waited, and the restore point went out of the boot menu with that.
 #[test]

@@ -314,7 +314,7 @@ pub fn defaults() -> Vec<Binding> {
         v.push(b(key, exec(&format!("yggdrasil-mediakey {what}")), words));
     }
     // the computer's own power button, which logind answers by itself: this only says why when an update holds the computer on
-    v.push(b("XF86PowerOff", exec("yggdrasil-logout power-button"), "During an update: shut down when it is done"));
+    v.push(b("XF86PowerOff", exec("yggdrasil-logout power-button"), "During an update: shut down when it's finished"));
     v
 }
 

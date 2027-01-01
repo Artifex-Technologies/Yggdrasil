@@ -258,12 +258,12 @@ Restart, Shut down and Log out ask first, with a countdown, and then `yggdrasil-
 session. A computer switched off in the middle of an update may not start any more, so before it closes the first window it
 asks logind whether a program holds the shutdown. Then it closes nothing yet, and a box says what is going on:
 
-- **An update** ("Updates in progress", how far it is when the operating system says so, "The computer restarts when it
-  is done."). When nothing has held for eight seconds the computer restarts by itself, so I can choose Restart and walk away. A
+- **An update** ("Updates in progress", how far it is when the operating system says so, "Your computer will restart
+  when the updates are finished."). When nothing has held for eight seconds the computer restarts by itself, so I can choose Restart and walk away. A
   notification says it at the start of those seconds, for when I went on working on another desktop. It comes once: when an
   update makes a pause between two of its parts, it comes in that pause and not again at the end.
-- **Another program** that keeps the computer on is named with its own words, cut short and without control characters. When
-  several do, the box says so.
+- **Another program** that keeps the computer on is named in the title ("Waiting for Backup"), with its own words under it, cut
+  short and without control characters. When several do, the title says how many, and the box names the first three.
 - **An update that left something to repair** is the one case that does not go on by itself: that restart may be the one that
   does not come back. Labyrinth OS leaves a note while this computer may not start again or an update was cut short
   (docs/CONTRACTS.md), and the box shows the note's own title and text, with the command that repairs it on a line that can be
@@ -294,7 +294,7 @@ the session does it, or else the next session. A restart or a shutdown that goes
 `systemctl poweroff` in a terminal, or the computer's own power button once nothing holds the computer on any more. When programs
 were changed while the restart waited, the restore point may have left the boot menu. Then the computer is not restarted, no window
 is closed, and a notification says why. A choice made in another way stays when I cancel an ordinary restart, and Settings shows it
-with **Take back**.
+with **Cancel**.
 
 **A panel that is started anew** does not end the wait. `yggdrasil-logout` leaves the panel's unit at its start: it asks my user
 manager for a unit of its own, which ends with the session. The new panel knows nothing of the restart and does nothing for it, so

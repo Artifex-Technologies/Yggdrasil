@@ -578,7 +578,11 @@ mod tests {
         let mut w = dir.watch(&[]);
         let n = one(&mut w, &pc);
         assert_eq!((n.summary.as_str(), n.urgency, labels(&n)), ("This computer may not start again", 2, vec!["Show in Agora"]));
-        assert!(n.body.starts_with("Do not restart or switch off yet. To repair it, run this in a terminal: run0 made-up"), "{}", n.body);
+        assert!(
+            n.body.starts_with("Don't restart or shut down yet. To fix this, run this command in a terminal: run0 made-up"),
+            "{}",
+            n.body
+        );
         assert!(n.asks.is_some() && is_one(&n) && !is_restart(&n), "it stays until somebody has seen it");
         assert_eq!(look(&mut w, &pc), (vec![], vec![]), "once at each");
         let mut w = dir.watch(&[&n]);
@@ -620,7 +624,7 @@ mod tests {
         assert_eq!((came.len(), went), (2, vec![]), "the restart may be asked for beside it");
         let (n, question) = (&came[0], &came[1]);
         assert_eq!((n.summary.as_str(), n.urgency, labels(n)), ("Some start-up files are not finished", 1, vec!["Show in Agora"]));
-        assert!(n.body.starts_with("This computer starts all the same. To repair it"), "{}", n.body);
+        assert!(n.body.starts_with("You can still restart. To fix this"), "{}", n.body);
         assert!(n.asks.is_none() && !is_restart(n), "it goes by itself");
         assert!(is_restart(question) && question.body.ends_with("do that first, then restart."), "{}", question.body);
         let mut w = dir.watch(&[n, question]);

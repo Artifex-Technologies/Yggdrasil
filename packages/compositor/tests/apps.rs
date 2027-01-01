@@ -4383,7 +4383,7 @@ fn logout_with_a_window_that_stays_locks_instead() {
     assert_eq!(
         log,
         "systemd-cat [-t] [yggdrasil-session] [echo] [logout stopped: still open: notes.txt - Editor]\n\
-         notify-send [-a] [Desktop] [-u] [critical] [-i] [dialog-warning] [Still signed in] [notes.txt - Editor did not close (it may be asking whether to save). The screen was locked instead; close it, then try again.]\n\
+         notify-send [-a] [Desktop] [-u] [critical] [-i] [dialog-warning] [Couldn't log out] [notes.txt - Editor didn't close. Check for unsaved work, close it, and try again. Your screen was locked in the meantime.]\n\
          loginctl [lock-session]\n"
     );
     assert!(comp.window("test.editor").is_some(), "the session goes on");

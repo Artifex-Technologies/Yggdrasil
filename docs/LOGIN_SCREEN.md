@@ -90,7 +90,7 @@ sets: its Num Lock is whatever the firmware left. Test:
   what runs. The greeter runs in greetd's greeter session, the active session on the seat, and on Arch polkit's
   defaults let the active session do all three (`org.freedesktop.login1.power-off`, `-multiple-sessions`, `reboot`,
   `suspend`: `allow_active` yes); logind refuses when a program holds a "block" inhibitor (that needs an administrator:
-  `power-off-ignore-inhibit`) or when a local polkit rule says no. Then a box says "Shut down was refused" (or Restart,
+  `power-off-ignore-inhibit`) or when a local polkit rule says no. Then a box says "Couldn't shut down" (or Restart,
   Suspend) and why, when that can be found out: which program holds the computer on, or that the system does not answer.
   Without a reason, and while somebody is being signed in, the line under the field says it. Nothing else happens. Without
   logind on the bus there are no buttons.

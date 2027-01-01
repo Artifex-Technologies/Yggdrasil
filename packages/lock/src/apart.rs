@@ -118,7 +118,7 @@ const TEXTS: [f32; 6] = [1.0, 1.25, 1.5, 1.75, 2.0, 2.5];
 const HINT: &str = "Yggdrasil session \u{b7} F2 to change \u{b7} Up/Down: another user";
 /// The session's name makes it longer than anything else that is said.
 const LONG_HINT: &str = "Hyprland (uwsm-managed) session \u{b7} F2 to change \u{b7} Up/Down: another user";
-const ASKS: &str = "Shut down now? Click it again or press Enter; Escape cancels";
+const ASKS: &str = "Shut down now? Click again or press Enter to confirm, or Esc to cancel";
 
 #[test]
 fn nothing_lies_on_anything_else_in_any_design() {

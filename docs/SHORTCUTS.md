@@ -101,7 +101,7 @@ included; in Settings a click on a shortcut's keys gives it others.
 | WLAN | Airplane mode |
 | NotificationCenter | Notifications |
 | Favorites | Star key |
-| Power button | During an update: shut down when it is done |
+| Power button | During an update: shut down when it's finished |
 
 ## In the apps
 

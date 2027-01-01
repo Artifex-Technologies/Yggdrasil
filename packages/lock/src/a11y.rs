@@ -387,7 +387,7 @@ mod tests {
     #[test]
     fn each_announcement_is_a_line_of_its_own() {
         let (mut said, mut seen) = (vec![], std::collections::HashMap::new());
-        for text in ["Restart now?", "Restart now?", "Restart was refused", "Restart now?", "Restart now?", "Restart now?"] {
+        for text in ["Restart now?", "Restart now?", "Couldn't restart", "Restart now?", "Restart now?", "Restart now?"] {
             add(&mut said, text);
             let t = tree(&Shown::default(), &said);
             let node = |id: NodeId| t.nodes.iter().find(|(i, _)| *i == id).map(|(_, n)| n).unwrap();
