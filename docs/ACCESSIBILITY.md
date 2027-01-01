@@ -145,8 +145,11 @@ wide (not in half a screen). Every control has a name that says what it is for, 
 the list of pages behind the button "Pages and search" at the top left, for the keyboard and screen readers too (the button says
 whether the list is open, the search box has the keyboard as it opens, and Esc gives it back to the button). What asks something
 over a page is never higher than the window and scrolls, so its buttons can always be reached. How, and the test that lays out
-every page: [APPS_SETTINGS.md](APPS_SETTINGS.md#the-layout). The other windows (Agora, Minos, Calculator and the rest) still
-open at one size whatever the text size is.
+every page: [APPS_SETTINGS.md](APPS_SETTINGS.md#the-layout).
+
+**Agora at a large text size** (YGG-839): its window opens larger with the text too, and where that leaves fewer than 760 points
+its pages stand as tabs in the top strip: [MARKETPLACE.md](MARKETPLACE.md#the-window). The remaining windows (Minos, Calculator and
+the rest) still open at one size whatever the text size is.
 
 **Fonts made for reading**: Atkinson Hyperlegible (and Next, and Mono) for low vision, Lexend, OpenDyslexic (and Mono), chosen
 in the installer's Font page and in Settings > Appearance > Fonts, for the whole system through fontconfig (the login screen

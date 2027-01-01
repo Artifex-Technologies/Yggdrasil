@@ -29,6 +29,7 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use eframe::egui::{self, accesskit, vec2, Event, Rect, Vec2};
+use yggdrasil_ui::testing::{broken_words, overlap, paints, texts, wheel, Faults, SLACK};
 
 use crate::{App, Page, PAGES};
 
@@ -76,9 +77,6 @@ const CHILD: &str = "YGG_SETTINGS_SIZES_CHILD";
 /// The window itself, among the parts of a page that scroll.
 const WINDOW: egui::Id = egui::Id::NULL;
 
-/// Pixels are rounded: what is missing of a thing by less than this is not missing.
-const SLACK: f32 = 2.0;
-
 /// A part of a page that scrolls by itself, or the window.
 #[derive(Clone, Copy, Debug)]
 struct Part {
@@ -113,9 +111,6 @@ struct Thing {
 }
 
 type Things = Vec<(egui::Id, Thing)>;
-
-/// What is wrong: the words or the name of a thing, and what is wrong with it.
-type Faults = BTreeSet<(String, String)>;
 
 /// One frame's outcome.
 #[derive(Default)]
@@ -716,16 +711,9 @@ impl Rig {
         use egui::TouchPhase::{End, Move, Start};
         // (the window's own edge resizes it)
         let there = Event::PointerMoved(egui::pos2(part.shown.left().max(12.0) + 3.0, part.shown.center().y));
-        self.frame(vec![there, wheel(Start, 0.0), wheel(Move, by)]).drop_without_applying_deltas();
-        self.look_after(vec![wheel(End, 0.0), Event::PointerMoved(egui::pos2(-9.0, -9.0))])
+        self.frame(vec![there, wheel(Start, Vec2::ZERO), wheel(Move, vec2(0.0, by))]).drop_without_applying_deltas();
+        self.look_after(vec![wheel(End, Vec2::ZERO), Event::PointerMoved(egui::pos2(-9.0, -9.0))])
     }
-}
-
-/// The wheel turned down by that many points. (Between the start and the end of a touch the page goes exactly as far as it is told,
-/// at once.)
-fn wheel(phase: egui::TouchPhase, by: f32) -> Event {
-    let (unit, source) = (egui::MouseWheelUnit::Point, egui::MouseWheelSource::Wheel);
-    Event::MouseWheel { unit, delta: vec2(0.0, -by), phase, source, modifiers: egui::Modifiers::NONE }
 }
 
 impl Thing {
@@ -870,73 +858,6 @@ fn inside(all: &egui::WidgetRects, id: egui::Id, window: Part, known: &mut HashM
     }
     known.insert(id, parts.clone());
     parts
-}
-
-/// Whether the two have more in common than an edge.
-fn overlap(a: Rect, b: Rect) -> bool {
-    let both = a.intersect(b);
-    both.width() > SLACK && both.height() > SLACK
-}
-
-/// Something painted.
-struct Paint {
-    words: Option<String>,
-    /// the words end in dots before they are all said
-    cut_short: bool,
-    /// nothing can be seen through it
-    solid: bool,
-    rect: Rect,
-    clip: Rect,
-}
-
-/// What `shapes` are, in the order they are painted.
-fn paints(shapes: &[egui::epaint::ClippedShape]) -> Vec<Paint> {
-    fn walk(s: &egui::Shape, clip: Rect, out: &mut Vec<Paint>) {
-        let (mut words, mut cut_short, mut solid) = (None, false, false);
-        let rect = match s {
-            egui::Shape::Vec(v) => return v.iter().for_each(|s| walk(s, clip, out)),
-            egui::Shape::Noop => return,
-            // a window's shadow
-            egui::Shape::Rect(r) if r.blur_width > 0.0 => return,
-            egui::Shape::Text(t) => {
-                (words, cut_short) = (Some(t.galley.text().to_string()), t.galley.elided);
-                // the letters themselves, without the room above and below them
-                t.galley.mesh_bounds.translate(t.pos.to_vec2())
-            }
-            egui::Shape::Rect(r) => {
-                solid = r.fill.is_opaque() && r.brush.is_none();
-                r.rect
-            }
-            s => s.visual_bounding_rect(),
-        };
-        out.push(Paint { words, cut_short, solid, rect, clip });
-    }
-    let mut out = vec![];
-    shapes.iter().for_each(|s| walk(&s.shape, s.clip_rect, &mut out));
-    out
-}
-
-/// The texts among `shapes`: what they say, where, and where they are drawn at most.
-fn texts(shapes: &[egui::epaint::ClippedShape]) -> Vec<(String, Rect, Rect)> {
-    paints(shapes).into_iter().filter_map(|p| p.words.map(|w| (w, p.rect, p.clip))).collect()
-}
-
-/// Words in a column so narrow that one is broken in two cannot be read (a path or an address may be: it has no better place).
-fn broken_words(s: &egui::Shape, faults: &mut Faults) {
-    match s {
-        egui::Shape::Text(t) => {
-            for pair in t.galley.rows.windows(2) {
-                let (a, b) = (pair[0].text(), pair[1].text());
-                let end = a.rsplit(' ').next().unwrap_or_default();
-                let start = b.split(' ').next().unwrap_or_default();
-                if !pair[0].ends_with_newline && !end.is_empty() && end.chars().chain(start.chars()).all(char::is_alphabetic) {
-                    faults.insert((t.galley.text().to_string(), format!("has a word broken in two: \"{end}\" \"{start}\"")));
-                }
-            }
-        }
-        egui::Shape::Vec(v) => v.iter().for_each(|s| broken_words(s, faults)),
-        _ => {}
-    }
 }
 
 type Setup = fn(&mut Rig);
@@ -1788,9 +1709,13 @@ fn what_cannot_be_seen_or_pressed_is_found() {
     );
     rig.size = size;
     rig.frames(3);
-    rig.frame(vec![Event::PointerMoved(egui::pos2(15.0, 200.0)), wheel(egui::TouchPhase::Start, 0.0), wheel(egui::TouchPhase::Move, 1e6)])
-        .drop_without_applying_deltas();
-    rig.frame(vec![wheel(egui::TouchPhase::End, 0.0)]).drop_without_applying_deltas();
+    rig.frame(vec![
+        Event::PointerMoved(egui::pos2(15.0, 200.0)),
+        wheel(egui::TouchPhase::Start, Vec2::ZERO),
+        wheel(egui::TouchPhase::Move, vec2(0.0, 1e6)),
+    ])
+    .drop_without_applying_deltas();
+    rig.frame(vec![wheel(egui::TouchPhase::End, Vec2::ZERO)]).drop_without_applying_deltas();
     assert_eq!(rig.reach(None).0, Faults::new(), "a page that stands at its end");
     let plants: &[(&str, &str, Plant)] = &[
         ("a slider without a name", "has no name", |ui| drop(ui.add(Slider::new(&mut 1.0, 0.0..=5.0)))),
