@@ -368,7 +368,7 @@ fn the_account_s_folder_on_a_kept_home_is_its_own_again() {
         let number = std::fs::metadata(live.dir.path("")).unwrap().uid();
         let person = (1000..=60000).contains(&number);
         if taken {
-            f.ends.push((vec!["getent".into(), "passwd".into()], 0));
+            f.medium.push(("etc/passwd".into(), format!("bob:x:{number}:{number}::/home/bob:/bin/bash\n")));
         }
         assert_eq!(live.run(&mut f, &[], &plan("/home", "", false)), 0, "{:?}", f.out);
         let add = f.program_calls("useradd")[0].0.join(" ");
@@ -379,6 +379,50 @@ fn the_account_s_folder_on_a_kept_home_is_its_own_again() {
         });
         assert_eq!(warned, !person || taken, "{:?}", f.out);
     }
+}
+
+/// Somebody else's folder on the /home that is kept stays theirs: the new account gets another number, and the log says so.
+#[test]
+fn another_account_s_folder_on_a_kept_home_stays_theirs() {
+    use std::os::unix::fs::MetadataExt;
+    let (live, mut f) = computer(home(), true);
+    f.disks[1].parts[2].fstype = "ext4".into();
+    f.disks[1].parts[2].files = vec![("grace/letter".into(), "Dear".into())];
+    let number = std::fs::metadata(live.dir.path("")).unwrap().uid();
+    let person = (1000..59999).contains(&number);
+    assert_eq!(live.run(&mut f, &[], &plan("/home", "", false)), 0, "{:?}", f.out);
+    let add = f.program_calls("useradd")[0].0.join(" ");
+    assert!(add.ends_with(&format!(" -u {} ada", if person { number + 1 } else { 1000 })), "{add}");
+    let warned = f.out.iter().any(|l| l.starts_with("WARN /home has folders of accounts from before, which do not belong to ada. "));
+    assert_eq!(warned, person, "{:?}", f.out);
+}
+
+/// Accounts that had one number after the other have both left a folder there: the log says that the other one goes to the new account too.
+#[test]
+fn two_folders_of_one_number_on_a_kept_home_are_named() {
+    use std::os::unix::fs::MetadataExt;
+    let (live, mut f) = computer(home(), true);
+    f.disks[1].parts[2].fstype = "ext4".into();
+    f.disks[1].parts[2].files = ["ada/letter", "grace/letter"].map(|file| (file.into(), "Dear".into())).to_vec();
+    let number = std::fs::metadata(live.dir.path("")).unwrap().uid();
+    assert_eq!(live.run(&mut f, &[], &plan("/home", "", false)), 0, "{:?}", f.out);
+    let warned =
+        f.out.iter().any(|l| l.starts_with("WARN /home has more that belongs to account number ") && l.contains(": \"grace\". If it is"));
+    assert_eq!(warned, (1000..60000).contains(&number), "{:?}", f.out);
+}
+
+/// A /home that cannot be looked at may be anybody's: the install stops before the account.
+#[test]
+fn a_home_that_cannot_be_looked_at_stops_the_install() {
+    let (live, mut f) = computer(home(), true);
+    f.disks[1].parts[2].fstype = "ext4".into();
+    f.during.push((vec!["getent".into(), "group".into()], |target| {
+        _ = std::fs::remove_dir_all(format!("{target}/home"));
+        _ = std::fs::write(format!("{target}/home"), "");
+    }));
+    assert_eq!(live.run(&mut f, &[], &plan("/home", "", false)), 1, "{:?}", f.out);
+    assert!(f.out.iter().any(|l| l.starts_with("ERROR ") && l.contains("cannot be read")), "{:?}", f.out);
+    assert!(f.program_calls("useradd").is_empty());
 }
 
 /// A link there is not judged by its own number, and one that leads to nothing does not stop the install at the account.
@@ -397,7 +441,7 @@ fn a_link_in_the_place_of_the_account_s_folder_stays() {
         f.during.push((vec!["getent".into(), "group".into()], link));
         assert_eq!(live.run(&mut f, &[], &plan("/home", "", false)), 0, "{n}: {:?}", f.out);
         let add = &f.program_calls("useradd")[0].0;
-        assert!(add.contains(&"-M".to_string()) && !add.iter().any(|a| a == "-m" || a == "-u"), "{n}: {add:?}");
+        assert!(add.contains(&"-M".to_string()) && !add.contains(&"-m".to_string()), "{n}: {add:?}");
         let warned =
             |l: &String| l.starts_with("WARN /home/ada was there already and is a link, ") && l.ends_with("chown -RH ada: /home/ada");
         assert!(f.out.iter().any(warned), "{n}: {:?}", f.out);

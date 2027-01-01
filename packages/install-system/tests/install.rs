@@ -57,7 +57,7 @@ fn the_whole_disk_unencrypted() {
     assert!(grub.contains("GRUB_DISTRIBUTOR=Example\n"));
     assert!(!grub.lines().any(|l| l == "GRUB_ENABLE_CRYPTODISK=y"), "the commented line stays as it was");
     let useradd = &f.program_calls("useradd")[0].0;
-    assert_eq!(&useradd[4..], ["useradd", "-m", "-G", "users,wheel,audio", "-s", "/bin/bash", "-c", "Ada Example", "ada"]);
+    assert_eq!(&useradd[4..], ["useradd", "-m", "-G", "users,wheel,audio", "-s", "/bin/bash", "-c", "Ada Example", "-u", "1000", "ada"]);
     assert!(
         f.program_calls("grub-install").iter().any(|(a, _)| a.contains(&"--removable".to_string())),
         "a fallback copy on an EFI partition made now"
