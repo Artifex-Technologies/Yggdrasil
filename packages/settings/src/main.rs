@@ -27,6 +27,7 @@ mod drivemap_ui;
 mod fans;
 mod firmware;
 mod fixture;
+mod flatpak;
 mod fontlib;
 mod fonts_ui;
 mod games;
@@ -957,6 +958,8 @@ enum Msg {
     Printers(printers::State),
     AppSizes(std::collections::HashMap<String, u64>),
     DirSize(std::path::PathBuf, u64),
+    /// What this Flatpak app may see (None: Flatpak does not know it).
+    Flatpak(String, Option<flatpak::Access>),
     /// A language was downloaded or removed (Keyboard > Spelling and languages), or why not.
     Spell(Result<String, String>),
     /// Wi-Fi & Network > Wi-Fi checks finished (the security monitor's report), or why not.
@@ -1267,6 +1270,8 @@ struct App {
     app_confirm: Option<apps_ui::Confirm>,
     app_sizes: std::collections::HashMap<String, u64>,
     dir_sizes: std::collections::HashMap<std::path::PathBuf, u64>,
+    /// What the Flatpak app whose page is open may see: read when it opens (None until then).
+    flatpak: Option<(String, Option<flatpak::Access>)>,
     owners: std::collections::HashMap<String, Option<(String, bool)>>,
     /// The shape and colouring chosen for the Liki pack (indexes into BRAND_SHAPES and BRAND_STYLES).
     brand_shape: usize,
@@ -1479,6 +1484,7 @@ impl App {
             app_confirm: None,
             app_sizes: Default::default(),
             dir_sizes: Default::default(),
+            flatpak: None,
             owners: Default::default(),
             brand_shape: 0,
             brand_style: 0,
@@ -1706,6 +1712,13 @@ impl App {
                 }
                 Msg::AppSizes(m) => {
                     self.app_sizes = m;
+                    continue;
+                }
+                Msg::Flatpak(id, access) => {
+                    // (the answer about an app whose page was left meanwhile is of no use)
+                    if self.flatpak.as_ref().is_some_and(|(open, _)| *open == id) {
+                        self.flatpak = Some((id, access));
+                    }
                     continue;
                 }
                 Msg::DirSize(p, n) => {
