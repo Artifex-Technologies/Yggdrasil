@@ -8,7 +8,7 @@
 //!   Esc, right-click  nothing
 //! The picture goes to Pictures/Screenshots and to the clipboard (wl-copy), with a notification.
 //!
-//!   --text          the words in the choice instead of its picture: read by tesseract (words.rs) and copied, no file is made
+//!   --text          the words in the choice instead of its picture: read by tesseract (packages/words) and copied, no file is made
 //!   --portal PATH   for yggdrasil-portal's Screenshot (a program asked): the picture goes to PATH only, with no copy and no
 //!                   notification; exits 1 when nothing was chosen
 
@@ -25,7 +25,7 @@ mod rain;
 mod readable;
 #[allow(dead_code)]
 mod state;
-mod words;
+use yggdrasil_words as words;
 
 use std::os::fd::AsFd;
 use std::process::{Command, Stdio};
@@ -460,16 +460,27 @@ fn copy_text(img: &Img, r: R, scale: f64, languages: &str) {
         part.extend_from_slice(&img.bright[(y as u32 * img.w * 4 + r.x as u32 * 4) as usize..][..(r.w * 4) as usize]);
     }
     let mut note = Note::default();
-    let part = words::prepared(&part, r.w as u32, r.h as u32, scale);
-    match words::read(&part, languages, &mut || note.say("Reading the text…", "")) {
+    let part = words::prepared(words::gray_of_bgra(&part, r.w as u32, r.h as u32), scale);
+    match words::read(part, languages, &mut || note.say("Reading the text…", "")) {
         Ok(text) if text.is_empty() => note.say("No text found", "There was nothing to read in what you chose."),
-        Ok(text) if copied(&text) => note.say("Text copied", &words::beginning(&text)),
+        Ok(text) if copied(&text) => note.say("Text copied", &beginning(&text)),
         Ok(_) => note.say("The text could not be copied", ""),
         Err(e) => {
             eprintln!("yggdrasil-shot: {e}");
-            note.say("The text could not be read", &words::beginning(&e));
+            note.say("The text could not be read", &beginning(&e));
         }
     }
+}
+
+/// The text's beginning for the notification, whose body is markup.
+fn beginning(text: &str) -> String {
+    const MOST: usize = 140;
+    let line = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut short: String = line.chars().take(MOST).collect();
+    if short.len() < line.len() {
+        short = format!("{}…", short.trim_end());
+    }
+    short.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
 }
 
 /// Puts the text on the clipboard; true when it is there.
@@ -763,5 +774,13 @@ mod tests {
         assert_eq!(window_at(&[main, dialog], (25.0, 25.0)), Some(dialog));
         assert_eq!(window_at(&[main, dialog], (80.0, 80.0)), Some(main));
         assert_eq!(window_at(&[main], (150.0, 1.0)), None);
+    }
+
+    #[test]
+    fn the_notification_shows_the_beginning_as_plain_text() {
+        assert_eq!(beginning("a <b>\nc & d"), "a &lt;b&gt; c &amp; d");
+        let long = beginning(&"word ".repeat(60));
+        assert!(long.ends_with("word…") || long.ends_with("wor…"), "{long}");
+        assert!(long.chars().count() <= 141);
     }
 }

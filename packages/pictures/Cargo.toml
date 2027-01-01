@@ -16,6 +16,8 @@ path = "src/main.rs"
 [dependencies]
 yggdrasil-ui = { path = "../yggdrasil-ui" }
 yggdrasil-conf = { path = "../yggdrasil-conf" }
+# the words in a picture
+yggdrasil-words = { path = "../words" }
 # the order of names and the trash, as the file manager has them
 minos = { path = "../minos" }
 # eframe's features as packages/yggdrasil-ui/Cargo.toml lists them (no system_fonts, no winit title bars)
@@ -36,3 +38,10 @@ zbus = "5"
 opt-level = 2
 lto = "thin"
 strip = true
+
+# (a picture is enlarged before its words are read: many times slower without this)
+[profile.dev.package.image]
+opt-level = 2
+
+[profile.dev.package.yggdrasil-words]
+opt-level = 2

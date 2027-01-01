@@ -20,6 +20,10 @@ case "$(basename "$0") $*" in
   printf '%s\t%s\t%s\t0\n' "Example Sans" Regular "$HOME/.local/share/fonts/ExampleSans.ttf" "Example Mono" Regular /nonexistent/ExampleMono.ttf \
     "Example Sans" Bold /nonexistent/ExampleSans-Bold.ttf "Example Serif Condensed with a Rather Long Name" Regular /nonexistent/ExampleSerif.ttf \
     "Example Handwriting" Regular "$HOME/.local/share/fonts/ExampleHandwriting.ttf" ;;
+"tesseract --list-langs") printf '%s\n' "List of available languages (1):" eng ;;
+"bwrap "*tesseract*)
+  # the words of "Trail sign.jpg", as Tesseract wrote them down for the same picture (words/WIDTH.tsv: the viewer asks at two sizes)
+  read -r _ && read -r w _ && cat "$(dirname "$(realpath "$0")")/../words/$w.tsv" && cat > /dev/null ;;
 "heimdall-fileguard --help") printf '  heimdall-fileguard %s\n' scan extract ;;
 "systemctl "*) exit 0 ;;
 "heimdall-strip --can "*) exit 0 ;;
