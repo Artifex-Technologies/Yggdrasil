@@ -13,6 +13,7 @@ struct Window {
     ctx: egui::Context,
     app: App,
     time: f64,
+    size: egui::Vec2,
     tree: Vec<(accesskit::Role, String, Option<Rect>)>,
     title: String,
 }
@@ -33,13 +34,13 @@ impl Window {
         let ctx = egui::Context::default();
         ctx.enable_accesskit();
         let app = App::new(EXE.into(), file.map(|f| dir.join(f)), &ctx);
-        Window { dir, ctx, app, time: 0.0, tree: vec![], title: String::new() }
+        Window { dir, ctx, app, time: 0.0, size: vec2(1000.0, 700.0), tree: vec![], title: String::new() }
     }
 
     fn draw(&mut self, events: Vec<Event>) {
         self.time += 0.1;
         let raw = egui::RawInput {
-            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1000.0, 700.0))),
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, self.size)),
             time: Some(self.time),
             focused: true,
             events,
@@ -271,4 +272,148 @@ fn full_screen_shows_the_picture_alone() {
     assert!(w.says("Next picture"));
     w.tap(Key::Escape);
     assert!(w.says("Full screen") && !w.says("Leave full screen"));
+}
+
+/// A stand-in for Tesseract: two lines on the left half of a picture that is twice as wide as high. (That the picture is given to it as
+/// it is shown: one that stands upright has its words at other places.)
+fn reads(img: yggdrasil_words::GrayImage, languages: &str, _: &(dyn Fn() -> bool + Sync)) -> Result<Vec<yggdrasil_words::Word>, String> {
+    assert_eq!(languages, "eng");
+    let word = |text: &str, x: f32, line: usize| {
+        let (top, bottom) = (0.2 + 0.3 * line as f32, 0.4 + 0.3 * line as f32);
+        yggdrasil_words::Word { text: text.into(), at: [x, top, x + 0.1, bottom], line, part: 0, sure: 90.0 }
+    };
+    match img.width().cmp(&img.height()) {
+        std::cmp::Ordering::Greater => Ok(vec![word("Lake", 0.1, 0), word("Trail", 0.3, 0), word("2.4", 0.1, 1), word("miles", 0.3, 1)]),
+        std::cmp::Ordering::Less => Ok(vec![word("upright", 0.4, 0)]),
+        std::cmp::Ordering::Equal => Ok(vec![]),
+    }
+}
+
+thread_local!(static COPIED: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(vec![]) });
+
+impl Window {
+    fn with_reader(mut self) -> Window {
+        let copy = |text: &str| {
+            COPIED.with_borrow_mut(|c| c.push(text.into()));
+            Ok(())
+        };
+        self.app.reader = Some(yggdrasil_pictures::text::Reader { languages: "eng".into(), find: reads, copy });
+        self
+    }
+
+    fn copied(&mut self) -> String {
+        self.press(Key::C, Modifiers::COMMAND);
+        COPIED.with_borrow_mut(|c| c.pop()).unwrap_or_default()
+    }
+
+    /// Presses at FROM, goes to TO in three steps, and lets go.
+    fn pull(&mut self, from: Pos2, to: Pos2) {
+        let b = |pos, pressed| Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+        self.draw(vec![Event::PointerMoved(from)]);
+        self.draw(vec![b(from, true)]);
+        for i in 1..=3 {
+            self.draw(vec![Event::PointerMoved(from + (to - from) * (i as f32 / 3.0))]);
+        }
+        self.draw(vec![b(to, false)]);
+        self.draw(vec![]);
+    }
+
+    fn said(&self, begins: &str) -> bool {
+        self.words().iter().any(|w| w.starts_with(begins))
+    }
+}
+
+#[test]
+fn the_words_in_a_picture_are_chosen_and_copied() {
+    let mut w = Window::open(folder("text", &[("a.png", 1000, 500), ("b.png", 50, 50)]), Some("a.png")).with_reader();
+    w.shows("a.png, 1000 by 500");
+    w.tap(Key::T);
+    w.until(|w| w.says("4 words: Lake Trail\n2.4 miles"));
+    assert_eq!(w.copied(), "Lake Trail\n2.4 miles", "nothing chosen: all of it");
+    // the picture is 1000 points wide and 500 high, in the middle of the 612 between the bars
+    let at = |x: f32, y: f32| pos2(x * 1000.0, 350.0 - 250.0 + y * 500.0);
+    w.pull(at(0.35, 0.3), at(0.15, 0.6));
+    assert_eq!(w.copied(), "Trail\n2.4");
+    assert!(w.said("2 of 4 words"), "{:?}", w.words());
+    // beside the words the picture is held, and a click there chooses nothing
+    w.pull(at(0.15, 0.3), at(0.9, 0.31));
+    assert_eq!(w.copied(), "Lake Trail", "the nearest word of the line, however far");
+    w.pull(at(0.8, 0.3), at(0.8, 0.3));
+    assert!(w.said("4 words"));
+    w.click("Copy all");
+    assert_eq!(COPIED.with_borrow_mut(|c| c.pop()).as_deref(), Some("Lake Trail\n2.4 miles"));
+    // Ctrl+A, and the way back: first the words go, then nothing is left to leave
+    w.press(Key::A, Modifiers::COMMAND);
+    assert!(w.said("4 of 4 words"));
+    w.tap(Key::Escape);
+    assert!(!w.said("4 of 4 words") && w.says("Find text"));
+    // on the next picture there are none, and it says so
+    w.tap(Key::ArrowRight);
+    w.shows("b.png, 50 by 50");
+    w.tap(Key::T);
+    w.until(|w| w.says("No text was found in this picture"));
+}
+
+#[test]
+fn words_are_chosen_with_the_keyboard_alone() {
+    let mut w = Window::open(folder("keys", &[("a.png", 1000, 500)]), Some("a.png")).with_reader();
+    w.shows("a.png, 1000 by 500");
+    w.tap(Key::T);
+    w.until(|w| w.said("4 words"));
+    w.press(Key::ArrowRight, Modifiers::SHIFT);
+    assert_eq!(w.copied(), "Lake");
+    w.press(Key::ArrowDown, Modifiers::SHIFT);
+    assert_eq!(w.copied(), "Lake Trail\n2.4");
+    w.press(Key::ArrowRight, Modifiers::SHIFT);
+    assert_eq!(w.copied(), "Lake Trail\n2.4 miles");
+    w.press(Key::ArrowUp, Modifiers::SHIFT);
+    assert_eq!(w.copied(), "Lake Trail");
+    w.press(Key::ArrowUp, Modifiers::SHIFT);
+    w.press(Key::ArrowLeft, Modifiers::SHIFT);
+    assert_eq!(w.copied(), "Lake", "it ends at the first");
+}
+
+#[test]
+fn a_turned_picture_is_read_as_it_is_shown() {
+    let mut w = Window::open(folder("turned", &[("a.png", 1000, 500)]), Some("a.png")).with_reader();
+    w.shows("a.png, 1000 by 500");
+    w.click("Turn right");
+    w.tap(Key::T);
+    w.until(|w| w.said("1 word: upright"));
+    // it stands 612 points high and 306 wide in the middle; the word is at 0.4 to 0.5 across and 0.2 to 0.4 down
+    let (x, y) = (500.0 - 153.0 + 0.45 * 306.0, 44.0 + 0.3 * 612.0);
+    w.pull(pos2(x, y), pos2(x, y));
+    assert!(w.said("1 of 1 words"), "{:?}", w.words());
+    // turned back, the word is where it was in the picture: at the left, half way down
+    w.press(Key::R, Modifiers::SHIFT);
+    w.pull(pos2(900.0, 350.0), pos2(900.0, 350.0));
+    assert!(w.said("1 word"));
+    w.pull(pos2(300.0, 100.0 + 0.55 * 500.0), pos2(300.0, 100.0 + 0.55 * 500.0));
+    assert!(w.said("1 of 1 words"), "{:?}", w.words());
+}
+
+#[test]
+fn without_a_reader_nothing_offers_it() {
+    let mut w = Window::open(folder("no-reader", &[("a.png", 1000, 500)]), Some("a.png"));
+    w.shows("a.png, 1000 by 500");
+    assert!(!w.says("Find text"));
+    w.tap(Key::T);
+    assert!(w.says("Text recognition is not installed. Agora has it."), "{:?}", w.words());
+}
+
+#[test]
+fn nothing_lies_over_another_in_the_smallest_window() {
+    let mut w = Window::open(folder("small", &[("a.png", 1000, 500), ("b.png", 50, 50)]), Some("a.png")).with_reader();
+    w.size = yggdrasil_pictures::window::SIZES.least.into();
+    w.shows("a.png, 1000 by 500");
+    w.tap(Key::T);
+    w.until(|w| w.said("4 words"));
+    let buttons: Vec<_> = w.tree.iter().filter(|n| n.0 == accesskit::Role::Button).map(|n| (n.1.clone(), n.2.unwrap())).collect();
+    assert!(buttons.len() > 12, "{buttons:?}");
+    for (i, (name, at)) in buttons.iter().enumerate() {
+        assert!(Rect::from_min_size(Pos2::ZERO, w.size).contains_rect(*at), "{name} {at:?}");
+        for (other, there) in &buttons[i + 1..] {
+            assert!(!at.shrink(1.0).intersects(there.shrink(1.0)), "{name} {at:?} lies over {other} {there:?}");
+        }
+    }
 }

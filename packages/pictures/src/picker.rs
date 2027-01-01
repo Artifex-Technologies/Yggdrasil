@@ -72,6 +72,21 @@ pub fn copy(path: &Path, format: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// Puts words on the clipboard.
+pub fn copy_text(text: &str) -> Result<(), String> {
+    let mut run = Command::new("wl-copy");
+    let run = run.args(["--type", "text/plain"]).stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null());
+    let mut c = run.spawn().map_err(|e| format!("wl-copy: {e}"))?;
+    let mut to = c.stdin.take().ok_or("wl-copy takes nothing")?;
+    let text = text.to_owned();
+    std::thread::spawn(move || {
+        let _ = std::io::Write::write_all(&mut to, text.as_bytes());
+        drop(to);
+        c.wait()
+    });
+    Ok(())
+}
+
 /// Brings back what went to the trash, and says where it is now.
 pub fn put_back(b: &Binned) -> Result<PathBuf, String> {
     let gone = "it is not in the trash any more";

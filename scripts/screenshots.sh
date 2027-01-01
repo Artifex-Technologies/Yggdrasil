@@ -56,6 +56,7 @@ SIZE=1920x1080
 #   lock [DESIGN]                    the lock screen (its test-auth build), in DESIGN (lock.conf's word) or the one it starts with
 #   greeter [DESIGN]                 the login screen, as the whole screen
 #   player                           the video player with a film of this repository's (tests/screenshots/films)
+#   words                            the picture viewer with the words of a sign found (tests/screenshots/words)
 #   clipboard                        the clipboard's window, after a few made-up copies
 #   colorpicker                      the colour picker over a picture in the Picture Viewer
 #   ruler                            Screen Ruler over the calculator
@@ -99,6 +100,7 @@ declare -A ACTIONS=(
     [minos-tags]="pointer 657 392; click right; wait 1; pointer 690 789; wait 1"
     [minos-convert]="pointer 657 354; click right; wait 1; pointer 700 739; wait 1"
     [minos-actions]="tap 657 354; key ctrl+shift+p; wait 1; type co; wait 1; key Down; wait 1"
+    [pictures-text]="key t; wait 3; pointer 860 480; press; pointer 900 500; pointer 1100 560; release; wait 1"
     [minos-go-to-folder]="key ctrl+k; wait 2"
     [minos-go-to-folder-light]="key ctrl+k; wait 2; type doc; wait 1"
     [minos-top]="tap 657 354"
@@ -235,6 +237,7 @@ shots() {
     shot calculator                     desktop app yggdrasil-calculator
     shot calculator-scientific          desktop app yggdrasil-calculator
     shot pictures                       desktop app yggdrasil-pictures "/home/example/Pictures/Evening hills.png"
+    shot pictures-text                  desktop words
     shot installer-welcome              desktop app yggdrasil-installer --demo welcome
     shot installer-appearance           desktop app yggdrasil-installer --demo appearance
     shot installer-network              desktop app yggdrasil-installer --demo network
@@ -594,6 +597,12 @@ EOF
             app=$! ;;
         player)
             "$target/debug/yggdrasil-player" "$data/films/Evening hills.mp4" > "$work/$name.log" 2>&1 &
+            app=$! ;;
+        words)
+            # the words in a picture, with stand-ins for Tesseract and its box
+            ln -sf "$data/bin/standin" "$work/bin/tesseract"
+            ln -sf "$data/bin/standin" "$work/bin/bwrap"
+            "$target/debug/yggdrasil-pictures" "$data/words/Trail sign.jpg" > "$work/$name.log" 2>&1 &
             app=$! ;;
         clipboard)
             "$target/debug/yggdrasil-clipboard" daemon > "$work/$name-daemon.log" 2>&1 &

@@ -7,8 +7,8 @@
 //!
 //! Keys: Left/Right, Page Up/Down, Space and Backspace the picture before and after, Home/End the first and the last, + and - (or the
 //! wheel) larger and smaller, 0 the whole picture, 1 its real size, R and Shift+R a turn, F or F11 full screen, P stops and starts a
-//! moving one, I its details, Delete moves it to the trash, Ctrl+Z brings it back, Ctrl+C copies it, Ctrl+O opens another, Escape leaves
-//! the full screen.
+//! moving one, I its details, Delete moves it to the trash, Ctrl+Z brings it back, Ctrl+C copies it, Ctrl+O opens another, T finds the words in it
+//! (Shift and the arrows choose, Ctrl+A chooses all, Ctrl+C copies them), Escape leaves the words and the full screen.
 
 use eframe::egui;
 use yggdrasil_pictures::window::{App, APP_ID, NAME, SIZES};
@@ -41,7 +41,9 @@ fn main() -> eframe::Result {
         Box::new(move |cc| {
             yggdrasil_ui::fonts::install(&cc.egui_ctx);
             // (also after an update has replaced the file: it is the program that runs)
-            Ok(Box::new(App::new("/proc/self/exe".into(), start, &cc.egui_ctx)))
+            let mut app = App::new("/proc/self/exe".into(), start, &cc.egui_ctx);
+            app.look_for_reader(&cc.egui_ctx);
+            Ok(Box::new(app))
         }),
     )
 }
