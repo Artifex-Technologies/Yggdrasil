@@ -141,6 +141,7 @@ pub enum Icon {
     Open,
     Play,
     Stop,
+    Text,
 }
 
 /// A button with a drawn picture; NAME is for screen readers, HINT for the pointer.
@@ -198,6 +199,14 @@ pub fn icon_button(ui: &mut egui::Ui, pal: &Palette, icon: Icon, name: &str, hin
             path(&[(-5.0, -4.5), (-4.2, 7.0), (4.2, 7.0), (5.0, -4.5)]);
         }
         Icon::Open => path(&[(-7.5, 5.5), (-7.5, -5.5), (-2.5, -5.5), (-0.5, -3.0), (7.5, -3.0), (7.5, 5.5), (-7.5, 5.5)]),
+        Icon::Text => {
+            // a letter in the corners of a frame
+            for (x, y) in [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)] {
+                path(&[(x * 4.5, y * 7.5), (x * 7.5, y * 7.5), (x * 7.5, y * 4.5)]);
+            }
+            path(&[(-3.5, -3.5), (3.5, -3.5)]);
+            path(&[(0.0, -3.5), (0.0, 4.0)]);
+        }
         Icon::Play => filled(&[(-4.0, -6.0), (6.0, 0.0), (-4.0, 6.0)]),
         Icon::Stop => {
             for x in [-3.2, 3.2] {

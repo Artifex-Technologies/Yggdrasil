@@ -1371,6 +1371,7 @@ dependencies = [
  "yggdrasil-daylight",
  "yggdrasil-scenes",
  "yggdrasil-wm",
+ "yggdrasil-words",
  "zbus",
  "zeroize",
 ]
@@ -1384,6 +1385,13 @@ name = "yggdrasil-wm"
 version = "0.1.0"
 dependencies = [
  "yggdrasil-conf",
+]
+
+[[package]]
+name = "yggdrasil-words"
+version = "0.1.0"
+dependencies = [
+ "image",
 ]
 
 [[package]]

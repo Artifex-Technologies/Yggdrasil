@@ -4915,6 +4915,7 @@ dependencies = [
  "serde_json",
  "yggdrasil-conf",
  "yggdrasil-ui",
+ "yggdrasil-words",
  "zbus",
 ]
 
@@ -4957,6 +4958,13 @@ name = "yggdrasil-wm"
 version = "0.1.0"
 dependencies = [
  "yggdrasil-conf",
+]
+
+[[package]]
+name = "yggdrasil-words"
+version = "0.1.0"
+dependencies = [
+ "image",
 ]
 
 [[package]]

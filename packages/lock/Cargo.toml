@@ -41,6 +41,8 @@ yggdrasil-conf = { path = "../yggdrasil-conf" }
 yggdrasil-daylight = { path = "../daylight" }
 # the screensaver's moving scenes (scenes.rs)
 yggdrasil-scenes = { path = "../scenes" }
+# the words in a part of the screen (yggdrasil-shot --text)
+yggdrasil-words = { path = "../words" }
 # the screenshot tool's windows and the splash's "is the desktop up" (from the compositor)
 yggdrasil-wm = { path = "../wm" }
 wayland-client = "0.31"
