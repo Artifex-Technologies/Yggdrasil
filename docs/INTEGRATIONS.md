@@ -16,7 +16,7 @@ Firewall, Snapper for Restore points, ffmpeg for the camera's preview).
 Two cases are different, and stay visible:
 
 - **Installed, but unavailable right now** (offline, a device unplugged, a service stopped): the option stays and says so
-  in plain words, with a way to fix it where there is one ("OpenRazer's daemon is not running", with Start it).
+  in plain words, with a way to fix it where there is one ("OpenRazer isn't running", with Start).
 - **Offers**: what exists so that a person can find something to install: Agora's listings, the installer's optional parts,
   the device-software offers, and rows whose whole purpose is installing something (Settings > Software Update's Firmware
   updates, Games' lsfg-vk "Get it in Agora", Minos' "Partition... (installs GParted)").
@@ -128,7 +128,7 @@ names the catalog, for an OS whose command comes with another package than that 
 first file that has the key counts, and Agora reads the other keys from the first `packages` file, so this one is named to sort
 after it.
 
-With `base`, Agora's list of installed apps ([MARKETPLACE.md](MARKETPLACE.md), "Take your apps along") leaves those packages out:
+With `base`, Agora's list of installed apps ([MARKETPLACE.md](MARKETPLACE.md), "Take your apps with you") leaves those packages out:
 another computer with this system has them. Without it they stand among the list's other packages, which are not ticked when it is
 opened. The first `packages` file that has the key counts.
 
@@ -172,7 +172,7 @@ With `events`, the Event Viewer (`yggdrasil-events`) adds the monitor's own jour
 journal match, `FIELD=value` with an upper-case field name (any one of them matches); anything else is ignored, so the file can
 never hand journalctl an option.
 
-With `devices_scan`, Settings > Wi-Fi & Network gets **Devices** (under This Network, on the connected network's own page): `GET /v1/lan/devices` answers `{"networks": [{"uuid", "ssid",
+With `devices_scan`, Settings > Wi-Fi & Network gets **Devices** (under This network, on the connected network's own page): `GET /v1/lan/devices` answers `{"networks": [{"uuid", "ssid",
 "last_scan", "devices": [{"mac", "ip", "name", "vendor", "model", "kind", "services", "private_mac", "first_seen",
 "last_seen"}]}], "status", "status_uuid"}` (`kind`: router, this, tv, speaker, printer, phone, computer, console, smart, private,
 other; `owner_kind`, when present: what the owner said it is, shown over `kind`; `status`: scanned, not_trusted, router_changed,
@@ -183,7 +183,7 @@ its page opens, Settings runs the command as the user with `--wait 8` and the co
 (`{"status": "looked" | "offline", "name", "mdns": "listened" | "not_member" | "busy", "listened", "devices": [{"mac", "ip",
 "name", "vendor", "model", "kind", "services", "private_mac"}]}`; `mac` is empty for a device heard but never talked with).
 The command must only listen and must write nothing; Settings keeps the answer only while the page is open, and **Listen
-again** runs it once more. Beside it, under **Asked about this computer**, Settings lists the monitor's `lan-watch` alerts of event kind
+again** runs it once more. Beside it, under **Asked about your computer**, Settings lists the monitor's `lan-watch` alerts of event kind
 `wifi_inbound` from the last hour whose `fields.iface` is the look's `interface` (`src`, `src_mac`, `proto`, `dst_port`,
 `icmp_type`; the router's, `router` "true", left out), one per address. With `wifi_check`, it gets **Wi-Fi checks** (there too): the command prints
 `{"connected", "summary", "verdict": "good" | "warn" | "bad", "link": {"ssid", "band", "channel", "width", "signal_dbm",
@@ -526,6 +526,6 @@ Controls appear in the order of their IDs. A command that fails or is missing hi
 Anything every system needs is Yggdrasil's own: media keys, screen keys, user accounts, power limits, printers, the app launcher.
 Proton Drive in Minos is Minos's own feature too (an rclone mount; its user unit ships with Minos and runs only once you connect).
 Minos reads a folder on it, or on any FUSE or network drive, in the background: while the drive is slow to answer the tab says
-"Waiting for the drive to answer" and the window keeps working, and the disk list asks only the computer's own disks for their size.
+"Waiting for the drive to respond" and the window keeps working, and the disk list asks only the computer's own disks for their size.
 What else it asks of such a drive (a file's details, a rename, the trash) runs in the background too.
 Those helpers live in Yggdrasil under `yggdrasil-*` names.

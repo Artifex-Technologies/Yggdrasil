@@ -128,7 +128,7 @@ impl App {
             let mut open_defaults = false;
             ui::group(ui, pal, None, |ui| {
                 open_defaults = ui::nav_row(ui, pal, true, "Default Apps", Some("Manage default apps"), |_| {});
-                if ui::nav_row(ui, pal, false, "Optional software", Some("Parts of the system you can add or take away"), |_| {}) {
+                if ui::nav_row(ui, pal, false, "Optional software", Some("Parts of the system you can add or remove"), |_| {}) {
                     self.app_tab = 1;
                 }
             });
@@ -219,7 +219,7 @@ impl App {
                     ui.add_space(2.0);
                     let warn = |ui: &mut egui::Ui| {
                         ui.label(RichText::new(LOOKALIKE).size(11.0).strong().color(pal.amber))
-                            .on_hover_text("Its name imitates another one: open it to see the program it really is");
+                            .on_hover_text("Its name looks like another app's. Open it to see which app it really is");
                     };
                     let name = |ui: &mut egui::Ui| drop(ui.add(egui::Label::new(RichText::new(&name).size(14.0)).wrap()));
                     match (mimics, under) {
@@ -278,7 +278,7 @@ impl App {
             bits.push(size);
         }
         if let Some((got, sent)) = a.bytes.filter(|_| self.app_sort == 3) {
-            bits.push(format!("{} of internet", human_size(got.saturating_add(sent))));
+            bits.push(format!("{} of internet data", human_size(got.saturating_add(sent))));
         }
         if a.net != NetMode::Allow {
             bits.push(match a.net {
@@ -328,7 +328,7 @@ impl App {
             ui::group(ui, pal, None, |ui| {
                 ui.label(RichText::new("Look-alike name").strong().color(pal.amber));
                 ui.label(format!("This name may be imitating another app. {why}"));
-                ui.label(RichText::new(format!("{what} Its id: {}.", a.id)).size(12.0).color(pal.dim));
+                ui.label(RichText::new(format!("{what} ID: {}.", a.id)).size(12.0).color(pal.dim));
             });
         }
 
@@ -353,9 +353,9 @@ impl App {
                     true,
                     "Network",
                     Some(if allowed {
-                        "Switch it off, or click its name, to cut this app off from the network"
+                        "Turn this off or click its name to block this app from the network"
                     } else {
-                        "This app cannot send anything off this computer"
+                        "This app can't send anything off your computer"
                     }),
                     |ui| {
                         let mut on = allowed;
@@ -390,14 +390,14 @@ impl App {
                     net = Some(if allowed { NetMode::Block } else { NetMode::Allow });
                 }
                 if a.net != NetMode::Block {
-                    ui::row(ui, pal, false, "Ask before connecting to a new place", Some("A notification asks Allow or Deny the first time the app reaches an address. Until you answer, that connection waits"), |ui| {
+                    ui::row(ui, pal, false, "Ask before connecting to a new place", Some("You'll get a notification to allow or deny each new address the app connects to. The connection waits until you answer"), |ui| {
                     let mut on = a.net == NetMode::Ask;
                     if ui::switch(ui, pal, &mut on).changed() {
                         net = Some(if on { NetMode::Ask } else { NetMode::Allow });
                     }
                 });
                 }
-                ui.label(RichText::new("Applies to the app when it is opened from the dock, the start menu or here. Changing it asks for your password. A running app picks it up after a restart.").size(11.5).color(pal.dim));
+                ui.label(RichText::new("Applies when you open the app from the dock, the start menu, or here. You'll be asked for your password to change it. If the app is running, restart the app to apply the change.").size(11.5).color(pal.dim));
                 ui.add_space(6.0);
             });
         }
@@ -410,14 +410,14 @@ impl App {
             ctx.request_repaint_after(std::time::Duration::from_secs(3));
             let decisions = self.ask_cache.as_ref().map(|c| c.2.clone()).unwrap_or_default();
             let mut forget: Option<String> = None;
-            ui::group(ui, pal, Some("Places you decided about"), |ui| {
+            ui::group(ui, pal, Some("Your allowed and denied places"), |ui| {
                 if decisions.is_empty() {
                     ui::row(
                         ui,
                         pal,
                         true,
                         "Nothing yet",
-                        Some("When the app first tries to reach somewhere new, a notification asks. Your answers are listed here"),
+                        Some("When the app first tries to connect somewhere new, you'll get a notification. Your answers are listed here"),
                         |_| {},
                     );
                 }
@@ -471,7 +471,7 @@ impl App {
         let cache: u64 = dirs.iter().filter(|(_, k)| *k == Kind::Cache).map(|(p, _)| self.app_dir_size(p)).sum();
         let data: u64 = dirs.iter().filter(|(_, k)| *k == Kind::Data).map(|(p, _)| self.app_dir_size(p)).sum();
         ui::group(ui, pal, Some("Storage"), |ui| {
-            ui::row(ui, pal, true, "Cache", Some(&format!("{} · temporary files the app rebuilds", human_size(cache))), |ui| {
+            ui::row(ui, pal, true, "Cache", Some(&format!("{} · temporary files the app can recreate", human_size(cache))), |ui| {
                 if ui::quiet(ui, pal, "Clear cache").clicked() {
                     clear_cache = true;
                 }
@@ -481,9 +481,9 @@ impl App {
                 pal,
                 false,
                 "Settings and data",
-                Some(&format!("{} · the app's saved settings and files; clearing it is like a fresh install", human_size(data))),
+                Some(&format!("{} · the app's saved settings and files. Clearing them is like a fresh install", human_size(data))),
                 |ui| {
-                    if ui::quiet(ui, pal, "Clear data...").clicked() {
+                    if ui::quiet(ui, pal, "Clear data…").clicked() {
                         clear_data = true;
                     }
                 },
@@ -505,7 +505,7 @@ impl App {
                     pal,
                     true,
                     "Run in a sandbox",
-                    Some("The app starts in a restricted view of your files and programs. Takes effect the next time it opens"),
+                    Some("Limits which files and apps it can see. Takes effect the next time you open it"),
                     |ui| {
                         changed |= ui::switch(ui, pal, &mut p.sandbox).changed();
                     },
@@ -538,7 +538,7 @@ impl App {
                             p.folders.remove(i);
                             changed = true;
                         }
-                        ui::row(ui, pal, false, "Add a folder", Some("Type or paste its path, for example ~/Documents"), |ui| {
+                        ui::row(ui, pal, false, "Add a folder", Some("Enter its path, such as ~/Documents"), |ui| {
                             let add = ui::action(ui, pal, "Add").clicked();
                             ui.add(egui::TextEdit::singleline(&mut self.app_folder).hint_text("~/Documents").desired_width(200.0))
                                 .accessible_name("Folder to add");
@@ -557,7 +557,7 @@ impl App {
                             }
                         });
                     }
-                    ui::row(ui, pal, false, "Can see other programs", Some("Off: it cannot see what else is running"), |ui| {
+                    ui::row(ui, pal, false, "Can see other apps", Some("Off. It can't see what else is running"), |ui| {
                         changed |= ui::switch(ui, pal, &mut p.see_others).changed();
                     });
                 }
@@ -568,8 +568,8 @@ impl App {
         }
 
         ui::group(ui, pal, None, |ui| {
-            ui::row(ui, pal, true, "Remove this app", Some("Uninstalls it from the computer"), |ui| {
-                if ui::quiet(ui, pal, "Remove...").clicked() {
+            ui::row(ui, pal, true, "Remove this app", Some("Uninstalls it from your computer"), |ui| {
+                if ui::quiet(ui, pal, "Remove…").clicked() {
                     remove = true;
                 }
             });
@@ -633,7 +633,7 @@ impl App {
         ui::group(ui, pal, Some("Privacy"), |ui| {
             if let Some(l) = access.location {
                 let words = match l {
-                    Location::Off => "Off: it is not told where you are",
+                    Location::Off => "Off. It isn't told where you are",
                     Location::Asks => "It asks you the first time",
                     Location::Allowed => "You allowed it to see where you are",
                     Location::Direct => "It can see where you are without asking",
@@ -647,11 +647,11 @@ impl App {
             }
             let first = access.location.is_none();
             let words = match access.others {
-                Others::Hidden => "No: Flatpak hides them from it",
-                Others::Off => "Off: it cannot see what else is running",
+                Others::Hidden => "No. They're hidden from it by Flatpak",
+                Others::Off => "Off. It can't see what else is running",
                 Others::On => "It can see and control them. Some editors and terminals need this",
             };
-            ui::row(ui, pal, first, "Can see other programs", Some(words), |ui| {
+            ui::row(ui, pal, first, "Can see other apps", Some(words), |ui| {
                 // (an app that does not ask for it has nothing to switch)
                 let mut on = access.others == Others::On;
                 if access.others != Others::Hidden && ui::switch(ui, pal, &mut on).changed() {
@@ -659,7 +659,7 @@ impl App {
                 }
             });
             if !a.running.is_empty() {
-                ui::footnote(ui, pal, "A change counts from the next time the app opens.");
+                ui::footnote(ui, pal, "Changes apply the next time you open the app.");
             }
         });
         if let Some((set, on)) = set {
@@ -710,21 +710,29 @@ impl App {
                 Confirm::Remove(_) => {
                     match &owner {
                         Some((pkg, true)) => {
-                            ui.label(format!("This removes the Flatpak {pkg}. Its saved data stays unless you clear it first."));
+                            ui.label(format!("This removes the Flatpak {pkg}. Its saved data is kept unless you clear it first."));
                         }
                         Some((pkg, false)) if appmgr::protected(pkg) => {
-                            ui.label(RichText::new(format!("{} is part of the desktop (package {pkg}) and is not removed from here.", a.name)).color(pal.accent));
+                            ui.label(
+                                RichText::new(format!("This app is part of the desktop (package {pkg}), so you can't remove it here."))
+                                    .color(pal.accent),
+                            );
                         }
                         Some((pkg, false)) => {
-                            ui.label(format!("This uninstalls the package {pkg} and the settings it keeps system-wide. Your own settings and files stay."));
+                            ui.label(format!(
+                                "This uninstalls the package {pkg} and its system-wide settings. Your own settings and files are kept."
+                            ));
                         }
                         None => {
-                            ui.label(RichText::new("Settings cannot tell which package this app came from, so it will not remove it.").color(pal.accent));
+                            ui.label(
+                                RichText::new("You can't remove this app here because it isn't clear which package it came from.")
+                                    .color(pal.accent),
+                            );
                         }
                     };
                 }
                 Confirm::ClearData(_) => {
-                    ui.label("These folders will be deleted. The app starts fresh the next time, as after a new install:");
+                    ui.label("The next time you open the app, it starts fresh, as if newly installed. These folders will be deleted:");
                     ui.add_space(4.0);
                     for (p, k) in appmgr::data_dirs(&a).into_iter().filter(|(_, k)| *k == Kind::Data) {
                         let _ = k;
@@ -732,9 +740,9 @@ impl App {
                     }
                     ui.add_space(4.0);
                     if appmgr::files_wait(&a) {
-                        ui.label("Files that still wait to go into a cloud drive are not deleted.");
+                        ui.label("Files still waiting to upload to a cloud drive won't be deleted.");
                     }
-                    ui.label("You will be asked for your password.");
+                    ui.label("You'll be asked for your password.");
                 }
             }
             let removable = match (&c, &owner) {
@@ -821,7 +829,7 @@ mod tests {
             frame();
             let texts = frame();
             assert!(texts.iter().any(|(t, _)| t == "Clear Minos's data?"), "{texts:?}");
-            texts.iter().any(|(t, _)| t == "Files that still wait to go into a cloud drive are not deleted.")
+            texts.iter().any(|(t, _)| t == "Files still waiting to upload to a cloud drive won't be deleted.")
         };
         let there = [said("other"), said("cloud-waiting/work/saved 2026-12-24 07-00-00")];
         let _ = std::fs::remove_dir_all(&h);
@@ -860,9 +868,9 @@ mod tests {
         assert!(has(&all, "It can see and control them. Some editors and terminals need this"), "{all:?}");
         assert!(!all.iter().any(|t| t.starts_with("Privacy sandbox")), "{all:?}");
         let less = page(Some(Access { location: None, others: Others::Hidden }));
-        assert!(!has(&less, "Location") && has(&less, "No: Flatpak hides them from it"), "{less:?}");
+        assert!(!has(&less, "Location") && has(&less, "No. They're hidden from it by Flatpak"), "{less:?}");
         // Flatpak does not know it: nothing is claimed
-        assert!(!has(&page(None), "Can see other programs"));
+        assert!(!has(&page(None), "Can see other apps"));
     }
 
     #[test]
@@ -886,7 +894,7 @@ mod tests {
         assert_eq!(names, ["Sync", "Web", "Calculator"]);
         let mut a = App::bare();
         a.app_sort = 3;
-        assert_eq!(a.known_of(&apps[0]), "not opened from here yet · 3.0 GB of internet");
+        assert_eq!(a.known_of(&apps[0]), "not opened from here yet · 3.0 GB of internet data");
         a.app_sort = 0;
         assert_eq!(a.known_of(&apps[0]), "not opened from here yet");
 

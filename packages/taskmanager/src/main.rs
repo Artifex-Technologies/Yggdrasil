@@ -470,9 +470,9 @@ fn net_text(v: Option<f64>) -> String {
 }
 
 /// What the Network column counts, on its title.
-const NET_TIP: &str = "What each process sent and received over TCP since the last look. QUIC (HTTP/3) and other UDP \
-traffic is not seen: Linux counts no bytes per UDP socket. Connections inside the computer are left out. \
-\u{2014}: another account's process (Linux shows its connections only to root).";
+const NET_TIP: &str = "What each process sent and received over TCP since the last update. QUIC (HTTP/3) and other UDP traffic isn't \
+                       included, because Linux doesn't count it per connection. Connections inside your computer aren't included either. \
+                       \u{2014} means the process belongs to another account, and only an administrator can see its connections.";
 
 fn duration(secs: f64) -> String {
     let s = secs.max(0.0) as u64;
@@ -713,6 +713,40 @@ enum Act {
     DeleteRecord,
 }
 
+impl Act {
+    /// The button of the question that is asked first.
+    fn verb(&self) -> &'static str {
+        match self {
+            Act::Signal { sig, .. } => match *sig {
+                libc::SIGKILL => "Force quit",
+                libc::SIGSTOP => "Suspend",
+                libc::SIGCONT => "Resume",
+                _ => "End",
+            },
+            Act::Efficiency { .. } => "Turn on",
+            Act::RecordDays(_) | Act::DeleteRecord => "Delete",
+            _ => "Continue",
+        }
+    }
+}
+
+/// "Ended Steam" for "End Steam" (`Act::Signal`), once it is done.
+fn did(what: &str) -> String {
+    for (verb, done) in [("End ", "Ended "), ("Suspend ", "Suspended "), ("Resume ", "Resumed ")] {
+        if let Some(rest) = what.strip_prefix(verb) {
+            return format!("{done}{rest}");
+        }
+    }
+    what.to_string()
+}
+
+/// "Couldn't end Steam" for "End Steam".
+fn could_not(what: &str) -> String {
+    let mut letters = what.chars();
+    let first = letters.next().map(|c| c.to_ascii_lowercase());
+    format!("Couldn't {}{}", first.map(String::from).unwrap_or_default(), letters.as_str())
+}
+
 /// The Efficiency mode item of a context menu.
 struct EffItem {
     on: bool,
@@ -728,9 +762,7 @@ fn efficiency_menu(ui: &mut egui::Ui, item: &EffItem, acts: &mut Vec<Act>) {
     let resp = ui.add_enabled(item.blocked.is_none(), egui::Checkbox::new(&mut on, "Efficiency mode"));
     let resp = match item.blocked {
         Some(why) => resp.on_disabled_hover_text(why),
-        None => resp.on_hover_text(
-            "The lowest processor priority and the idle disk class: it runs and uses the disk when nothing else needs them.",
-        ),
+        None => resp.on_hover_text("Runs at the lowest priority, and uses the processor and the disk only when nothing else needs them."),
     };
     if resp.changed() {
         acts.push(Act::Efficiency { procs: item.procs.clone(), on, name: item.name.clone() });
@@ -862,7 +894,7 @@ struct App {
     busy_shown: Option<bool>,
     busy_sort: (Col, bool),
     sel_busy: Option<String>,
-    /// The part of it that is shown, those before it ("Look closer"), and the chosen moment in it (None: the newest).
+    /// The part of it that is shown, those before it ("Zoom in"), and the chosen moment in it (None: the newest).
     view: record::View,
     wider: Vec<record::View>,
     moment: Option<i64>,
@@ -946,9 +978,9 @@ impl App {
         let on = members.first().is_some_and(|p| p.efficient);
         let own: Vec<&&Proc> = members.iter().filter(|p| !p.kernel && (p.uid == self.me || self.me == 0) && (!on || p.efficient)).collect();
         let blocked = if own.is_empty() {
-            Some("Only for your own programs.")
+            Some("Only available for your own apps.")
         } else if members.iter().any(|p| procs::is_critical(p)) {
-            Some("Not for the desktop's or the system's own processes: everything would slow down with them.")
+            Some("Not available for desktop and system processes, because everything else would slow down too.")
         } else {
             None
         };
@@ -1005,11 +1037,11 @@ impl App {
             if let (true, Some(p)) = (*on, first) {
                 if efficiency::stays_low_for(p.pid, p.nice as i32) {
                     self.confirm = Some(Confirm {
-                        title: format!("Efficiency mode for {name}?"),
+                        title: format!("Turn on Efficiency mode for {name}?"),
                         text: "It gets the lowest processor priority and uses the disk only when nothing else does.\n\n\
-                               Linux lets you lower a program's priority but not raise it again here (its \"Max nice priority\" \
-                               limit), so turning Efficiency mode off later puts its disk priority back, but its processor \
-                               priority stays low until it restarts.\n\nDo you want to go ahead?"
+                               If you turn off Efficiency mode later, its disk priority goes back to what it was, but its \
+                               processor priority stays low until it restarts. Linux doesn't allow raising it again here (the \
+                               \"Max nice priority\" limit).\n\nDo you want to continue?"
                             .into(),
                         act,
                         seen,
@@ -1026,15 +1058,19 @@ impl App {
             if foreign || !critical.is_empty() || *sig == libc::SIGKILL || pids.len() > 1 && what.contains("tree") {
                 let mut text = String::new();
                 if !critical.is_empty() {
-                    text += &format!("{} is part of the desktop or the system itself: ending it can sign you out, stop sound or input, or stop the computer.\n\n", critical.join(", "));
+                    text += &format!(
+                        "{} is part of your desktop or system. Ending it can log you out, stop sound or input, or stop your \
+                         computer.\n\n",
+                        critical.join(", ")
+                    );
                 }
                 if foreign {
-                    text += "It belongs to the system (another account), so it asks for your password.\n\n";
+                    text += "It belongs to the system or another account, so you'll be asked for your password.\n\n";
                 }
                 if *sig == libc::SIGKILL {
-                    text += "Forcing it to end gives it no chance to save anything.\n\n";
+                    text += "It won't get a chance to save anything.\n\n";
                 }
-                text += "Do you want to go ahead?";
+                text += "Do you want to continue?";
                 self.confirm = Some(Confirm { title: format!("{what}?"), text, act, seen });
                 return;
             }
@@ -1042,7 +1078,7 @@ impl App {
         if matches!(act, Act::DeleteRecord) {
             self.confirm = Some(Confirm {
                 title: "Delete the record?".into(),
-                text: "What was busy until now can no longer be looked up. While the record is on, it begins anew.".into(),
+                text: "You won't be able to look up what was busy before now. If the record is on, it starts over.".into(),
                 act,
                 seen,
             });
@@ -1052,8 +1088,8 @@ impl App {
             if record::older(&record::folder(), record::now(), days) {
                 let days = busy::days(days);
                 self.confirm = Some(Confirm {
-                    title: format!("Keep only {days}?"),
-                    text: "What was recorded before that is deleted.".into(),
+                    title: format!("Delete everything older than {days}?"),
+                    text: "The record will only go back that far from now on.".into(),
                     act,
                     seen,
                 });
@@ -1084,9 +1120,9 @@ impl App {
                     };
                     let mut args = vec!["kill".to_string(), "-s".into(), sig_name.into()];
                     args.extend(failed.iter().map(|p| p.to_string()));
-                    self.spawn_checked("pkexec", args, format!("{what}: not allowed"));
+                    self.spawn_checked("pkexec", args, could_not(&what));
                 } else {
-                    self.say(format!("{what}: done"));
+                    self.say(did(&what));
                 }
                 self.refresh();
             }
@@ -1096,7 +1132,7 @@ impl App {
                     self.spawn_checked(
                         "pkexec",
                         vec!["renice".into(), "-n".into(), nice.to_string(), "-p".into(), pid.to_string()],
-                        "Priority: not allowed".into(),
+                        "Couldn't change the priority".into(),
                     );
                 } else {
                     self.say(format!("Priority set to {}", priority(nice)));
@@ -1106,19 +1142,19 @@ impl App {
             Act::Record(on) => {
                 let verb = if on { "enable" } else { "disable" };
                 let args = ["--user", verb, "--now", record::UNIT].map(String::from).into();
-                let fail = if on { "The record could not be turned on." } else { "The record could not be turned off." };
+                let fail = if on { "Couldn't turn on the record." } else { "Couldn't turn off the record." };
                 self.spawn_checked("systemctl", args, fail.into());
             }
             Act::RecordDays(days) => {
                 match record::keep_days(days) {
                     Ok(()) => record::forget(&record::folder(), record::now(), days),
-                    Err(e) => self.say(format!("This could not be saved: {e}")),
+                    Err(e) => self.say(format!("Couldn't save this setting: {e}")),
                 }
                 self.refresh();
             }
             Act::DeleteRecord => {
                 if let Err(e) = record::delete(&record::folder()) {
-                    self.say(format!("The record could not be deleted: {e}"));
+                    self.say(format!("Couldn't delete the record: {e}"));
                 }
                 self.moment = None;
                 self.refresh();
@@ -1132,8 +1168,8 @@ impl App {
                         services::Action::Start => "Starting",
                         services::Action::Stop => "Stopping",
                         services::Action::Restart => "Restarting",
-                        services::Action::Enable => "Switching on",
-                        services::Action::Disable => "Switching off",
+                        services::Action::Enable => "Turning on",
+                        services::Action::Disable => "Turning off",
                     },
                     s.name
                 ));
@@ -1146,11 +1182,7 @@ impl App {
             }
             Act::Startup(item, on) => {
                 match startup::set(&item, on) {
-                    Ok(()) => self.say(format!(
-                        "{} {}",
-                        item.name,
-                        if on { "starts when you sign in" } else { "no longer starts when you sign in" }
-                    )),
+                    Ok(()) => self.say(format!("{} {}", if on { "Turned on startup for" } else { "Turned off startup for" }, item.name)),
                     Err(e) => self.say(e),
                 }
                 self.refresh();
@@ -1175,9 +1207,9 @@ impl App {
                     }
                 }
                 self.say(if done > 0 {
-                    format!("{name} is in Efficiency mode")
+                    format!("Turned on Efficiency mode for {name}")
                 } else {
-                    format!("Efficiency mode for {name}: not allowed")
+                    format!("Couldn't turn on Efficiency mode for {name}")
                 });
                 self.refresh();
             }
@@ -1227,7 +1259,7 @@ impl App {
 fn run_task(cmd: &str, admin: bool) -> Result<(), String> {
     let cmd = cmd.trim();
     if cmd.is_empty() {
-        return Err("Type a program, folder or address.".into());
+        return Err("Enter an app, folder, or web address.".into());
     }
     let expanded = if let Some(rest) = cmd.strip_prefix('~') {
         format!("{}{rest}", std::env::var("HOME").unwrap_or_default())
@@ -1246,7 +1278,7 @@ fn run_task(cmd: &str, admin: bool) -> Result<(), String> {
         let found = first.contains('/') && std::path::Path::new(first).exists()
             || std::env::var("PATH").unwrap_or_default().split(':').any(|d| std::path::Path::new(d).join(first).is_file());
         if !found {
-            return Err(format!("Cannot find \"{first}\". Check the name and try again."));
+            return Err(format!("Couldn't find \"{first}\". Check the name and try again."));
         }
         let mut c = std::process::Command::new(if admin { "pkexec" } else { "sh" });
         if admin {
@@ -1394,7 +1426,7 @@ impl eframe::App for App {
                         ("Status", p.state_text().to_string()),
                         ("Started", format!("{} ago", duration(started))),
                         ("Processor time", duration(p.cpu_time)),
-                        ("Memory (its own)", mb(p.mem)),
+                        ("Memory (private)", mb(p.mem)),
                         ("Threads", p.threads.to_string()),
                         ("Priority", format!("{} (nice {})", priority(p.nice), p.nice)),
                         ("Read from disk", human_size(p.read)),
@@ -1413,14 +1445,14 @@ impl eframe::App for App {
                                     mem.push(format!("{} shared", mb(m)));
                                 }
                                 let share = if g.engine.is_empty() {
-                                    "holds a graphics card".to_string()
+                                    "has a graphics card open".to_string()
                                 } else {
                                     format!("{} ({})", gpu_pct(g.util), g.engine)
                                 };
                                 [
                                     ("Graphics", share),
-                                    ("Graphics memory", if mem.is_empty() { "not counted by the driver".into() } else { mem.join(", ") }),
-                                    ("Graphics libraries", if g.apis.is_empty() { "none seen".into() } else { g.apis.join(", ") }),
+                                    ("Graphics memory", if mem.is_empty() { "not reported by the driver".into() } else { mem.join(", ") }),
+                                    ("Graphics libraries", if g.apis.is_empty() { "none found".into() } else { g.apis.join(", ") }),
                                 ]
                             })
                             .into_iter()
@@ -1456,7 +1488,7 @@ impl eframe::App for App {
         // asking first
         let mut agreed = None;
         if let Some(cf) = &self.confirm {
-            let (title, text) = (cf.title.clone(), cf.text.clone());
+            let (title, text, button) = (cf.title.clone(), cf.text.clone(), cf.act.verb());
             let mut decided: Option<bool> = None;
             let resp = egui::Modal::new(egui::Id::unique("confirm")).show(&ctx, |ui| {
                 ui.set_width(440.0);
@@ -1465,7 +1497,7 @@ impl eframe::App for App {
                 ui.label(&text);
                 ui.add_space(12.0);
                 ui.horizontal(|ui| {
-                    if ui.add(egui::Button::new(RichText::new("Go ahead").color(pal.on(pal.red_fill))).fill(pal.red_fill)).clicked() {
+                    if ui.add(egui::Button::new(RichText::new(button).color(pal.on(pal.red_fill))).fill(pal.red_fill)).clicked() {
                         decided = Some(true);
                     }
                     if ui.button("Cancel").clicked() {
@@ -1488,19 +1520,19 @@ impl eframe::App for App {
                 ui.set_width(460.0);
                 ui.label(RichText::new("Run new task").size(17.0).strong());
                 ui.add_space(6.0);
-                ui.label("Type the name of a program, folder or internet address, and it opens.");
+                ui.label("Type the name of an app, folder, or web address to open it.");
                 ui.add_space(6.0);
                 let te = ui.add(
                     egui::TextEdit::singleline(&mut run.cmd)
                         .desired_width(f32::INFINITY)
-                        .hint_text("e.g. ghostty, ~/Documents or https://..."),
+                        .hint_text("e.g. ghostty, ~/Documents, or https://..."),
                 );
                 let te = te.accessible_name("What to open");
                 if run.focus {
                     te.request_focus();
                     run.focus = false;
                 }
-                ui.checkbox(&mut run.admin, "Create this task with administrator rights (asks for your password)");
+                ui.checkbox(&mut run.admin, "Run this as an administrator (asks for your password)");
                 if !run.error.is_empty() {
                     ui.colored_label(pal.red, &run.error);
                 }
@@ -1737,8 +1769,8 @@ impl App {
             acts.push(Act::Signal { pids, sig: libc::SIGTERM, what: end_what.clone() });
             ui.close();
         }
-        if ui.button("Force it to end").clicked() {
-            acts.push(Act::Signal { pids: g.pids.clone(), sig: libc::SIGKILL, what: format!("Force {} to end", g.name) });
+        if ui.button("Force quit").clicked() {
+            acts.push(Act::Signal { pids: g.pids.clone(), sig: libc::SIGKILL, what: format!("Force quit {}", g.name) });
             ui.close();
         }
         if g.suspended {
@@ -1757,7 +1789,7 @@ impl App {
                 acts.push(Act::Focus(w.address.clone()));
                 ui.close();
             }
-            if ui.button("Close its windows (it may ask to save)").clicked() {
+            if ui.button("Close windows (it might ask to save)").clicked() {
                 for w in &g.windows {
                     desk::close_window(&w.address);
                 }
@@ -1792,8 +1824,8 @@ impl App {
             acts.push(Act::Signal { pids, sig: libc::SIGTERM, what: format!("End the {} process tree", p.name) });
             ui.close();
         }
-        if ui.button("Force it to end").clicked() {
-            acts.push(Act::Signal { pids: vec![p.pid], sig: libc::SIGKILL, what: format!("Force {} to end", p.name) });
+        if ui.button("Force quit").clicked() {
+            acts.push(Act::Signal { pids: vec![p.pid], sig: libc::SIGKILL, what: format!("Force quit {}", p.name) });
             ui.close();
         }
         if matches!(p.state, 'T' | 't') {
@@ -2229,9 +2261,9 @@ impl App {
     }
 
     fn since_start(&mut self, ui: &mut egui::Ui, pal: &Palette, data: &Data) {
-        let mut words = "What each app and your background programs have used since they started.".to_string();
+        let mut words = "What each app and your background processes have used since they started.".to_string();
         if data.gpu.per_process {
-            words += " GPU and GPU memory: what they use now.";
+            words += " GPU and GPU memory show what they're using now.";
         }
         ui.label(RichText::new(words).color(pal.dim));
         ui.add_space(6.0);
@@ -2298,15 +2330,15 @@ impl App {
     fn startup(&mut self, ui: &mut egui::Ui, pal: &Palette, data: &Data, acts: &mut Vec<Act>) {
         let sel = self.sel_startup.as_ref().and_then(|id| data.startup.iter().find(|i| &i.id == id)).cloned();
         command_bar(ui, |ui| {
-            if ui.add_enabled(sel.as_ref().is_some_and(|i| !i.enabled), egui::Button::new("Enable")).clicked() {
+            if ui.add_enabled(sel.as_ref().is_some_and(|i| !i.enabled), egui::Button::new("Turn on")).clicked() {
                 acts.push(Act::Startup(sel.clone().unwrap(), true));
             }
-            if ui.add_enabled(sel.as_ref().is_some_and(|i| i.enabled), egui::Button::new("Disable")).clicked() {
+            if ui.add_enabled(sel.as_ref().is_some_and(|i| i.enabled), egui::Button::new("Turn off")).clicked() {
                 acts.push(Act::Startup(sel.clone().unwrap(), false));
             }
         });
         if data.startup_at.is_none() {
-            ui.label(RichText::new("Reading...").color(pal.dim));
+            ui.label(RichText::new("Loading...").color(pal.dim));
             return;
         }
         let cols = [
@@ -2363,11 +2395,11 @@ impl App {
                     None,
                 );
                 let status = if !it.note.is_empty() {
-                    format!("{} ({})", if it.enabled { "Enabled" } else { "Disabled" }, it.note)
+                    format!("{} ({})", if it.enabled { "On" } else { "Off" }, it.note)
                 } else if it.enabled {
-                    "Enabled".into()
+                    "On".into()
                 } else {
-                    "Disabled".into()
+                    "Off".into()
                 };
                 cell_text(ui, pal, cells[3], &status, false, Some(if it.enabled { pal.green } else { pal.dim }));
                 table::said(resp, &it.name, at == Some(i), None, || match it.comment.as_str() {
@@ -2379,7 +2411,7 @@ impl App {
                 }
                 let it2 = it.clone();
                 table::menu(resp, |ui| {
-                    if ui.button(if it2.enabled { "Disable" } else { "Enable" }).clicked() {
+                    if ui.button(if it2.enabled { "Turn off" } else { "Turn on" }).clicked() {
                         acts.push(Act::Startup(it2.clone(), !it2.enabled));
                         ui.close();
                     }
@@ -2454,9 +2486,9 @@ impl App {
                 let who = format!("{}{}", s.user, if s.uid == self.me { "  (you)" } else { "" });
                 cell_text(ui, pal, cells[0], &who, false, None);
                 let state = match s.state.as_str() {
-                    "active" => "Signed in (in front)",
+                    "active" => "Signed in (active)",
                     "online" => "Signed in",
-                    "closing" => "Signing out",
+                    "closing" => "Logging out",
                     _ => "Signed in",
                 };
                 cell_text(ui, pal, cells[1], state, false, Some(pal.dim));
@@ -2486,10 +2518,10 @@ impl App {
             if ui.add_enabled(running, egui::Button::new("Restart")).clicked() {
                 acts.push(Act::Service(sel.clone().unwrap(), services::Action::Restart));
             }
-            ui.label(RichText::new("The system's services ask for your password.").small().color(pal.dim));
+            ui.label(RichText::new("System services ask for your password.").small().color(pal.dim));
         });
         if data.services_at.is_none() {
-            ui.label(RichText::new("Reading...").color(pal.dim));
+            ui.label(RichText::new("Loading...").color(pal.dim));
             return;
         }
         let cols = [
@@ -2497,7 +2529,7 @@ impl App {
             c(Col::Desc, "Description", 0.0, false),
             c(Col::Status, "Status", 130.0, false),
             c(Col::Startup, "Starts", 120.0, false),
-            c(Col::Kind, "Whose", 80.0, false),
+            c(Col::Kind, "Owner", 80.0, false),
         ];
         header(ui, pal, &cols, Some(&mut self.svc_sort));
         let mut v: Vec<&services::Service> =
@@ -2839,23 +2871,21 @@ impl App {
             }
             if g.engines_yours {
                 ui.label(
-                    RichText::new(
-                        "Engines: what your own programs use (other accounts' programs are not readable without administrator rights).",
-                    )
-                    .small()
-                    .color(pal.dim),
+                    RichText::new("Engines only show what your own apps use. Seeing other accounts' apps needs an administrator.")
+                        .small()
+                        .color(pal.dim),
                 );
             }
         }
         ui.add_space(6.0);
         for (title, used, total, hist) in [
             (
-                if g.mem_yours { "Dedicated memory your programs hold" } else { "Dedicated GPU memory usage" },
+                if g.mem_yours { "Dedicated memory used by your apps" } else { "Dedicated GPU memory usage" },
                 g.dedicated,
                 g.dedicated_total,
                 &q.dedicated,
             ),
-            (if g.mem_yours { "Shared memory your programs hold" } else { "Shared GPU memory usage" }, g.shared, g.shared_total, &q.shared),
+            (if g.mem_yours { "Shared memory used by your apps" } else { "Shared GPU memory usage" }, g.shared, g.shared_total, &q.shared),
         ] {
             if used.is_none() {
                 continue;
@@ -2873,7 +2903,7 @@ impl App {
             ui.add_space(14.0);
             ui.label(RichText::new("AI models (Ollama)").size(15.0).strong());
             if models.is_empty() {
-                ui.label(RichText::new("Ollama is running; no model is loaded.").small().color(pal.dim));
+                ui.label(RichText::new("Ollama is running, but no model is loaded.").small().color(pal.dim));
             } else {
                 egui::Grid::new("models").num_columns(5).spacing([20.0, 4.0]).striped(true).show(ui, |ui| {
                     for h in ["Model", "Size", "In graphics memory", "Context", "Unloads at"] {
@@ -2981,7 +3011,7 @@ impl App {
                     }
                 }
                 if data.gpu.devices.is_empty() && data.generation < 2 {
-                    ui.label(RichText::new("Looking at the graphics cards...").small().color(pal.dim));
+                    ui.label(RichText::new("Checking your graphics cards...").small().color(pal.dim));
                 }
             });
         });
@@ -3133,7 +3163,7 @@ impl App {
                 title(ui, &format!("Disk {i} ({})", d.name), &d.model);
                 let health = data.health.get(&d.name);
                 if let Some(h) = health.filter(|h| !h.wrong.is_empty()) {
-                    let says = format!("This disk reports a problem. {} Back up what is on it.", h.wrong.join(" "));
+                    let says = format!("This disk is reporting a problem. {} Back up what's on it.", h.wrong.join(" "));
                     ui.add(egui::Label::new(RichText::new(says).color(pal.red)).wrap());
                     ui.add_space(4.0);
                 }
@@ -3194,7 +3224,7 @@ impl App {
             }
             PerfItem::Gpu(i) => {
                 let Some(g) = data.gpu.devices.get(i) else {
-                    ui.label("That graphics card is gone.");
+                    ui.label("That graphics card isn't available anymore.");
                     return;
                 };
                 let empty = GpuHistory::default();

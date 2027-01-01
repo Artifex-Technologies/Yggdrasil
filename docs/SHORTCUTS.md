@@ -10,10 +10,10 @@ included; in Settings a click on a shortcut's keys gives it others.
 
 | Keys | What it does |
 | --- | --- |
-| Alt + F4 | Close the window (programs that keep running: hide it) |
-| Win + Q | Close the window (programs that keep running: hide it) |
+| Alt + F4 | Close the window (or hide it, for apps that keep running) |
+| Win + Q | Close the window (or hide it, for apps that keep running) |
 | Win + F | Full screen |
-| Win + ↑ | Maximize (again: restore), or focus up on a tiling screen |
+| Win + ↑ | Maximize or restore, or focus up on a tiling screen |
 | Win + ↓ | Minimize, or focus down on a tiling screen |
 | Win + W | Close the window (as in Omarchy) |
 | Win + Shift + M | Show minimized windows |
@@ -22,8 +22,8 @@ included; in Settings a click on a shortcut's keys gives it others.
 | Win + T | Tile or float the window |
 | Alt + Tab | Next window |
 | Alt + Shift + Tab | Previous window |
-| Win + Tab | Task view of the windows (not available yet) |
-| Win + Shift + Z | Window zones for the window in front |
+| Win + Tab | Task view (not available yet) |
+| Win + Shift + Z | Window zones for the active window |
 
 ## Desktops
 
@@ -43,13 +43,13 @@ included; in Settings a click on a shortcut's keys gives it others.
 | Win + V | Clipboard history and snippets |
 | Win + E | Files (Minos) |
 | Win + Return | Terminal |
-| Ctrl + Shift + Esc | Task Manager (again: brings it to the front) |
+| Ctrl + Shift + Esc | Task Manager (again to bring it to the front) |
 | Win + Shift + C | Color picker |
 | Win + Ctrl + Shift + M | Screen ruler |
 | Win + Alt + − | Magnifier: zoom out |
 | Win + Alt + 0 | Magnifier off |
-| Win + Alt + S | Screen reader (Orca) on or off |
-| Win + Ctrl + O | On-screen keyboard (again: hides it) |
+| Win + Alt + S | Turn the screen reader (Orca) on or off |
+| Win + Ctrl + O | Show or hide the on-screen keyboard |
 
 ## System
 
@@ -59,7 +59,7 @@ included; in Settings a click on a shortcut's keys gives it others.
 | Win + C | Calendar |
 | Win + N | Notifications |
 | Win + A | Quick settings (Fylgja's Controls in the macOS-style layout) |
-| Win + B | Keyboard to the notification, the dock and the bar (again: to the next) |
+| Win + B | Move keyboard focus between the notification, dock, and bar |
 | Win + I | Settings |
 | Win + L | Lock the screen |
 | Win + / | Keyboard shortcuts |

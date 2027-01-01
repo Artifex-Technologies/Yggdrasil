@@ -170,7 +170,7 @@ fn rights(from: &Metadata, now: &Metadata) -> std::fs::Permissions {
 /// moving one would copy a whole disk and then delete it.
 fn refuse_root(p: &Path) -> io::Result<()> {
     if p.parent().is_none() || p.as_os_str().is_empty() {
-        return Err(io::Error::new(io::ErrorKind::InvalidInput, "refusing to operate on a drive or filesystem root"));
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "a whole drive can't be moved, copied, or renamed"));
     }
     Ok(())
 }
@@ -214,11 +214,11 @@ pub struct Progress {
 /// What is said while the drive is written to.
 pub const WRITING: &str = "Writing to the drive…";
 /// What is said while another job has the turn on the drive.
-const WAITING: &str = "Waiting for the drive, which another job uses…";
+const WAITING: &str = "Waiting for another task on this drive…";
 /// What is said of something that a drive was not waited for.
-pub const UNWRITTEN: &str = "Maybe not written to the drive yet";
+pub const UNWRITTEN: &str = "Might not be written to the drive yet";
 /// The same in the status line, after what it is about.
-pub const EJECT_FIRST: &str = "maybe not written yet, so eject the drive before you unplug it";
+pub const EJECT_FIRST: &str = "might not be written yet, so eject the drive before you unplug it";
 
 /// What became of one file (or folder) of a transfer.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -258,11 +258,11 @@ impl FileState {
             FileState::Copying => "Copying",
             FileState::Writing => WRITING,
             FileState::Done => "Done",
-            FileState::Replaced => "Replaced the one that was there",
-            FileState::KeptBoth => "Kept both: the new one has a number",
+            FileState::Replaced => "Replaced the existing item",
+            FileState::KeptBoth => "Kept both. The new one has a number in its name",
             FileState::Skipped => "Skipped",
             FileState::Same => "Already there",
-            FileState::PartlyScanned => "Unpacked, but not fully scanned for viruses",
+            FileState::PartlyScanned => "Extracted, but not fully scanned for viruses",
             FileState::Stopped => "Stopped",
             FileState::Unwritten => UNWRITTEN,
             FileState::Kept => "Copied, and the original is still there",
@@ -800,7 +800,11 @@ fn content(p: &Path) -> Option<u64> {
 fn put_over(turn: &Turn, drive: &dyn Drive, from: &Path, to: &Path, old: Option<&Stamp>) -> io::Result<bool> {
     let now = there(to)?;
     if now.as_ref().is_some_and(|m| old.is_none_or(|old| !old.still(to, m))) {
-        let what = if old.is_some() { "the one that was there changed meanwhile, so it stays" } else { "a file with that name exists" };
+        let what = if old.is_some() {
+            "the existing item changed in the meantime, so it was kept"
+        } else {
+            "a file with that name already exists"
+        };
         return Err(io::Error::new(io::ErrorKind::AlreadyExists, what));
     }
     drive.rename(turn, from, to, now.is_some()).map(|()| now.is_some())
@@ -830,8 +834,8 @@ impl Own {
         let turn = prog.turn_to_clear(at);
         match Stamp::at(at) {
             Ok(None) => "",
-            Ok(Some(now)) if !self.is(&now) => ". The copy changed meanwhile, so it stays",
-            Ok(Some(_)) if !there(original).is_ok_and(|m| m.is_some()) => ". Its original cannot be found any more, so the copy stays",
+            Ok(Some(now)) if !self.is(&now) => ". The copy changed in the meantime, so it was kept",
+            Ok(Some(_)) if !there(original).is_ok_and(|m| m.is_some()) => ". The original can't be found anymore, so the copy was kept",
             Ok(Some(now)) if turn.is_ok() => {
                 let told = now.born.is_some() || now.text.is_some();
                 if !told && !same_content(original, at, now.len, &prog.give_up) {
@@ -839,16 +843,16 @@ impl Own {
                 } else if std::fs::remove_file(at).is_ok() {
                     ""
                 } else {
-                    ". The copy could not be removed"
+                    ". The copy couldn't be removed"
                 }
             }
-            _ => ". The copy could not be removed",
+            _ => ". The copy couldn't be removed",
         }
     }
 }
 
 /// What is said of a file that has the name of a copy, and may be somebody else's.
-const ANOTHER: &str = ". What has its name now can be another file, so it stays";
+const ANOTHER: &str = ". The file with that name now might be a different one, so it was kept";
 
 /// Whether the link or file at `copy` has in it what `original` has in its first `len` bytes. No when either cannot be read, or when
 /// `stop` says that nobody waits for the answer.
@@ -930,7 +934,7 @@ fn cache_is_full(dst: &Path) -> bool {
     rclone && cloud::cache_root().and_then(|c| places::space(&c)).is_some_and(|(_, free)| free < 4 << 20)
 }
 
-const CACHE_FULL: &str = "The disk of this computer is full. What goes into a cloud drive is kept there until it is uploaded";
+const CACHE_FULL: &str = "Your computer's disk is full. Files for a cloud drive are kept there until they're uploaded";
 
 /// Copy one file (or link) in 1 MiB pieces, counting them into `prog` and stopping if it is cancelled. `wrote` hears of the copy
 /// and how much came to it after each. Whatever stops it, the half-written copy is removed, or the error says so. The modified time is kept so a later
@@ -951,7 +955,7 @@ fn copy_file(
     }
     if !meta.is_file() {
         // a pipe would wait for someone to write into it
-        return Err(io::Error::new(io::ErrorKind::InvalidInput, "not a file, link or folder"));
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "not a file, link, or folder"));
     }
     let mut r = File::open(src)?;
     let w = Arc::new(make_new(prog, dst, |p| File::create_new(p))?);
@@ -1180,7 +1184,7 @@ impl Made {
             }
             let Some(swap) = &self.swap else { return Ok(true) };
             if !own.is_at(&swap.hidden) {
-                return Err(io::Error::other("the copy changed meanwhile"));
+                return Err(io::Error::other("the copy changed in the meantime"));
             }
             put_over(&turn, &flush::Drives, &swap.hidden, &self.dst, Some(&swap.old))
         });
@@ -1208,10 +1212,10 @@ fn not_replaced(e: io::Error) -> io::Error {
 /// is replaced.
 fn still_there(moved: bool, old: Option<bool>, state: &FileState) -> &'static str {
     match (state, old) {
-        (FileState::Replaced, Some(true)) if moved => ". The original and the one that was there are still there",
-        (FileState::Replaced, Some(true)) => ". The one that was there is still there",
-        (FileState::Replaced, None) if moved => ". The one that was there is replaced, and the original is still there",
-        (FileState::Replaced, None) => ". The one that was there is replaced",
+        (FileState::Replaced, Some(true)) if moved => ". The original and the existing item are still there",
+        (FileState::Replaced, Some(true)) => ". The existing item is still there",
+        (FileState::Replaced, None) if moved => ". The existing item was replaced, and the original is still there",
+        (FileState::Replaced, None) => ". The existing item was replaced",
         _ if moved => ". The original is still there",
         _ => "",
     }
@@ -1453,7 +1457,7 @@ impl<'a> Run<'a> {
         let ready = match there(src) {
             Ok(None) => {
                 self.gone += 1;
-                Err(io::Error::new(io::ErrorKind::NotFound, "it is not there any more"))
+                Err(io::Error::new(io::ErrorKind::NotFound, "it's no longer there"))
             }
             Err(e) => Err(e),
             Ok(Some(_)) => {
@@ -1478,7 +1482,7 @@ impl<'a> Run<'a> {
         let itself =
             || std::fs::symlink_metadata(src).is_ok_and(|m| m.is_dir()) && real(dest).zip(real(src)).is_some_and(|(d, s)| d.starts_with(s));
         if src.is_dir() && dest.starts_with(src) || itself() {
-            return Err(io::Error::new(io::ErrorKind::InvalidInput, "cannot copy or move a folder into itself"));
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, "a folder can't be copied or moved into itself"));
         }
         if self.mv {
             not_restored(src)?;
@@ -1812,7 +1816,7 @@ impl<'a> Run<'a> {
     fn take_back(&self, own: &Own, at: &Path, src: &Path) -> &'static str {
         match not_restored(src) {
             Ok(_claim) => own.take_back(at, src, self.prog),
-            Err(_) => ". Its original is being restored just now, so the copy stays",
+            Err(_) => ". The original is being restored right now, so the copy was kept",
         }
     }
 
@@ -1932,7 +1936,7 @@ impl<'a> Run<'a> {
         let start = Instant::now();
         let flushed = match at {
             Some(at) => written(self.prog, self.drive.clone(), what, at),
-            None => Err(io::Error::other("Not written to the drive: its folder cannot be opened")),
+            None => Err(io::Error::other("Not written to the drive: its folder can't be opened")),
         };
         let t = &mut self.targets[t];
         t.pace.took(t.given, start.elapsed());
@@ -2057,7 +2061,7 @@ pub fn write_out(place: flush::Place, prog: &Progress, drive: Arc<dyn Drive>) ->
 fn remove_original(prog: &Progress, src: &Path, was: &Stamp, in_place: bool) -> Result<(), FileState> {
     let failed = |why: &str| Err(FileState::Failed(format!("Copied, but the {why}")));
     if !in_place {
-        return failed("copy changed or went meanwhile, so the original stays");
+        return failed("copy changed or was removed in the meantime, so the original was kept");
     }
     let removed = prog.turn(folder(src)).and_then(|_turn| match Stamp::at(src)? {
         Some(now) if now != *was => Ok(false),
@@ -2065,9 +2069,9 @@ fn remove_original(prog: &Progress, src: &Path, was: &Stamp, in_place: bool) -> 
         None => Ok(true),
     });
     match removed {
-        Ok(false) => failed("original changed meanwhile, so it stays"),
+        Ok(false) => failed("original changed in the meantime, so it was kept"),
         Err(e) if e.kind() == io::ErrorKind::Interrupted => Err(FileState::Kept),
-        Err(e) if e.kind() != io::ErrorKind::NotFound => failed(&format!("original could not be removed: {}", reason(&e))),
+        Err(e) if e.kind() != io::ErrorKind::NotFound => failed(&format!("original couldn't be removed: {}", reason(&e))),
         _ => Ok(()),
     }
 }
@@ -2075,7 +2079,10 @@ fn remove_original(prog: &Progress, src: &Path, was: &Stamp, in_place: bool) -> 
 pub fn rename(path: &Path, new_name: &str) -> io::Result<PathBuf> {
     refuse_root(path)?;
     if trash_of(path).is_some() || path.parent().is_some_and(leads_into_trash) {
-        return Err(io::Error::new(io::ErrorKind::InvalidInput, "in the trash it keeps its name, or it could not be put back"));
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "items in the trash can't be renamed, because then they couldn't be restored",
+        ));
     }
     if new_name.is_empty() || new_name.contains('/') || new_name.contains('\\') || new_name == "." || new_name == ".." {
         return Err(io::Error::new(io::ErrorKind::InvalidInput, "invalid name"));
@@ -2091,7 +2098,7 @@ pub fn rename(path: &Path, new_name: &str) -> io::Result<PathBuf> {
         r => r,
     }
     .map_err(|e| match e.kind() {
-        io::ErrorKind::AlreadyExists => io::Error::new(e.kind(), "a file with that name exists"),
+        io::ErrorKind::AlreadyExists => io::Error::new(e.kind(), "a file with that name already exists"),
         _ => e,
     })?;
     Ok(dst)
@@ -2112,7 +2119,7 @@ fn change_case(turn: &Turn, path: &Path, dst: &Path) -> io::Result<()> {
     let between = first_free(candidates(folder(dst), &name), |to| rename_in(turn, path, to))?;
     rename_in(turn, &between, dst).map_err(|e| match rename_in(turn, &between, path) {
         Ok(()) => e,
-        Err(_) => io::Error::other(format!("{}. It is called {} now", reason(&e), name_of(&between))),
+        Err(_) => io::Error::other(format!("{}. It's now called {}", reason(&e), name_of(&between))),
     })
 }
 
@@ -2169,7 +2176,7 @@ pub fn leads_into_trash(dir: &Path) -> bool {
 /// Nothing is made in a trash or in a folder that leads into one: it would have no record to be restored by.
 pub fn refuse_trash(dir: &Path) -> io::Result<()> {
     if leads_into_trash(dir) {
-        return Err(io::Error::other("this folder is a trash, which takes only what is deleted"));
+        return Err(io::Error::other("this is a trash folder, which only holds deleted items"));
     }
     Ok(())
 }
@@ -2190,7 +2197,7 @@ fn trash_subdir(root: &Path, name: &str) -> Result<Option<PathBuf>, String> {
     let p = root.join(name);
     match std::fs::symlink_metadata(&p) {
         Ok(m) if m.is_dir() => Ok(Some(p)),
-        Ok(_) => Err(format!("{} is not a plain folder, so it is left alone", p.display())),
+        Ok(_) => Err(format!("{} isn't a regular folder, so it was left alone", p.display())),
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
         Err(e) => Err(format!("{}: {e}", p.display())),
     }
@@ -2227,7 +2234,7 @@ pub struct Restored {
 impl Restored {
     /// What there is to say of that.
     pub fn not_written(&self) -> Option<String> {
-        self.unwritten.as_ref().map(|why| format!("what was put back is {EJECT_FIRST} ({why})"))
+        self.unwritten.as_ref().map(|why| format!("what was restored {EJECT_FIRST} ({why})"))
     }
 }
 
@@ -2271,20 +2278,20 @@ fn mount_top(root: &Path) -> PathBuf {
 /// The place a record's `Path=` names: absolute as it is, relative against `top` (the trash's mount). Never one with `..` in it.
 fn original_place(top: &Path, from: PathBuf) -> Result<PathBuf, String> {
     if from.components().any(|c| matches!(c, std::path::Component::ParentDir)) {
-        return Err("its record names a place with \"..\" in it".into());
+        return Err("its original location has \"..\" in it".into());
     }
     if from.as_os_str().len() >= libc::PATH_MAX as usize {
-        return Err("its record names a place that is too long to be one".into());
+        return Err("its original location is too long to be valid".into());
     }
     let dest = if from.is_absolute() { from } else { top.join(from) };
     if dest.file_name().is_none() {
-        return Err("its record names no file".into());
+        return Err("its original location has no file name".into());
     }
     Ok(dest)
 }
 
 fn taken(dest: &Path) -> String {
-    format!("{} already exists, so it stays in the trash", dest.display())
+    format!("{} already exists, so the item stays in the trash", dest.display())
 }
 
 /// Move `from` to `to` only if nothing is at `to`, not even an empty folder ([`Dir::move_in`]). A name that is taken is
@@ -2369,7 +2376,7 @@ fn put_back(bin: &Bin, item: &Path, dest: &Path, drive: &dyn Drive, alone: Resul
         Err(e) => return Err(fail(e)),
     }
     alone.map_err(|why| {
-        let needs = "on another drive it has to be copied, and that needs a lock on its record";
+        let needs = "restoring to another drive needs a lock on its trash record";
         format!("{}: {needs} ({why}), so it stays in the trash", dest.display())
     })?;
     let was = files.look(name).map_err(fail)?;
@@ -2397,16 +2404,16 @@ fn put_back(bin: &Bin, item: &Path, dest: &Path, drive: &dyn Drive, alone: Resul
         None => std::fs::symlink_metadata(p).is_ok_and(|m| m.is_dir()),
     };
     if !(if made.is_empty() { holds(dest, item).unwrap_or(false) } else { made.iter().all(in_place) }) {
-        return Err(format!("{}: the copy changed meanwhile, so it stays in the trash too", dest.display()));
+        return Err(format!("{}: the copy changed in the meantime, so the original stays in the trash too", dest.display()));
     }
     // a program can still have it open and write to it
     if !made.is_empty() && !same_tree(item, dest).unwrap_or(false) {
-        return Err(format!("{}: it changed while it was restored, so it stays in the trash too", dest.display()));
+        return Err(format!("{}: it changed while it was being restored, so it stays in the trash too", dest.display()));
     }
     tagged::copied(item, dest);
-    files.remove(name, Some(was)).map_err(|e| {
-        format!("{}: put back, but it could not be removed from the trash: {e}. Restore it again to try once more", dest.display())
-    })?;
+    files
+        .remove(name, Some(was))
+        .map_err(|e| format!("{}: restored, but it couldn't be removed from the trash: {e}. Restore it again to retry", dest.display()))?;
     tagged::gone(item);
     bin.drop_record(name);
     Ok(())
@@ -2505,7 +2512,7 @@ fn place_copy(item: &Path, dest: &Path) -> Result<Vec<(PathBuf, Option<Stamp>)>,
     let placed = (|| -> Result<(), String> {
         copy_new(item, &staged, &Progress::default(), &mut made).map_err(fail)?;
         if !same_tree(item, &staged).unwrap_or(false) {
-            return Err(format!("{}: the copy did not match the original, so it stays in the trash", dest.display()));
+            return Err(format!("{}: the copy didn't match the original, so it stays in the trash", dest.display()));
         }
         sync_tree(&staged).map_err(fail)?;
         match rename_no_replace(&staged, dest) {
@@ -2517,7 +2524,7 @@ fn place_copy(item: &Path, dest: &Path) -> Result<Vec<(PathBuf, Option<Stamp>)>,
     let cleaned = remove_tree(&stage);
     placed.map_err(|e| match cleaned {
         Ok(()) => e,
-        Err(c) => format!("{e}; the half-made copy in {} could not be removed: {c}", stage.display()),
+        Err(c) => format!("{e}. The incomplete copy in {} couldn't be removed: {c}", stage.display()),
     })?;
     Ok(made.into_iter().map(|(p, was)| (parent.join(p.strip_prefix(&stage).unwrap_or(&p)), was)).collect())
 }
@@ -2571,7 +2578,7 @@ fn restore(root: &Path, items: &[PathBuf], drives: &dyn Drive) -> Restored {
         let result = (|| -> Result<PathBuf, String> {
             if item.parent() != Some(files.as_path()) {
                 return Err(if inside_files(&files, item) {
-                    "it has no record of its own, restore the folder it is in".into()
+                    "it has no record of its own. Restore the folder it's in instead".into()
                 } else {
                     "not in the trash".into()
                 });
@@ -2582,22 +2589,22 @@ fn restore(root: &Path, items: &[PathBuf], drives: &dyn Drive) -> Restored {
                 claim => claim,
             };
             let text = bin.record(id).map_err(|e| match e.kind() {
-                io::ErrorKind::NotFound if there(item).is_ok_and(|i| i.is_none()) => "it is not in the trash any more".into(),
-                io::ErrorKind::NotFound => "it has no record of where it came from".into(),
-                _ => format!("its record cannot be read: {}", why(&e)),
+                io::ErrorKind::NotFound if there(item).is_ok_and(|i| i.is_none()) => "it's no longer in the trash".into(),
+                io::ErrorKind::NotFound => "its original location is unknown".into(),
+                _ => format!("its trash record can't be read: {}", why(&e)),
             })?;
             // letters that are none would make another name of it
             if text.contains(char::REPLACEMENT_CHARACTER) {
-                return Err("its record cannot be read".into());
+                return Err("its trash record can't be read".into());
             }
-            let from = trashinfo_path(&text).ok_or("its record names no place")?;
+            let from = trashinfo_path(&text).ok_or("its trash record has no original location")?;
             let dest = original_place(&top, from)?;
             if other_capitals(&dest).map_err(|e| format!("{}: {}", dest.display(), why(&e)))?.is_some() {
                 return Err(taken(&dest));
             }
             if let Some((dir, top)) = &drive {
                 // the record may be from whoever had the drive before: it leads nowhere else, by a link neither
-                let to = dest.strip_prefix(top).map_err(|_| "its record names a place on another drive")?;
+                let to = dest.strip_prefix(top).map_err(|_| "its original location is on another drive")?;
                 return bin.put_back(id, dir, to).map(|()| dest.clone()).map_err(|e| match e.kind() {
                     io::ErrorKind::AlreadyExists => taken(&dest),
                     _ => format!("{}: {}", dest.display(), why(&e)),
@@ -2631,7 +2638,7 @@ fn restore(root: &Path, items: &[PathBuf], drives: &dyn Drive) -> Restored {
 pub fn unwritten_status(stats: &Stats) -> Vec<String> {
     let mut parts = vec![];
     if stats.kept > 0 {
-        parts.push(format!("{} only copied, the originals are still there", stats.kept));
+        parts.push(format!("{} copied, but the originals are still there", stats.kept));
     }
     if stats.unwritten > 0 {
         parts.push(format!("{} {EJECT_FIRST}", stats.unwritten));
@@ -2651,7 +2658,7 @@ pub fn items_word(n: usize) -> String {
 pub fn restored_status(r: &Restored) -> String {
     let mut said = format!("Restored {}", items_word(r.restored));
     if !r.failed.is_empty() {
-        said += &format!("; {} could not be restored: {}", r.failed.len(), r.failed.join("; "));
+        said += &format!("; {} couldn't be restored: {}", r.failed.len(), r.failed.join("; "));
     }
     r.not_written().map_or(said.clone(), |why| format!("{said}; {why}"))
 }
@@ -2659,9 +2666,9 @@ pub fn restored_status(r: &Restored) -> String {
 /// The status line after emptying the trash.
 pub fn emptied_status(e: &Emptied) -> String {
     if e.failed.is_empty() {
-        format!("Deleted {} for good", items_word(e.removed))
+        format!("Permanently deleted {}", items_word(e.removed))
     } else {
-        format!("Deleted {} for good; {} could not be deleted: {}", items_word(e.removed), e.failed.len(), e.failed.join("; "))
+        format!("Permanently deleted {}; {} couldn't be deleted: {}", items_word(e.removed), e.failed.len(), e.failed.join("; "))
     }
 }
 
@@ -3149,7 +3156,7 @@ pub(crate) mod tests {
         assert_eq!(std::fs::read_dir(root.join("info")).unwrap().count(), 0, "records go, orphans too");
         assert!(!root.join("directorysizes").exists());
         assert!(outside.exists() && d.join("neighbour.txt").exists(), "a trashed link is removed, not followed");
-        assert_eq!(emptied_status(&r), "Deleted 3 items for good");
+        assert_eq!(emptied_status(&r), "Permanently deleted 3 items");
     }
 
     #[test]
@@ -3297,13 +3304,13 @@ pub(crate) mod tests {
         assert_eq!(r.restored, 2, "{:?}", r.failed);
         assert_eq!(r.failed.len(), 2);
         assert!(r.failed[0].starts_with("b.txt") && r.failed[0].contains("already exists"), "names the conflict: {:?}", r.failed);
-        assert!(r.failed[1].starts_with("d.txt") && r.failed[1].contains("no record"));
+        assert!(r.failed[1].starts_with("d.txt") && r.failed[1].contains("its original location is unknown"));
         assert_eq!(std::fs::read_to_string(place("new folder/deep/a.txt")).unwrap(), "a.txt");
         assert_eq!(std::fs::read_to_string(place("c.txt")).unwrap(), "c.txt");
         assert_eq!(std::fs::read_to_string(place("b.txt")).unwrap(), "mine", "nothing is overwritten");
         assert!(root.join("files/b.txt").exists() && root.join("info/b.txt.trashinfo").exists(), "a skipped item stays whole");
         assert!(!root.join("files/a.txt").exists() && !root.join("info/a.txt.trashinfo").exists(), "the record goes with a success");
-        assert_eq!(restored_status(&r), format!("Restored 2 items; 2 could not be restored: {}", r.failed.join("; ")));
+        assert_eq!(restored_status(&r), format!("Restored 2 items; 2 couldn't be restored: {}", r.failed.join("; ")));
         assert_eq!(restored_status(&Restored { restored: 1, ..Default::default() }), "Restored 1 item");
     }
 
@@ -3334,7 +3341,7 @@ pub(crate) mod tests {
     #[test]
     fn the_status_line_names_what_failed() {
         let e = Emptied { removed: 1, failed: vec!["x: denied".into()] };
-        assert_eq!(emptied_status(&e), "Deleted 1 item for good; 1 could not be deleted: x: denied");
+        assert_eq!(emptied_status(&e), "Permanently deleted 1 item; 1 couldn't be deleted: x: denied");
     }
 
     #[test]
@@ -3471,9 +3478,9 @@ pub(crate) mod tests {
         std::fs::write(root.join("info/latin.trashinfo"), b"[Trash Info]\nPath=/caf\xe9\n").unwrap();
         File::create(root.join("info/huge.trashinfo")).unwrap().set_len(1 << 40).unwrap();
         for (name, why) in [
-            ("long", "its record names a place that is too long to be one"),
-            ("latin", "its record cannot be read"),
-            ("huge", "its record names no place"),
+            ("long", "its original location is too long to be valid"),
+            ("latin", "its trash record can't be read"),
+            ("huge", "its trash record has no original location"),
         ] {
             let r = restore_from_trash(&root, &[root.join("files").join(name)]);
             let says = r.failed.concat();
@@ -3506,7 +3513,7 @@ pub(crate) mod tests {
             assert_eq!((r.restored, r.failed.len()), (0, 2));
             for f in &r.failed {
                 assert!(
-                    f.contains("put back, but it could not be removed from the trash") && f.ends_with("Restore it again to try once more"),
+                    f.contains("restored, but it couldn't be removed from the trash") && f.ends_with("Restore it again to retry"),
                     "{f}"
                 );
             }
@@ -3543,9 +3550,9 @@ pub(crate) mod tests {
         let home = d.join("home/x").display().to_string();
         let records = [
             ("up", "../home/up", ""),
-            ("off", home.as_str(), "its record names a place on another drive"),
-            ("link", "link/x", "it is a link to somewhere else"),
-            ("taken", "taken.txt", "already exists, so it stays in the trash"),
+            ("off", home.as_str(), "its original location is on another drive"),
+            ("link", "link/x", "it's a link to somewhere else"),
+            ("taken", "taken.txt", "already exists, so the item stays in the trash"),
             ("whole", whole.as_str(), "back"),
         ];
         for (name, place, _) in records {
@@ -3568,7 +3575,7 @@ pub(crate) mod tests {
         // the drive's trash is only used when it is as it should be
         std::fs::set_permissions(&root, std::os::unix::fs::PermissionsExt::from_mode(0o777)).unwrap();
         let r = restore_from_trash(&root, &[root.join("files/up")]);
-        assert_eq!((r.restored, r.failed), (0, vec!["The trash: others may change what is in it".to_string()]));
+        assert_eq!((r.restored, r.failed), (0, vec!["The trash: other users can change what's in it".to_string()]));
     }
 
     /// YGG-368: its record is found by its name.
@@ -3579,7 +3586,7 @@ pub(crate) mod tests {
         let files = d.join(format!("disk/.Trash-{}/files", unsafe { libc::geteuid() }));
         for item in [write(&files.join("a.txt"), "a"), write(&files.join("dir/b.txt"), "b")] {
             let e = rename(&item, "c.txt").unwrap_err();
-            assert_eq!(e.to_string(), "in the trash it keeps its name, or it could not be put back");
+            assert_eq!(e.to_string(), "items in the trash can't be renamed, because then they couldn't be restored");
             assert!(item.exists());
         }
         rename(&write(&d.join("disk/a.txt"), "a"), "c.txt").unwrap();
@@ -3699,7 +3706,7 @@ pub(crate) mod tests {
         // the place is taken when the copy is moved there: the whole copy, read-only folder and all, has to go
         std::fs::write(far.join("proj"), "theirs").unwrap();
         let e = place_copy(&item, &far.join("proj")).unwrap_err();
-        assert!(e.contains("already exists") && !e.contains("could not be removed"), "{e}");
+        assert!(e.contains("already exists") && !e.contains("couldn't be removed"), "{e}");
         assert_eq!(std::fs::read_to_string(far.join("proj")).unwrap(), "theirs");
         assert!(no_stage_in(&far), "no half copy is left");
         assert!(item.join("ro/f.txt").exists());
@@ -4282,7 +4289,7 @@ pub(crate) mod tests {
         let r = restore(&root, &[bin("a.txt")], &*pretend(Kind::Removable, |_| broken()));
         assert_eq!((r.restored, &r.failed), (1, &vec![]), "it is there all the same");
         let said =
-            "Restored 1 item; what was put back is maybe not written yet, so eject the drive before you unplug it (Input/output error)";
+            "Restored 1 item; what was restored might not be written yet, so eject the drive before you unplug it (Input/output error)";
         assert_eq!(restored_status(&r), said);
         if crate::archive::find_7z().is_none() {
             return eprintln!("SKIPPED: 7-Zip not installed");
@@ -4383,12 +4390,12 @@ pub(crate) mod tests {
     #[test]
     fn what_is_waited_for_can_be_given_up_and_the_originals_stay() {
         let d = scratch("flush-give-up");
-        let unwritten = (FileState::Unwritten, "Maybe not written to the drive yet");
+        let unwritten = (FileState::Unwritten, "Might not be written to the drive yet");
         for (i, (mv, one, (state, reason), status)) in [
-            (true, false, (FileState::Kept, "Copied, and the original is still there"), "2 only copied, the originals are still there"),
-            (false, false, unwritten.clone(), "2 maybe not written yet, so eject the drive before you unplug it"),
+            (true, false, (FileState::Kept, "Copied, and the original is still there"), "2 copied, but the originals are still there"),
+            (false, false, unwritten.clone(), "2 might not be written yet, so eject the drive before you unplug it"),
             // moved within the stick: there is no original
-            (true, true, unwritten, "1 maybe not written yet, so eject the drive before you unplug it"),
+            (true, true, unwritten, "1 might not be written yet, so eject the drive before you unplug it"),
         ]
         .into_iter()
         .enumerate()
@@ -4439,10 +4446,10 @@ pub(crate) mod tests {
     fn a_flush_that_fails_says_what_became_of_the_one_that_was_there() {
         let d = scratch("flush-over-fails");
         for (i, (mv, fails, there, says)) in [
-            (false, 1, "old", "The one that was there is still there"),
-            (true, 1, "old", "The original and the one that was there are still there"),
-            (false, 3, "new one", "The one that was there is replaced"),
-            (true, 3, "new one", "The one that was there is replaced, and the original is still there"),
+            (false, 1, "old", "The existing item is still there"),
+            (true, 1, "old", "The original and the existing item are still there"),
+            (false, 3, "new one", "The existing item was replaced"),
+            (true, 3, "new one", "The existing item was replaced, and the original is still there"),
         ]
         .into_iter()
         .enumerate()
@@ -4463,7 +4470,7 @@ pub(crate) mod tests {
         let (big, there) = (d.join("big.bin"), write(&d.join("stick/big.bin"), "old"));
         File::create_new(&big).unwrap().set_len(20 << 20).unwrap();
         for (one, size, says) in
-            [(false, 3, "The original and the one that was there are still there"), (true, 20 << 20, "The one that was there is replaced")]
+            [(false, 3, "The original and the existing item are still there"), (true, 20 << 20, "The existing item was replaced")]
         {
             let drive = Arc::new(Pretend { kind: Kind::Removable, one, flushes: Mutex::default(), answer: Box::new(|_| broken()) });
             let prog = Progress::default();
@@ -4491,7 +4498,7 @@ pub(crate) mod tests {
         let prog = Progress::default();
         run(std::slice::from_ref(&src), &dest, true, &prog, &drive);
         assert_eq!(std::fs::read_to_string(&there).unwrap(), "saved just now");
-        let why = "Not replaced: the one that was there changed meanwhile, so it stays. The original is still there";
+        let why = "Not replaced: the existing item changed in the meantime, so it was kept. The original is still there";
         assert_eq!(rows(&prog), [("a.txt".into(), FileState::Failed(why.into()))]);
         assert_eq!((files_in(&dest), src.exists()), (vec!["a.txt".to_string()], true));
         // the copy itself is
@@ -4503,7 +4510,7 @@ pub(crate) mod tests {
         let prog = Progress::default();
         run(std::slice::from_ref(&src), &dest, true, &prog, &drive);
         assert_eq!(std::fs::read_to_string(&there).unwrap(), "saved just now");
-        let why = "Not replaced: the copy changed meanwhile. The original and the one that was there are still there";
+        let why = "Not replaced: the copy changed in the meantime. The original and the existing item are still there";
         assert_eq!(rows(&prog), [("a.txt".into(), FileState::Failed(why.into()))]);
         assert!(src.exists());
     }
@@ -4619,7 +4626,7 @@ pub(crate) mod tests {
         assert_eq!(drive.0.heard(), [What::All, What::All]);
         std::fs::set_permissions(&dest, std::fs::Permissions::from_mode(0o700)).unwrap();
         assert!(std::fs::symlink_metadata(&link).is_ok(), "gone with no flush");
-        let why = "Not written to the drive: its folder cannot be opened. The original is still there";
+        let why = "Not written to the drive: its folder can't be opened. The original is still there";
         // the drive is asked through the file itself
         assert_eq!(lines, [FileState::Failed(why.into()), FileState::Done]);
         assert_eq!((files_in(&dest), file.exists()), (vec!["file.txt".to_string(), "two.txt".to_string()], false));
@@ -4662,7 +4669,7 @@ pub(crate) mod tests {
         let prog = Progress::default();
         let out = run(std::slice::from_ref(&src), &dest, true, &prog, &drive);
         assert_eq!(std::fs::read_to_string(&src).unwrap(), "before and after");
-        let why = "Copied, but the original changed meanwhile, so it stays";
+        let why = "Copied, but the original changed in the meantime, so it was kept";
         assert_eq!(rows(&prog), [("log.txt".into(), FileState::Failed(why.into()))]);
         assert!(out.stats.errors[0].ends_with(why) && !out.stopped);
         // its folder is read-only
@@ -4674,7 +4681,7 @@ pub(crate) mod tests {
         std::fs::set_permissions(d.join("src"), std::fs::Permissions::from_mode(0o755)).unwrap();
         // root may remove it all the same
         if src.exists() {
-            let why = "Copied, but the original could not be removed: Permission denied";
+            let why = "Copied, but the original couldn't be removed: Permission denied";
             assert_eq!(rows(&prog), [("log.txt".into(), FileState::Failed(why.into()))]);
             assert!(dest.join("log.txt").exists());
         }
@@ -4741,7 +4748,7 @@ pub(crate) mod tests {
         let d = scratch("pipe");
         std::fs::create_dir(d.join("dest")).unwrap();
         mkfifo(&d.join("pipe"));
-        assert!(copy_to(&d.join("pipe"), &d.join("dest")).unwrap_err().to_string().contains("not a file, link or folder"));
+        assert!(copy_to(&d.join("pipe"), &d.join("dest")).unwrap_err().to_string().contains("not a file, link, or folder"));
         assert!(!d.join("dest/pipe").exists());
     }
 
@@ -4814,7 +4821,7 @@ pub(crate) mod tests {
             run(std::slice::from_ref(&second), &dest, true, &prog, &drive);
             assert_eq!(String::from_utf8_lossy(&in_place.lock().unwrap()[..9]), "the first");
             assert_eq!(one.join().unwrap(), [("film.bin".into(), FileState::Replaced)]);
-            let why = "Not replaced: the one that was there changed meanwhile, so it stays. The original is still there";
+            let why = "Not replaced: the existing item changed in the meantime, so it was kept. The original is still there";
             assert_eq!(rows(&prog), [("film.bin".into(), FileState::Failed(why.into()))]);
         });
         assert_eq!((std::fs::read(&there).unwrap(), first.exists(), second.exists()), (b"the first".to_vec(), false, true));
@@ -4840,8 +4847,8 @@ pub(crate) mod tests {
         let d = scratch("flush-fails-edited");
         let srcs = ["a.txt", "b.txt", "c.txt"].map(|n| write(&d.join("src").join(n), "mine"));
         for (i, (mv, says)) in [
-            (false, ". The copy changed meanwhile, so it stays"),
-            (true, ". The original is still there. The copy changed meanwhile, so it stays"),
+            (false, ". The copy changed in the meantime, so it was kept"),
+            (true, ". The original is still there. The copy changed in the meantime, so it was kept"),
         ]
         .into_iter()
         .enumerate()
@@ -4914,7 +4921,11 @@ pub(crate) mod tests {
         std::os::unix::fs::symlink("nowhere", d.join("link")).unwrap();
         for name in ["taken.txt", "folder", "link", "a.txt"] {
             let e = rename(&file, name).unwrap_err();
-            assert_eq!((e.kind(), e.to_string().as_str()), (io::ErrorKind::AlreadyExists, "a file with that name exists"), "{name}");
+            assert_eq!(
+                (e.kind(), e.to_string().as_str()),
+                (io::ErrorKind::AlreadyExists, "a file with that name already exists"),
+                "{name}"
+            );
         }
         assert_eq!(std::fs::read_link(d.join("link")).unwrap(), PathBuf::from("nowhere"));
         // only the letter case changes; where both names can be, one that is taken stays
@@ -5053,16 +5064,16 @@ pub(crate) mod tests {
                 2,
                 false,
                 "to/a.txt",
-                "Not replaced: the one that was there changed meanwhile, so it stays. The original is still there",
+                "Not replaced: the existing item changed in the meantime, so it was kept. The original is still there",
             ),
-            ("delete the original", 4, 4, false, "from/a.txt", "Copied, but the original changed meanwhile, so it stays"),
+            ("delete the original", 4, 4, false, "from/a.txt", "Copied, but the original changed in the meantime, so it was kept"),
             (
                 "take back",
                 4,
                 1,
                 true,
                 "to/a.txt",
-                "Not written to the drive: Input/output error. The original is still there. The copy changed meanwhile, so it stays",
+                "Not written to the drive: Input/output error. The original is still there. The copy changed in the meantime, so it was kept",
             ),
             ("take back half", 20 << 20, 1, true, "to/a.txt", "Not written to the drive: Input/output error. The original is still there"),
         ];
@@ -5146,7 +5157,7 @@ pub(crate) mod tests {
             let (line, stats) = bring(&|| drop(write(&there, "saved meanwhile")));
             assert_eq!((std::fs::read_to_string(&there).unwrap().as_str(), src.exists()), ("saved meanwhile", true), "mv {mv}, one {one}");
             let original = if mv { ". The original is still there" } else { "" };
-            let why = format!("Not replaced: the one that was there changed meanwhile, so it stays{original}");
+            let why = format!("Not replaced: the existing item changed in the meantime, so it was kept{original}");
             assert_eq!(line, [("a.txt".into(), FileState::Failed(why))]);
             assert_eq!((stats.replaced, stats.errors.len(), files_in(&dest).len()), (0, 1, 1));
             // it went meanwhile: nothing was replaced, and nothing says so
@@ -5175,7 +5186,7 @@ pub(crate) mod tests {
             let prog = Progress::default();
             let out = run(std::slice::from_ref(&src), &dest, true, &prog, &drive);
             assert_eq!((drive.heard().len(), src.exists()), (4, true), "over {over}, edited {edited}");
-            let why = "Copied, but the copy changed or went meanwhile, so the original stays";
+            let why = "Copied, but the copy changed or was removed in the meantime, so the original was kept";
             assert_eq!(rows(&prog), [("a.txt".into(), FileState::Failed(why.into()))]);
             assert_eq!((out.stats.errors.len(), out.stats.copied + out.stats.replaced), (1, 0));
         }
@@ -5195,7 +5206,7 @@ pub(crate) mod tests {
             let edit = file(&dest);
             let drive = pretend(Kind::Fixed, move |_| std::fs::write(&edit, "edited"));
             let r = restore(&root, std::slice::from_ref(&item), &*drive);
-            let why = format!("{name}: {}: the copy changed meanwhile, so it stays in the trash too", dest.display());
+            let why = format!("{name}: {}: the copy changed in the meantime, so the original stays in the trash too", dest.display());
             assert_eq!((r.restored, r.failed), (0, vec![why]));
             assert_eq!(std::fs::read_to_string(file(&item)).unwrap(), "text");
             // put back by another window meanwhile, and then something else of that name was deleted
@@ -5241,7 +5252,7 @@ pub(crate) mod tests {
         std::thread::spawn(move || ["pipe", "box"].map(|n| drop(tx.send(copy(n)))));
         for what in ["pipe", "box"] {
             let out = rx.recv_timeout(Duration::from_secs(5)).unwrap_or_else(|_| panic!("it waits for the {what}"));
-            assert!(out.stats.errors.concat().contains("not a file, link or folder"), "{:?}", out.stats);
+            assert!(out.stats.errors.concat().contains("not a file, link, or folder"), "{:?}", out.stats);
         }
         // the rest of the folder is copied, as anywhere else
         let prog = Progress::default();
@@ -5330,7 +5341,7 @@ pub(crate) mod tests {
         TURNS.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    const BUSY: &str = "another job keeps the drive busy, in this window or another, try again";
+    const BUSY: &str = "the drive is busy with another task, in this window or another. Try again";
 
     /// Runs `act` while somebody else has the turn on the drive of `dir`: what it says, and how long it took.
     fn while_busy<T>(dir: &Path, act: impl FnOnce() -> T) -> (T, Duration) {
@@ -5374,8 +5385,8 @@ pub(crate) mod tests {
         assert_eq!(
             *others.lock().unwrap(),
             [
-                "a.txt: it is being restored, moved or deleted just now, in this window or another, so nothing was done with it",
-                "a.txt: it is being restored just now, in this window or another, so it stays",
+                "a.txt: it's being restored, moved, or deleted right now, in this window or another, so nothing was done with it",
+                "a.txt: it's being restored right now, in this window or another, so it was kept",
             ]
         );
         assert!(record.exists() && !dest.exists());
@@ -5396,14 +5407,14 @@ pub(crate) mod tests {
         restores.try_lock().unwrap();
         for drive in [within_one_drive(Kind::Fixed), pretend(Kind::Fixed, |_| Ok(()))] {
             let out = run(std::slice::from_ref(&item), &d.join("to"), true, &Progress::default(), &drive);
-            let why = format!("{}: it is being restored just now, in this window or another, so it stays", item.display());
+            let why = format!("{}: it's being restored right now, in this window or another, so it was kept", item.display());
             assert_eq!((out.stats.errors, files_in(&d.join("to")).len()), (vec![why], 0));
         }
         restores.unlock().unwrap();
         let drive = pretend(Kind::Fixed, move |_| restores.try_lock().map_err(io::Error::from).and_then(|()| broken()));
         let prog = Progress::default();
         run(std::slice::from_ref(&item), &d.join("to"), true, &prog, &drive);
-        let why = "Not written to the drive: Input/output error. The original is still there. Its original is being restored just now, so the copy stays";
+        let why = "Not written to the drive: Input/output error. The original is still there. The original is being restored right now, so the copy was kept";
         assert_eq!(rows(&prog), [("a.txt".into(), FileState::Failed(why.into()))]);
         assert_eq!((files_in(&d.join("to")), item.exists()), (vec!["a.txt".to_string()], true));
     }
@@ -5425,7 +5436,7 @@ pub(crate) mod tests {
         }
         let r = restore_from_trash(&root, &["near", "far"].map(|n| root.join("files").join(n)));
         let why = format!(
-            "far: {}: on another drive it has to be copied, and that needs a lock on its record (permission denied), so it stays in the trash",
+            "far: {}: restoring to another drive needs a lock on its trash record (permission denied), so it stays in the trash",
             far.join("far").display()
         );
         assert_eq!((r.restored, r.failed), (1, vec![why]));
@@ -5446,7 +5457,7 @@ pub(crate) mod tests {
         let prog = Progress::default();
         run(&[src], &dest, true, &prog, &drive);
         assert_eq!(files_in(&dest), ["a.txt"], "it is all there is");
-        let why = "Not written to the drive: Input/output error. Its original cannot be found any more, so the copy stays";
+        let why = "Not written to the drive: Input/output error. The original can't be found anymore, so the copy was kept";
         assert_eq!(rows(&prog), [("a.txt".into(), FileState::Failed(why.into()))]);
     }
 
@@ -5474,9 +5485,9 @@ pub(crate) mod tests {
             assert_eq!(files_in(&dest), ["theirs"], "{len} bytes");
             assert_eq!(std::fs::read(dest.join("theirs")).unwrap(), vec![b'4'; len]);
             let why = if len == 13 {
-                "The copy changed meanwhile, so it stays"
+                "The copy changed in the meantime, so it was kept"
             } else {
-                "What has its name now can be another file, so it stays"
+                "The file with that name now might be a different one, so it was kept"
             };
             let mut said: Vec<_> = rows(&prog).into_iter().map(|r| r.1.reason().to_string()).collect();
             said.sort_by_key(String::len);
@@ -5491,7 +5502,7 @@ pub(crate) mod tests {
         LIKE_A_CLOUD.set(true);
         let d = scratch("unborn-half");
         for (ours, theirs, left, says) in [
-            (4, Some("mine"), Some("mine"), "canceled. What has its name now can be another file, so it stays"),
+            (4, Some("mine"), Some("mine"), "canceled. The file with that name now might be a different one, so it was kept"),
             // stopped after the first piece
             ((1 << 20) + 5, None, None, "canceled"),
         ] {
@@ -5630,7 +5641,7 @@ pub(crate) mod tests {
         };
         let prog = Progress::default();
         super::transfer(&[src], &dest, false, &mut ask, &prog, pretend(Kind::Far, |_| Ok(())));
-        let why = "Not replaced: the one that was there changed meanwhile, so it stays";
+        let why = "Not replaced: the existing item changed in the meantime, so it was kept";
         assert_eq!(rows(&prog), [("a.txt".into(), FileState::Failed(why.into()))]);
         assert_eq!((files_in(&dest), std::fs::read_to_string(&there).unwrap()), (vec!["a.txt".to_string()], "saved meanwhile".into()));
     }
@@ -5684,13 +5695,13 @@ pub(crate) mod tests {
             let at = file.clone();
             let drive = pretend(Kind::Fixed, move |_| File::options().append(true).open(&at)?.write_all(b", and one more"));
             let r = restore(&root, &[root.join("files").join(item)], &*drive);
-            let why = format!("{item}: {}: it changed while it was restored, so it stays in the trash too", dest.display());
+            let why = format!("{item}: {}: it changed while it was being restored, so it stays in the trash too", dest.display());
             assert_eq!((r.restored, r.failed), (0, vec![why]));
             assert_eq!(std::fs::read_to_string(&file).unwrap(), "a line, and one more");
         }
         // put back by another window meanwhile
         let r = restore_from_trash(&root, &[root.join("files/gone")]);
-        assert_eq!(r.failed, ["gone: it is not in the trash any more"]);
+        assert_eq!(r.failed, ["gone: it's no longer in the trash"]);
     }
 
     /// The drive says EINVAL to that, which is what it says of a step that it does not know: a nest of 1,364 folders was made.
@@ -5701,7 +5712,7 @@ pub(crate) mod tests {
         std::os::unix::fs::symlink(d.join("box/sub"), d.join("way in")).unwrap();
         for mv in [false, true] {
             let out = run(&[d.join("box")], &d.join("way in"), mv, &Progress::default(), &pretend(Kind::Fixed, |_| Ok(())));
-            assert_eq!(out.stats.errors, [format!("{}: cannot copy or move a folder into itself", d.join("box").display())]);
+            assert_eq!(out.stats.errors, [format!("{}: a folder can't be copied or moved into itself", d.join("box").display())]);
             assert_eq!(files_in(&d.join("box")), ["a.txt"]);
         }
         // the link itself can go into the folder that it leads to
@@ -5728,7 +5739,7 @@ pub(crate) mod tests {
             super::transfer(std::slice::from_ref(&src), &dest, mv, &mut ask, &prog, drive);
             assert_eq!((std::fs::read(&there).unwrap(), src.exists()), (vec![b'4'; len], true), "mv {mv}, one {one}");
             let original = if mv { ". The original is still there" } else { "" };
-            let why = format!("Not replaced: the one that was there changed meanwhile, so it stays{original}");
+            let why = format!("Not replaced: the existing item changed in the meantime, so it was kept{original}");
             assert_eq!(rows(&prog), [("a.txt".into(), FileState::Failed(why))]);
         }
         // the original of a move, saved again before it goes
@@ -5742,7 +5753,7 @@ pub(crate) mod tests {
         });
         let prog = Progress::default();
         run(std::slice::from_ref(&src), &dest, true, &prog, &drive);
-        let why = "Copied, but the original changed meanwhile, so it stays";
+        let why = "Copied, but the original changed in the meantime, so it was kept";
         assert_eq!(rows(&prog), [("a.txt".into(), FileState::Failed(why.into()))]);
         assert_eq!(std::fs::read_to_string(&src).unwrap(), "version 1.2.4");
     }

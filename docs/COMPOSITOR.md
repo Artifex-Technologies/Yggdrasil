@@ -343,7 +343,7 @@ Switching windows should feel as good as on Windows 11, in Yggdrasil's own look 
 - **One window, or none**: Alt + Tab is never silent. With one window (or one group) the panel opens with its one
   card, chosen, as on Windows; letting go of Alt keeps it in front, or brings it back when it was minimized. With no window at
   all, a hint says "No windows open": a small panel in the switcher's dark style with one line, centred on the screen the
-  switcher would use, for 1.5 s. Win + Tab shows the hint "Task view is not available yet" the same way. A hint is one picture
+  switcher would use, for 1.5 s. Win + Tab shows the hint "Task view isn't available yet" the same way. A hint is one picture
   drawn when it appears, ended by one timer; the screen is drawn when it appears and once more when it goes, and nothing of it
   is drawn, kept or timed while no hint shows. The control socket's `hint` gives its line while one shows.
   The modifiers that sticky keys hold ([ACCESSIBILITY.md](ACCESSIBILITY.md)) are said the same way in the bottom left corner of every

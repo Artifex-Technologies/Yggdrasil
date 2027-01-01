@@ -71,23 +71,27 @@ impl Extracted {
             Ok(out) => match self.spec.put {
                 Put::Here => format!("Extracted {what}"),
                 Put::NewFolder => format!("Extracted to {}", out.at.display()),
-                Put::Paste => format!("Copied {what} out of {name}"),
+                Put::Paste => format!("Copied {what} from {name}"),
                 Put::Open => {
                     let kept = match out.kept.as_slice() {
                         [] => String::new(),
-                        [one] => format!(". A copy opened earlier was changed, it is kept in {}", one.display()),
+                        [one] => format!(". A copy you opened earlier was changed, so it was kept in {}", one.display()),
                         more => {
-                            format!(". {} copies opened earlier were changed, they are kept in {}", more.len(), self.spec.dest.display())
+                            format!(
+                                ". {} copies you opened earlier were changed, so they were kept in {}",
+                                more.len(),
+                                self.spec.dest.display()
+                            )
                         }
                     };
-                    format!("{what} is a read-only copy out of {name}: to keep changes, save them as a file of your own{kept}")
+                    format!("{what} is a read-only copy from {name}. To keep changes, save them as a new file{kept}")
                 }
             },
             Err(e) if e == archive::STOPPED => format!("Stopped {} {what}", if opening { "opening" } else { "extracting" }),
-            Err(e) if e == fileops::UNWRITTEN => format!("Stopped: what came out of {name} is {}", fileops::EJECT_FIRST),
+            Err(e) if e == fileops::UNWRITTEN => format!("Stopped. What was extracted from {name} {}", fileops::EJECT_FIRST),
             // the pop-up says why
-            Err(_) if self.refusal.is_some() => format!("Not unpacked: {name}"),
-            Err(e) if opening => format!("Could not open {what}: {e}"),
+            Err(_) if self.refusal.is_some() => format!("Not extracted: {name}"),
+            Err(e) if opening => format!("Couldn't open {what}: {e}"),
             Err(e) => format!("{}: {e}", self.spec.archive.display()),
         }
     }
@@ -205,7 +209,7 @@ impl Job {
 
     fn back(ways: Vec<Pair>, going: Going) -> Self {
         let mut job = Self::new(ways.iter().map(|w| w.from.clone()).collect(), PathBuf::new(), true);
-        job.what = format!("{}: {}", if going.side == Side::Undo { "Undoing" } else { "Doing again" }, going.step.what);
+        job.what = format!("{}: {}", if going.side == Side::Undo { "Undoing" } else { "Redoing" }, going.step.what);
         job.going = Some((ways, going));
         job
     }
@@ -295,9 +299,9 @@ impl Job {
     }
 
     /// The text of an extraction's line that Heimdall refused: the reason is in the pop-up, the one place it is shown.
-    pub const NOT_UNPACKED: &'static str = "Not unpacked";
+    pub const NOT_UNPACKED: &'static str = "Not extracted";
 
-    /// The extraction's line in the list ends well, stopped, or failed with the reason (`refused`: only "Not unpacked"). When all
+    /// The extraction's line in the list ends well, stopped, or failed with the reason (`refused`: only "Not extracted"). When all
     /// of it is there, what the file guard left out and the files the virus scanner did not check in full are listed under it.
     fn finish_extract(&mut self, result: &Result<Out, String>, refused: bool) {
         let Ok(mut log) = self.prog.log.lock() else { return };
@@ -505,11 +509,11 @@ pub fn duration(secs: u64) -> String {
 }
 
 /// What the bottom bar's "2 left out" means.
-const LEFT_OUT: &str = "Heimdall does not unpack links, devices and encrypted files. Show which were in the archive";
+const LEFT_OUT: &str = "Heimdall doesn't extract links, devices, or encrypted files. Show which ones were in the archive";
 
 /// What its "2 files not fully scanned" means.
 const NOT_FULLY_SCANNED: &str =
-    "Unpacked, but the virus scanner did not check everything (large files are over its limits). Show which files";
+    "Extracted, but the virus scanner didn't check everything (large files are over its limits). Show which files";
 
 /// What the bar says when nothing more comes out and it is not done.
 const CHECKING: &str = " · Heimdall is checking it…";
@@ -794,7 +798,7 @@ impl Transfers {
         } else if t.queued > 0 {
             "Waiting".into()
         } else {
-            "All transfers done".into()
+            "All transfers finished".into()
         }
     }
 
@@ -807,12 +811,12 @@ impl Transfers {
         }
         let t = self.totals();
         let busy = self.busy();
-        if !busy && small_button(ui, pal, Icon::Close, "Clear the finished transfers").clicked() {
+        if !busy && small_button(ui, pal, Icon::Close, "Clear finished transfers").clicked() {
             self.q.dismiss_finished();
             return;
         }
         let chev = if self.expanded { Icon::ChevronDown } else { Icon::ChevronUp };
-        let tip = if self.expanded { "Hide the transfers" } else { "Show the transfers" };
+        let tip = if self.expanded { "Hide transfers" } else { "Show transfers" };
         let mut toggle = small_button(ui, pal, chev, tip).clicked();
         if t.failures > 0 {
             let r = ui.add(egui::Label::new(RichText::new(format!("{} failed", t.failures)).color(pal.red).strong()).sense(Sense::click()));
@@ -866,7 +870,7 @@ impl Transfers {
     }
 
     /// The expanded panel, anchored bottom right, `above` points over the window's bottom edge (the bottom bar's height). A
-    /// folder to open when a failed file's "Open its folder" was chosen.
+    /// folder to open when a failed file's "Open the original folder" was chosen.
     pub fn panel(&mut self, ctx: &egui::Context, pal: &Palette, above: f32) -> Option<PathBuf> {
         if !self.expanded || self.is_empty() {
             return None;
@@ -909,10 +913,10 @@ impl Transfers {
                                     ui.label(RichText::new(sub).size(12.0).color(pal.dim));
                                 });
                                 ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
-                                    if !busy && small_button(ui, pal, Icon::Close, "Clear the finished transfers").clicked() {
+                                    if !busy && small_button(ui, pal, Icon::Close, "Clear finished transfers").clicked() {
                                         clear = true;
                                     }
-                                    if small_button(ui, pal, Icon::ChevronDown, "Hide (the bottom bar keeps the progress)").clicked() {
+                                    if small_button(ui, pal, Icon::ChevronDown, "Hide (progress stays in the bottom bar)").clicked() {
                                         collapse = true;
                                     }
                                     if let Some(s) = self.current() {
@@ -962,7 +966,7 @@ impl Transfers {
                         let total: usize = self.shown().map(|s| header + s.job.prog.log.lock().map(|l| l.lines()).unwrap_or(0)).sum();
                         if total == 0 {
                             egui::Frame::new().inner_margin(egui::Margin::symmetric(16, 12)).show(ui, |ui| {
-                                ui.label(RichText::new("Counting what to copy…").size(12.0).color(pal.dim));
+                                ui.label(RichText::new("Counting files…").size(12.0).color(pal.dim));
                             });
                             return;
                         }
@@ -1100,7 +1104,7 @@ fn job_row(ui: &mut egui::Ui, pal: &Palette, s: &Slot<Job>, log: &fileops::FileL
     let p = ui.painter_at(rect);
     p.rect_filled(rect, 0.0, pal.strip);
     let (icon, col, state) = match s.phase {
-        Phase::Queued => (Icon::Waiting, pal.dim, "Waiting its turn".to_string()),
+        Phase::Queued => (Icon::Waiting, pal.dim, "Waiting for its turn".to_string()),
         Phase::Running => (Icon::Waiting, pal.accent, s.job.prog.waits().unwrap_or("Running").to_string()),
         Phase::Finished if log.failures > 0 => (Icon::Failed, pal.red, format!("{} failed", log.failures)),
         Phase::Finished if s.job.stopped => (Icon::Skipped, pal.amber, "Stopped".to_string()),
@@ -1128,7 +1132,7 @@ fn job_row(ui: &mut egui::Ui, pal: &Palette, s: &Slot<Job>, log: &fileops::FileL
             }
         }
         Phase::Finished => {
-            if small_button(&mut child, pal, Icon::Close, "Clear this one").clicked() {
+            if small_button(&mut child, pal, Icon::Close, "Clear this transfer").clicked() {
                 act = Some(RowAct::Dismiss);
             }
         }
@@ -1211,18 +1215,18 @@ fn file_row(ui: &mut egui::Ui, pal: &Palette, e: &FileEntry) -> Option<PathBuf> 
     } else if failed {
         let r = r.on_hover_text(format!("{}\n{}", e.src.display(), e.state.reason()));
         r.context_menu(|ui| {
-            if ui.button("Copy the error").clicked() {
+            if ui.button("Copy error").clicked() {
                 ui.ctx().copy_text(format!("{}: {}", e.src.display(), e.state.reason()));
                 ui.close();
             }
             if let Some(dir) = e.src.parent().filter(|d| places::folder(d)) {
-                if ui.button("Open its folder").clicked() {
+                if ui.button("Open the original folder").clicked() {
                     open = Some(dir.to_path_buf());
                     ui.close();
                 }
             }
             if let Some(dir) = e.dst.parent().filter(|d| Some(*d) != e.src.parent() && places::folder(d)) {
-                if ui.button("Open the folder it was going to").clicked() {
+                if ui.button("Open the destination folder").clicked() {
                     open = Some(dir.to_path_buf());
                     ui.close();
                 }
@@ -1301,14 +1305,14 @@ fn ask_dialog(ctx: &egui::Context, pal: &Palette, job: &mut Job) {
         ui.label(RichText::new(&name).strong());
         ui.label(format!("is already in {folder}"));
         ui.add_space(6.0);
-        ui.label(format!("Already there:  {}", info(already)));
-        ui.label(format!("Coming in:  {}", info(coming)));
+        ui.label(format!("Existing file:  {}", info(already)));
+        ui.label(format!("New file:  {}", info(coming)));
         ui.add_space(6.0);
         ui.checkbox(&mut all, "Do this for all remaining files that already exist");
         let line = [
             smallwin::quiet("Stop", None),
             smallwin::quiet("Skip", Some(fileops::Decision::Skip)),
-            smallwin::dangerous("Replace", Some(fileops::Decision::Replace)).hint("The one that is there now cannot be brought back"),
+            smallwin::dangerous("Replace", Some(fileops::Decision::Replace)).hint("You won't be able to get the existing file back"),
             smallwin::main("Keep both", Some(fileops::Decision::KeepBoth)),
         ];
         answer = smallwin::answers(ui, pal, line);
@@ -1441,12 +1445,12 @@ pub(crate) mod tests {
         });
         // under the title, on the transfer's own line and on its file's
         assert_eq!(count(&panel), 3, "{panel:?}");
-        assert!(!panel.iter().any(|(s, _)| s == "Done" || s.contains("transfers done")), "{panel:?}");
+        assert!(!panel.iter().any(|(s, _)| s == "Done" || s.contains("transfers finished")), "{panel:?}");
         drop(answer);
         let ended = run_all(&mut t, &ctx);
         assert_eq!((ended.len(), ended[0].out.stats.copied, ended[0].out.stopped), (2, 1, false));
         assert!(!d.join("a.txt").exists() && d.join("stick/a.txt").exists() && d.join("stick/b.txt").exists());
-        assert_eq!(t.title(&t.totals()), "All transfers done");
+        assert_eq!(t.title(&t.totals()), "All transfers finished");
         let _ = std::fs::remove_dir_all(&d);
     }
 
@@ -1474,7 +1478,7 @@ pub(crate) mod tests {
             t.panel(ui.ctx(), &pal, 28.0);
         });
         for lines in [bar, panel] {
-            assert!(lines.iter().any(|(s, _)| s == "Waiting for the drive, which another job uses…"), "{lines:?}");
+            assert!(lines.iter().any(|(s, _)| s == "Waiting for another task on this drive…"), "{lines:?}");
         }
         cancel(&mut t);
         assert!(run_all(&mut t, &ctx)[0].out.stopped);
@@ -1542,7 +1546,7 @@ pub(crate) mod tests {
             std::fs::write(d.join("dest/plan.txt"), "x".repeat(size)).unwrap();
             t.push(&ctx, vec![d.join("plan.txt")], d.join("dest"), false);
             let (deadline, want) =
-                (Instant::now() + Duration::from_secs(20), format!("Already there:  {}, ", listing::human_size(size as u64)));
+                (Instant::now() + Duration::from_secs(20), format!("Existing file:  {}, ", listing::human_size(size as u64)));
             let mut words = vec![];
             while !words.iter().any(|w: &String| w.starts_with(&want)) {
                 assert!(Instant::now() < deadline, "{words:?} does not have {want:?}");
@@ -1819,7 +1823,7 @@ pub(crate) mod tests {
         let refusal =
             || archive::Refusal { kind: "scan".into(), limit: None, value: 0, max: 0, allowable: false, why: "x".into(), listed: None };
         let out = |at: &str, kept: &[&str]| Ok(Out { at: at.into(), kept: kept.iter().map(PathBuf::from).collect() });
-        let copy = "readme.txt is a read-only copy out of a.zip: to keep changes, save them as a file of your own";
+        let copy = "readme.txt is a read-only copy from a.zip. To keep changes, save them as a new file";
         let say = |put, inner: &[&str], result, refusal| {
             let inner = inner.iter().map(|i| i.to_string()).collect();
             Extracted {
@@ -1833,28 +1837,28 @@ pub(crate) mod tests {
         let one = &["docs/readme.txt"][..];
         assert_eq!(say(Put::Here, &[], out("/x", &[]), None), "Extracted a.zip");
         assert_eq!(say(Put::NewFolder, &[], out("/x/a", &[]), None), "Extracted to /x/a");
-        assert_eq!(say(Put::Paste, one, out("/y/readme.txt", &[]), None), "Copied readme.txt out of a.zip");
-        assert_eq!(say(Put::Paste, &["a", "b"], out("/y", &[]), None), "Copied 2 items out of a.zip");
+        assert_eq!(say(Put::Paste, one, out("/y/readme.txt", &[]), None), "Copied readme.txt from a.zip");
+        assert_eq!(say(Put::Paste, &["a", "b"], out("/y", &[]), None), "Copied 2 items from a.zip");
         assert_eq!(say(Put::Open, one, out("/c/open/1/1/readme.txt", &[]), None), copy);
         assert_eq!(
             say(Put::Open, one, out("/c/open/1/1/readme.txt", &["/c/open/kept-9-1"]), None),
-            format!("{copy}. A copy opened earlier was changed, it is kept in /c/open/kept-9-1")
+            format!("{copy}. A copy you opened earlier was changed, so it was kept in /c/open/kept-9-1")
         );
         assert_eq!(
             say(Put::Open, one, out("/c/open/1/1/readme.txt", &["/c/open/kept-9-1", "/c/open/kept-9-2"]), None),
-            format!("{copy}. 2 copies opened earlier were changed, they are kept in /c/open")
+            format!("{copy}. 2 copies you opened earlier were changed, so they were kept in /c/open")
         );
         let stopped = || Err(archive::STOPPED.to_string());
         assert_eq!(say(Put::Open, one, stopped(), None), "Stopped opening readme.txt");
         assert_eq!(say(Put::Here, &[], stopped(), None), "Stopped extracting a.zip");
         assert_eq!(
             say(Put::Paste, one, Err(fileops::UNWRITTEN.into()), None),
-            "Stopped: what came out of a.zip is maybe not written yet, so eject the drive before you unplug it"
+            "Stopped. What was extracted from a.zip might not be written yet, so eject the drive before you unplug it"
         );
-        assert_eq!(say(Put::Open, one, Err("Heimdall refused it: x".into()), Some(refusal())), "Not unpacked: a.zip");
+        assert_eq!(say(Put::Open, one, Err("Heimdall blocked it: x".into()), Some(refusal())), "Not extracted: a.zip");
         assert_eq!(
-            say(Put::Open, one, Err("it is a link to another file".into()), None),
-            "Could not open readme.txt: it is a link to another file"
+            say(Put::Open, one, Err("it's a link to another file".into()), None),
+            "Couldn't open readme.txt: it's a link to another file"
         );
         assert_eq!(say(Put::Paste, one, Err("no".into()), None), "/x/a.zip: no");
     }
@@ -1865,14 +1869,14 @@ pub(crate) mod tests {
             (Ok(Out { at: "/x/out".into(), kept: vec![] }), false, FileState::Done),
             (Err(archive::STOPPED.to_string()), false, FileState::Stopped),
             (
-                Err("Heimdall's file guard could not unpack it: x".to_string()),
+                Err("Heimdall's file guard couldn't extract it: x".to_string()),
                 false,
-                FileState::Failed("Heimdall's file guard could not unpack it: x".into()),
+                FileState::Failed("Heimdall's file guard couldn't extract it: x".into()),
             ),
             // all of it is there, and so is the note on what was not fully scanned
             (Err(fileops::UNWRITTEN.to_string()), false, FileState::Unwritten),
             // a refusal's reason is in the pop-up only
-            (Err("Heimdall refused it: too large when unpacked".to_string()), true, FileState::Failed("Not unpacked".into())),
+            (Err("Heimdall blocked it: too large when unpacked".to_string()), true, FileState::Failed("Not extracted".into())),
         ] {
             let mut j = Job::extraction(spec(Path::new("/x"), "a.zip"));
             j.prog.log.lock().unwrap().recent.push_back(FileEntry {
@@ -1957,7 +1961,7 @@ pub(crate) mod tests {
         let texts = bar(&mut t, None);
         let said: Vec<_> = texts.iter().filter(|(s, _)| s.contains("scanned")).collect();
         assert_eq!(said.iter().map(|(s, _)| s.as_str()).collect::<Vec<_>>(), ["2 files not fully scanned"], "{texts:?}");
-        assert!(texts.iter().any(|(s, _)| s.starts_with("All transfers done")), "it is no failure: {texts:?}");
+        assert!(texts.iter().any(|(s, _)| s.starts_with("All transfers finished")), "it is no failure: {texts:?}");
         assert!(!texts.iter().any(|(s, _)| s.contains("failed")));
         // a click on it opens the panel: the archive's own line, then each of the files in the archive's order
         assert!(!t.expanded);
@@ -1967,7 +1971,7 @@ pub(crate) mod tests {
             t.panel(ui.ctx(), &pal, 28.0);
         });
         let list: Vec<_> = texts.iter().map(|(s, _)| s.as_str()).skip_while(|s| *s != "holiday.zip").collect();
-        let partly = "Unpacked, but not fully scanned for viruses";
+        let partly = "Extracted, but not fully scanned for viruses";
         assert_eq!(list, ["holiday.zip", "Done", "film.mkv", partly, "show.mkv", partly]);
         assert_eq!(bar(&mut ended(vec!["/x/a".into()]), None).iter().filter(|(s, _)| s == "1 file not fully scanned").count(), 1);
         assert!(!bar(&mut ended(vec![]), None).iter().any(|(s, _)| s.contains("scanned")));
@@ -1986,7 +1990,7 @@ pub(crate) mod tests {
     fn the_pointer_on_a_failure_shows_the_whole_reason() {
         let pal = yggdrasil_ui::theme::palette_with(true, None, false);
         let why =
-            "Heimdall's file guard could not unpack it: the disk is full. Free some space on that disk, or unpack it on one with more room";
+            "Heimdall's file guard couldn't extract it: the disk is full. Free up some space on that disk, or extract it to one with more room";
         let e = FileEntry {
             name: "a.zip".into(),
             src: "/x/a.zip".into(),
@@ -2133,7 +2137,7 @@ pub(crate) mod tests {
         let refusal = x.refusal.clone().expect("the guard's refusal");
         assert!(!d.join("bigout").exists(), "nothing left behind, not even the folder");
         let row = t.q.iter().last().unwrap().job.prog.log.lock().unwrap().row(0).unwrap().state.clone();
-        assert_eq!(row, FileState::Failed("Not unpacked".into()), "the list says only that; the pop-up says why");
+        assert_eq!(row, FileState::Failed("Not extracted".into()), "the list says only that; the pop-up says why");
         let mut asks = crate::refused::Refusals::default();
         asks.push(x.spec.clone(), refusal);
         let (name, why, allow) = asks.current().unwrap();

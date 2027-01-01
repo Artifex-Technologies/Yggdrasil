@@ -67,15 +67,15 @@ pub fn parse_sample(line: &str) -> Option<Sample> {
 /// as fast as it is asked to.
 pub fn reasons(bits: u64) -> Vec<&'static str> {
     [
-        (0x40, "too hot (the card's own protection)"),
-        (0x20, "too hot (the driver)"),
+        (0x40, "heat (the card's own protection)"),
+        (0x20, "heat (the driver)"),
         (0x08, "the card slowing itself down"),
         (0x80, "the power supply asking it to slow down"),
         (0x04, "the power limit"),
         (0x01, "nothing to do"),
         (0x10, "sync boost"),
-        (0x02, "the application's clocks"),
-        (0x100, "the display's clocks"),
+        (0x02, "the app's clock settings"),
+        (0x100, "the display's clock settings"),
     ]
     .iter()
     .filter(|(b, _)| bits & b != 0)
@@ -269,7 +269,7 @@ impl Panel {
                     self.clk_edit = None;
                     self.status = match r {
                         Ok(()) => String::new(),
-                        Err(e) if e.is_empty() => "That did not work.".into(),
+                        Err(e) if e.is_empty() => "That didn't work.".into(),
                         Err(e) => e,
                     };
                     self.curve_edited = false;
@@ -301,7 +301,7 @@ impl Panel {
     fn readout(&mut self, ui: &mut egui::Ui, pal: &Palette) {
         let Some(now) = self.history.back().copied() else {
             ui::group(ui, pal, Some("Now"), |ui| {
-                ui::row(ui, pal, true, "Reading the card…", Some("nvidia-smi reports once a second"), |_| {});
+                ui::row(ui, pal, true, "Reading graphics card data…", Some("Updates every second"), |_| {});
             });
             return;
         };
@@ -365,10 +365,10 @@ impl Panel {
             readout::metric(ui, pal, false, "Fans", &format!("{:.0} %", now.fan), "", &h, |s| s.fan, 0.0, 100.0, " %");
             let why = reasons(now.reasons);
             let (text, hot) = match now.reasons {
-                0 => ("Nothing is holding the clocks back".to_string(), false),
-                0x1 => ("Idle: the clocks are low because there is nothing for the card to do".to_string(), false),
+                0 => ("Nothing is limiting the clocks".to_string(), false),
+                0x1 => ("Idle. The clocks are low because the card has nothing to do".to_string(), false),
                 bits => (
-                    format!("Held back by {}", why.iter().copied().filter(|w| *w != "nothing to do").collect::<Vec<_>>().join(", ")),
+                    format!("Limited by {}", why.iter().copied().filter(|w| *w != "nothing to do").collect::<Vec<_>>().join(", ")),
                     bits & 0x68 != 0,
                 ),
             };
@@ -396,8 +396,8 @@ impl Panel {
         let mut w = mine.unwrap_or(g.default).min(top) as f32;
         let mut set: Option<Option<i64>> = None;
         let sub = match g.hold {
-            Some(h) => format!("Held at {h} W while the graphics card unlock is tried"),
-            None => format!("The most power the card may draw in this mode ({}-{} W, default {} W)", g.min, g.max, g.default),
+            Some(h) => format!("Limited to {h} W while the graphics card unlock is being tried"),
+            None => format!("The most power the card can use in this mode ({}-{} W, default {} W)", g.min, g.max, g.default),
         };
         ui::group(ui, pal, Some("Power limit"), |ui| {
             readout::slider_row(ui, pal, true, &format!("{name} mode"), &sub, |ui| {
@@ -405,8 +405,7 @@ impl Panel {
                 if !self.busy && (r.drag_stopped() || (r.changed() && !r.dragged())) {
                     set = Some(if w as i64 == g.default { None } else { Some(w as i64) });
                 }
-                if mine.is_some()
-                    && ui::icon_button(ui, pal, crate::icons::Icon::Restart, "Back to the default", !self.busy, false).clicked()
+                if mine.is_some() && ui::icon_button(ui, pal, crate::icons::Icon::Restart, "Reset to default", !self.busy, false).clicked()
                 {
                     set = Some(None);
                 }
@@ -441,14 +440,24 @@ impl Panel {
                 }
             });
             let mut capped = edit.cap.is_some();
-            ui::row(ui, pal, false, "Clock cap", Some("A highest core clock: with a core offset the card reaches it at a lower voltage, so it runs cooler and quieter, often as fast (undervolting)"), |ui| {
-                if ui::switch(ui, pal, &mut capped).changed() {
-                    edit.cap = capped.then_some(1900.min(max_core));
-                }
-            });
+            ui::row(
+                ui,
+                pal,
+                false,
+                "Clock cap",
+                Some(
+                    "Limits the core clock. With a core offset, the card reaches this clock at a lower voltage, so it runs cooler and \
+                     quieter, and often just as fast (undervolting)",
+                ),
+                |ui| {
+                    if ui::switch(ui, pal, &mut capped).changed() {
+                        edit.cap = capped.then_some(1900.min(max_core));
+                    }
+                },
+            );
             if let Some(c) = edit.cap {
                 let mut v = c as f32;
-                readout::slider_row(ui, pal, false, "Highest core clock", &format!("The card's own top is {max_core} MHz"), |ui| {
+                readout::slider_row(ui, pal, false, "Maximum core clock", &format!("The card's own maximum is {max_core} MHz"), |ui| {
                     if ui::slider_range(ui, pal, &mut v, 1200.0..=max_core as f32, " MHz").changed() {
                         edit.cap = Some(v as i64);
                     }
@@ -457,7 +466,15 @@ impl Panel {
             let kept = t.kept_gpu.is_some_and(|k| k != GpuClocks::default());
             act = tune::guard_rows(ui, pal, t.gpu_off.as_deref(), t.trial_gpu.is_some(), *edit != in_use, kept, busy);
         });
-        ui.label(RichText::new(format!("On the card now: core {:+} MHz, memory {:+} MHz. A crash in a game puts the clocks back at once (the driver's error is caught); a freeze too, at the next start. NVIDIA does not let Linux set the voltage itself.", read.core, read.mem)).size(11.5).color(pal.dim));
+        ui.label(
+            RichText::new(format!(
+                "Current offsets: core {:+} MHz, memory {:+} MHz. If a game crashes, the clocks are reset right away (the driver's error \
+                 is caught). If your computer freezes, they're reset at the next start. NVIDIA doesn't let Linux set the voltage itself.",
+                read.core, read.mem
+            ))
+            .size(11.5)
+            .color(pal.dim),
+        );
         if let Some(a) = act {
             let mut args = a.args("gpu");
             if a == Act::Try {
@@ -491,7 +508,7 @@ impl Panel {
                     Some(s) => format!("Following your curve: {:.0} % at {:.0} °C", s.fan, s.temp),
                     None => "Following your curve".to_string(),
                 },
-                _ => "The card decides, as it does out of the box".to_string(),
+                _ => "The card controls its own fans (default)".to_string(),
             };
             ui::row(ui, pal, true, "Control", Some(&sub), |ui| {
                 if let Some(i) = ui::segmented(ui, pal, &["Card", "Fixed", "Curve"], sel) {
@@ -506,7 +523,7 @@ impl Panel {
             });
             if f.mode == "fixed" {
                 let mut v = f.fixed.max(f.min) as f32;
-                readout::slider_row(ui, pal, false, "Speed", &format!("From {} % (the card's lowest) to 100 %", f.min), |ui| {
+                readout::slider_row(ui, pal, false, "Speed", &format!("From {} % (the card's minimum) to 100 %", f.min), |ui| {
                     let r = ui::slider_range(ui, pal, &mut v, f.min as f32..=100.0, " %");
                     if !self.busy && (r.drag_stopped() || (r.changed() && !r.dragged())) && v as i64 != f.fixed {
                         change = Some(format!("fixed={}", v as i64));
@@ -525,12 +542,20 @@ impl Panel {
                         self.curve = f.curve.clone();
                         self.curve_edited = false;
                     }
-                    ui::words(ui, RichText::new("Drag a point; Apply saves it.").size(11.5).color(pal.dim));
+                    ui::words(ui, RichText::new("Drag a point, then select Apply to save.").size(11.5).color(pal.dim));
                 });
                 ui.add_space(6.0);
             }
         });
-        ui.label(RichText::new(format!("Never below {} %; at {} °C or more the fans run at full speed. If Yggdrasil's fan control stops or fails, the card takes its fans back. Changing this asks for your password.", f.min, f.hot)).size(11.5).color(pal.dim));
+        ui.label(
+            RichText::new(format!(
+                "The fans never go below {} %, and they run at full speed at {} °C or more. If Yggdrasil's fan control stops or fails, the \
+                 card takes over again. You'll be asked for your password to change this.",
+                f.min, f.hot
+            ))
+            .size(11.5)
+            .color(pal.dim),
+        );
         if let Some(arg) = change {
             self.act(ctx, "/usr/lib/yggdrasil/gpufan", vec!["set".into(), arg]);
         }
@@ -564,7 +589,7 @@ mod tests {
     #[test]
     fn what_holds_the_clocks_back() {
         assert_eq!(reasons(0x1), vec!["nothing to do"]);
-        assert_eq!(reasons(0x4 | 0x40), vec!["too hot (the card's own protection)", "the power limit"]);
+        assert_eq!(reasons(0x4 | 0x40), vec!["heat (the card's own protection)", "the power limit"]);
         assert!(reasons(0).is_empty());
     }
 

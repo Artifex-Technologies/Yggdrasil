@@ -213,7 +213,7 @@ fn choices_of(plan: &Py) -> String {
     dict(["browsers", "extras", "updates"].into_iter().filter_map(|k| Some((k, plan.get(k)?.clone()))).collect()).dumps()
 }
 
-const NO_PACKAGE: &str = "a package could not be downloaded or checked";
+const NO_PACKAGE: &str = "a package couldn't be downloaded or checked";
 
 /// How much the files in `dir` are together.
 fn bytes_of(dir: &str) -> i128 {
@@ -258,7 +258,7 @@ impl Ctx<'_> {
     /// a metered connection.
     pub(crate) fn updates_not_wanted(&mut self, p: &Py) -> R<Option<&'static str>> {
         Ok(match p.at("updates") {
-            _ if self.updates_failed => Some("they could not be installed"),
+            _ if self.updates_failed => Some("they couldn't be installed"),
             Py::Bool(true) => None,
             Py::Bool(false) => Some("as chosen"),
             _ => self.metered()?.then_some("the connection is metered"),
@@ -382,7 +382,7 @@ impl Ctx<'_> {
         }
         // known at once: an Install click during the tries would ask whether to wait for the updates
         if self.offline()? {
-            return Ok(Some("the computer is offline"));
+            return Ok(Some("your computer is offline"));
         }
         if choices.at("updates") != &Py::Bool(true) && self.metered()? {
             return Ok(Some("the connection is metered"));
@@ -391,7 +391,7 @@ impl Ctx<'_> {
         self.private_db(dir, &|conf| conf.to_string())?;
         let sync = self.updates_pacman(dir, &["-Sy"]);
         if !self.tries(&mut |me| Ok(me.sys.run(&sync, None)?.code == 0))? {
-            return Ok(Some("the package mirrors could not be reached"));
+            return Ok(Some("couldn't reach the package servers"));
         }
         // what was fetched while the person was still on the first pages. Once only: the install can begin with what is ready
         // while a later list is worked through, and a package being written again would be cut off
@@ -415,13 +415,13 @@ impl Ctx<'_> {
                 asked.clear();
             };
             if r.code != 0 {
-                return Ok(Some("the updates could not be worked out"));
+                return Ok(Some("couldn't work out which updates are needed"));
             }
             let pkg = py::join(dir, "pkg");
             let items = listed(&r.stdout, &|file| file_length(&py::join(&pkg, file)));
             let missing = items.iter().filter(|i| !i.have).map(|i| i.size).sum();
             if !self.updates_room(dir, missing, !whole)? {
-                return Ok(Some("there is not enough room on the disk"));
+                return Ok(Some("there isn't enough space on the disk"));
             }
             let news = match self.updates_fetch(dir, items, &mut new_keys, news_in)? {
                 Fetched::Not => return Ok(Some(NO_PACKAGE)),
@@ -507,14 +507,14 @@ impl Ctx<'_> {
         let asked = p.at("updates");
         if !self.os.updates {
             // only a plan that names them hears of it
-            return if asked == &Py::Bool(true) { self.say("UPDATES", "OFF this medium's installer does not fetch any") } else { Ok(()) };
+            return if asked == &Py::Bool(true) { self.say("UPDATES", "OFF this installer doesn't download them") } else { Ok(()) };
         }
         if asked == &Py::Bool(false) {
             return self.say("UPDATES", "OFF the plan leaves them out");
         }
         // asked here: in a process namespace of its own systemctl gets no answer from systemd
         if !self.live_keyring_ready()? {
-            return self.say("UPDATES", "OFF the live system's package keyring is not made yet");
+            return self.say("UPDATES", "OFF the installer's package keyring isn't ready yet");
         }
         let program = std::env::current_exe().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
         let argv = ["unshare", "--pid", "--fork", "--mount-proc", &program, "--updates"].map(String::from);
@@ -525,7 +525,7 @@ impl Ctx<'_> {
                 // the window may tell of new choices from now on
                 self.say("UPDATES", "0 0 0 0")
             }
-            Err(Fail::Stop(m) | Fail::Crash(m)) => self.say("INFO", &format!("the updates are not fetched: {m}")),
+            Err(Fail::Stop(m) | Fail::Crash(m)) => self.say("INFO", &format!("the updates can't be downloaded: {m}")),
         }
     }
 
@@ -544,12 +544,12 @@ impl Ctx<'_> {
             return Ok(());
         }
         let minutes = WAIT_MS / 60_000;
-        self.say("INFO", &format!("waiting for the updates, for at most {minutes} minutes"))?;
+        self.say("INFO", &format!("waiting for updates, for up to {minutes} minutes"))?;
         self.timed("waiting for the updates", |me| {
             let from = me.timing.now();
             while waits(me) {
                 if me.timing.now().saturating_sub(from) >= WAIT_MS {
-                    return me.say("UPDATES", &format!("OFF they were not ready after {minutes} minutes"));
+                    return me.say("UPDATES", &format!("OFF they weren't ready after {minutes} minutes"));
                 }
                 me.sys.sleep_ms(LOOK_MS);
             }
@@ -648,9 +648,9 @@ impl Ctx<'_> {
         let already = self.synced;
         let share = self.updates_share;
         if already {
-            self.updates_stretch(REMOVED, "removing what was not chosen")?;
+            self.updates_stretch(REMOVED, "removing what you didn't choose")?;
         } else {
-            self.updates_stretch(UPDATED, "installing the updates")?;
+            self.updates_stretch(UPDATED, "installing updates")?;
         }
         // the images of the updates stay right when only what was chosen since comes in
         let from = if already { std::time::UNIX_EPOCH } else { std::time::SystemTime::now() };
@@ -678,7 +678,7 @@ impl Ctx<'_> {
                     self.forget_used_prefetched();
                     self.keep_for_later(p)?;
                     if packages > 0 || !already {
-                        self.say("INFO", &format!("the updates are installed ({packages} packages)"))?;
+                        self.say("INFO", &format!("updates installed ({packages} packages)"))?;
                     }
                     if !already {
                         self.say("UPDATES", "INSTALLED")?;
@@ -727,11 +727,11 @@ impl Ctx<'_> {
     fn not_updated(&mut self, why: &str, window: bool) -> R<()> {
         self.updates_failed = true;
         if window {
-            return self.say("UPDATES", &format!("OFF they could not be installed: {why}"));
+            return self.say("UPDATES", &format!("OFF they couldn't be installed: {why}"));
         }
         self.say(
             "WARN",
-            &format!("the updates could not be installed: {why}; the system is as on the install medium, update it after the first start"),
+            &format!("couldn't install the updates: {why}. The system is the version on the USB stick. Update it after the first start"),
         )
     }
 
@@ -787,10 +787,10 @@ impl Ctx<'_> {
     /// update is made by the install itself, once.
     fn after_updates(&mut self, work: &Work, secure_boot: bool, from: std::time::SystemTime) -> R<()> {
         let Some(why) = self.boot_files_wrong(work, from) else { return Ok(()) };
-        self.say("INFO", &format!("making the start-up files again: {why}"))?;
+        self.say("INFO", &format!("creating the startup files again: {why}"))?;
         self.boot_files(work, Some(secure_boot))?;
         match self.boot_files_wrong(work, from) {
-            Some(why) => stop(format!("the start-up files are not right after them: {why}")),
+            Some(why) => stop(format!("after the updates, the startup files aren't correct: {why}")),
             None => Ok(()),
         }
     }
@@ -812,27 +812,27 @@ impl Ctx<'_> {
             kernels += 1;
             let copy = if systemd_boot { self.kernel_copy(base) } else { format!("/boot/vmlinuz-{base}") };
             if std::fs::read(self.t(&copy)).map_or(true, |have| have != kernel) {
-                return Some(format!("{copy} is not the kernel {version}"));
+                return Some(format!("{copy} isn't the kernel {version}"));
             }
             let image = self.image_of(base);
             let path = self.t(&image);
             if std::fs::metadata(&path).and_then(|m| m.modified()).map_or(true, |made| made < from) {
-                return Some(format!("{image} was not made after the update"));
+                return Some(format!("{image} wasn't created after the update"));
             }
             let made_for = crate::systemd_boot::uname_of(std::path::Path::new(&path));
             if systemd_boot && made_for.as_ref().is_some_and(|v| *v != version) {
-                return Some(format!("{image} is not for the kernel {version}"));
+                return Some(format!("{image} isn't for the kernel {version}"));
             }
         }
         if kernels == 0 {
-            return Some("no kernel is installed".into());
+            return Some("there's no kernel installed".into());
         }
         let modules = ["/usr/lib/grub", "/boot/grub"].map(|d| std::fs::read(self.t(&format!("{d}/x86_64-efi/normal.mod"))).ok());
         if !systemd_boot && modules[0] != modules[1] {
-            return Some("GRUB on the EFI partition is not the installed one".into());
+            return Some("GRUB on the EFI partition isn't the installed version".into());
         }
         if systemd_boot && work.esp_formatted() && !self.loader_is_the_packages() {
-            return Some("systemd-boot on the EFI partition is not the installed one".into());
+            return Some("systemd-boot on the EFI partition isn't the installed version".into());
         }
         None
     }
@@ -883,7 +883,7 @@ impl Ctx<'_> {
         if is_set(&self.hung_up) {
             return stop(CLOSED);
         }
-        self.stretch(AGAIN[n - 4], "the updates could not be installed; setting up the system without them")
+        self.stretch(AGAIN[n - 4], "couldn't install the updates, so setting up the system without them")
     }
 
     /// The way back: steps 4 to 7 once more, as the first time.
@@ -891,15 +891,15 @@ impl Ctx<'_> {
         self.copied_lists.clear();
         if std::fs::File::open(&self.os.sfs).and_then(|mut f| std::io::Read::read_exact(&mut f, &mut [0; 4])).is_err() {
             return stop(
-                "the updates broke off, and the install medium can no longer be read to set the system up again without them: \
-                 put it back in, restart the computer from it and install again",
+                "the updates stopped partway, and the USB stick can't be read anymore to set up the system again without them. Plug it \
+                 back in, restart your computer from it, and install again",
             );
         }
         self.take_off(work)?;
         match self.new_system(p, work, Some(secure_boot)) {
             Ok(_) => Ok(()),
             Err(Fail::Stop(m) | Fail::Crash(m)) => {
-                stop(format!("the updates broke off, and the system could not be set up again without them: {m}"))
+                stop(format!("the updates stopped partway, and the system couldn't be set up again without them: {m}"))
             }
         }
     }

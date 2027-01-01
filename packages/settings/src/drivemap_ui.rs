@@ -219,7 +219,7 @@ impl Panel {
             ui.horizontal(|ui| {
                 ui.spinner();
                 let words = match (self.waits, self.counted) {
-                    (true, _) => "A game is running: counting goes on when it has ended.".to_string(),
+                    (true, _) => "A game is running. Counting will continue when it ends.".to_string(),
                     (_, 0) => "Counting\u{2026}".into(),
                     (_, b) => format!("Counting\u{2026} {} of {} so far", human_size(b.min(self.disk.used)), human_size(self.disk.used)),
                 };
@@ -247,11 +247,11 @@ impl Panel {
         });
         ui.add_space(6.0);
         if blocks.is_empty() {
-            ui::group(ui, pal, None, |ui| ui::row(ui, pal, true, "Nothing is in here", None, |_| {}));
+            ui::group(ui, pal, None, |ui| ui::row(ui, pal, true, "Nothing here", None, |_| {}));
         } else {
             let name = self.way.last().map_or("this drive".to_string(), |n| map::label(n));
             into = picture(ui, pal, &name, &blocks);
-            ui::group(ui, pal, Some("The biggest first"), |ui| {
+            ui::group(ui, pal, Some("Largest first"), |ui| {
                 for (n, b) in blocks.iter().take(self.listed).enumerate() {
                     let words = format!("{} · {}", human_size(b.bytes), share(b.bytes, all));
                     match &b.what {
@@ -269,7 +269,7 @@ impl Panel {
             });
         }
         if top && !map.kinds.is_empty() {
-            ui::group(ui, pal, Some("The biggest kinds of files"), |ui| {
+            ui::group(ui, pal, Some("Largest file types"), |ui| {
                 for (n, (end, bytes)) in map.kinds.iter().take(KINDS).enumerate() {
                     ui::row(ui, pal, n == 0, &format!("{} files", end.to_uppercase()), None, |ui| {
                         ui.label(human_size(*bytes));
@@ -292,14 +292,14 @@ impl Panel {
 
 /// What the numbers leave out.
 fn note(map: &Map) -> String {
-    let mut s = String::from("Only looked at: nothing is changed here. ");
+    let mut s = String::from("This page only shows sizes and doesn't change anything. ");
     match map.closed {
         0 => {}
-        1 => s.push_str("One folder belongs to the system or to somebody else and could not be looked into. "),
-        n => s.push_str(&format!("{n} folders belong to the system or to somebody else and could not be looked into. ")),
+        1 => s.push_str("One folder belongs to the system or another user and couldn't be opened. "),
+        n => s.push_str(&format!("{n} folders belong to the system or another user and couldn't be opened. ")),
     }
     if map.snapshots {
-        s.push_str("Restore points are not counted: they share most of what they hold with the system. ");
+        s.push_str("Restore points aren't counted because they share most of their data with the system. ");
     }
     s.truncate(s.trim_end().len());
     s
@@ -329,7 +329,7 @@ fn blocks(folder: &Thing, unseen: u64, deep: bool) -> Vec<Block> {
         })
         .collect();
     let small = folder.bytes - out.iter().map(|b| b.bytes).sum::<u64>();
-    for (name, bytes) in [("Not looked into", unseen), ("Smaller things", small)] {
+    for (name, bytes) in [("Couldn't be opened", unseen), ("Smaller items", small)] {
         if bytes > 0 && (seen(bytes) || out.is_empty()) {
             out.push(Block { name: name.into(), bytes, what: What::Rest, within: vec![] });
         }
@@ -428,7 +428,7 @@ fn picture(ui: &mut egui::Ui, pal: &Palette, name: &str, blocks: &[Block]) -> Op
     let wide = ui.available_width();
     // (a click of the pointer only: the list has the same things for the keyboard)
     let (all, resp) = ui.allocate_exact_size(vec2(wide, (wide * 0.5).clamp(160.0, 360.0)), Sense::CLICK);
-    let about = format!("A picture of what is in {name}. The list below has the same things.");
+    let about = format!("A picture of what is in {name}. The list below shows the same items.");
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Image, true, &about));
     let rects = squares(&blocks.iter().map(|b| b.bytes as f64).collect::<Vec<_>>(), all);
     let over = resp.hover_pos().and_then(|p| rects.iter().position(|r| r.contains(p)));
@@ -525,13 +525,13 @@ mod tests {
         let texts = r.frame(vec![]);
         assert!(has(&texts, "100 GB used") && has(&texts, "70.0 GB · 70 %"));
         // what is used and was not found has its block, on the first level only
-        assert!(has(&texts, "Not looked into") && has(&texts, "2.0 GB · 2 %"));
+        assert!(has(&texts, "Couldn't be opened") && has(&texts, "2.0 GB · 2 %"));
         assert!(has(&texts, "MKV files") && has(&texts, "60.0 GB"));
         // the first "home" is in the picture, the second in the list
         let block = ui::headless::at(&texts, "home");
         let texts = r.click(block + vec2(30.0, 40.0));
         assert_eq!(r.panel.levels(), ["home"]);
-        assert!(has(&texts, "Pictures") && !has(&texts, "usr") && !has(&texts, "Not looked into") && !has(&texts, "MKV files"));
+        assert!(has(&texts, "Pictures") && !has(&texts, "usr") && !has(&texts, "Couldn't be opened") && !has(&texts, "MKV files"));
         // the row in the list does the same
         let row = texts.iter().rfind(|(t, _)| t == "Videos").unwrap().1.center();
         let texts = r.click(row);
@@ -549,10 +549,10 @@ mod tests {
         let files: Vec<(String, u64)> = (0..200).map(|n| (format!("f{n}"), if n < 3 { 100 * GB } else { GB / 10 })).collect();
         let b = blocks(&made_up(&files).top, 0, true);
         assert_eq!(b.len(), 4);
-        assert_eq!((b[3].name.as_str(), b[3].bytes), ("Smaller things", 197 * (GB / 10)));
+        assert_eq!((b[3].name.as_str(), b[3].bytes), ("Smaller items", 197 * (GB / 10)));
         assert!(blocks(&Thing::default(), 0, true).is_empty());
         // of a drive nothing could be read from, only that is said
-        assert_eq!(blocks(&Thing::default(), GB, true)[0].name, "Not looked into");
+        assert_eq!(blocks(&Thing::default(), GB, true)[0].name, "Couldn't be opened");
     }
 
     /// The names on the blocks can be read in every scheme's light and dark, on the strongest and the faintest block.

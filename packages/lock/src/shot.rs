@@ -510,12 +510,12 @@ fn copy_text(img: &Img, r: R, scale: f64, languages: &str) {
     let mut note = Note::default();
     let part = words::prepared(words::gray_of_bgra(&part, r.w as u32, r.h as u32), scale);
     match words::read(part, languages, &mut || note.say("Reading the text…", "")) {
-        Ok(text) if text.is_empty() => note.say("No text found", "There was nothing to read in what you chose."),
+        Ok(text) if text.is_empty() => note.say("No text found", "There's no text in what you selected."),
         Ok(text) if copied(&text) => note.say("Text copied", &beginning(&text)),
-        Ok(_) => note.say("The text could not be copied", ""),
+        Ok(_) => note.say("Couldn't copy the text", ""),
         Err(e) => {
             eprintln!("yggdrasil-shot: {e}");
-            note.say("The text could not be read", &beginning(&e));
+            note.say("Couldn't read the text", &beginning(&e));
         }
     }
 }
@@ -561,13 +561,13 @@ fn offer_reader() {
     let on_path = |p: &str| std::env::var_os("PATH").is_some_and(|v| std::env::split_paths(&v).any(|d| d.join(p).is_file()));
     let mut c = Command::new("notify-send");
     c.args(["-a", "Text from the screen", "-i", "edit-copy"]);
-    let title = "Text recognition is not installed";
+    let title = "Text recognition isn't installed";
     if !on_path("agora") {
         let _ = c.args([title, "Install tesseract and a language for it, such as tesseract-data-eng."]).status();
         return;
     }
     // (with a button notify-send waits until it is pressed or the notification goes)
-    c.args(["-A", "get=Show in Agora", title, "It reads the words on the screen, on this computer only. Agora has it."]);
+    c.args(["-A", "get=Show in Agora", title, "It reads the text on your screen without sending it anywhere. Get it from Agora."]);
     let answer = c.stdin(Stdio::null()).stderr(Stdio::null()).output();
     if answer.is_ok_and(|o| String::from_utf8_lossy(&o.stdout).trim() == "get") {
         let _ = Command::new("agora").env("AGORA_PAGE", "detail:text-recognition").stdin(Stdio::null()).spawn();
@@ -691,7 +691,7 @@ fn main() {
     }
     if app.screens.iter().all(|s| s.img.is_none()) {
         eprintln!("yggdrasil-shot: could not capture the screen (is grim installed?)");
-        let _ = Command::new("notify-send").args(["Screenshot", "The screen could not be captured"]).status();
+        let _ = Command::new("notify-send").args(["Screenshot", "Couldn't capture the screen"]).status();
         std::process::exit(1);
     }
     // the frozen pictures, over everything, taking the keyboard and the pointer
@@ -762,13 +762,16 @@ fn main() {
             if let Ok(f) = std::fs::File::open(&path) {
                 let _ = Command::new("wl-copy").args(["--type", "image/png"]).stdin(f).stdout(Stdio::null()).stderr(Stdio::null()).spawn();
             }
-            let _ =
-                Command::new("notify-send").arg("-i").arg(&path).args(["Screenshot", "Saved to Pictures/Screenshots and copied"]).spawn();
+            let _ = Command::new("notify-send")
+                .arg("-i")
+                .arg(&path)
+                .args(["Screenshot", "Saved to Pictures/Screenshots and copied to the clipboard"])
+                .spawn();
             eprintln!("yggdrasil-shot: {}", path.display());
         }
         Err(e) => {
             eprintln!("yggdrasil-shot: {e}");
-            let _ = Command::new("notify-send").args(["Screenshot", &format!("Could not save it: {e}")]).spawn();
+            let _ = Command::new("notify-send").args(["Screenshot", &format!("Couldn't save it: {e}")]).spawn();
         }
     }
 }

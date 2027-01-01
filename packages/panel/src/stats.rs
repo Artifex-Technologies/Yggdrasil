@@ -451,7 +451,7 @@ pub fn run_speedtest(state: Arc<Mutex<Speed>>) {
             }
         };
         let down = measure(true);
-        let Some(down) = down else { return set(Speed::Failed("Could not reach the speed test server. Check the connection.".into())) };
+        let Some(down) = down else { return set(Speed::Failed("Couldn't reach the speed test server. Check your connection.".into())) };
         set(Speed::Running("Upload"));
         let Some(up) = measure(false) else { return set(Speed::Failed("The upload test failed.".into())) };
         set(Speed::Done { down_mbps: down, up_mbps: up, at: Instant::now() });

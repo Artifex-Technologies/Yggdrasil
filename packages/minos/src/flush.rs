@@ -225,7 +225,7 @@ pub fn wait(gave_up: impl Fn() -> bool, flush: impl FnOnce() -> io::Result<()> +
     loop {
         match rx.recv_timeout(Duration::from_millis(50)) {
             Ok(r) => return Some(r),
-            Err(RecvTimeoutError::Disconnected) => return Some(Err(io::Error::other("the drive was not asked"))),
+            Err(RecvTimeoutError::Disconnected) => return Some(Err(io::Error::other("the drive couldn't be checked"))),
             Err(RecvTimeoutError::Timeout) if gave_up() => return None,
             Err(RecvTimeoutError::Timeout) => {}
         }

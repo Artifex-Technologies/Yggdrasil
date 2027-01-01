@@ -376,39 +376,35 @@ pub enum Choice {
 }
 
 pub fn menu_text(v: &View) -> String {
-    let mut out = String::from(if v.safe {
-        "Yggdrasil: Safe Mode\n\n"
-    } else {
-        "Yggdrasil: the Safe Mode menu (this is not a Safe Mode session)\n\n"
-    });
+    let mut out = String::from(if v.safe { "Yggdrasil: Safe Mode\n\n" } else { "Yggdrasil: Safe Mode menu (you're not in Safe Mode)\n\n" });
     out += &match &v.copy {
-        Some((when, How::Proven)) => format!("  The desktop kept for Safe Mode is the one that last worked, kept {when}.\n"),
-        Some((when, How::ByHand)) => format!("  The desktop kept for Safe Mode was kept by hand, {when}.\n"),
-        None => "  No desktop has been kept yet: Safe Mode runs the installed one, with default settings.\n".to_string(),
+        Some((when, How::Proven)) => format!("  Safe Mode uses the last version of the desktop that worked, saved {when}.\n"),
+        Some((when, How::ByHand)) => format!("  Safe Mode uses a version of the desktop that was saved manually, {when}.\n"),
+        None => "  No version of the desktop has been saved yet, so Safe Mode uses the installed one, with default settings.\n".to_string(),
     };
     if v.safe {
-        out += "  Settings are at their defaults and no start-up programs run; yours are untouched.\n";
+        out += "  Settings are at their defaults and startup apps are off. Your own settings aren't affected.\n";
     }
     out += match v.network {
         Some(true) => "  The network is on.\n",
         Some(false) => "  The network is off.\n",
-        None => "  The network: not known (no NetworkManager).\n",
+        None => "  Can't tell if the network is on (NetworkManager isn't available).\n",
     };
     out += "\n";
     // without the operating system's way to undo an update (its recovery integration) the entry is not there at all
     if v.undo {
-        out += "  1  Undo the last update (the system goes back to right before it)\n";
+        out += "  1  Undo the last update (restores the system to just before it)\n";
     }
     out += match v.network {
-        Some(true) => "  2  Switch the network off\n",
-        Some(false) => "  2  Switch the network on\n",
-        None => "  2  Switch the network (not possible)\n",
+        Some(true) => "  2  Turn off the network\n",
+        Some(false) => "  2  Turn on the network\n",
+        None => "  2  Turn the network on or off (not available)\n",
     };
     out += "  3  Open a terminal\n";
     out += if v.settings {
-        "  4  Set the desktop's settings aside (defaults from the next sign-in; yours are kept in a dated folder)\n"
+        "  4  Reset desktop settings (from your next login; your current ones are saved in a dated folder)\n"
     } else {
-        "  4  Set the desktop's settings aside (there are none)\n"
+        "  4  Reset desktop settings (nothing to reset)\n"
     };
     out += "  5  Restart normally\n";
     out += "  q  Close this menu\n";
@@ -492,10 +488,10 @@ fn detached(cmd: &[OsString]) -> bool {
 
 /// Said before the undo asks for the password. The desktop's box asks for one account's; without it (a console) pkexec asks in
 /// the terminal, and where there are several administrators for a number first: the first one's is not always the reader's.
-const UNDO_WORDS: &str = "This goes back to right before the last update of the system. What\n\
-    was installed since goes too. It needs an administrator's password.\n\
-    If accounts are listed with numbers here, type the number of the\n\
-    account whose password you will give, then that password.\n";
+const UNDO_WORDS: &str = "This restores your system to just before its last update. Anything\n\
+    installed since then is removed too. You need an administrator's\n\
+    password. If you see a numbered list of accounts, type the number\n\
+    of the one you want to use, then its password.\n";
 
 fn menu() -> i32 {
     let graphical = var("WAYLAND_DISPLAY").is_some();
@@ -508,7 +504,7 @@ fn menu() -> i32 {
                 if let Some(cmd) = undo_command() {
                     println!("\n{UNDO_WORDS}");
                     let ok = Command::new("pkexec").args(&cmd).status().is_ok_and(|s| s.success());
-                    println!("{}", if ok { "Done." } else { "The update was not undone." });
+                    println!("{}", if ok { "Done." } else { "The update wasn't undone." });
                 }
             }
             Some(Choice::Network) => {
@@ -521,7 +517,7 @@ fn menu() -> i32 {
             Some(Choice::Terminal) => {
                 let terminal = TERMINALS.iter().find_map(|t| run::which(t)).filter(|_| graphical);
                 if !terminal.is_some_and(|t| detached(&[t.into_os_string()])) {
-                    println!("A shell; `exit` comes back to this menu.");
+                    println!("Type exit to come back to this menu.");
                     let _ = Command::new(var("SHELL").unwrap_or_else(|| "/bin/sh".into())).status();
                 }
             }
@@ -529,10 +525,10 @@ fn menu() -> i32 {
                 let from = settings_folder();
                 let mut name = from.clone().into_os_string();
                 name.push(format!(".before-safe-mode-{}", run::local_time("%Y-%m-%d-%H%M%S")));
-                if ask("Type yes to set the desktop's settings aside: ").as_deref() == Some("yes") {
+                if ask("Type yes to reset desktop settings: ").as_deref() == Some("yes") {
                     match std::fs::rename(&from, &name) {
-                        Ok(()) => println!("Your settings are in {}; the desktop starts with its defaults.", name.to_string_lossy()),
-                        Err(e) => println!("They could not be set aside: {e}"),
+                        Ok(()) => println!("Desktop settings reset. Your old ones are in {}", name.to_string_lossy()),
+                        Err(e) => println!("Couldn't reset desktop settings: {e}"),
                     }
                 }
             }
@@ -545,7 +541,7 @@ fn menu() -> i32 {
                 // what the last update left: in the desktop a box asks about it. (While something holds, the restart is refused.)
                 if let Some(note) = hold::note().filter(|_| !matches!(hold::ask(What::Shutdown), Answer::Held(_))) {
                     println!("\n{}", note.lines());
-                    if ask("Type yes to restart all the same: ").as_deref() != Some("yes") {
+                    if ask("Type yes to restart anyway: ").as_deref() != Some("yes") {
                         continue;
                     }
                 }
@@ -556,7 +552,7 @@ fn menu() -> i32 {
                 println!("Couldn't restart. {}", hold::refused(What::Shutdown));
             }
             Some(Choice::Close) => return 0,
-            None => println!("Not possible: {}", line.trim()),
+            None => println!("Not available: {}", line.trim()),
         }
     }
 }
@@ -571,7 +567,7 @@ fn now() -> u64 {
 fn keep(if_proven: bool) -> i32 {
     // SAFETY: geteuid cannot fail
     if unsafe { libc::geteuid() } != 0 {
-        eprintln!("{ME}: keep needs root");
+        eprintln!("{ME}: this needs an administrator");
         return if if_proven { 0 } else { 1 };
     }
     let (installed, kept) = (Path::new(known_good::INSTALLED), Path::new(known_good::KEPT));
@@ -581,18 +577,18 @@ fn keep(if_proven: bool) -> i32 {
         }
         let users = known_good::users_in(&std::fs::read_to_string("/etc/passwd").unwrap_or_default());
         if !known_good::proven_by_someone(&known_good::identities(installed), &users) {
-            println!("Safe Mode keeps its last copy: nobody has used the installed desktop for ten minutes yet");
+            println!("Kept the desktop saved earlier for Safe Mode: nobody has used the installed one for ten minutes yet");
             return 0;
         }
     }
     let made = kept.parent().map_or(Ok(()), |d| std::fs::DirBuilder::new().recursive(true).mode(0o755).create(d));
     match made.and_then(|()| known_good::keep(installed, kept, if if_proven { How::Proven } else { How::ByHand }, now())) {
         Ok(n) => {
-            println!("Safe Mode keeps the desktop that is installed now ({n} programs)");
+            println!("Saved the installed desktop for Safe Mode ({n} programs)");
             0
         }
         Err(e) => {
-            eprintln!("{ME}: the desktop could not be kept: {e}");
+            eprintln!("{ME}: couldn't save the desktop for Safe Mode: {e}");
             if if_proven {
                 0
             } else {
@@ -606,12 +602,12 @@ fn status() -> i32 {
     let (kept_dir, owner) = kept_place();
     match known_good::kept(&kept_dir, owner) {
         Some(k) => println!(
-            "kept {} ({}): {}",
+            "Saved {} ({}): {}",
             when(k.when),
-            if k.how == How::Proven { "it last worked" } else { "by hand" },
+            if k.how == How::Proven { "the last version that worked" } else { "manually" },
             k.programs.join(" ")
         ),
-        None => println!("no desktop is kept: Safe Mode runs the installed one"),
+        None => println!("No version of the desktop has been saved, so Safe Mode uses the installed one"),
     }
     0
 }
@@ -737,10 +733,10 @@ mod tests {
             View { safe: true, copy: Some(("2026-11-29 14:05".into(), How::Proven)), network: Some(false), undo: true, settings: true };
         let t = menu_text(&v);
         assert!(t.starts_with("Yggdrasil: Safe Mode\n"), "{t}");
-        assert!(t.contains("the one that last worked, kept 2026-11-29 14:05"), "{t}");
-        assert!(t.contains("The network is off.") && t.contains("2  Switch the network on\n"), "{t}");
+        assert!(t.contains("the last version of the desktop that worked, saved 2026-11-29 14:05"), "{t}");
+        assert!(t.contains("The network is off.") && t.contains("2  Turn on the network\n"), "{t}");
         assert!(
-            t.contains("1  Undo the last update (the system goes back to right before it)\n") && t.contains("5  Restart normally\n"),
+            t.contains("1  Undo the last update (restores the system to just before it)\n") && t.contains("5  Restart normally\n"),
             "{t}"
         );
         assert_eq!(choice("1\n", &v), Some(Choice::Undo));
@@ -753,15 +749,15 @@ mod tests {
         assert_eq!(choice("rm -rf /", &v), None);
         v = View { safe: false, copy: None, network: None, undo: false, settings: false };
         let t = menu_text(&v);
-        assert!(t.contains("not a Safe Mode session") && t.contains("No desktop has been kept yet"), "{t}");
+        assert!(t.contains("you're not in Safe Mode") && t.contains("No version of the desktop has been saved yet"), "{t}");
         assert!(!t.contains("Undo") && !t.contains("  1  "), "no way to undo an update: no entry 1: {t}");
-        assert!(t.contains("(not possible)") && t.contains("(there are none)"), "{t}");
+        assert!(t.contains("(not available)") && t.contains("(nothing to reset)"), "{t}");
         assert_eq!(choice("1", &v), None);
         assert_eq!(choice("2", &v), None);
         assert_eq!(choice("4", &v), None);
         assert_eq!(choice("5", &v), Some(Choice::Restart));
         v.copy = Some(("2026-11-29 14:05".into(), How::ByHand));
-        assert!(menu_text(&v).contains("kept by hand, 2026-11-29 14:05"));
+        assert!(menu_text(&v).contains("saved manually, 2026-11-29 14:05"));
     }
 
     #[test]

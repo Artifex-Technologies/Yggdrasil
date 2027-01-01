@@ -19,7 +19,7 @@ session is the one shown, and the computer has been awake for half a minute.
 | After | |
 |---|---|
 | 15 s | a line in the journal, and the screens, the time and the titles of the open windows in `~/.local/state/yggdrasil/screenwatch` |
-| 30 s | a notice, "A screen stands still", with **Restart...** (the panel's own countdown, which can be canceled) and **Not now**. Only when the main screen works, as notices come there, and not while the session is locked |
+| 30 s | a notice, "A screen is frozen", with **Restart...** (the panel's own countdown, which can be canceled) and **Not now**. Only when the main screen works, as notices come there, and not while the session is locked |
 | the screen is back | the notice goes, and the journal says after how long (a screen that was unplugged or switched off meanwhile: that it is not known) |
 | the next sign-in | when nothing showed that it came back: one notice that says so and names Safe Mode. After an ordinary crash or power cut there is none |
 
@@ -30,7 +30,7 @@ After sleep, a switch to another terminal, or when the note goes stale, it write
     yggdrasil-screenwatch status
 
 says for each screen whether its frames come, and what happened last. It works over SSH and on a text console, also while the watch
-is off. A screen that stands still may go on showing what was on it, also while the session is locked: switch the monitor off.
+is off. A frozen screen might keep showing what was on it, even while the session is locked. Turn the monitor off.
 
 When the driver only lost a frame and works again, the screen can be brought back without a restart: switch to another terminal and
 back, let the computer sleep, or switch that one screen off and on (`yggdrasil-compositor ctl power NAME off`, then `on`; `status`

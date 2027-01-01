@@ -13,14 +13,14 @@ pub const DESIGNS: [Design; 7] = [
     Design {
         id: "characters",
         name: "Falling characters",
-        about: "Characters fall in the accent color around the logo, the clock and the field",
+        about: "Characters fall in the accent color around the logo, the clock, and the password field",
     },
     Design { id: "doors", name: "Paper doors", about: "Paper doors stand open to the wallpaper, and slide away when you sign in" },
     Design { id: "split", name: "Split", about: "Wallpaper on the left, a frosted sign-in panel on the right" },
     Design { id: "classic", name: "Classic", about: "Clock and password field, centered on a dark background" },
-    Design { id: "mist", name: "Mist", about: "The wallpaper out of focus, the clock at the top, the sign-in at the bottom" },
-    Design { id: "zen", name: "Zen", about: "The wallpaper, a small clock and a quiet password field" },
-    Design { id: "poster", name: "Poster", about: "A huge stacked clock, the field tucked in the corner" },
+    Design { id: "mist", name: "Mist", about: "Blurred wallpaper, with the clock at the top and the sign-in at the bottom" },
+    Design { id: "zen", name: "Zen", about: "The wallpaper, a small clock, and a simple password field" },
+    Design { id: "poster", name: "Poster", about: "A huge stacked clock, with the password field tucked in the corner" },
 ];
 
 /// The one that is drawn when none is chosen, or none of these.

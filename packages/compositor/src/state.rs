@@ -2829,7 +2829,7 @@ impl App {
             Action::PrevWindow => self.cycle(-1),
             Action::CancelSwitcher => self.switcher_closed(),
             Action::CommitSwitcher => self.commit_switcher(),
-            Action::TaskView => self.show_hint("Task view is not available yet"),
+            Action::TaskView => self.show_hint("Task view isn't available yet"),
             Action::ToggleFloat => {
                 if let Some(s) = current {
                     self.toggle_floating(&s);

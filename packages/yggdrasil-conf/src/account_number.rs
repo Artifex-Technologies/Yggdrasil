@@ -100,14 +100,14 @@ pub(crate) fn owners(homes: &Path) -> Result<Vec<(PathBuf, u32, u32)>, String> {
             // (it went away in between)
             Err(e) if e.kind() == ErrorKind::NotFound => {}
             // (root may not look into what a user has mounted for themselves)
-            Err(e) => return Err(unread(&path, &e) + ". If it is a drive that somebody has mounted there, unmount it first"),
+            Err(e) => return Err(unread(&path, &e) + ". If someone mounted a drive there, unmount it first"),
         }
     }
     Ok(out)
 }
 
 fn unread(path: &Path, e: &std::io::Error) -> String {
-    format!("{path:?} cannot be read ({e}), so no account number is sure to be free")
+    format!("Couldn't read {path:?} ({e}), so it isn't certain which account numbers are free")
 }
 
 #[cfg(test)]
@@ -203,7 +203,7 @@ pub(crate) mod tests {
         let h = Homes::new("unread");
         std::fs::write(h.0.join("file"), "").unwrap();
         let said = next(&h.0.join("file"), ROOT, "").unwrap_err();
-        assert!(said.contains("cannot be read") && said.ends_with("no account number is sure to be free"), "{said}");
+        assert!(said.contains("Couldn't read") && said.ends_with("it isn't certain which account numbers are free"), "{said}");
         assert!(before(&h.0.join("file"), "ada", ROOT, "").is_err());
     }
 }

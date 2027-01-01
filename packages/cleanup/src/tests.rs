@@ -239,7 +239,7 @@ fn a_link_anywhere_on_the_way_is_refused_and_named() {
             let found = counted(&at, pc);
             assert!(found.iter().all(|f| f.items.is_empty()), "{link}: {found:?}");
             let told = refused(&found);
-            assert!(told.iter().any(|l| l.contains("it is a link to somewhere else")), "{link}: {told:?}");
+            assert!(told.iter().any(|l| l.contains("it's a link to somewhere else")), "{link}: {told:?}");
             let done = clean(&at, pc, &shown, &Stop::default());
             assert!(done.iter().all(|o| o.freed == 0 && o.trashed == 0), "{link}: {done:?}");
             assert!(done.iter().any(|o| o.failed.iter().any(|l| l.contains("link"))), "{link}: {done:?}");
@@ -267,7 +267,7 @@ fn the_xdg_variables_move_the_folders_but_never_out_of_the_home() {
         let found = caches(&at);
         assert!(found.iter().all(|f| f.items.is_empty()), "{out:?}: {found:?}");
         let told: BTreeSet<_> = refused(&found).into_iter().collect();
-        let why = if out.ends_with("cache-link") { "it is a link to somewhere else" } else { "it is not a folder inside your home folder" };
+        let why = if out.ends_with("cache-link") { "it's a link to somewhere else" } else { "it isn't a folder inside your home folder" };
         assert!(told.len() == 1 && told.iter().all(|l| l.ends_with(why)), "{out:?}, named once: {told:?}");
         let item = Item::new("Vivaldi", 1, &out);
         let done = on(&m, now(), |pc| clean(&at, pc, &[(Kind::Caches, vec![item])], &Stop::default()));
@@ -458,7 +458,7 @@ fn a_download_is_as_old_as_the_newest_thing_in_it() {
     assert!(names(&on(&m, now(), |pc| counted(&at, pc)), Kind::Downloads).is_empty());
     // a deep file that changed after it was shown: by then the folder is not old any more
     let done = on(&m, now(), |pc| clean(&at, pc, &everything(shown), &Stop::default()));
-    assert_eq!(done[0].failed, ["project: it changed since it was shown, so it stays"]);
+    assert_eq!(done[0].failed, ["project: it changed after it was shown, so it was kept"]);
     assert!(inside.exists());
 }
 
@@ -484,7 +484,7 @@ fn the_trash_has_its_items_with_their_day_and_only_the_chosen_go() {
         fs::write(trash.join("files/c-new"), "another").unwrap();
         fs::rename(trash.join("files/c-new"), trash.join("files/c")).unwrap();
         let done = clean(&at, pc, &everything(found), &Stop::default());
-        assert_eq!(done[0].failed, ["c: it changed since it was shown, so it stays"]);
+        assert_eq!(done[0].failed, ["c: it changed after it was shown, so it was kept"]);
         assert!(done[0].freed >= 9000);
     });
     let left: BTreeSet<_> = fs::read_dir(trash.join("files")).unwrap().flatten().map(|e| e.file_name()).collect();
@@ -523,7 +523,7 @@ fn what_cannot_be_removed_is_named_with_its_reason_and_the_rest_goes_on() {
         fs::rename(home.join(".cache/vivaldi"), m.0.join("elsewhere")).unwrap();
         symlink(m.0.join("elsewhere"), home.join(".cache/vivaldi")).unwrap();
         let done = clean(&at, pc, &shown, &Stop::default());
-        assert_eq!(done[0].failed, ["~/.cache/vivaldi is left alone: it is a link to somewhere else"]);
+        assert_eq!(done[0].failed, ["~/.cache/vivaldi was skipped: it's a link to somewhere else"]);
         assert_eq!((done[1].kind, done[1].failed_count), (Kind::Previews, 0));
         assert_eq!(fs::read_dir(home.join(".cache/thumbnails")).unwrap().count(), 0);
     });
@@ -564,15 +564,14 @@ fn a_folder_that_may_not_be_read_is_named_and_left_as_it_is() {
         let caches: Vec<_> = found[0].items.iter().map(|i| (i.name(), i.partial)).collect();
         assert_eq!(caches, [("Vivaldi".to_string(), true), ("pip".into(), true)]);
         assert_eq!(names(&found, Kind::Downloads), ["old"], "something new may be in the others");
-        let trash = "The trash's \"files\" folder is left alone: permission denied";
-        let near =
-            |app: &str| format!("~/.cache/{app} is left alone: a folder in it may not be read, so there may be more than a cache in it");
-        let yay = "~/.cache/yay is left alone: permission denied".to_string();
+        let trash = "The trash's \"files\" folder was left alone: permission denied";
+        let near = |app: &str| format!("~/.cache/{app} was skipped: a folder in it can't be read, so it may contain more than a cache");
+        let yay = "~/.cache/yay was skipped: permission denied".to_string();
         assert_eq!(refused(&found), [near("chromium"), near("librewolf"), near("thunderbird"), yay, trash.into()]);
         // chosen all the same, from a count before that
         let done =
             clean(&at, pc, &[(Kind::Caches, vec![Item::new("yay", 1, "")]), (Kind::Trash, vec![Item::new("f", 1, "")])], &Stop::default());
-        assert_eq!(done[0].failed, ["~/.cache/yay is left alone: permission denied"]);
+        assert_eq!(done[0].failed, ["~/.cache/yay was skipped: permission denied"]);
         assert_eq!(done[1].failed, [trash]);
     });
     for (folder, _) in all() {
@@ -666,9 +665,9 @@ fn a_cache_folder_that_holds_something_else_is_no_cache_folder() {
         on(&m, now(), |pc| {
             let found = counted(&at, pc);
             assert!(found.iter().all(|f| f.items.is_empty()), "{vars:?}: {found:?}");
-            let line = format!("~/{folder} is left alone: it is the cache folder, but it also holds {what}");
+            let line = format!("~/{folder} was skipped: it's the cache folder, but it also contains {what}");
             // the settings folder that is a link is named for itself
-            let lines = |all: &[String]| all.iter().filter(|l| !l.contains("it is a link")).cloned().collect::<BTreeSet<_>>();
+            let lines = |all: &[String]| all.iter().filter(|l| !l.contains("it's a link")).cloned().collect::<BTreeSet<_>>();
             assert_eq!(lines(&refused(&found)), [line.clone()].into(), "{vars:?}: one line");
             for o in clean(&at, pc, &all_caches(), &Stop::default()) {
                 assert_eq!((o.freed, lines(&o.failed)), (0, [line.clone()].into()), "{vars:?}");
@@ -715,8 +714,8 @@ fn the_other_folders_give_only_the_named_parts_and_none_among_a_persons_files() 
     assert!(there(&m, &format!("all/{keep}")) && !there(&m, &format!("all/{cache}")) && !there(&m, &format!("all/{shaders}")));
     // among a person's own files "Code" may be the person's folder, and "GPUCache" in it too
     let cases = [
-        ("XDG_CONFIG_HOME=Documents", cache, "it is the settings folder, but it also holds your own files"),
-        ("XDG_DATA_HOME=Documents", shaders, "it is the folder for apps' data, but it also holds your own files"),
+        ("XDG_CONFIG_HOME=Documents", cache, "it's the settings folder, but it also contains your own files"),
+        ("XDG_DATA_HOME=Documents", shaders, "it's the folder for apps' data, but it also contains your own files"),
     ];
     for (i, (var, file, why)) in cases.into_iter().enumerate() {
         let m = Made::new(&format!("own-files{i}"));
@@ -725,7 +724,7 @@ fn the_other_folders_give_only_the_named_parts_and_none_among_a_persons_files() 
         on(&m, now(), |pc| {
             let found = counted(&at, pc);
             assert!(found.iter().all(|f| f.items.is_empty()), "{var}: {found:?}");
-            assert_eq!(refused(&found), [format!("~/Documents is left alone: {why}")], "{var}");
+            assert_eq!(refused(&found), [format!("~/Documents was skipped: {why}")], "{var}");
             assert!(clean(&at, pc, &all_caches(), &Stop::default()).iter().all(|o| o.freed == 0));
         });
         assert!(file.exists());
@@ -747,11 +746,11 @@ fn a_flatpaks_cache_that_holds_something_else_is_left_alone() {
     for (var, line) in [
         (
             "XDG_CONFIG_HOME=.var/app/org.chromium.Chromium/cache",
-            format!("{set} is left alone: it is the cache folder, but it also holds your settings"),
+            format!("{set} was skipped: it's the cache folder, but it also contains your settings"),
         ),
         (
             "XDG_DATA_HOME=.var/app/org.chromium.Chromium/cache/x",
-            format!("{set} is left alone: it is the cache folder, but it also holds your apps' data"),
+            format!("{set} was skipped: it's the cache folder, but it also contains your apps' data"),
         ),
     ] {
         let at = m.places_as(&[var]);
@@ -763,14 +762,14 @@ fn a_flatpaks_cache_that_holds_something_else_is_left_alone() {
     // and a folder that is named from the home folder whatever the variables say
     let gl = m.file(".nv/GLCache/a");
     let at = m.places_as(&["XDG_DATA_HOME=.nv/GLCache"]);
-    assert_eq!(refused(&on(&m, now(), |pc| counted(&at, pc))), ["~/.nv/GLCache is left alone: it also holds your apps' data"]);
+    assert_eq!(refused(&on(&m, now(), |pc| counted(&at, pc))), ["~/.nv/GLCache was skipped: it also contains your apps' data"]);
     assert!(file.exists() && gl.exists());
 }
 
 /// The second guard alone: the folders are where they always are.
 #[test]
 fn a_profile_in_a_cache_folder_is_seen_by_what_is_in_it() {
-    let line = |app: &str, what: &str| format!("~/.cache/{app} is left alone: it holds {what}, not only a cache");
+    let line = |app: &str, what: &str| format!("~/.cache/{app} was skipped: it contains {what}, not just a cache");
     let profile = "a browser profile";
     let settings = "settings";
     let mut cases = vec![
@@ -973,7 +972,7 @@ fn a_download_that_is_another_one_by_then_stays() {
         let then = std::time::UNIX_EPOCH + Duration::from_secs(1_000_000);
         fs::File::open(home.join("second")).unwrap().set_modified(then).unwrap();
         let done = clean(&at, pc, &shown, &Stop::default());
-        let stays = |n: &str| format!("{n}: it changed since it was shown, so it stays");
+        let stays = |n: &str| format!("{n}: it changed after it was shown, so it was kept");
         assert_eq!(BTreeSet::from_iter(done[0].failed.clone()), ["replaced", "other", "first", "second"].map(stays).into());
     });
     let left: BTreeSet<_> = fs::read_dir(&home).unwrap().flatten().map(|e| e.file_name()).collect();
@@ -1070,7 +1069,7 @@ fn a_drive_without_room_for_the_trash_itself_says_so() {
     on(&m, later(), |pc| {
         let mut shown = everything(counted(&at, pc));
         let done = clean(&at, pc, &shown.split_off(4), &Stop::default());
-        let line = "The trash cannot be used, so nothing was moved to it. ~/.local/share/Trash is left alone: the drive is full";
+        let line = "Couldn't use the trash, so nothing was moved to it. ~/.local/share/Trash was skipped: the drive is full";
         assert_eq!(done[0].failed, [line]);
         assert!(old.exists());
         assert!(clean(&at, pc, &shown, &Stop::default())[0].freed >= 9000);
@@ -1182,7 +1181,7 @@ fn a_line_that_is_not_understood_takes_nothing_from_the_others() {
         // the line may name another folder for them
         assert_eq!(at.downloads, line.is_empty().then(|| m.0.join("home/neu")));
         on(&m, now(), |pc| {
-            let told = format!("~/{cache} is left alone: it is the cache folder, but it also holds your own files");
+            let told = format!("~/{cache} was skipped: it's the cache folder, but it also contains your own files");
             assert_eq!(refused(&counted(&at, pc))[0], told);
             assert!(clean(&at, pc, &all_caches(), &Stop::default()).iter().all(|o| o.freed == 0));
         });
@@ -1206,13 +1205,13 @@ fn an_unreadable_list_of_the_persons_folders_leaves_only_the_usual_cache_folder(
     };
     let odd: Make = |m, _| fs::write(m.file(".config/user-dirs.dirs"), "# mine\n\nXDG_DOWNLOAD_DIR=~/dl\n").unwrap();
     let locked: Make = |m, _| fs::set_permissions(m.file(".config/user-dirs.dirs"), fs::Permissions::from_mode(0o000)).unwrap();
-    let link = "a link on the way to it leads nowhere";
+    let link = "a link in its path is broken";
     let mut cases = vec![
-        (folder, "it is a folder, not a file"),
+        (folder, "it's a folder, not a file"),
         (nowhere, link),
         (nowhere_as_a_whole, link),
         (itself, link),
-        (odd, "line 3 is not understood"),
+        (odd, "line 3 isn't valid"),
     ];
     // SAFETY: always succeeds
     if unsafe { libc::geteuid() } != 0 {
@@ -1225,9 +1224,9 @@ fn an_unreadable_list_of_the_persons_folders_leaves_only_the_usual_cache_folder(
         let own = ["my cache/pip/own", "Downloads/old", "set/Code/GPUCache/own", &format!("{flatpak}/cache/chromium/x")].map(|f| m.file(f));
         let file = "~/.config/user-dirs.dirs";
         let line = |folder: &str| {
-            format!("{folder} is left alone: your own files may be in it, as {file}, which says where they are, cannot be read ({why})")
+            format!("{folder} was skipped: your own files may be in it. {file}, which lists where they are, couldn't be read ({why})")
         };
-        let downloads = format!("Old downloads are not looked for: {file}, which says where they are, cannot be read ({why})");
+        let downloads = format!("Old downloads weren't checked: {file}, which lists where they are, couldn't be read ({why})");
         // the usual one goes on
         for vars in [&[][..], &["XDG_CACHE_HOME=./.cache//"], &["XDG_CACHE_HOME=my cache", "XDG_CONFIG_HOME=set"]] {
             let (cache, npm) = (m.file(".cache/pip/c"), m.file(".npm/_cacache/c"));
@@ -1237,8 +1236,7 @@ fn an_unreadable_list_of_the_persons_folders_leaves_only_the_usual_cache_folder(
             assert_eq!(at.downloads, None, "{why}: not guessed");
             on(&m, later(), |pc| {
                 let found = counted(&at, pc);
-                let told: BTreeSet<_> =
-                    refused(&found).into_iter().filter(|l| !l.contains(".config is left alone: it is a link")).collect();
+                let told: BTreeSet<_> = refused(&found).into_iter().filter(|l| !l.contains(".config was skipped: it's a link")).collect();
                 let mut want = vec![line(&format!("~/{flatpak}/cache")), downloads.clone()];
                 let mut caches = vec!["npm"];
                 if vars.len() == 2 {
@@ -1262,8 +1260,8 @@ fn an_unreadable_list_of_the_persons_folders_leaves_only_the_usual_cache_folder(
 /// `/home` is a link to `/var/home` on some systems: the same folder by two names.
 #[test]
 fn what_a_folder_holds_is_seen_by_any_path_of_the_home_folder() {
-    let settings = "it also holds your settings";
-    let own = "it also holds your own files";
+    let settings = "it also contains your settings";
+    let own = "it also contains your own files";
     // the folder the variable names as the cache, where the settings are, and where Documents is, by the other path
     let cases = [
         ("both", "both", "Papiere", settings),
@@ -1295,7 +1293,7 @@ fn what_a_folder_holds_is_seen_by_any_path_of_the_home_folder() {
         on(&m, now(), |pc| {
             let found = counted(&at, pc);
             assert!(found.iter().all(|f| f.items.is_empty()), "{i}: {found:?}");
-            let line = format!("~/both is left alone: it is the cache folder, but {holds}");
+            let line = format!("~/both was skipped: it's the cache folder, but {holds}");
             assert!(refused(&found).contains(&line), "{i}: {:?}", refused(&found));
             assert!(clean(&at, pc, &all_caches(), &Stop::default()).iter().all(|o| o.freed == 0));
         });
@@ -1325,7 +1323,7 @@ fn a_home_folder_mounted_twice_is_one_folder() {
         on(&m, now(), |pc| {
             let found = counted(&Places::new(&home, var), pc);
             assert!(found.iter().all(|f| f.items.is_empty()), "{found:?}");
-            let line = "~/both is left alone: it is the cache folder, but it also holds your settings";
+            let line = "~/both was skipped: it's the cache folder, but it also contains your settings";
             assert!(refused(&found).iter().any(|l| l == line), "{:?}", refused(&found));
         });
     }
@@ -1472,7 +1470,7 @@ fn a_build_folder_is_only_one_beside_what_makes_it_again() {
     assert!(m.ids(Kind::Builds, after(WEEK - 1)).is_empty(), "worked in this week");
     let items = m.found(Kind::Builds, after(WEEK));
     let app = items.iter().find(|i| i.id == "Code/app/target").unwrap();
-    assert_eq!((app.note.as_str(), app.folder.as_path()), ("Cargo builds it again", m.0.join("home/Code/app").as_path()));
+    assert_eq!((app.note.as_str(), app.folder.as_path()), ("Cargo rebuilds it", m.0.join("home/Code/app").as_path()));
     let before = m.all();
     let o = m.cleaned(Kind::Builds, items.clone(), after(WEEK));
     assert_eq!((o.failed_count, o.moved, o.freed), (0, 0, sum(&items).0), "{o:?}");
@@ -1551,7 +1549,7 @@ fn a_build_folder_that_is_used_or_changed_or_may_be_started_from_stays() {
     if fs::read(&secret).is_err() {
         let found = on(&m, after(WEEK), |pc| counted(&m.places(), pc));
         assert!(names(&found, Kind::Builds).is_empty());
-        assert!(refused(&found)[0].starts_with("Build folders are not looked for: ~/.local/bin/run may start"), "{:?}", refused(&found));
+        assert!(refused(&found)[0].starts_with("Build folders weren't checked: ~/.local/bin/run may start"), "{:?}", refused(&found));
         assert_eq!(m.cleaned(Kind::Builds, shown, after(WEEK)).failed_count, 1);
         assert!(m.there("a/target/debug/a"));
     }
@@ -1595,7 +1593,7 @@ fn big_old_files_and_what_belongs_to_a_program_is_none() {
     let note = |id: &str| items.iter().find(|i| i.id == id).unwrap().note.as_str();
     assert_eq!(
         [note("Videos/film.mkv"), note("Code/os/out/os.iso"), note("Machines/windows.qcow2")],
-        ["", "A disc image", "A virtual machine's disk"]
+        ["", "A disk image", "A virtual machine's disk"]
     );
     // one changed since, one is open in a program: these stay, the others are in the trash and can go back
     m.big("Videos/film.mkv");
@@ -1652,7 +1650,7 @@ fn of_files_with_one_content_one_always_stays() {
     let items = m.found(Kind::Duplicates, now());
     let copies = set(&["Pictures/tree (1).jpg", "Downloads/tree.jpg", "Desktop/other name.png"]);
     assert_eq!(items.iter().map(Item::name).collect::<BTreeSet<_>>(), copies);
-    assert!(items.iter().all(|i| i.note == "The same as Pictures/tree.jpg, which stays"), "{items:?}");
+    assert!(items.iter().all(|i| i.note == "Same as Pictures/tree.jpg, which is kept"), "{items:?}");
     let o = m.cleaned(Kind::Duplicates, items, now());
     assert_eq!((o.moved, o.failed_count), (3, 0), "{o:?}");
     assert!(m.there("Pictures/tree.jpg") && copies.iter().all(|c| !m.there(c)));
@@ -1677,7 +1675,7 @@ fn a_copy_stays_when_the_other_one_changed_or_is_gone() {
         }
         let o = m.cleaned(Kind::Duplicates, items, now());
         assert_eq!((o.moved, o.failed_count), (0, 1), "{o:?}");
-        assert!(o.failed[0].contains("the other one with this content changed or is gone"), "{o:?}");
+        assert!(o.failed[0].contains("the other copy changed or is gone"), "{o:?}");
         assert!(m.there("Music/a (1).flac"));
     }
 }

@@ -12,7 +12,7 @@ the sidebar holds grouped rows with the open page as a filled pill in the accent
 rows, a row that opens a page ending in ›, and a small grey note under a card where it needs one. The sidebar's groups, in
 order: Connections, Devices (Battery last, after Power), Personal (General at its top, then Accessibility, Appearance, Cloud
 Storage), Apps, Privacy & security, System (Users, then the assistant). Settings opens on General all the same. Minos's own
-settings (where it opens, hidden items, the see-through window) are in Minos itself (Menu > Settings...,
+settings (new windows and tabs, hidden items, the transparent window) are in Minos itself (Menu > Settings...,
 [docs/keys/minos.md](keys/minos.md)), since Minos is a system app.
 
 - **The way back** (`src/nav.rs`): one header above every page, outside the scrolling part, shows the path ("Appearance ›
@@ -56,7 +56,7 @@ settings (where it opens, hidden items, the see-through window) are in Minos its
   that are out of the window, hidden or without a name, and expects each to be found.
 - **General** is the page Settings opens on: About, Software Update (below; the system's version beside it), Storage (each disk's use, read when the page opens, and Free up space: [The pages](#the-pages)), Date & Time, Keyboard (Peripherals > Keyboard) and
   Language & Region (`localectl`: the system's language for every account, and a separate format region when there is one).
-  **Weather** (`src/weather_ui.rs`, only while the weather is installed) has the switch "Use this computer's location", the place
+  **Weather** (`src/weather_ui.rs`, only while the weather is installed) has the switch "Use your computer's location", the place
   otherwise (the time zone's main city, or one found by its name), the units, where official weather warnings go (only at a place that a service
   warns for: nowhere, on the card, or also as a notification), and whether the top bar shows the Kp index of the northern lights (off, always, from a
   level); it asks `yggdrasil-weather place`
@@ -69,9 +69,9 @@ settings (where it opens, hidden items, the see-through window) are in Minos its
   shield when the assistant approved them), "You're up to date" or "6 updates available" with "Last checked: Today, 21:20"
   (12- or 24-hour as the panel's clock), and Check for updates. When the list is not the update servers' own, the line says why
   (one did not answer, the refresh failed here, they were not asked, or another check was still running), and an empty one reads
-  "No updates known", without the green check; Agora's Updates page says the same, and "Not checked yet" while updates are
+  "No known updates", without the green check; Agora's Updates page says the same, and "Not checked yet" while updates are
   paused and it has not looked. When only packages that joined the operating system wait (the `joined` command of its `packages`
-  integration, [INTEGRATIONS.md](INTEGRATIONS.md)), it reads "1 new package available" with the accent dot, and Available Updates
+  integration, [INTEGRATIONS.md](INTEGRATIONS.md)), it reads "1 new package available" with the accent dot, and Available updates
   counts them and has a button to Agora, which installs them. Checking needs no root and never touches pacman's own
   databases: it is Agora's checker, moved into `packages/updates` (yggdrasil-updates) so both use one, which refreshes a
   private pacman database with `fakeroot pacman -Sy --dbpath`, as checkupdates does, and asks `pacman -Sup` for each package's
@@ -95,7 +95,7 @@ settings (where it opens, hidden items, the see-through window) are in Minos its
   does not keep that answer: the next opening shows the answer kept before, and checks as it would for that one (missing or
   over 15 minutes old, and updates not paused). One that cannot use the private database otherwise (no runtime folder of the
   user's alone, root, a list that cannot be linked in) shows what pacman's own databases know, marked "(the package
-  lists are from the system's last sync, the update servers were not asked)". Both give the download sizes. An update line whose
+  lists are from the last time the system checked)". Both give the download sizes. An update line whose
   name or versions hold anything but what package names and versions are made of is dropped. The page checks when it opens if the last check is over 15 minutes old (and updates are not paused),
   and on the button; never in the background (there is no timer). The last answer is kept in
   `~/.local/state/yggdrasil/system-updates` (`$XDG_STATE_HOME` when that is an absolute path), so the page shows it at once.
@@ -103,7 +103,7 @@ settings (where it opens, hidden items, the see-through window) are in Minos its
   is written whole beside it and renamed in, never through a link left there, and read back only when it is 1 MiB at most,
   an update line only when its name and versions hold nothing but what package names and versions are made of.
   **More options**:
-  - **Available Updates** (the count): every update with old -> new version, size ("downloaded" when pacman's cache has it)
+  - **Available updates** (the count): every update with old -> new version, size ("downloaded" when pacman's cache has it)
     and repository, grouped Kernel, Drivers and firmware, System (the core repositories), Apps and libraries; "Update in
     Agora" opens Agora's Updates, which installs them (one administrator password, its progress and cancel). Settings runs no
     package command.
@@ -115,7 +115,7 @@ settings (where it opens, hidden items, the see-through window) are in Minos its
     reinstalled with its versions; a terminal's `pacman -Syu` and Agora's updates alike. The parser is
     `yggdrasil_updates::history`, kept apart from the window so an assistant can use it to tell which update came before a
     problem (the hook for Sarina's update follow-up).
-  - **App Updates** opens Agora's Updates (apps, Flatpaks, our own packages). No count: Agora works it out live (yay and
+  - **App updates** opens Agora's Updates (apps, Flatpaks, our own packages). No count: Agora works it out live (yay and
     Flatpak over the network), which is not cheap enough for this page.
   - **Firmware** (`src/firmware.rs`; `yggdrasil-settings firmware` opens it): firmware for the BIOS,
     Thunderbolt, docks, fingerprint readers, disks and other devices, through fwupd, from the Linux Vendor Firmware Service
@@ -143,7 +143,7 @@ settings (where it opens, hidden items, the see-through window) are in Minos its
       version (fwupdmgr ends well when it skipped a device, say because the charger was pulled out meanwhile); or fwupd's
       own error.
     - **Refresh** runs `fwupdmgr refresh`, which downloads the list from LVFS, and only when pressed; the page says so under
-      the button. fwupd itself does not fetch a list that is less than a day old ("already fetched within the last day").
+      the button. fwupd itself does not fetch a list that is less than a day old ("The list was already downloaded within the last day").
     - Without fwupd (no `/usr/bin/fwupdmgr`), one line points to Agora's "Firmware updates" component (Open in Agora), with
       **Install** when this computer's device offers list it (the same install as Peripherals > Device software:
       `/usr/lib/yggdrasil/device-offers --install ID`).
@@ -156,13 +156,13 @@ settings (where it opens, hidden items, the see-through window) are in Minos its
   - **Related support > Help with updates**: a few lines on what each part does.
   **Validated before installing**: Sarina (optional) is to try updates in a Limbo guest before they are installed (her
   limbo-validate, with a profile I write). Not built yet; the hook is `sysupdate::validation`: with no assistant, or one whose
-  integration names no `update_verdict` file (docs/INTEGRATIONS.md), nothing is said; with the file, "Not validated yet:
+  integration names no `update_verdict` file (docs/INTEGRATIONS.md), nothing is said; with the file, "Not tested yet.
   Sarina's update check comes later" until its verdict covers exactly the updates available now. Only "approved" turns Check for updates
   into **Install updates** (which opens Agora's Updates) and the badge into a shield.
 
 - **Battery** (`src/battery.rs`; in the sidebar only on a computer with a battery of its own, a power_supply of type
   Battery that is not a device's): the charge in large type with "Last charged to N%" and a bar (a line at the charge
-  limit), the last ten days as bars of the battery used each day while unplugged, App & System activity, Battery Health
+  limit), the last ten days as bars of the battery used each day while unplugged, App and system activity, Battery health
   (maximum capacity, charge cycles) and the charge limit, which moved here from Power (Power keeps a Battery row that opens
   it, and the power mode). Nothing runs in the background for it: UPower already records the charge (its files in
   /var/lib/upower are readable by root only, so the same samples are asked for over D-Bus with GetHistory), and an app's
@@ -176,20 +176,20 @@ settings (where it opens, hidden items, the see-through window) are in Minos its
   bytes, or over 63: a letter with an accent counts as two) is said to be too short or too long at once, and NetworkManager is not
   asked. A refused password is said in the same place, and the desktop's password box does not open for it.
   A network that joins but gives out no address (NetworkManager's "IP configuration could not be reserved" or "the base network connection was interrupted", as a phone's
-  hotspot does with a weak mobile signal) is said in plain words (`src/noaddress.rs`): the first time "joined but gave no
-  address this time", the second in a row "Joined NAME, but it is not giving out an address", with the phone's signal to
-  check. Other Networks ends with
+  hotspot does with a weak mobile signal) is said in plain words (`src/noaddress.rs`): the first time "Joined NAME, but it gave no
+  address this time", the second in a row "Joined NAME, but it isn't giving out an address", with the phone's signal to
+  check. Other networks ends with
   **Hidden network…**: the name, the security (None or WPA/WPA2/WPA3 Personal) and the password, for a network that does not
   broadcast its name (the profile is marked hidden). The join window shows the address the network will see, with a Copy
   button: the adapter's own one, or, while NetworkManager's configuration gives each Wi-Fi network a private address (as
-  Labyrinth's Heimdall does), "a private address of its own" and the choice **Use this computer's real address (for networks
-  that reserve or allow addresses)**, which gives the new profile `cloned-mac-address=permanent` and shows the adapter's
+  Labyrinth's Heimdall does), "a private address just for this network" and the choice **Use your computer's real address (for networks
+  that reserve or allow specific addresses)**, which gives the new profile `cloned-mac-address=permanent` and shows the adapter's
   permanent address. A saved network's own page keeps its Private address choice (Private, New each time, Real, Custom) as
   before. Heimdall's Wi-Fi guard switches a profile on a network it does not trust back to a private address after it
   connects; trusting the network in Heimdall keeps the real one.
-  A Known Network whose name is heard only from routers it was never joined through (none of the addresses heard with the
-  name is in the profile's `seen-bssids`: a café or a neighbour using the same name) says "Same name, from a router this
-  computer has never joined", and a click on it asks **Join it anyway?** first (its password would go to that router). When
+  A known network whose name is heard only from routers it was never joined through (none of the addresses heard with the
+  name is in the profile's `seen-bssids`: a café or a neighbour using the same name) says "Same name, but from a router your
+  computer has never joined", and a click on it asks **Join this network anyway?** first (its password would go to that router). When
   nothing is heard with an address, or the profile remembers none, the row behaves as before. NetworkManager's own auto-join
   does not ask Settings: on Labyrinth, Heimdall's `heimdall-wifi-aps` holds that join (Heimdall's docs/WIFI_TRUST.md).
   Below a saved Wi-Fi network's Heimdall card, **Updates wait without a VPN** is one switch for every network that is not
@@ -200,7 +200,7 @@ settings (where it opens, hidden items, the see-through window) are in Minos its
   about every 10) and reads the lists 5 seconds later (`src/wifi_live.rs`; the request is RequestScan over D-Bus in
   `packages/netjoin/src/scan.rs`). A quiet "Searching…" under the lists says so. The list stays in place as results come in:
   a network keeps its row when its signal changes, a new one is added at the end, one not heard in the last scan is faded
-  ("Not heard just now") and one not heard for two minutes goes. Nothing is scanned while the page is closed, the window is
+  ("Not seen in the last scan") and one not heard for two minutes goes. Nothing is scanned while the page is closed, the window is
   in the background or minimised, a network is being joined, or Settings has quit; the scanning thread then waits without
   waking. Tests: the schedule (never more often than every 12 s, also when the page is closed and opened again) and the list
   order, without NetworkManager; the request against a made-up NetworkManager on a private socket.
@@ -239,7 +239,7 @@ settings (where it opens, hidden items, the see-through window) are in Minos its
   home network shows **Forget** (`pkexec /usr/bin/heimdall-wifi-guard untrust UUID`) and, while connected, whether the
   hardware address there is the real one. The state is read from `heimdall-wifi-guard status` when the page opens and after a
   change: the line `  NAME: home (wired), router ...`, and for the connected one `wired now: NAME, LEVEL; a hardware address
-  of its own here: yes|no`. A Heimdall without that line for the connected wired network gets "Needs a newer Heimdall".
+  of its own here: yes|no`. A Heimdall without that line for the connected wired network gets "Update Heimdall to use this".
   Also, a device's page in **Devices** has **What it is**: "This device is" with TV or streaming stick, Phone
   or tablet, Computer, Game console, Speaker, Printer, Smart-home device, Router or Other, correcting the list's guess (the
   grey line names the guess once corrected, and the list offers the guess back). The security integration keeps it: its
@@ -247,10 +247,10 @@ settings (where it opens, hidden items, the see-through window) are in Minos its
   and the kind, and the list's `owner_kind` is shown over `kind` everywhere in Devices. Without `devices_kind` the guess is
   shown and cannot be changed. Nothing is polled for either: both are read when their page opens and after a change.
 
-- **Bluetooth** (`src/bluetooth_ui.rs`), laid out like Wi-Fi: the switch; My Devices (paired, each Connected or Not
-  Connected; a tap connects, the (i) opens its page with its kind, battery, maker, address, Connect/Disconnect and Forget
-  This Device, asked twice; the maker comes from Heimdall's lookup in the IEEE's lists, as on the Wi-Fi pages, for a public
-  address, and a random one, which the device makes up and changes, says "Private address"); Other Devices, found while the page is open (a tap pairs, trusts and connects; a code to compare or
+- **Bluetooth** (`src/bluetooth_ui.rs`), laid out like Wi-Fi: the switch; My devices (paired, each Connected or Not
+  connected; a tap connects, the (i) opens its page with its kind, battery, maker, address, Connect/Disconnect and Forget
+  this device, asked twice; the maker comes from Heimdall's lookup in the IEEE's lists, as on the Wi-Fi pages, for a public
+  address, and a random one, which the device makes up and changes, says "Private address"); Other devices, found while the page is open (a tap pairs, trusts and connects; a code to compare or
   type comes up in yggdrasil-polkit, BlueZ's agent); then the game controllers as before. The search is a BlueZ discovery
   session on a D-Bus connection of the page's own, read every two seconds and dropped when the page is left (BlueZ ends a
   client's discovery when its connection closes, so it stops even if Settings is killed). The "Searching" mark stands still:
@@ -258,13 +258,13 @@ settings (where it opens, hidden items, the see-through window) are in Minos its
 
 - **VPN** (`src/vpn.rs`, under Connections): NetworkManager's VPN and WireGuard connections with a switch each (`nmcli
   connection up/down`) and their state; Tailscale when it is installed, its state and a switch (`tailscale up` / `down`,
-  nothing else of it touched); and Add VPN Configuration: WireGuard from a pasted or chosen .conf (read in Settings and handed
+  nothing else of it touched); and Add VPN configuration: WireGuard from a pasted or chosen .conf (read in Settings and handed
   to NetworkManager with AddConnection over D-Bus, the private key inside the message, never in a file of ours), OpenVPN
   from an .ovpn file (`nmcli connection import`; offered only with the networkmanager-openvpn package installed), IKEv2 with
   a user name (`nmcli connection add type vpn vpn-type strongswan`; the password is asked by NetworkManager's agent when it
   first connects; offered only with networkmanager-strongswan). With neither plugin the form is WireGuard's, without a Type
   choice. The security monitor owns the network's
-  security policy; this page is only the user interface. `yggdrasil-settings vpn:add` opens Add VPN Configuration.
+  security policy; this page is only the user interface. `yggdrasil-settings vpn:add` opens Add VPN configuration.
 
 - **Peripherals > Camera and Microphone** (`src/media.rs`): rows on Peripherals only when the computer has a camera (a
   capture node in /sys/class/video4linux) or an input device. Camera: each camera, which one is the default (WirePlumber's
@@ -337,7 +337,7 @@ settings (where it opens, hidden items, the see-through window) are in Minos its
     with the message of Heimdall's own polkit action (`org.heimdall.respond`: changing whether Heimdall holds remote-access
     tools I have not approved, or releasing a hold), and Heimdall enables and starts `heimdall-respond.path` itself where it
     does not run. Off runs `heimdalld respond off`; what is held stays held. When the switch is on but the unit does not
-    run, a row says nothing is held and offers Start it, which runs `heimdalld respond on` again.
+    run, a row says nothing is held and offers Start, which runs `heimdalld respond on` again.
   - **Each hold**: the tool, its kind, when it was held, why (the alert), and each step in plain words: the service stopped
     and disabled (and how it was before), the connections and listening sockets cut (they cannot be put back), the program
     moved into quarantine (its mode and owner) or not moved, with the error of a step that failed. Holds still in place come
@@ -353,12 +353,12 @@ settings (where it opens, hidden items, the see-through window) are in Minos its
     `respond on|off` (2026-12-02) is said to be too old for holds and nothing is offered.
   - A made-up system (`tests/fixtures/holds.json`: holds on, one hold released, one with a program that could not be moved,
     one fully held) shows the group and changes nothing. The tests read it, check every
-    line the group says, and run the switch, Start it and
+    line the group says, and run the switch, Start and
     Release against a stand-in pkexec that writes down each command line and what it read, so the command lines are
     checked against Heimdall's contract; pkexec and sudo are never run.
 
-- **Names beside addresses** (`src/dnsnames_ui.rs`): a group on the security monitor's page, below "Who
-  connected where", for Heimdall's switch (Heimdall's docs/ARCHITECTURE.md, "Names beside addresses"). On, Heimdall reads
+- **Names for addresses** (`src/dnsnames_ui.rs`): a group on the security monitor's page, below "New
+  connections by app", for Heimdall's switch (Heimdall's docs/ARCHITECTURE.md, "Names beside addresses"). On, Heimdall reads
   the names programs look up from the DNS cache's log and keeps each beside the address it gave, in memory only, for its
   checks of new connections; the names are never saved or shown in the alerts. Off by default. The row says the risk in
   one sentence: while it is on, every name lookup waits for Heimdall, and if Heimdall stops reading, lookups stall until it
@@ -381,8 +381,8 @@ settings (where it opens, hidden items, the see-through window) are in Minos its
   small window in its colours for the style in use, its name and what it is; the one in use is outlined in the accent. A click runs
   `ygg-theme apply --scheme` and makes the icons again, since a scheme has an accent of its own. That one then stands first in
   the row of accents ("Aizome's own"), and brings the scheme's accent back after another was chosen.
-- **Appearance > Accent color** (`src/main.rs`, `accent_own_row`): the colours to click, and **A color of
-  your own**, the same picker as Peripherals > Lighting (`ui::colour_picker`: the saturation and brightness square with a hue
+- **Appearance > Accent color** (`src/main.rs`, `accent_own_row`): the colours to click, and **Custom
+  color**, the same picker as Peripherals > Lighting (`ui::colour_picker`: the saturation and brightness square with a hue
   slider, and a field that takes `#7c54d6`, `7c54d6`, `124,84,214`, `rgb(124 84 214)` or `hsl(258 62% 59%)`). Applying an
   accent makes every program's colours again (`ygg-theme apply --accent`, the icons), so a colour picked is applied only once
   it has stayed put for 0.6 s with no button held, and a code once the field is left or Enter is pressed (`#7c5` is a colour
@@ -391,7 +391,7 @@ settings (where it opens, hidden items, the see-through window) are in Minos its
   each a card with a small picture of it (`yggdrasil_ui::widgets::layout_choice`, drawn, no image files; the installer's
   Appearance page has the same cards). A click writes `layout` to panel.conf and the panel changes over at once, and runs
   `ygg-theme buttons` for the window buttons GTK programs draw ([THEME.md](THEME.md#window-buttons)); while a GTK program is
-  open, a line under the cards says "Some programs that are already open change when they are next started." Under the cards
+  open, a line under the cards says "Some open apps won't change until you reopen them." Under the cards
   **Window buttons** (YGG-749) puts Close, Minimize and Maximize at the Left or the Right of every window (`window_buttons` in
   panel.conf: `left`, `right`, or `auto` for the layout's own side, left in the macOS-style one and right in the Windows-style
   one; choosing the layout's own side writes `auto`). To the
@@ -430,7 +430,7 @@ settings (where it opens, hidden items, the see-through window) are in Minos its
   chosen in Weather, or the main city of the time zone. It is worked out on this computer, and the place stands nowhere else.
   Then come the pictures to choose from, the one in use outlined in the accent with a tick (a screen reader hears it
   as "NAME, current", the name being the title, or the file's name when it has none; one that goes through the day has a small sun and its title on
-  it, and is "NAME, goes through the day"); **Folders**: the built-in pictures and
+  it, and is "NAME, changes with the time of day"); **Folders**: the built-in pictures and
   folders of my own (each with its path, "Not found" while it is not there, and a bin to remove it), and **Add a folder…**
   through the desktop's file chooser; and **Slideshow**: on or off, every 5, 15 or 30 minutes, every hour or once a day, and
   with it on a switch on each folder, whether the slideshow takes its pictures. These are the notch's Wallpaper section's
@@ -465,8 +465,8 @@ settings (where it opens, hidden items, the see-through window) are in Minos its
     every account's without a choice of its own), through pkexec and `/usr/lib/yggdrasil/fontconf set SANS MONO` (ids from the
     list or `-`; `org.yggdrasil.fontconf.set`, an administrator's password kept a few minutes, like the other system-wide
     changes in Settings). When the computer's file already says the same, no password is asked. Password cancelled: your own
-    choice still applies, and a small note under the fonts says "The login screen keeps Atkinson Hyperlegible until the font
-    is set again", with "Set again" beside it (the note is read from the two files, so it is there after a restart too). The
+    choice still applies, and a small note under the fonts says "The login screen uses Atkinson Hyperlegible until you set
+    the font again", with "Set again" beside it (the note is read from the two files, so it is there after a restart too). The
     installer writes the computer's file. Your own file is read first (50-user.conf), so it wins over the computer's, and
     either wins over the default (58) and the distribution's Noto Sans (60-latin.conf).
   - **No size here:** text size is display scaling's and Accessibility's "Text and control size" (panel.conf's `text_scale`);
@@ -485,7 +485,7 @@ settings (where it opens, hidden items, the see-through window) are in Minos its
     yggdrasil-theme's `90_yggdrasil.gschema.override` names the defaults there too (Atkinson Hyperlegible 11 and Atkinson
     Hyperlegible Mono 11; GNOME's own defaults name Adwaita Sans). The first time the Fonts page opens in a run of Settings,
     and after each of these, `ygg-theme fonts --check` says which other families those places still name; when there are
-    any, a note under the fonts says so ("GTK programs keep Noto Sans and Hack until the font is set again") with **Set
+    any, a note under the fonts says so ("GTK apps use Noto Sans and Hack until you set the font again") with **Set
     again** beside it, which runs `ygg-theme fonts` with the font already in use (so the default needs no detour through
     another font). A yggdrasil-theme from before `fonts` gets a plain note ("yggdrasil-theme is older than Settings"); the
     fontconfig choice applies either way. Proof: `ygg-theme`'s
@@ -638,7 +638,7 @@ settings (where it opens, hidden items, the see-through window) are in Minos its
 - **Cloud Storage** (Personal in the sidebar; `yggdrasil-settings cloudstorage`; Minos's sidebar and its settings window open
   it): every cloud drive as a row with its kind, its folder and its state ("Mounted", "Not mounted", an error) and an (i), as
   the Wi-Fi list has. The row or its (i) opens the drive's own page (the header shows "Cloud Storage › its name"): its kind, its
-  folder with Open in Minos, its state (with the reason, when files keep it off), Mount / Unmount and "At sign-in" (rclone
+  folder with Open in Minos, its state (with the reason, when files keep it off), Mount / Unmount and "Mount at sign-in" (rclone
   remotes), and Remove (asks first, and says how many files are not in the cloud yet and where they go; removes the rclone sign-in
   and the mount service, never files in the cloud). Each drive is changed by itself: its page and the list say what is under way,
   and meanwhile the other drives and Add can be used. A mount that is under way can be stopped there. In Minos's sidebar a mounted
@@ -655,15 +655,15 @@ settings (where it opens, hidden items, the see-through window) are in Minos its
 - **Free up space** (General > Storage; `yggdrasil-settings storage:cleanup`): what can go and how much room it takes, in three
   groups, each kind a row with a tick, its size and View or Choose. **Quick cleanup** is what programs make again by themselves:
   browser and app caches and picture previews, ticked from the start, and game shaders, not ticked ("Games may stutter the first
-  time after this"). **Yours to decide** is never ticked from the start, and its lists have a tick for each thing. View shows the
+  time you play them again"). **Your choice** is never ticked from the start, and its lists have a tick for each thing. View shows the
   caches app by app, and opens a folder in Minos. A kind with nothing in it is not there.
 
-    | Yours to decide | What is listed | How it goes |
+    | Your choice | What is listed | How it goes |
     | --- | --- | --- |
     | Trash | what lies in it | deleted |
     | Build folders | what a project's tools make again, with nothing changed in it for 7 days: Cargo's and Maven's `target`, CMake's folders, `node_modules` beside a lock file, a Python project's `.venv` | deleted |
     | Old downloads | files and folders in Downloads with nothing changed in them for 90 days, but no hidden files and no links | to the trash |
-    | Big old files | files over 1 GB that did not change for 90 days; disc images and virtual machines' disks after 7 days | to the trash |
+    | Large old files | files over 1 GB that did not change for 90 days; disk images and virtual machines' disks after 7 days | to the trash |
     | Duplicate files | files from 1 MB up in Documents, Pictures, Downloads and my other own folders whose content is there twice, byte for byte | to the trash; one of each stays |
 
   - **A build folder that something is started from stays**: one that the app menu, sign-in, the desktop, a link or a script in
@@ -699,7 +699,7 @@ settings (where it opens, hidden items, the see-through window) are in Minos its
     thing that got its name stays. An app's cache goes as it is when its turn comes. Then the page says what was freed, how many
     things were moved to the trash, what was left out, and what could not be removed and why.
   - **A tick is for one thing**, not for its name: another thing that gets the name is not ticked. A cleaning takes all ticks of
-    Yours to decide away.
+    Your choice away.
   - **Counting** runs in the background at the lowest priority, waits while a game runs ([GAME_TIME.md](GAME_TIME.md)) and ends
     when the page is left. A cleaning that was confirmed goes on when the page is left, and its result is there when the page is
     opened again. Settings has to stay open until it is done: closing the window ends the cleaning half way. Sizes are what the
@@ -730,9 +730,9 @@ settings (where it opens, hidden items, the see-through window) are in Minos its
     second and 3 MB of memory.
   - Links are not followed and no other drive is entered. A file with several names counts once, and so does what is mounted in a
     second place. Restore points are not counted: they share most of what they hold with the system.
-  - "Not looked into" is what the drive has in use beyond what was found: folders that belong to the system or to somebody else, the
+  - "Couldn't be opened" is what the drive has in use beyond what was found: folders that belong to the system or to somebody else, the
     restore points' own share and the file system's own room.
-  - Things under 1 MB have no block, and a folder shows its biggest 40; the rest is "Smaller things".
+  - Things under 1 MB have no block, and a folder shows its biggest 40; the rest is "Smaller items".
   - Code: `src/drivemap_ui.rs`, and `src/map.rs` in packages/cleanup.
 - **Developer options** (About: click the logo five times while holding the ` key): adds "Any connection / Ethernet only /
   Wi-Fi only" next to an app's network switch, and the selected power mode's CPU and graphics-card limits under Power. Stored as
@@ -751,7 +751,7 @@ settings (where it opens, hidden items, the see-through window) are in Minos its
   orientation or mode asks "Keep these display settings?" and is put back after 15 s unless kept; a thread of Settings' own
   waits for the answer, so the change is put back even when Settings is on the screen that went black. **Identify** has the
   panel show each display's number large in its middle for 3 s. With one display there is no box: its settings show at once,
-  without Disconnect. While a display is scaled above 100 %, **Older programs (X11)** has a switch for how those are drawn: sharply, at
+  without Disconnect. While a display is scaled above 100 %, **Older apps (X11)** has a switch for how those are drawn: sharply, at
   the display's own resolution (as it comes), or enlarged with the desktop, all in their usual size but soft (`stretch = true` in
   xwayland.conf, [COMPOSITOR.md](COMPOSITOR.md)); it holds at once, though a program that is open may have to be
   opened again to get its right size. **Drawing** has a switch for Yggdrasil's own apps: drawn by the processor instead of the graphics
@@ -822,9 +822,9 @@ settings (where it opens, hidden items, the see-through window) are in Minos its
     finds it (`/usr/lib/yggdrasil/device-offers --json`, packages/device-offers, in Agora's package), with Install, and Ask again for the ones answered
     "Don't ask again". Shown only when there is something; nothing is installed without the click.
   - **Mouse:** pointer speed, mouse acceleration (adaptive, or flat as most games want), scroll speed, natural scrolling and
-    which side the main button is on, for every mouse, and under "Each mouse" for one mouse alone (its switch gives it settings
-    of its own, starting from everyone's). Find my mouse moved here from Keyboard. With a touchpad there is also "Three fingers
-    open the start menu" (panel.conf's `start_swipe`, on at first): three fingers up open it, three down close it.
+    which side the main button is on, for every mouse, and under "Individual mice" for one mouse alone (its switch gives it settings
+    of its own, starting from everyone's). Find my mouse moved here from Keyboard. With a touchpad there is also "Open the start menu
+    with three fingers" (panel.conf's `start_swipe`, on at first): three fingers up open it, three down close it.
   - **Keyboard:** repeat delay and rate with a box to try them, **Num Lock at sign-in** (On, the default; Off; Remember, the
     state it was left in; also handed to the login screen, [LOGIN_SCREEN.md](LOGIN_SCREEN.md); `numlock` in `~/.config/yggdrasil/input.conf`, taken when the desktop starts: the compositor sets the
     lock and every keyboard's light, also one plugged in later, and Remember keeps the state in the file `numlock` of the
@@ -833,7 +833,7 @@ settings (where it opens, hidden items, the see-through window) are in Minos its
     at once), and
     "Keyboard and mouse lights off while dimmed", moved here from Power (the same `lights_off` in
     `~/.config/yggdrasil/idle.conf`). Below them Shortcuts, Spelling and languages, and the Color Picker, as before.
-  - **Keyboard > Keys that act as another:** Caps Lock as Ctrl or Esc, for instance, or a key that does nothing. The key is
+  - **Keyboard > Remapped keys:** Caps Lock as Ctrl or Esc, for instance, or a key that does nothing. The key is
     pressed (any but Fn, which most keyboards do not report), and what it acts as is pressed too or chosen from a list. It holds
     at once, for every keyboard, in programs, shortcuts and on the lock screen; the sign-in screen has the keys as they are, and
     so does the on-screen keyboard. Two keys set to act as each other change places. Kept in `input.conf` by the kernel's
@@ -881,7 +881,7 @@ settings (where it opens, hidden items, the see-through window) are in Minos its
     one colour, spectrum, breathing, wave: only those the device has) and its colour. Keyboards and keypads are on the Keyboard
     page, mice and mouse mats on the Mouse page, anything else on Peripherals itself. Every call has a 2-second limit and runs
     off the window's thread; a colour is sent once it has stayed put for 0.4 s; the daemon is never started by asking (a row
-    offers "Start it" when it is installed but not running). `src/razer.rs`.
+    offers "Start" when it is installed but not running). `src/razer.rs`.
   - **Other makers:** a row that opens Solaar (Logitech), ckb-next (Corsair) or Piper when installed, for what the page does not do yet (receivers, macros, button mapping). No lighting app is offered: lighting is set on this page;
     with none of them and no OpenRazer, one line points to Agora > Devices.
   - **Tests:** the OpenRazer client against a made-up daemon on a peer-to-peer D-Bus socket pair (devices, zones and effects
@@ -909,21 +909,21 @@ About only when switched on, have no picture.
 | **Accessibility**: text and pointer size, high contrast, colour filters, zoom, reduce motion, calm mode, mono audio, sticky, slow, bounce and mouse keys. | ![Settings > Accessibility](../assets/screenshots/settings-accessibility.png) |
 | **General**: the page Settings opens on. | ![Settings > General](../assets/screenshots/settings-general.png) |
 | **General > Software Update**: 6 made-up updates, More options (`system.json`). | ![Settings > General > Software Update](../assets/screenshots/settings-software-update.png) |
-| **General > Software Update > Available Updates**: grouped, with versions, sizes and repositories. | ![Settings > Software Update > Available Updates](../assets/screenshots/settings-software-update-available.png) |
-| **General > Software Update > Update History**: pacman's log (made up), one transaction open. | ![Settings > Software Update > Update History](../assets/screenshots/settings-software-update-history.png) |
+| **General > Software Update > Available updates**: grouped, with versions, sizes and repositories. | ![Settings > Software Update > Available updates](../assets/screenshots/settings-software-update-available.png) |
+| **General > Software Update > Update history**: pacman's log (made up), one transaction open. | ![Settings > Software Update > Update history](../assets/screenshots/settings-software-update-history.png) |
 | **General > Storage**: each disk's use (`system.json`'s made-up disks). | ![Settings > General > Storage](../assets/screenshots/settings-storage.png) |
 | **General > Storage > Free up space**: what can go, with its size; an open app is left out (`system.json`'s made-up list). | ![Settings > General > Storage > Free up space](../assets/screenshots/settings-storage-cleanup.png) |
-| **General > Storage > Free up space > Big old files**: each file is ticked on its own. | ![Settings > Free up space, big old files](../assets/screenshots/settings-storage-cleanup-big.png) |
+| **General > Storage > Free up space > Large old files**: each file is ticked on its own. | ![Settings > Free up space, large old files](../assets/screenshots/settings-storage-cleanup-big.png) |
 | **General > Storage > Free up space**, further down: the system files, which ask for the password, and past cleanups. | ![Settings > Free up space, the system files](../assets/screenshots/settings-storage-cleanup-system.png) |
 | **General > Storage > Free up space, Clean up**: the question, with everything that goes. | ![Settings > Free up space, the question](../assets/screenshots/settings-storage-cleanup-ask.png) |
 | **General > Language & Region**: the system's language, a separate region for dates and times. | ![Settings > General > Language & Region](../assets/screenshots/settings-language.png) |
 | **General > Weather** (only with the weather installed): whether it follows this computer's location, the place, the units, official warnings, and the Kp index in the top bar. | ![Settings > General > Weather](../assets/screenshots/settings-weather.png) |
-| **Wi-Fi & Network**: the network in use, Known Networks and Other Networks (`wifi.json`). | ![Settings > Wi-Fi & Network](../assets/screenshots/settings-network.png) |
+| **Wi-Fi & Network**: the network in use, Known networks and Other networks (`wifi.json`). | ![Settings > Wi-Fi & Network](../assets/screenshots/settings-network.png) |
 | **Wi-Fi & Network, further down**: Previously connected networks, Several connections at once, Connect before sign-in. | ![Settings > Wi-Fi & Network, Connect before sign-in](../assets/screenshots/settings-network-before-signin.png) |
 | **Wi-Fi & Network > a network**: the Heimdall group, with the discoverable switch and "This network is", and the switch for updates that wait on untrusted networks (`wifi.json`). | ![Settings > Wi-Fi & Network > Lantern Hall](../assets/screenshots/settings-network-heimdall.png) |
-| **Bluetooth**: My Devices (Connected / Not Connected, an (i) each), Other Devices found nearby, a game controller. | ![Settings > Bluetooth](../assets/screenshots/settings-bluetooth.png) |
+| **Bluetooth**: My devices (Connected / Not connected, an (i) each), Other devices found nearby, a game controller. | ![Settings > Bluetooth](../assets/screenshots/settings-bluetooth.png) |
 | **VPN**: a VPN and a WireGuard connection, Tailscale. | ![Settings > VPN](../assets/screenshots/settings-vpn.png) |
-| **VPN > Add VPN Configuration**: WireGuard from a file or pasted. | ![Settings > VPN > Add VPN Configuration](../assets/screenshots/settings-vpn-add.png) |
+| **VPN > Add VPN configuration**: WireGuard from a file or pasted. | ![Settings > VPN > Add VPN configuration](../assets/screenshots/settings-vpn-add.png) |
 | **Displays**: three displays attached, one disconnected; the arrangement box with the main display (1) selected, its settings below. | ![Settings > Displays](../assets/screenshots/settings-displays.png) |
 | **Displays, a disconnected display selected**: grey and smaller in the box, Connect among its settings. | ![Settings > Displays, a disconnected display](../assets/screenshots/settings-displays-connect.png) |
 | **Displays, one display** (`displays-single.json`): its settings at once, no box, no Disconnect. | ![Settings > Displays, one display](../assets/screenshots/settings-displays-single.png) |
@@ -1048,7 +1048,7 @@ About only when switched on, have no picture.
       copies the leader's curves in when it loads it). Both run at the same percent, each at its own share of its top speed.
       Only a fan that follows nobody can be followed (no chains, no loops), and a pump never follows. A fan with no speed
       signal following curves that go below 35 % gets a warning.
-    - Connected ports the setting leaves alone are listed, with "Control it as a fan".
+    - Connected ports the setting leaves alone are listed, with "Control as a fan".
     - Apply sends the whole setting to `pkexec casefan set -` on stdin (policy `org.yggdrasil.casefan.set`), which cleans it,
       saves it and restarts the service. The page reads `casefan get` every 3 s only while it is open.
 
@@ -1070,8 +1070,8 @@ About only when switched on, have no picture.
     whether KVM is available, the space used (base images, the guests' own changes, evidence), each guest (system, running,
     stopped or held, processors, memory, network, its own changes, owner), the runs and hand-started guests, and the Windows
     licenses (masked).
-  - **Ask for my password for Limbo changes:** the switch (`pkexec limbo settings password on|off`).
-  - **New guests get:** the processors and memory a guest gets when its description names none (0 is Limbo's own, 2 and
+  - **Ask for my password to change Limbo:** the switch (`pkexec limbo settings password on|off`).
+  - **Defaults for new guests:** the processors and memory a guest gets when its description names none (0 is Limbo's own, 2 and
     4096 MB; `pkexec limbo settings defaults CPUS MEMORY_MB`, read from `limbo settings show`'s status; needs a Limbo
     with 37099a0). Not looked at on screen.
   - **Start, Stop, Free space…** on the person's own guests: run as the person; when Limbo answers `password_required` the
@@ -1105,7 +1105,7 @@ About only when switched on, have no picture.
   - **Save a report…**: `pkexec limbo report --since 7d`, with `--plain` (the timeline in plain words, one sentence an event)
     when this Limbo's `limbo report -h` lists it; kept as Markdown in Documents and opened.
   - Quarantine decisions are not here: they are Heimdall's (Security > the monitor's page).
-  - A Limbo from before this protocol is named as such ("older than this page"); one that does not run, or a person not in
+  - A Limbo from before this protocol is named as such ("This version of Limbo is too old for this page"); one that does not run, or a person not in
     `limbo-users`, gets a plain line saying what to do. Read every 5 s only while the page is open.
 - **Processor page** (my design; `src/cpu.rs`): the Processor row's title opens it, like the Graphics
   card's, with its own pop-out window (`--cpu-window`, app id `yggdrasil-cpu`).
@@ -1215,7 +1215,7 @@ Three small pieces turn that into a question:
   remembered and never asked again. "Allow all" puts the app back to any connection. No answer: asked again after a minute.
 - `labyrinth-appnet-ask-agent` (user service) shows each question as a notification with Allow / Allow all / Deny, with the host name
   when a reverse lookup answers quickly.
-- Settings lists "Places you decided about" with Forget (asked again next time). It talks to the service through
+- Settings lists "Your allowed and denied places" with Forget (asked again next time). It talks to the service through
   `/run/labyrinth/appnet-ask.sock`, so changing a decision needs no password; the kernel tells the service whose apps are whose.
 
 Only apps you set to Ask are affected, so the package manager, time sync and Heimdall are never asked about. Known limitations: an
@@ -1231,7 +1231,7 @@ The three pieces are Labyrinth OS's (`packages/tools`, `appnet_ask.rs`, in its r
   that was already running, is not in its slice until restarted. Single-instance apps already running elsewhere (a browser)
   need a full restart.
 - The sandbox does not cover Flatpak apps, which have Flatpak's own: their pages have **Privacy** in its place
-  (`src/flatpak.rs`). "Can see other programs" is there for an app that asks for the session bus or for a way to start programs
+  (`src/flatpak.rs`). "Can see other apps" is there for an app that asks for the session bus or for a way to start programs
   outside its sandbox; any other is told apart in words, as Flatpak hides them from it. "Location" is there on a computer with a
   location service (GeoClue; Labyrinth OS has none): off is a "no" in the portal's list of answers and an override against talking
   to the service directly. Both are Flatpak's own settings in your account (`flatpak override --user`, `flatpak permission-set`),

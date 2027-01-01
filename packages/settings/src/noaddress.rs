@@ -23,11 +23,11 @@ pub fn message(name: &str, err: &str, n: u32) -> String {
     }
     if n >= 2 {
         format!(
-            "Joined “{name}”, but it is not giving out an address. If it is a phone's hotspot, its mobile signal may be too \
-             weak: check the phone's signal (or move it nearer a window), then try again."
+            "Joined “{name}”, but it isn't giving out an address. If it's a phone's hotspot, its mobile signal may be too weak. Check the \
+             phone's signal or move it closer to a window, then try again."
         )
     } else {
-        format!("“{name}” joined but gave no address this time; trying again may work.")
+        format!("Joined “{name}”, but it gave no address this time. Trying again may help.")
     }
 }
 
@@ -62,7 +62,7 @@ mod tests {
         let first = join("Phone", bad).unwrap_err();
         assert!(first.contains("gave no address this time"), "{first}");
         let second = join("Phone", bad).unwrap_err();
-        assert!(second.starts_with("Joined “Phone”, but it is not giving out an address") && second.contains("mobile signal"), "{second}");
+        assert!(second.starts_with("Joined “Phone”, but it isn't giving out an address") && second.contains("mobile signal"), "{second}");
         // another network counts on its own; a join that works starts again
         assert!(join("Cafe", bad).unwrap_err().contains("this time"));
         assert!(join("Phone", || Ok(())).is_ok());

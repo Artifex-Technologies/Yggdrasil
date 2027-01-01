@@ -148,8 +148,8 @@ pub fn parse_held(json: &str) -> Vec<Held> {
 
 /// "release" (it is good) or "confirm" (it is malware) a held file: the monitor's command through pkexec, which asks for the password.
 pub fn held_act(confirm: bool, id: &str) -> Result<(), String> {
-    let i = security().ok_or("there is no security monitor")?;
-    let cmd = i.command(if confirm { "held_confirm" } else { "held_release" }).ok_or("the security monitor cannot do that")?;
+    let i = security().ok_or("There is no security monitor on your computer.")?;
+    let cmd = i.command(if confirm { "held_confirm" } else { "held_release" }).ok_or("The security monitor can't do that.")?;
     let mut args: Vec<&str> = cmd.iter().map(String::as_str).collect();
     args.push(id);
     crate::sys::act("pkexec", &args)
@@ -157,8 +157,8 @@ pub fn held_act(confirm: bool, id: &str) -> Result<(), String> {
 
 /// Puts the approved files back and lifts the lock: the `release` command, through pkexec (it asks for the password).
 pub fn release() -> Result<(), String> {
-    let i = security().ok_or("there is no security monitor")?;
-    let cmd = i.command("release").ok_or("the security monitor has no release command")?;
+    let i = security().ok_or("There is no security monitor on your computer.")?;
+    let cmd = i.command("release").ok_or("The security monitor can't do that.")?;
     let args: Vec<&str> = cmd.iter().map(String::as_str).collect();
     crate::sys::act("pkexec", &args)
 }
@@ -203,8 +203,8 @@ fn run_cmd(i: &Integration, key: &str, extra: &[&str]) -> Option<String> {
 }
 
 fn quarantine_act(op: &str, id: &str) -> Result<(), String> {
-    let i = security().ok_or("there is no security monitor")?;
-    run_cmd(i, "quarantine", &[op, id]).map(|_| ()).ok_or_else(|| format!("could not {op} it"))
+    let i = security().ok_or("There is no security monitor on your computer.")?;
+    run_cmd(i, "quarantine", &[op, id]).map(|_| ()).ok_or_else(|| format!("Couldn't {op} it"))
 }
 
 pub fn quarantine_restore(id: &str) -> Result<(), String> {
@@ -335,7 +335,7 @@ pub fn read_excludes(file: &std::path::Path) -> Excludes {
     let (entries, error) = match std::fs::read(file) {
         Ok(b) => match String::from_utf8(b) {
             Ok(t) => (parse_excludes(&t), None),
-            Err(_) => (vec![], Some("The file is not plain text (UTF-8); fix or remove it by hand".to_string())),
+            Err(_) => (vec![], Some("The file isn't plain text (UTF-8). Fix or remove it manually".to_string())),
         },
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => (vec![], None),
         Err(e) => (vec![], Some(e.to_string())),
@@ -347,13 +347,13 @@ pub fn read_excludes(file: &std::path::Path) -> Excludes {
 pub fn check_exclude(entry: &str) -> Result<String, String> {
     let e = entry.trim();
     if e.is_empty() {
-        return Err("Type a folder, a file or a pattern such as *.iso".into());
+        return Err("Enter a folder, a file, or a pattern such as *.iso".into());
     }
     if e.starts_with('#') {
-        return Err("A line starting with # is a comment, not an entry".into());
+        return Err("An entry can't start with #".into());
     }
     if e.chars().any(char::is_control) {
-        return Err("An entry is one line of text".into());
+        return Err("An entry must be a single line of text".into());
     }
     Ok(e.to_string())
 }
@@ -386,7 +386,7 @@ pub fn change_excludes(file: &std::path::Path, f: impl FnOnce(&str) -> String) -
         return Err("not with a fixture".into());
     }
     let text = match std::fs::read(file) {
-        Ok(b) => String::from_utf8(b).map_err(|_| "the file is not plain text (UTF-8)".to_string())?,
+        Ok(b) => String::from_utf8(b).map_err(|_| "The file isn't plain text (UTF-8).".to_string())?,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
         Err(e) => return Err(e.to_string()),
     };
@@ -415,19 +415,19 @@ pub struct ScanReport {
 pub fn parse_scan(stdout: &str, stderr: &str, code: i32) -> ScanReport {
     let infected = stdout.lines().filter_map(|l| l.strip_prefix("INFECTED ")).map(|s| s.to_string()).collect();
     let summary = stdout.lines().rev().find(|l| l.starts_with("scanned ")).unwrap_or("").to_string();
-    let error = if code == 2 { stderr.lines().next().unwrap_or("The scan could not run.").to_string() } else { String::new() };
+    let error = if code == 2 { stderr.lines().next().unwrap_or("Couldn't run the scan.").to_string() } else { String::new() };
     ScanReport { infected, summary, error }
 }
 
 /// Scans a folder with the monitor's scan command (the folder is its last argument). Runs as the user, so it can read the user's own files.
 pub fn scan_folder(folder: &str) -> ScanReport {
     let Some(cmd) = security().and_then(|i| i.command("scan")) else {
-        return ScanReport { error: "there is no scanner".into(), ..Default::default() };
+        return ScanReport { error: "There is no scanner on your computer.".into(), ..Default::default() };
     };
     let out = std::process::Command::new(&cmd[0]).args(&cmd[1..]).arg(folder).stdin(std::process::Stdio::null()).output();
     match out {
         Ok(o) => parse_scan(&String::from_utf8_lossy(&o.stdout), &String::from_utf8_lossy(&o.stderr), o.status.code().unwrap_or(2)),
-        Err(e) => ScanReport { error: format!("the scanner could not start: {e}"), ..Default::default() },
+        Err(e) => ScanReport { error: format!("Couldn't start the scanner: {e}"), ..Default::default() },
     }
 }
 
@@ -591,8 +591,8 @@ pub struct LogEntry {
 /// terminal only, and PAM says nothing of it (C sudo, on installs from before sudo-rs, logs both). Of several wrong passwords
 /// in one try PAM may log only the first.
 pub const SUDO_LOG_LIMITS: &str =
-    "Wrong passwords and lockouts are recorded. Someone who may not use sudo, or not for that command, can be \
-     refused without a record, so such a try may not show here. Several wrong passwords in one go can show as one.";
+    "Wrong passwords and lockouts are recorded. Someone who may not use sudo, or not for that command, can be refused without a record, so \
+     that attempt may not appear here. Several wrong passwords in a row can appear as one.";
 
 /// The account locked by pam_faillock and whether that is now ("Consecutive login failures for user ada account temporarily
 /// locked") or an earlier lock met again ("User ada is temporarily locked out due to 3 consecutive failed login attempts").
@@ -655,7 +655,7 @@ fn parse_sudo(messages: &[SudoLine]) -> Vec<LogEntry> {
                 out.push(LogEntry { time, title: "Wrong password".into(), detail: format!("sudo, user {user}"), failed: true });
             } else if let Some((user, now)) = faillock(msg).filter(|_| msg.starts_with("pam_faillock(")) {
                 if locked.insert(pid, time).is_none_or(|t| time - t > SAME_TRY) {
-                    let title = if now { "Locked for a while after wrong passwords" } else { "Tried while locked after wrong passwords" };
+                    let title = if now { "Temporarily locked after wrong passwords" } else { "Attempt while locked after wrong passwords" };
                     out.push(LogEntry { time, title: title.into(), detail: format!("sudo, user {user}"), failed: true });
                 }
             }
@@ -709,7 +709,7 @@ pub fn parse_failed_logins(journal: &str) -> Vec<LogEntry> {
         let place = match prog {
             "yggdrasil-lock" | "kscreenlocker_greet" => "Lock screen",
             "sddm-helper" | "sddm-helper-start" | "login" => "Login screen",
-            "polkit-agent-helper-1" | "yggdrasil-polkit" => "Administrator question",
+            "polkit-agent-helper-1" | "yggdrasil-polkit" => "Administrator prompt",
             "sshd" => "SSH",
             other => other,
         };
@@ -875,8 +875,8 @@ mod log_tests {
             read,
             [
                 (6, "/usr/bin/id -u", "ada as bob", false),
-                (5, "Tried while locked after wrong passwords", "sudo, user ada", true),
-                (4, "Locked for a while after wrong passwords", "sudo, user ada", true),
+                (5, "Attempt while locked after wrong passwords", "sudo, user ada", true),
+                (4, "Temporarily locked after wrong passwords", "sudo, user ada", true),
                 (4, "Wrong password", "sudo, user ada", true),
                 (3, "Wrong password", "sudo, user ada", true),
                 (2, "/usr/bin/id -u", "ada as root", false),

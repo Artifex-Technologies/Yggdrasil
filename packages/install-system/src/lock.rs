@@ -73,9 +73,8 @@ pub fn holder(path: &str) -> Option<Option<u32>> {
 pub fn already_running(pid: Option<u32>) -> String {
     let who = pid.map(|p| format!(" (process {p})")).unwrap_or_default();
     format!(
-        "another install is already running{who}, perhaps from an installer window that was closed: wait until it has finished, \
-         then start the installer again (restarting the computer stops it, and leaves the disk half-written); nothing was changed \
-         by this one"
+        "another installation is already running{who}, possibly from an installer window that was closed. Wait for it to finish, then \
+         open the installer again (restarting your computer stops it and leaves the disk half-written). This one didn't change anything"
     )
 }
 
@@ -117,8 +116,8 @@ mod tests {
     #[test]
     fn the_refusal_in_words() {
         let said = already_running(Some(4242));
-        assert!(said.starts_with("another install is already running (process 4242)"), "{said}");
-        assert!(said.contains("wait until it has finished") && said.ends_with("nothing was changed by this one"));
-        assert!(already_running(None).starts_with("another install is already running, perhaps"));
+        assert!(said.starts_with("another installation is already running (process 4242)"), "{said}");
+        assert!(said.contains("Wait for it to finish") && said.ends_with("This one didn't change anything"));
+        assert!(already_running(None).starts_with("another installation is already running, possibly"));
     }
 }

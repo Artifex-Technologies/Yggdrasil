@@ -234,7 +234,7 @@ pub fn load() -> State {
 
 pub fn set_default(name: &str) -> Result<(), String> {
     if !valid_queue(name) {
-        return Err("not a printer name".into());
+        return Err("That isn't a valid printer name.".into());
     }
     act("lpoptions", &["-d", name])
 }
@@ -242,21 +242,21 @@ pub fn set_default(name: &str) -> Result<(), String> {
 pub fn set_option(name: &str, key: &str, value: &str) -> Result<(), String> {
     let plain = |s: &str| !s.is_empty() && s.chars().all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c));
     if !valid_queue(name) || !plain(key) || !plain(value) {
-        return Err("not a printer setting".into());
+        return Err("That isn't a valid printer setting.".into());
     }
     act("lpoptions", &["-p", name, "-o", &format!("{key}={value}")])
 }
 
 pub fn test_page(name: &str) -> Result<(), String> {
     if !valid_queue(name) {
-        return Err("not a printer name".into());
+        return Err("That isn't a valid printer name.".into());
     }
     act("lp", &["-d", name, "-t", "Test page", "/usr/share/cups/data/testprint"])
 }
 
 pub fn cancel(job: &str) -> Result<(), String> {
     if !job.chars().all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c)) {
-        return Err("not a job".into());
+        return Err("That isn't a valid print job.".into());
     }
     act("cancel", &[job])
 }
@@ -264,14 +264,14 @@ pub fn cancel(job: &str) -> Result<(), String> {
 /// Adds a printer found on the network as a driverless (IPP Everywhere) queue: no driver to choose.
 pub fn add(shown: &str, uri: &str) -> Result<(), String> {
     if !(uri.starts_with("ipp://") || uri.starts_with("ipps://")) || uri.chars().any(|c| c.is_whitespace() || c == '\'' || c == '"') {
-        return Err("not a printer address".into());
+        return Err("That isn't a valid printer address.".into());
     }
     act("pkexec", &["lpadmin", "-p", &queue_name(shown), "-E", "-v", uri, "-m", "everywhere"])
 }
 
 pub fn remove(name: &str) -> Result<(), String> {
     if !valid_queue(name) {
-        return Err("not a printer name".into());
+        return Err("That isn't a valid printer name.".into());
     }
     act("pkexec", &["lpadmin", "-x", name])
 }

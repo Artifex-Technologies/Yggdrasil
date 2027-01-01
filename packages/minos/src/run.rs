@@ -32,16 +32,16 @@ fn on_path(program: &str) -> bool {
 /// Starts `file` in a terminal, in its own folder.
 pub fn run_in_terminal(file: &Path) -> Result<(), String> {
     if !runnable(file) {
-        return Err("it is not marked as runnable".into());
+        return Err("it isn't marked as executable".into());
     }
-    let cmd = command(file, std::env::var("TERMINAL").ok().as_deref(), &on_path).ok_or("no terminal program is installed")?;
+    let cmd = command(file, std::env::var("TERMINAL").ok().as_deref(), &on_path).ok_or("no terminal app is installed")?;
     let dir = file.parent().unwrap_or(Path::new("/"));
     std::process::Command::new(&cmd[0])
         .args(&cmd[1..])
         .current_dir(dir)
         .spawn()
         .map(|_| ())
-        .map_err(|e| format!("could not start {}: {e}", cmd[0]))
+        .map_err(|e| format!("couldn't start {}: {e}", cmd[0]))
 }
 
 /// Installs a package from the distribution's repositories in a terminal, where pacman asks for the password and shows what it
@@ -50,8 +50,8 @@ pub fn install_in_terminal(package: &str) -> Result<(), String> {
     if package.is_empty() || !package.chars().all(|c| c.is_ascii_alphanumeric() || "-_.+".contains(c)) {
         return Err("not a package name".into());
     }
-    let cmd = install_command(package, std::env::var("TERMINAL").ok().as_deref(), &on_path).ok_or("no terminal program is installed")?;
-    std::process::Command::new(&cmd[0]).args(&cmd[1..]).spawn().map(|_| ()).map_err(|e| format!("could not start {}: {e}", cmd[0]))
+    let cmd = install_command(package, std::env::var("TERMINAL").ok().as_deref(), &on_path).ok_or("no terminal app is installed")?;
+    std::process::Command::new(&cmd[0]).args(&cmd[1..]).spawn().map(|_| ()).map_err(|e| format!("couldn't start {}: {e}", cmd[0]))
 }
 
 /// `sudo pacman -S --needed PACKAGE` in a terminal (the same list and `$TERMINAL` as `command`); the name is an argument, never

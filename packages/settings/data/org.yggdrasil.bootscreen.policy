@@ -3,7 +3,7 @@
 <policyconfig>
   <vendor>Yggdrasil</vendor>
   <action id="org.yggdrasil.bootscreen.set">
-    <description>Change what shows while the computer starts</description>
+    <description>Change what you see while your computer starts</description>
     <message>Authentication is required to change the boot screen</message>
     <defaults>
       <allow_any>no</allow_any>

@@ -59,14 +59,14 @@ impl Ever {
     /// The record in `homes` (/home); nothing where there is none yet. What is not a line of it is left out.
     pub fn read(homes: &Path) -> Result<Ever, String> {
         let path = homes.join(NAME);
-        let wrong = |why: &str| format!("{path:?}, which says what numbers were given before, {why}");
+        let wrong = |why: &str| format!("{path:?}, which lists the account numbers used before, {why}");
         let file = std::fs::OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(&path);
         let mut bytes = vec![];
         match file {
-            Ok(file) if !file.metadata().is_ok_and(|m| m.is_file()) => return Err(wrong("is not a plain file")),
-            Ok(mut file) => _ = file.read_to_end(&mut bytes).map_err(|e| wrong(&format!("cannot be read ({e})")))?,
+            Ok(file) if !file.metadata().is_ok_and(|m| m.is_file()) => return Err(wrong("isn't a regular file")),
+            Ok(mut file) => _ = file.read_to_end(&mut bytes).map_err(|e| wrong(&format!("couldn't be read ({e})")))?,
             Err(e) if e.kind() == ErrorKind::NotFound => {}
-            Err(e) => return Err(wrong(&format!("cannot be read ({e})"))),
+            Err(e) => return Err(wrong(&format!("couldn't be read ({e})"))),
         }
         let mut ever = Ever::default();
         for line in String::from_utf8_lossy(&bytes).lines() {
@@ -375,10 +375,10 @@ mod tests {
         assert_eq!(ever.options(1003, ["", ""], ""), options([296608, 300000]));
         std::fs::remove_file(&file).unwrap();
         symlink("/etc/passwd", &file).unwrap();
-        assert!(Ever::read(&h.0).unwrap_err().contains("cannot be read"));
+        assert!(Ever::read(&h.0).unwrap_err().contains("couldn't be read"));
         std::fs::remove_file(&file).unwrap();
         std::fs::create_dir(&file).unwrap();
-        assert!(Ever::read(&h.0).unwrap_err().ends_with("is not a plain file"));
+        assert!(Ever::read(&h.0).unwrap_err().ends_with("isn't a regular file"));
         assert!(ever.write(&h.0).is_err());
     }
 }

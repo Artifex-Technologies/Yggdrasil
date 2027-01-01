@@ -2515,7 +2515,7 @@ impl State {
             // nothing to hear in a conversation: listen once more quietly, and end it after two in a row
             self.conv_misses += 1;
             if self.conv_misses >= 2 {
-                self.conversation_faded("I stopped listening: I could not make out what was said.");
+                self.conversation_faded("Stopped listening because your words weren't clear.");
             } else {
                 self.vad_mode = true;
                 self.begin_listening();
@@ -2603,7 +2603,7 @@ impl State {
         self.end_conversation();
         let name = assistant::name();
         let body =
-            format!("{why} Tap {} to pick up again.", crate::assistant::get().map(|a| a.shortcut()).unwrap_or_else(|| "Super+S".into()));
+            format!("{why} Press {} to continue.", crate::assistant::get().map(|a| a.shortcut()).unwrap_or_else(|| "Super+S".into()));
         started::start(
             Command::new("notify-send").args(["-a", name, "-i", "audio-input-microphone", name, &body]).stdin(std::process::Stdio::null()),
         );
@@ -2701,7 +2701,7 @@ impl State {
         if mode == Some(voicewave::Mode::Listening) && self.vad_mode {
             match self.vad.feed(raw, dt.as_millis() as u32) {
                 convo::Event::EndOfSpeech => self.send_recording(),
-                convo::Event::GaveUp => self.conversation_faded("I stopped listening: it was quiet for a while."),
+                convo::Event::GaveUp => self.conversation_faded("Stopped listening because it was quiet for a while."),
                 _ => {}
             }
         }
@@ -9021,7 +9021,7 @@ fn main() {
                 }
                 match r {
                     Ok(t) if !t.is_empty() => st.voice_answer(&t),
-                    Ok(_) => st.voice_failed(&format!("{} had nothing to say.", assistant::name())),
+                    Ok(_) => st.voice_failed(&format!("No answer from {}.", assistant::name())),
                     Err(e) => st.voice_failed(&e),
                 }
                 st.dirty = true;
@@ -9621,7 +9621,7 @@ impl State {
                 }
                 self.rec_since = None;
                 self.voice_failed(
-                    "No microphone could be recorded. Check that one is plugged in and not muted, and that this app may use it.",
+                    "Couldn't record from the microphone. Make sure one is plugged in and not muted, and that this app is allowed to use it.",
                 );
             } else if !self.vad_mode && since.elapsed().as_secs() >= 90 {
                 // a held question no longer than 90 s: past that the key-up was missed, so what was said is sent rather than recorded for ever

@@ -120,15 +120,15 @@ fn py_max(stock: &Json) -> Result<i64, String> {
 /// The multipliers asked for, as 8 numbers; Err when they are not usable.
 pub fn check_ratios(ratios: &[Json], stock: &Json) -> Result<Vec<i64>, CheckErr> {
     if ratios.len() != 8 || !ratios.iter().all(|r| r.int().is_some()) {
-        return Err(CheckErr::Value("eight multipliers, for 1 to 8 busy cores".into()));
+        return Err(CheckErr::Value("enter eight multipliers, for 1 to 8 active cores".into()));
     }
     let r: Vec<i64> = ratios.iter().filter_map(Json::int).collect();
     let top = (py_max(stock).map_err(CheckErr::Type)?.saturating_add(RATIO_HEADROOM)).min(60);
     if r.iter().any(|x| !(RATIO_FLOOR..=top).contains(x)) {
-        return Err(CheckErr::Value(format!("multipliers go from {RATIO_FLOOR} to {top} on this processor")));
+        return Err(CheckErr::Value(format!("multipliers must be from {RATIO_FLOOR} to {top} on this processor")));
     }
     if r.windows(2).any(|w| w[1] > w[0]) {
-        return Err(CheckErr::Value("a multiplier for more busy cores may not be higher than the one for fewer".into()));
+        return Err(CheckErr::Value("a multiplier for more active cores can't be higher than the one for fewer".into()));
     }
     Ok(r)
 }
@@ -158,14 +158,14 @@ pub fn check_gpu(v: &Json) -> Result<GpuVals, String> {
     let Some(o) = v.obj() else { return Err("core, mem and cap".into()) };
     let zero = Json::Int(0);
     let core = o.get("core").unwrap_or(&zero).int_or_bool().filter(|c| (GPU_CORE.0..=GPU_CORE.1).contains(c));
-    let Some(core) = core else { return Err(format!("the core offset goes from {} to {} MHz", GPU_CORE.0, GPU_CORE.1)) };
+    let Some(core) = core else { return Err(format!("the core offset must be from {} to {} MHz", GPU_CORE.0, GPU_CORE.1)) };
     let mem = o.get("mem").unwrap_or(&zero).int_or_bool().filter(|m| (GPU_MEM.0..=GPU_MEM.1).contains(m));
-    let Some(mem) = mem else { return Err(format!("the memory offset goes from {} to {} MHz", GPU_MEM.0, GPU_MEM.1)) };
+    let Some(mem) = mem else { return Err(format!("the memory offset must be from {} to {} MHz", GPU_MEM.0, GPU_MEM.1)) };
     let cap = match o.at("cap") {
         Json::Null => None,
         c => match c.int_or_bool().filter(|c| (300..=3000).contains(c)) {
             Some(c) => Some(c),
-            None => return Err("the clock cap is 300-3000 MHz, or none".into()),
+            None => return Err("the clock cap must be 300-3000 MHz, or none".into()),
         },
     };
     Ok(GpuVals { core, mem, cap })
@@ -495,7 +495,7 @@ impl<'a> Tune<'a> {
         }
         self.ctx.remove(&self.state("tuned"))?;
         let since = t.get("since").map(Json::py_str).unwrap_or_else(|| "?".into());
-        let why = format!("The computer did not shut down cleanly while tuned (from {since}), so this start uses the defaults");
+        let why = format!("Your computer didn't shut down cleanly while tuned (from {since}), so this start uses the defaults");
         self.set_status(vec![("cpu_off", why.as_str().into()), ("gpu_off", why.as_str().into()), ("trial", Json::Null)])?;
         self.log(&why);
         Ok(true)
@@ -568,8 +568,9 @@ impl<'a> Tune<'a> {
             return Ok(false);
         }
         let shown: String = py::strip(line).chars().take(120).collect();
-        let why =
-            format!("The graphics driver reported an error while the card's clocks were tuned ({shown}); they are back at the defaults");
+        let why = format!(
+            "The graphics driver reported an error while the card's clocks were tuned ({shown}), so the clocks were reset to the defaults"
+        );
         let _ = self.hw.apply_gpu(self, &GPU_DEFAULT);
         let mut rest = trial.obj().cloned().unwrap_or_default();
         rest.remove("gpu");
@@ -678,7 +679,10 @@ impl<'a> Tune<'a> {
             };
             let (_, programmable) = self.hw.platform(self)?;
             if !programmable {
-                return Ok(fail("this processor's turbo multipliers cannot be changed (a locked processor, or the BIOS)", 2));
+                return Ok(fail(
+                    "this processor's turbo multipliers can't be changed (the processor is locked, or the BIOS locks them)",
+                    2,
+                ));
             }
             (Obj::new().with("ratios", ints_json(&ratios)).into(), Either::Cpu(ratios))
         } else {
@@ -705,7 +709,7 @@ impl<'a> Tune<'a> {
         };
         if let Err(e) = applied {
             self.cmd_undo(what)?;
-            return Ok(fail(&format!("could not apply it ({e}); put back"), 1));
+            return Ok(fail(&format!("couldn't apply the values ({e}), so the previous ones were restored"), 1));
         }
         self.log(&format!("trying {what}: {}", value.repr()));
         self.hw.publish(self, None, None)?;
@@ -763,7 +767,7 @@ impl<'a> Tune<'a> {
         trial.remove(what);
         self.set_status(vec![("trial", if trial.is_empty() { Json::Null } else { trial.into() })])?;
         if let Err(e) = self.apply_kept(what, None) {
-            return Ok(fail(&format!("could not put it back ({e})"), 1));
+            return Ok(fail(&format!("couldn't restore the previous values ({e})"), 1));
         }
         self.refresh_mark()?;
         self.log(&format!("undid the {what} trial"));
@@ -783,7 +787,7 @@ impl<'a> Tune<'a> {
         trial.remove(what);
         self.set_status(vec![("trial", if trial.is_empty() { Json::Null } else { trial.into() }), (&format!("{what}_off"), Json::Null)])?;
         if let Err(e) = self.apply_kept(what, None) {
-            return Ok(fail(&format!("could not put the defaults back ({e})"), 1));
+            return Ok(fail(&format!("couldn't restore the defaults ({e})"), 1));
         }
         self.refresh_mark()?;
         self.log(&format!("{what} back to the defaults"));
@@ -800,7 +804,7 @@ impl<'a> Tune<'a> {
         self.refresh_mark()?;
         for what in ["cpu", "gpu"] {
             if let Err(e) = self.apply_kept(what, Some(&c)) {
-                return Ok(fail(&format!("could not apply the kept {what} values ({e})"), 1));
+                return Ok(fail(&format!("couldn't apply the saved {what} values ({e})"), 1));
             }
         }
         self.log("tuning switched on again by the owner");
@@ -824,7 +828,7 @@ impl<'a> Tune<'a> {
                     } else if py::isdigit(v) && (POWER_W.0..=POWER_W.1).contains(&py::int(v).unwrap_or(-1)) {
                         p.set(k, py::int(v).unwrap_or(0).into());
                     } else {
-                        return Err(SetErr::Value(format!("{k} is {}-{} W or default", POWER_W.0, POWER_W.1)));
+                        return Err(SetErr::Value(format!("{k} must be {}-{} W or default", POWER_W.0, POWER_W.1)));
                     }
                 }
                 let s = self.stock();
@@ -834,7 +838,7 @@ impl<'a> Tune<'a> {
                 if pl1.truthy() && pl2.truthy() {
                     match (json_number(&pl1), json_number(&pl2)) {
                         (Some(a), Some(b)) if b < a => {
-                            return Err(SetErr::Value("the short-term limit may not be below the long-term one".into()))
+                            return Err(SetErr::Value("the short-term limit can't be lower than the long-term one".into()))
                         }
                         (Some(_), Some(_)) => {}
                         _ => {
@@ -863,7 +867,7 @@ impl<'a> Tune<'a> {
             Ok(()) => {}
             Err(SetErr::Usage) => return Ok(fail("set power pl1=W pl2=W, or set turbo on|off", 2)),
             Err(SetErr::Value(e)) => return Ok(fail(&e, 2)),
-            Err(SetErr::Os(e)) => return Ok(fail(&format!("the processor refused it ({e}): the BIOS may lock it"), 1)),
+            Err(SetErr::Os(e)) => return Ok(fail(&format!("the processor rejected it ({e}). The BIOS may lock it"), 1)),
             Err(SetErr::Crash(e)) => return Err(Crash(e)),
         }
         self.log(&format!("set {what}: {}", py::repr_list(args)));

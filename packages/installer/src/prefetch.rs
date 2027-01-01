@@ -33,11 +33,11 @@ impl Status {
     pub fn line(&self) -> String {
         match self {
             Status::Idle => String::new(),
-            Status::Fetching(_, 0) => "Getting ready: working out what to download…".into(),
+            Status::Fetching(_, 0) => "Getting ready: checking what to download…".into(),
             Status::Fetching(k, n) => format!("Getting ready: {k} of {n} packages downloaded"),
             Status::Done(0) => "Getting ready: nothing to download".into(),
             Status::Done(n) => format!("Getting ready: all {n} packages downloaded"),
-            Status::NotDone(why) => format!("Getting ready stopped ({why}); the install downloads as usual"),
+            Status::NotDone(why) => format!("Getting ready stopped ({why}). The remaining packages are downloaded during installation"),
         }
     }
 }
@@ -148,7 +148,7 @@ impl Prefetch {
                     Err(TryRecvError::Disconnected) => {
                         // it has gone: stopped, finished or failed
                         if matches!(self.status, Status::Fetching(..)) {
-                            self.status = Status::NotDone("it stopped part way".into());
+                            self.status = Status::NotDone("it stopped partway through".into());
                         }
                         self.running = None;
                         break;
@@ -285,7 +285,7 @@ mod tests {
         assert_eq!(Status::Idle.line(), "");
         assert_eq!(Status::Fetching(3, 7).line(), "Getting ready: 3 of 7 packages downloaded");
         assert_eq!(Status::Done(0).line(), "Getting ready: nothing to download");
-        assert!(Status::NotDone("no room".into()).line().ends_with("the install downloads as usual"));
+        assert!(Status::NotDone("no room".into()).line().ends_with("The remaining packages are downloaded during installation"));
         // an OS that does not ask for it: nothing ever starts
         let mut p = Prefetch::new(None, |_, _, _| panic!("never started"), Default::default());
         p.tick(true, "{}", Instant::now() + SETTLE * 10);
@@ -307,7 +307,8 @@ mod tests {
         until(&mut p, true, "{}", &mut now, |p| p.running.is_none() && matches!(p.status, Status::NotDone(_)));
         assert_eq!(
             p.status.line(),
-            "Getting ready stopped (the installer stopped (exit status: 1): error: failed to synchronize all databases); the install downloads as usual"
+            "Getting ready stopped (the installer stopped (exit status: 1): error: failed to synchronize all databases). The remaining \
+             packages are downloaded during installation"
         );
         let text = log.lock().unwrap().text();
         for line in [

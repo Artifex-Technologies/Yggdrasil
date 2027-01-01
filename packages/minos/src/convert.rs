@@ -262,8 +262,8 @@ impl Done {
         }
         match self.failed.as_slice() {
             [] => {}
-            [(name, why)] => parts.push(format!("{name} could not be converted: {why}")),
-            [(name, why), ..] => parts.push(format!("{} could not be converted, {name}: {why}", files(self.failed.len()))),
+            [(name, why)] => parts.push(format!("Couldn't convert {name}: {why}")),
+            [(name, why), ..] => parts.push(format!("Couldn't convert {}. {name}: {why}", files(self.failed.len()))),
         }
         parts.extend(self.notes.iter().cloned());
         parts.join(". ")
@@ -301,12 +301,12 @@ pub fn run(spec: &Spec, prog: &Progress, drive: Arc<dyn Drive>) -> Done {
             match one(file, spec.to, prog, &drive, &mut on) {
                 Ok(new) => {
                     done.made.push(new.at);
-                    new.note.into_iter().for_each(|n| done.note(format!("{n} not in the {}", spec.to.name())));
+                    new.note.into_iter().for_each(|n| done.note(format!("{n} {}", spec.to.name())));
                     match new.unwritten {
                         None => FileState::Done,
                         Some(why) if why == fileops::UNWRITTEN => {
                             done.stopped = true;
-                            done.note(format!("The last one is {}", fileops::EJECT_FIRST));
+                            done.note(format!("The last one {}", fileops::EJECT_FIRST));
                             FileState::Unwritten
                         }
                         Some(why) => {
@@ -373,7 +373,7 @@ fn one(file: &Path, to: To, prog: &Progress, drive: &Arc<dyn Drive>, on: &mut dy
     fileops::refuse_trash(dir).map_err(failed)?;
     let was = std::fs::metadata(file).map_err(failed)?;
     if !was.is_file() {
-        return Err("It is not a file".into());
+        return Err("It isn't a file".into());
     }
     let name = format!("{}.{}", file.file_stem().unwrap_or_default().to_string_lossy(), to.endings()[0]);
     // (a name that the drive cannot have comes out now, and not when all the work is done)
@@ -385,10 +385,10 @@ fn one(file: &Path, to: To, prog: &Progress, drive: &Arc<dyn Drive>, on: &mut dy
         Some(Kind::Picture) if to != To::Mp4 => (picture(&source, to, &stage.0, prog)?, None),
         Some(Kind::Letter | Kind::Table | Kind::Slides) => (document(&source, to, &stage.0, prog)?, None),
         Some(_) => media(&source, to, &stage.0, prog, on)?,
-        None => return Err("It is of no kind that can be converted".into()),
+        None => return Err("This type of file can't be converted".into()),
     };
     if !std::fs::symlink_metadata(&new).is_ok_and(|m| m.is_file() && m.len() > 0) {
-        return Err("Nothing came out of it".into());
+        return Err("No file was created".into());
     }
     // (whoever cannot read the original cannot read this one; a drive without rights of its own refuses, and has none to give)
     let mode = std::os::unix::fs::PermissionsExt::mode(&was.permissions()) & 0o666 | 0o600;
@@ -452,7 +452,7 @@ fn work(mut c: Command, prog: &Progress, on: &mut dyn FnMut(&str)) -> Result<(),
         });
     }
     let program = c.get_program().to_string_lossy().into_owned();
-    let mut child = c.spawn().map_err(|e| format!("{program} could not be started: {}", fileops::reason(&e)))?;
+    let mut child = c.spawn().map_err(|e| format!("Couldn't start {program}: {}", fileops::reason(&e)))?;
     let (out, mut err) = (child.stdout.take().expect("piped"), child.stderr.take().expect("piped"));
     let (tell, lines) = channel();
     std::thread::spawn(move || {
@@ -497,21 +497,21 @@ fn work(mut c: Command, prog: &Progress, on: &mut dyn FnMut(&str)) -> Result<(),
     Err(plain(&said))
 }
 
-const UNREAD: &str = "LibreOffice could not read it. It may be damaged, or ask for a password";
+const UNREAD: &str = "LibreOffice couldn't read it. It might be damaged or need a password";
 
 /// What a program said when it failed, for a person.
 fn plain(said: &str) -> String {
     if said.contains("No space left on device") {
-        return "There is no room for it on the disk".into();
+        return "There isn't enough space on the disk".into();
     }
     if said.contains("source file could not be loaded") {
         return UNREAD.into();
     }
     let damaged = ["Invalid data found", "moov atom not found", "could not find codec parameters", "End of file"];
     if damaged.iter().any(|d| said.contains(d)) {
-        return "It is damaged, or not what its ending says".into();
+        return "It's damaged, or its contents don't match its extension".into();
     }
-    let last = said.lines().rev().map(str::trim).find(|l| !l.is_empty()).unwrap_or("the program that converts it failed");
+    let last = said.lines().rev().map(str::trim).find(|l| !l.is_empty()).unwrap_or("the conversion failed");
     // ("[libx264 @ 0x55d0c8] ..." and the name in the box say nothing to anybody)
     let last = last.strip_prefix('[').and_then(|l| l.split_once("] ")).map_or(last, |(_, l)| l);
     let last = match last.strip_prefix("/in/source.") {
@@ -639,7 +639,7 @@ const GIF: f64 = 60.0;
 /// bright here, and what is brighter, up to 1000, is pressed into the rest.
 const DARKER: &str = "zscale=t=linear:npl=203,format=gbrpf32le,zscale=p=bt709,tonemap=tonemap=mobius:param=0.3:desat=0:peak=4.93,\
                       zscale=t=bt709:m=bt709:r=tv";
-const LEFT_OUT: &str = "Its subtitles are pictures, which are";
+const LEFT_OUT: &str = "Its subtitles are images, so they aren't in the";
 
 /// ffmpeg's arguments between the source and the new file, and what the new one has not. What fits already is taken over as it is: that
 /// is quick, and loses nothing.
@@ -669,7 +669,7 @@ fn arguments(p: &Probe, to: To, from: &str) -> Result<(Vec<OsString>, Option<&'s
         }
     };
     if matches!(to, To::Mp3 | To::M4a | To::Opus | To::Flac | To::Wav) {
-        let t = p.sound.first().ok_or("There is no sound in it")?;
+        let t = p.sound.first().ok_or("It has no sound")?;
         put(format!("-map 0:{}", t.index));
         put(sound(0, t, to));
         let cover = p.cover.as_ref().filter(|c| matches!(to, To::Mp3 | To::M4a | To::Flac) && ["mjpeg", "png"].contains(&&*c.codec));
@@ -682,13 +682,13 @@ fn arguments(p: &Probe, to: To, from: &str) -> Result<(Vec<OsString>, Option<&'s
         }
         return Ok((a, None));
     }
-    let film = p.film.as_ref().ok_or("There is no film in it")?;
+    let film = p.film.as_ref().ok_or("It has no video")?;
     let bright = ["smpte2084", "arib-std-b67"].contains(&&*film.transfer);
     let looks = |rest: &str| if bright { format!("{DARKER},{rest}") } else { rest.into() };
     put(format!("-map 0:{}", film.index));
     if to == To::Gif {
         if p.seconds > GIF {
-            return Err("It is longer than a minute, which is too much for a GIF".into());
+            return Err("It's longer than a minute, which is too long for a GIF".into());
         }
         let small = "scale=w='min(640,iw)':h='min(640,ih)':force_original_aspect_ratio=decrease:force_divisible_by=2:flags=lanczos";
         put(format!("-vf {}", looks(&format!("fps=12,{small},format=yuv420p,split[a][b];[a]palettegen[p];[b][p]paletteuse"))));
@@ -839,8 +839,8 @@ mod tests {
         assert!(said(&p, To::Wav, "mp3").contains("pcm_s16le") && said(&p, To::Flac, "mp3").contains("s16"));
         p.seconds = 61.0;
         assert!(arguments(&p, To::Gif, "mp4").unwrap_err().contains("longer than a minute"));
-        assert_eq!(arguments(&Probe::default(), To::Mp3, "mp4").unwrap_err(), "There is no sound in it");
-        assert_eq!(arguments(&Probe::default(), To::Mp4, "gif").unwrap_err(), "There is no film in it");
+        assert_eq!(arguments(&Probe::default(), To::Mp3, "mp4").unwrap_err(), "It has no sound");
+        assert_eq!(arguments(&Probe::default(), To::Mp4, "gif").unwrap_err(), "It has no video");
     }
 
     #[test]
@@ -848,12 +848,12 @@ mod tests {
         for (what, want) in [
             (
                 "[mov @ 0x55] moov atom not found\n/in/source.mp4: Invalid data found when processing input\n",
-                "It is damaged, or not what its ending says",
+                "It's damaged, or its contents don't match its extension",
             ),
-            ("av_interleaved_write_frame(): No space left on device", "There is no room for it on the disk"),
+            ("av_interleaved_write_frame(): No space left on device", "There isn't enough space on the disk"),
             ("one\n[libx264 @ 0x55d0] it does not fit\n\n", "it does not fit"),
             ("/in/source.mkv: Permission denied", "Permission denied"),
-            ("", "the program that converts it failed"),
+            ("", "the conversion failed"),
         ] {
             assert_eq!(plain(what), want);
         }
@@ -938,8 +938,8 @@ mod tests {
         let done = run(&spec, &prog, Arc::new(Drives));
         assert_eq!(done.made, [d.join("own.mp3")]);
         assert_eq!(std::fs::metadata(&done.made[0]).unwrap().permissions().mode() & 0o777, 0o600);
-        let why = "It is damaged, or not what its ending says";
-        assert_eq!(done.said(&spec), format!("Converted 1 file to MP3. 1 file already MP3. bad.wav could not be converted: {why}"));
+        let why = "It's damaged, or its contents don't match its extension";
+        assert_eq!(done.said(&spec), format!("Converted 1 file to MP3. 1 file already MP3. Couldn't convert bad.wav: {why}"));
         let log = prog.log.lock().unwrap();
         assert_eq!((log.failures, log.same, log.waiting_now()), (1, 1, 0));
         assert_eq!(names(&d), ["bad.wav", "own.mp3", "own.wav", "there.mp3"]);

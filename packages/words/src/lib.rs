@@ -282,7 +282,7 @@ fn run(mut c: Command, img: GrayImage, go_on: &mut dyn FnMut(Duration) -> bool) 
     let mut wanted = || since.elapsed() < LONGEST && go_on(since.elapsed());
     let text = loop {
         match told.recv_timeout(OFTEN) {
-            Ok(text) if text.len() as u64 > MOST_SAID => break Err("it has more text than a picture can have"),
+            Ok(text) if text.len() as u64 > MOST_SAID => break Err("it returned more text than a picture can hold"),
             Ok(text) => break Ok(text),
             Err(RecvTimeoutError::Timeout) if wanted() => {}
             Err(_) => break Err(TOO_LONG),
@@ -399,7 +399,7 @@ pub fn find(mut img: GrayImage, languages: &str, go_on: &(dyn Fn() -> bool + Syn
     let all: Vec<Result<Vec<Word>, String>> = std::thread::scope(|s| {
         let one = &one;
         let running: Vec<_> = sizes(&img).into_iter().map(|by| s.spawn(move || one(by))).collect();
-        running.into_iter().map(|r| r.join().unwrap_or_else(|_| Err("the reading broke off".into()))).collect()
+        running.into_iter().map(|r| r.join().unwrap_or_else(|_| Err("it stopped partway through".into()))).collect()
     });
     best(all)
 }

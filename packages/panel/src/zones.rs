@@ -493,7 +493,7 @@ pub fn paint(pix: &mut Pixmap, scale: f32, s: &Session, fonts: &Fonts, dark: boo
         }
     }
     paint::fill_rounded(pix, cx * scale, cy * scale, cw * scale, ch * scale, 16.0 * scale, bg);
-    let title = if s.mode == Mode::Drag { "Drop on a zone" } else { "Pick a zone (Esc to cancel)" };
+    let title = if s.mode == Mode::Drag { "Drop on a zone" } else { "Choose a zone (Esc to cancel)" };
     paint::draw_text(pix, &fonts.bold, 12.5 * scale, (cx + PAD) * scale, (cy + PAD + 7.0) * scale, text, title);
     let mut hits = vec![];
     for (li, l) in s.layouts.iter().enumerate() {

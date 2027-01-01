@@ -22,7 +22,7 @@ keeps **one word list** that all your apps share.
 - **Shared by the computer:** `/var/lib/yggdrasil/spell/global.txt`. A word gets there when **two accounts offer it, or an
   administrator approves it** (`src/global.rs`):
   - Each account offers the words it added itself (spell.conf `share = yes`, the default; Settings > Keyboard > Spelling and
-    languages > Offer my words) to `/var/lib/yggdrasil/spell/offered/<uid>.txt`. That folder is like /tmp: anyone may create
+    languages > Offer your words) to `/var/lib/yggdrasil/spell/offered/<uid>.txt`. That folder is like /tmp: anyone may create
     their own file, nobody else can list or read it, and a file counts only for the account that owns it.
   - Only plain words are offered: letters, with an apostrophe or hyphen inside, 2 to 40 of them. Never digits, links, addresses,
     or a long run with no vowel (a password typed into the wrong box).
@@ -36,7 +36,7 @@ keeps **one word list** that all your apps share.
   - Shared words reach every app's list like a word pack that is on, and never join an account's own list.
 
 - **Correct as you type** (`yggdrasil-autocorrect`, off unless switched on: Settings > Keyboard > Spelling and languages >
-  Correct as I type, which enables the user service). An input method (Wayland's `zwp_input_method_v2`) that never takes the
+  Correct as you type, which enables the user service). An input method (Wayland's `zwp_input_method_v2`) that never takes the
   keyboard: apps that take part in text input (GTK, Qt, Firefox, Chromium; Electron apps with `--enable-wayland-ime`) share
   the text around the cursor with it.
   - When a word has just been finished (a space or punctuation typed after it), it is replaced only when the fix is all but
@@ -67,7 +67,7 @@ yggdrasil-spell global shared | pending | merge | approve WORD... | deny WORD...
 Still open:
 
 - Electron apps take part in autocorrect only when started with `--enable-wayland-ime`. A switch under "Correct
-  as I type" (and `yggdrasil-spell electron on|off|status`) writes it into `~/.config/electron-flags.conf` (apps on Arch's
+  as you type" (and `yggdrasil-spell electron on|off|status`) writes it into `~/.config/electron-flags.conf` (apps on Arch's
   electron, Obsidian among them) and `code-flags.conf` (VS Code), marked as Yggdrasil's; off takes out only that line. Off by
   default: with some Electron versions the flag has caused doubled or lost keys. Not tried with VS Code and Obsidian here.
 

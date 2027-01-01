@@ -12,7 +12,7 @@ use crate::join::{object, DEVICE, NM, NM_PATH, WIFI, WIRELESS};
 
 /// Asks every Wi-Fi adapter on the system bus to scan; how many took the request.
 pub fn request() -> Result<usize, String> {
-    let bus = Connection::system().map_err(|e| format!("NetworkManager could not be reached: {e}"))?;
+    let bus = Connection::system().map_err(|e| format!("Couldn't reach NetworkManager: {e}"))?;
     request_on(&bus)
 }
 

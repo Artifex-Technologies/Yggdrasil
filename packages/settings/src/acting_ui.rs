@@ -12,7 +12,7 @@ use yggdrasil_wm::nextkeys::{Heard, NextKeys};
 use crate::theme::Palette;
 use crate::{sys, ui};
 
-const NOT_HEARD: &str = "The desktop did not say which key it was. Try again, after the next sign-in if it has just been updated";
+const NOT_HEARD: &str = "Couldn't tell which key you pressed. Try again. If the desktop was just updated, log out and back in first";
 
 type Acting = BTreeMap<u32, u32>;
 
@@ -116,7 +116,7 @@ impl State {
         let asked = self.ask.as_ref().map(|a| [a.key, a.other]).unwrap_or_default();
         self.learn(now.iter().flat_map(|(k, o)| [*k, *o]).chain(asked.into_iter().flatten()));
         let mut new = None;
-        ui::group(ui, pal, Some("Keys that act as another"), |ui| {
+        ui::group(ui, pal, Some("Remapped keys"), |ui| {
             for (i, (key, other)) in now.iter().enumerate() {
                 let name = self.name(*key);
                 let does = if *other == NOTHING { "Does nothing".into() } else { format!("Acts as {}", self.name(*other)) };
@@ -128,7 +128,7 @@ impl State {
                     }
                 });
             }
-            let words = "Caps Lock as Ctrl, for instance, or a key that does nothing";
+            let words = "For example, make Caps Lock act as Ctrl, or make a key do nothing";
             ui::row(ui, pal, now.is_empty(), "Change a key", Some(words), |ui| {
                 if ui::quiet(ui, pal, "Choose…").clicked() {
                     let mut a = Ask::default();
@@ -177,12 +177,12 @@ impl State {
                 .widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, true, format!("Acts as: {text}")));
             let words = match (ask.failed, listens) {
                 (true, _) => NOT_HEARD,
-                (_, Some(_)) => "Any key counts, Esc too, but most keyboards do not report Fn",
-                _ => "In every program, on the lock screen and in shortcuts. The sign-in screen has the keys as they are",
+                (_, Some(_)) => "Any key works, including Esc, but most keyboards don't report Fn",
+                _ => "Applies in every app, on the lock screen, and in shortcuts, but not on the login screen",
             };
             ui.add(egui::Label::new(RichText::new(words).color(pal.dim)).wrap());
             let other = (listens != Some(Which::Other) && ask.key.is_some()).then(|| smallwin::aside("Press the other key", Press::Other));
-            let change = smallwin::main("Change it", Press::Change).on(ask.done().is_some());
+            let change = smallwin::main("Change", Press::Change).on(ask.done().is_some());
             match smallwin::answers(ui, pal, other.into_iter().chain([smallwin::quiet("Cancel", Press::Cancel), change])) {
                 Some(Press::Other) => ask.listen(ctx, Which::Other),
                 Some(Press::Change) => new = ask.done().map(|(key, other)| with(now, key, other)),

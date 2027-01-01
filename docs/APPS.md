@@ -1,7 +1,7 @@
 # Built-in apps
 
-The apps that come with Yggdrasil, each in the same egui look (packages/yggdrasil-ui). Apps offered in Agora are not here: the
-operating system's catalog lists them. Every picture is a 1920×1080 desktop with made-up data (an example account, computer,
+The apps that come with Yggdrasil, each in the same egui look (packages/yggdrasil-ui). Apps offered in Agora aren't listed here: they're
+in the operating system's catalog. Every picture is a 1920×1080 desktop with made-up data (an example account, computer,
 files and numbers); how they are made: [SCREENSHOTS.md](SCREENSHOTS.md). Each app's keys: [SHORTCUTS.md](SHORTCUTS.md).
 
 A file, a disk and a download have the same size everywhere: counted in steps of 1024 as Windows does, so a disk sold as 1 TB has
@@ -17,10 +17,10 @@ security monitor) appear only when it provides them. Every page with a picture: 
 
 ## Minos, the file manager
 
-Tabs, places, details with chosen columns, colored tags, a preview pane, queued copies and moves, and cloud drives. It is also
-every program's open and save dialog (through the portal). Right-click > Remove hidden info and Scrub location sounds write a cleaned
-copy beside a file, and Convert to one in another format, without sending it anywhere. A drive that cannot be ejected says which
-programs still use it, and can show or end them. Keys and menus: [keys/minos.md](keys/minos.md).
+Tabs, places, details with chosen columns, colored tags, a preview pane, queued copies and moves, and cloud drives. It's also
+every app's open and save dialog (through the portal). Right-click > Remove hidden info and Scrub location sounds write a cleaned
+copy beside a file, and Convert to one in another format, without sending it anywhere. If a drive can't be ejected, Minos lists the
+apps that are still using it, and you can show or end them. Keys and menus: [keys/minos.md](keys/minos.md).
 
 ![Minos: tabs, places, details](../assets/screenshots/minos-explorer.png)
 
@@ -55,7 +55,7 @@ A Markdown file formatted, and the same file as its source after Ctrl + E:
 
 ## Calculator
 
-A standard calculator with a history that turns scientific when the window is widened: [keys/calculator.md](keys/calculator.md).
+A basic calculator with a history. Widen the window for a scientific calculator: [keys/calculator.md](keys/calculator.md).
 
 ![The calculator](../assets/screenshots/calculator.png)
 
@@ -65,8 +65,8 @@ In a wider window it has the scientific keys and the history beside them.
 
 ## Task Manager
 
-Ctrl + Shift + Esc: the whole computer in live tiles over the list of programs (beside a card, integrated
-graphics are iGPU), the chosen program beside it, network and GPU columns, Efficiency mode, a Performance page for every graphics card, every program's connections and open ports, what was busy earlier (a record that is off until you switch it on), startup apps, users, details and services: [packages/taskmanager](../packages/taskmanager/README.md).
+Ctrl + Shift + Esc: the whole computer in live tiles above the list of apps (beside a card, integrated
+graphics are iGPU), the selected app beside it, network and GPU columns, Efficiency mode, a Performance page for every graphics card, every app's connections and open ports, what was busy earlier (a record that's off until you turn it on), startup apps, users, details, and services: [packages/taskmanager](../packages/taskmanager/README.md).
 
 ![The Task Manager: Performance, a graphics card's page](../assets/screenshots/taskmanager.png)
 
@@ -82,8 +82,8 @@ graphics are iGPU), the chosen program beside it, network and GPU columns, Effic
 
 ## Event Viewer
 
-The System, Application, Security and Setup logs, the kernel's messages and a log for each desktop program and service, with
-levels, filters, an entry's details, live tail and export; and Problems, each error and crash of the last 30 days once, with what is
+The System, Application, Security, and Setup logs, the kernel's messages, and a log for each desktop app and service, with
+levels, filters, an entry's details, live updates, and export; and Problems, which lists each error and crash from the last 30 days once and shows what's
 new since the last update: [packages/events](../packages/events/README.md).
 
 ![The Event Viewer: Problems (made-up entries)](../assets/screenshots/events-problems.png)
@@ -120,8 +120,8 @@ Installs the operating system from its live medium; every page with a picture: [
 
 ## Other built-in apps
 
-- **Video Player** (`yggdrasil-player`): videos and music, played with VLC's engine (libVLC); it looks nothing up online. A sound file
-  shows its title, artist and album in the place of the picture. A title too long for the top bar scrolls slowly (it stops
+- **Video Player** (`yggdrasil-player`): videos and music, played with VLC's engine (libVLC). It doesn't look anything up online. A sound file
+  shows its title, artist, and album in place of the picture. A title too long for the top bar scrolls slowly (it stops
   under the pointer; with reduce motion it ends in "…" and its tooltip has the whole title). Keys:
   [keys/player.md](keys/player.md).
   ![Video Player, paused](../assets/screenshots/player.png)
@@ -134,18 +134,18 @@ Installs the operating system from its live medium; every page with a picture: [
   ![The words of a sign in a picture, some of them chosen](../assets/screenshots/pictures-text.png)
 - **Clipboard** (`yggdrasil-clipboard`, Win + V): clipboard history and snippets: [keys/clipboard.md](keys/clipboard.md).
   ![The clipboard history](../assets/screenshots/clipboard.png)
-- **Colour picker** (`yggdrasil-colorpicker`, Win + Shift + C): pick a colour anywhere on the screen and copy it:
+- **Color Picker** (`yggdrasil-colorpicker`, Win + Shift + C): pick a color anywhere on the screen and copy it:
   [keys/colorpicker.md](keys/colorpicker.md).
-  ![The colour picker over a picture, the pixels under the pointer enlarged](../assets/screenshots/colour-picker.png)
-- **Screen Ruler** (`yggdrasil-colorpicker --ruler`, Win + Ctrl + Shift + M): how wide and high something on the screen is, in
-  pixels: point at it, or drag from corner to corner; a click copies the size:
+  ![The Color Picker over a picture, the pixels under the pointer enlarged](../assets/screenshots/colour-picker.png)
+- **Screen Ruler** (`yggdrasil-colorpicker --ruler`, Win + Ctrl + Shift + M): measures how wide and tall something on the screen is, in
+  pixels. Point at it, or drag from corner to corner, then click to copy the size:
   [keys/colorpicker.md](keys/colorpicker.md#screen-ruler).
   ![Screen Ruler over the calculator, its lines running to the edges of a button](../assets/screenshots/screen-ruler.png)
-- **Text from the screen** (`yggdrasil-shot --text`, Win + Shift + T): mark an area or click a window, and the words in it are
-  copied. It needs "Text recognition" from Agora; nothing leaves the computer:
+- **Text from the screen** (`yggdrasil-shot --text`, Win + Shift + T): select an area or click a window to copy the words in it.
+  It needs "Text recognition" from Agora, and nothing leaves your computer:
   [keys/lock-and-login.md](keys/lock-and-login.md).
 - **Password box** (`yggdrasil-polkit`): administrator actions, Wi-Fi and VPN passwords, Bluetooth pairing, and the box of a
-  restart that waits for an update. It says what asks and wants only the password. The round i opens the details, with the command
+  restart that waits for an update. It says what's asking and needs only your password. The round i opens the details, with the command
   that will run. What was typed for another window as the box opened does not land in it: its field takes keys once none came for
   0.7 seconds, and says so. Escape and Deny (Cancel, for a network or a device) work at once. The dock, the taskbar and the window
   switcher show the box with the lock that is in it, in the accent and with every icon pack.

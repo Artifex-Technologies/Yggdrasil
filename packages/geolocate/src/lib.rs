@@ -50,7 +50,7 @@ pub fn round2(x: f64) -> f64 {
 
 /// beaconDB's answer: {"location": {"lat", "lng"}, "accuracy", "fallback": "ipf"} or {"error": {...}}, rounded.
 pub fn parse_answer(text: &str) -> Result<Place, String> {
-    let v: serde_json::Value = serde_json::from_str(text).map_err(|_| "beaconDB gave an answer that is not JSON".to_string())?;
+    let v: serde_json::Value = serde_json::from_str(text).map_err(|_| "beaconDB didn't send a valid answer".to_string())?;
     if let Some(m) = v["error"]["message"].as_str() {
         return Err(format!("beaconDB: {m}"));
     }
@@ -58,7 +58,7 @@ pub fn parse_answer(text: &str) -> Result<Place, String> {
         (Some(lat), Some(lon)) if (-90.0..=90.0).contains(&lat) && (-180.0..=180.0).contains(&lon) => {
             Ok(Place { lat: round2(lat), lon: round2(lon) })
         }
-        _ => Err("beaconDB did not know where this IP address is".into()),
+        _ => Err("beaconDB doesn't know where this IP address is".into()),
     }
 }
 
@@ -135,7 +135,7 @@ fn locate_with(vpn: impl FnOnce() -> Option<String>, url: &str, user_agent: &str
         .header("User-Agent", user_agent)
         .header("Content-Type", "application/json")
         .send(REQUEST_BODY.as_bytes())
-        .map_err(|e| Error::Failed(format!("beaconDB could not be reached: {e}")))?;
+        .map_err(|e| Error::Failed(format!("couldn't reach beaconDB: {e}")))?;
     let text = resp.body_mut().read_to_string().map_err(|e| Error::Failed(e.to_string()))?;
     parse_answer(&text).map_err(Error::Failed)
 }

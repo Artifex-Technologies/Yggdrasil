@@ -275,11 +275,11 @@ fn own_folders(file: &Path, home: &Path) -> (OwnFolders, Option<(PathBuf, String
     let (named, why) = match std::fs::read(file) {
         Ok(text) => {
             let (named, odd) = user_dirs(&text, home);
-            (named, odd.map(|line| format!("line {line} is not understood")))
+            (named, odd.map(|line| format!("line {line} isn't valid")))
         }
         // it may be on a drive that is not there now
         Err(e) if matches!(e.raw_os_error(), Some(libc::ENOENT | libc::ELOOP)) && dangling() => {
-            (Vec::new(), Some("a link on the way to it leads nowhere".into()))
+            (Vec::new(), Some("a link in its path is broken".into()))
         }
         Err(e) if e.kind() == io::ErrorKind::NotFound => (Vec::new(), None),
         Err(e) => (Vec::new(), Some(why(&e))),
@@ -357,14 +357,14 @@ const SETTINGS: [&str; 4] = ["pip.conf", "config.json", "init.lua", "paru.conf"]
 /// The second guard, whatever the paths say: what is in a folder that is to be emptied, beside a cache. Looked at down to two
 /// folders deep, by the names alone.
 fn beside_a_cache(dir: &Dir, deep: u32) -> Option<&'static str> {
-    const UNREAD: Option<&str> = Some("a folder in it may not be read, so there may be more than a cache in it");
+    const UNREAD: Option<&str> = Some("a folder in it can't be read, so it may contain more than a cache");
     let settings: &[&str] = if deep == 0 { &SETTINGS } else { &[] };
     for name in PROFILE.iter().chain(settings) {
         match dir.meta(OsStr::new(name)) {
             // a folder of that name is none of these
             Ok(m) if m.folder => {}
-            Ok(_) if settings.contains(name) => return Some("it holds settings, not only a cache"),
-            Ok(_) => return Some("it holds a browser profile, not only a cache"),
+            Ok(_) if settings.contains(name) => return Some("it contains settings, not just a cache"),
+            Ok(_) => return Some("it contains a browser profile, not just a cache"),
             Err(e) if e.kind() == io::ErrorKind::NotFound => {}
             Err(_) => return UNREAD,
         }
@@ -630,7 +630,7 @@ impl<'a> Home<'a> {
         let remote = remote_now(&at.home);
         let held = |(p, what): &(PathBuf, Holds)| Held { path: resolved(p), way: way::way(p, &remote), what: *what };
         home.held = at.held.iter().map(held).collect();
-        home.no_cache = home.cache_holds().map(|what| home.also(&at.cache, "it is the cache folder, but ", what));
+        home.no_cache = home.cache_holds().map(|what| home.also(&at.cache, "it's the cache folder, but ", what));
         Ok(home)
     }
 
@@ -651,7 +651,7 @@ impl<'a> Home<'a> {
         let other = folder.strip_prefix(resolved(&self.at.home)).is_ok_and(|rel| rel != Path::new(".cache"));
         let (folder, file) = (self.short(&folder), self.short(file));
         other.then(|| {
-            format!("{folder} is left alone: your own files may be in it, as {file}, which says where they are, cannot be read ({why})")
+            format!("{folder} was skipped: your own files may be in it. {file}, which lists where they are, couldn't be read ({why})")
         })
     }
 
@@ -665,7 +665,7 @@ impl<'a> Home<'a> {
     }
 
     fn also(&self, folder: &Path, role: &str, what: Holds) -> String {
-        format!("{} is left alone: {role}it also holds {}", self.short(&resolved(folder)), what.words())
+        format!("{} was skipped: {role}it also contains {}", self.short(&resolved(folder)), what.words())
     }
 
     /// Why a folder is not only the cache it is listed as: the first guard, by where it is. (For the person's cache folder as a
@@ -681,9 +681,9 @@ impl<'a> Home<'a> {
         let usual = [".config", ".local/share"].iter().any(|u| resolved(&f.set) == resolved(&self.at.home).join(u));
         let own = |what| what == Holds::Own;
         let (role, what) = match f.base {
-            Base::Cache if f.set != self.at.cache => ("it is the cache folder, but ", self.holds(&f.set, |_| true)),
-            Base::Config if !usual => ("it is the settings folder, but ", self.holds(&f.set, own)),
-            Base::Data if !usual => ("it is the folder for apps' data, but ", self.holds(&f.set, own)),
+            Base::Cache if f.set != self.at.cache => ("it's the cache folder, but ", self.holds(&f.set, |_| true)),
+            Base::Config if !usual => ("it's the settings folder, but ", self.holds(&f.set, own)),
+            Base::Data if !usual => ("it's the folder for apps' data, but ", self.holds(&f.set, own)),
             _ => ("", None),
         };
         let set = what.map(|what| self.also(&f.set, role, what));
@@ -703,7 +703,7 @@ impl<'a> Home<'a> {
             // a cache folder that is elsewhere as a whole is named once, not for each app
             let whole = path.ancestors().find(|p| [&self.at.cache, &self.at.config, &self.at.data].iter().any(|b| b == p));
             let named = whole.filter(|b| rel(b).is_none()).unwrap_or(path);
-            format!("{} is left alone: it is not a folder inside your home folder", self.short(named))
+            format!("{} was skipped: it isn't a folder inside your home folder", self.short(named))
         })
     }
 
@@ -715,7 +715,7 @@ impl<'a> Home<'a> {
         let bad = |e: &io::Error| e.kind() != io::ErrorKind::NotFound;
         let first = way.into_iter().find_map(|p| self.dir.open(p).err().filter(bad).map(|e| (p, e)));
         let (at, reason) = first.as_ref().map_or((rel, e), |(p, e)| (*p, e));
-        format!("~/{} is left alone: {}", at.display(), why(reason))
+        format!("~/{} was skipped: {}", at.display(), why(reason))
     }
 
     /// The folder at `path`. None when it is not there, or refused (noted).
@@ -745,7 +745,7 @@ impl<'a> Home<'a> {
             Some(line) if resolved(&f.path).starts_with(resolved(&self.at.cache)) => Err(line.clone()),
             _ => self.reach(&f.path).and_then(|dir| {
                 let Some(dir) = dir else { return Ok(None) };
-                let beside = || Some(format!("{} is left alone: {}", self.short(&f.path), beside_a_cache(&dir, 0)?));
+                let beside = || Some(format!("{} was skipped: {}", self.short(&f.path), beside_a_cache(&dir, 0)?));
                 self.mixed(f).or_else(beside).map_or(Ok(Some(dir)), Err)
             }),
         };
@@ -812,7 +812,7 @@ impl<'a> Home<'a> {
                 if let (None, Some((file, why))) = (&self.at.downloads, &self.at.unread) {
                     let file = self.short(file);
                     self.refused
-                        .insert(format!("Old downloads are not looked for: {file}, which says where they are, cannot be read ({why})"));
+                        .insert(format!("Old downloads weren't checked: {file}, which lists where they are, couldn't be read ({why})"));
                 }
                 let Some(path) = self.at.downloads.clone() else { return Ok(items) };
                 let dir = self.folder(&path);
@@ -830,7 +830,7 @@ impl<'a> Home<'a> {
                 let (starters, used) = (Starters::look(self.at, &remote_now(&self.at.home)), InUse::look(pc.proc));
                 if let Some((path, why)) = &starters.unread {
                     let line = format!(
-                        "Build folders are not looked for: {} may start a program in one, but cannot be read ({why})",
+                        "Build folders weren't checked: {} may start a program in one, but it couldn't be read ({why})",
                         self.short(path)
                     );
                     self.refused.insert(line);
@@ -865,7 +865,7 @@ impl<'a> Home<'a> {
                 // what another list has is not told again
                 let told = |t: &Thing| big.contains(&t.path()) || self.is_old_download(t) || used.has(&self.homes(), &t.path());
                 for Twice { copy, stays } in all.into_iter().filter(|t| !told(&t.copy)) {
-                    let note = format!("The same as {}, which stays", plain(&stays.path().to_string_lossy()));
+                    let note = format!("Same as {}, which is kept", plain(&stays.path().to_string_lossy()));
                     items.push(Item { note, twin: Some((stays.path(), stays.meta)), ..self.file(&copy) });
                 }
             }
@@ -926,10 +926,10 @@ impl Home<'_> {
             return Ok(Err(CHANGED.into()));
         }
         if starters.start_from(at, name, dir.meta(name).ok().map(|m| m.id)) {
-            return Ok(Err("a menu entry, a link, a script or a service starts something from it, so it stays".into()));
+            return Ok(Err("a menu entry, link, script, or service starts something from it, so it was kept".into()));
         }
         if used.has(&self.homes(), &at.join(name)) {
-            return Ok(Err("a program that runs now uses it, so it stays".into()));
+            return Ok(Err("a running app is using it, so it was kept".into()));
         }
         let fits = |(_, sum): &(Meta, Tally)| !sum.partial && now - sum.newest >= BUILD_DAYS * 86_400;
         Ok(measure(&dir, name, &HashSet::new(), go)?.filter(fits).ok_or_else(|| CHANGED.into()))
@@ -984,7 +984,7 @@ pub fn count(at: &Places, pc: &Computer, stop: &Stop, tell: &dyn Fn(Told)) {
     let mut home = match Home::open(at) {
         Ok(h) => h,
         Err(e) => {
-            let line = format!("{} cannot be opened: {}", at.home.display(), why(&e));
+            let line = format!("Couldn't open {}: {}", at.home.display(), why(&e));
             return tell(Told::Found(Found { kind: Kind::Caches, items: Vec::new(), refused: vec![line] }));
         }
     };
@@ -1039,7 +1039,7 @@ impl Outcome {
     }
 }
 
-const CHANGED: &str = "it changed since it was shown, so it stays";
+const CHANGED: &str = "it changed after it was shown, so it was kept";
 
 /// Removes what was chosen (items a [`count`] told of) and says how it went, kind by kind. Each folder is opened and looked at
 /// again, whether an app runs is looked at again just before its cache goes, and an item that is not what was counted any more
@@ -1140,8 +1140,10 @@ fn clean_builds(
 ) {
     let (starters, used) = (Starters::look(home.at, &remote_now(&home.at.home)), InUse::look(pc.proc));
     if let Some((path, why)) = &starters.unread {
-        return o
-            .fail(format!("{} may start a program in a build folder, but cannot be read ({why}), so all of them stay", home.short(path)));
+        return o.fail(format!(
+            "{} may start a program in a build folder, but it couldn't be read ({why}), so all of them were kept",
+            home.short(path)
+        ));
     }
     for item in items {
         let (at, Some(name)) = (item.at(), Path::new(&item.id).file_name()) else { continue };
@@ -1168,9 +1170,11 @@ fn clean_builds(
 /// Why a file could not go to the trash.
 fn not_trashed(e: &io::Error) -> String {
     match e.raw_os_error() {
-        Some(libc::EXDEV) => "its folder and the trash are in separate parts of the drive (such as btrfs subvolumes), so it stays".into(),
+        Some(libc::EXDEV) => {
+            "its folder and the trash are in separate parts of the drive (such as btrfs subvolumes), so it was kept".into()
+        }
         Some(libc::ENOSPC | libc::EDQUOT) => {
-            "the drive is full, and the trash needs a little room to note where it was. Empty the trash or clear a cache first".into()
+            "the drive is full, and the trash needs a little space to record where it was. Empty the trash or clear a cache first".into()
         }
         _ => why(e),
     }
@@ -1181,7 +1185,7 @@ fn trash_of(home: &Home) -> Result<Bin, String> {
     let trash = home.at.trash();
     home.below(&trash).and_then(|rel| {
         let made = home.dir.make(rel).and_then(Bin::make);
-        made.map_err(|e| format!("The trash cannot be used, so nothing was moved to it. {}", home.refusal(rel, &e)))
+        made.map_err(|e| format!("Couldn't use the trash, so nothing was moved to it. {}", home.refusal(rel, &e)))
     })
 }
 
@@ -1213,9 +1217,9 @@ fn trash_files(
             Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
             Err(e) => Err(e),
             Ok(now) if !item.seen.is_some_and(|was| still(&now, &was)) => Err(io::Error::other(CHANGED)),
-            Ok(_) if used.has(&home.homes(), path) => Err(io::Error::other("a program that runs now has it open, so it stays")),
+            Ok(_) if used.has(&home.homes(), path) => Err(io::Error::other("a running app has it open, so it was kept")),
             Ok(_) if item.twin.as_ref().is_some_and(|(p, was)| !is(p).is_ok_and(|now| still(&now, was))) => {
-                Err(io::Error::other("the other one with this content changed or is gone, so it stays"))
+                Err(io::Error::other("the other copy changed or is gone, so it was kept"))
             }
             Ok(now) => folder(item.at()).and_then(|from| {
                 bin.put(&from, path.file_name().unwrap_or_default(), &home.at.home.join(path))?;

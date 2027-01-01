@@ -89,7 +89,7 @@ fn run_question(cmd: &[String], question: &str) -> Result<(String, String), Stri
             // SAFETY: a signal to the process group it leads
             unsafe { libc::kill(-(child.id() as i32), libc::SIGKILL) };
             let _ = child.wait();
-            return Err("no answer within three minutes".into());
+            return Err("there was no answer within three minutes".into());
         }
         std::thread::sleep(Duration::from_millis(250));
     }
@@ -109,7 +109,7 @@ fn ask(p: &Proxy, a: &Assistant, exe: &str, signal: &str) -> zbus::Result<()> {
     let shown = notify(p, &notice::looking_notice(program, a), 0).unwrap_or(0);
     let text = match run_question(&a.question, &notice::question(program, signal, a)) {
         Ok((out, err)) => notice::answer_text(&out, &err, &a.name),
-        Err(e) => format!("{} could not look: {e}", a.name),
+        Err(e) => format!("{} couldn't look into it: {e}", a.name),
     };
     notify(p, &notice::answer_notice(program, a, &text), shown)?;
     Ok(())

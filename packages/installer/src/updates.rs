@@ -125,7 +125,7 @@ impl Updates {
 
     /// The Summary's quiet line; empty: nothing to say.
     pub fn line(&self) -> String {
-        const IN: &str = "The updates are installed already";
+        const IN: &str = "The updates are already installed";
         match &self.state {
             State::Fetching { packages, of, bytes, of_bytes } if self.in_system && packages < of => {
                 let (bytes, of_bytes) = (human_size(*bytes), human_size(*of_bytes));
@@ -133,13 +133,13 @@ impl Updates {
             }
             _ if self.in_system => IN.into(),
             State::None | State::Installed => String::new(),
-            State::Fetching { of: 0, .. } => "Updates: working out what to download…".into(),
-            State::Fetching { packages, of, .. } if packages == of => "Updates: all downloaded, checking them…".into(),
+            State::Fetching { of: 0, .. } => "Updates: checking what to download…".into(),
+            State::Fetching { packages, of, .. } if packages == of => "Updates: all downloaded, now checking them…".into(),
             State::Fetching { packages, of, bytes, of_bytes } => {
                 format!("Updates: {packages} of {of} packages downloaded ({} of {})", human_size(*bytes), human_size(*of_bytes))
             }
-            State::Ready => "The updates are downloaded: they go in with the install".into(),
-            State::Off(why) => format!("Without updates ({why}): get them after the first start"),
+            State::Ready => "The updates are downloaded and will be installed with the system".into(),
+            State::Off(why) => format!("Without updates ({why}). You can get them after the first start"),
         }
     }
 
@@ -147,16 +147,16 @@ impl Updates {
     pub fn left(&mut self, now: Instant) -> String {
         let State::Fetching { packages, of, bytes, of_bytes } = self.state else { return String::new() };
         if of == 0 {
-            return "What there is to download is still being worked out.".into();
+            return "The installer is still checking what to download.".into();
         }
         if packages == of {
-            return "All of them are downloaded and are being checked.".into();
+            return "They're all downloaded and are being checked now.".into();
         }
         while self.seen.len() > 1 && now.duration_since(self.seen[1].0) >= LOOK_BACK {
             self.seen.pop_front();
         }
         let left = of_bytes.saturating_sub(bytes);
-        let what = format!("{} of {} are still to be downloaded", human_size(left), human_size(of_bytes));
+        let what = format!("{} of {} left to download", human_size(left), human_size(of_bytes));
         match self.seen.front().and_then(|(at, from)| time_left(now.duration_since(*at), bytes.saturating_sub(*from), left)) {
             Some(time) => format!("{what}{time}."),
             None => format!("{what}."),
@@ -166,11 +166,11 @@ impl Updates {
     /// The Done page's line, unless the install program's own notes say it.
     pub fn done_line(&self) -> Option<String> {
         match &self.state {
-            _ if self.in_system => Some("The updates that came out since this medium was made are installed, too.".into()),
+            _ if self.in_system => Some("Updates released since this installer was made are installed, too.".into()),
             _ if self.left_out => {
-                Some("The updates that came out since this medium was made are not installed: get them after the first start.".into())
+                Some("Updates released since this installer was made aren't installed. You can get them after the first start.".into())
             }
-            State::Off(why) => Some(format!("Installed without updates ({why}): get them after the first start.")),
+            State::Off(why) => Some(format!("Installed without updates ({why}). You can get them after the first start.")),
             _ => None,
         }
     }
@@ -183,7 +183,7 @@ fn time_left(over: Duration, got: u64, left: u64) -> Option<String> {
         return None;
     }
     if got == 0 {
-        return Some(", and nothing has come in for half a minute".into());
+        return Some(", and nothing has been downloaded for half a minute".into());
     }
     let minutes = left as f64 / (got as f64 / over.as_secs_f64()) / 60.0;
     let time = match minutes {
@@ -192,7 +192,7 @@ fn time_left(over: Duration, got: u64, left: u64) -> Option<String> {
         m if m < 90.0 => format!("about {} minutes", m.round()),
         m => format!("about {} hours", (m / 60.0).round()),
     };
-    Some(format!(", {time} at the speed of the last half minute"))
+    Some(format!(", {time} at the current speed"))
 }
 
 #[cfg(test)]
@@ -220,22 +220,25 @@ mod tests {
         let start = Instant::now();
         let at = |s: u64| start + Duration::from_secs(s);
         u.heard(State::Fetching { packages: 0, of: 0, bytes: 0, of_bytes: 0 }, at(0));
-        assert!(u.missing() && u.left(at(0)).contains("worked out") && u.share() == 0.0);
+        assert!(u.missing() && u.left(at(0)).contains("checking what to download") && u.share() == 0.0);
         u.heard(fetching(0, 0), at(1));
-        assert_eq!(u.left(at(2)), "710 MB of 710 MB are still to be downloaded.", "too early to tell");
+        assert_eq!(u.left(at(2)), "710 MB of 710 MB left to download.", "too early to tell");
         // a fast start, then 1 MB a second
         u.heard(fetching(10, 300_000_000), at(5));
         for s in 1..=40 {
             u.heard(fetching(10, 300_000_000 + s * 1_000_000), at(5 + s));
         }
-        assert_eq!(u.left(at(45)), "385 MB of 710 MB are still to be downloaded, about 7 minutes at the speed of the last half minute.");
-        assert_eq!(u.left(at(80)), "385 MB of 710 MB are still to be downloaded, and nothing has come in for half a minute.");
+        assert_eq!(u.left(at(45)), "385 MB of 710 MB left to download, about 7 minutes at the current speed.");
+        assert_eq!(u.left(at(80)), "385 MB of 710 MB left to download, and nothing has been downloaded for half a minute.");
         let mut slow = Updates::default();
         slow.heard(fetching(0, 0), at(0));
-        assert!(!slow.left(at(29)).contains("nothing has come in") && slow.left(at(31)).contains("nothing has come in for half a minute"));
+        assert!(
+            !slow.left(at(29)).contains("nothing has been downloaded")
+                && slow.left(at(31)).contains("nothing has been downloaded for half a minute")
+        );
         // a new list begins anew
         u.heard(fetching(2, 5_000_000), at(81));
-        assert_eq!(u.left(at(82)), "705 MB of 710 MB are still to be downloaded.");
+        assert_eq!(u.left(at(82)), "705 MB of 710 MB left to download.");
         u.heard(fetching(80, 744_000_000), at(90));
         assert!(u.missing() && u.left(at(90)).contains("being checked"));
         u.heard(State::Ready, at(91));
@@ -268,7 +271,7 @@ mod tests {
         let mut u = Updates::default();
         let at = Instant::now();
         u.heard(State::Ready, at);
-        assert_eq!(u.line(), "The updates are downloaded: they go in with the install");
+        assert_eq!(u.line(), "The updates are downloaded and will be installed with the system");
         let some = State::Fetching { packages: 1, of: 3, bytes: 20_000_000, of_bytes: 90_000_000 };
         let none = State::Fetching { packages: 0, of: 0, bytes: 0, of_bytes: 0 };
         let all = State::Fetching { packages: 3, of: 3, bytes: 90_000_000, of_bytes: 90_000_000 };
@@ -278,20 +281,19 @@ mod tests {
             assert!(u.done_line().is_some_and(|l| l.contains("are installed")), "{state:?}");
             let line = u.line();
             let more = ". What you chose: 1 of 3 packages downloaded (19.1 MB of 85.8 MB)";
-            assert_eq!(line.strip_prefix("The updates are installed already"), Some(if state == some { more } else { "" }), "{state:?}");
+            assert_eq!(line.strip_prefix("The updates are already installed"), Some(if state == some { more } else { "" }), "{state:?}");
         }
         assert!(u.tell_now("another browser", true, at));
-        u.heard(State::Off("they could not be installed: the disk is full".into()), at);
-        assert!(!u.fetches() && u.line().starts_with("Without updates (they could not be installed"));
-        assert!(u.done_line().is_some_and(|l| l.starts_with("Installed without updates (they could not be installed: the disk is full)")));
+        u.heard(State::Off("they couldn't be installed: the disk is full".into()), at);
+        assert!(!u.fetches() && u.line().starts_with("Without updates (they couldn't be installed"));
+        assert!(u.done_line().is_some_and(|l| l.starts_with("Installed without updates (they couldn't be installed: the disk is full)")));
     }
 
     #[test]
     fn times() {
         let s = Duration::from_secs;
-        let time_left = |over, got, left| {
-            time_left(over, got, left).map(|t| t.trim_start_matches(", ").replace(" at the speed of the last half minute", ""))
-        };
+        let time_left =
+            |over, got, left| time_left(over, got, left).map(|t| t.trim_start_matches(", ").replace(" at the current speed", ""));
         assert_eq!(time_left(s(10), 100, 500).as_deref(), Some("less than a minute"));
         assert_eq!(time_left(s(10), 100, 700).as_deref(), Some("about a minute"));
         assert_eq!(time_left(s(10), 100, 12_000).as_deref(), Some("about 20 minutes"));

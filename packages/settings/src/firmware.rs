@@ -97,15 +97,15 @@ impl Device {
     pub fn warning(&self) -> String {
         let mut w = vec![];
         if self.has("require-ac") {
-            w.push("Keep the charger plugged in until it is done.".to_string());
+            w.push("Keep the charger plugged in until it's finished.".to_string());
         }
         if !self.has("usable-during-update") {
-            w.push(format!("{} may not work while it updates; do not unplug it or turn the computer off.", self.name));
+            w.push(format!("{} may not work during the update. Don't unplug it or turn off your computer.", self.name));
         }
         if self.has("affects-fde") {
-            w.push("This firmware is measured by the TPM: if your disk is unlocked by the TPM, have its recovery key at hand.".to_string());
+            w.push("The TPM measures this firmware. If the TPM unlocks your disk, have its recovery key ready.".to_string());
         }
-        w.push("Some firmware is written at the next restart; the page says so when it is.".to_string());
+        w.push("Some firmware is installed at the next restart. This page will tell you when that's the case.".to_string());
         w.join(" ")
     }
 }
@@ -113,19 +113,19 @@ impl Device {
 /// A device problem fwupd names (FwupdDeviceProblem), in words.
 pub fn problem(p: &str) -> String {
     match p {
-        "system-power-too-low" => "The battery is too low: charge it first",
+        "system-power-too-low" => "The battery is too low. Charge it first",
         "unreachable" => "Not reachable right now",
         "power-too-low" => "Its own battery is too low",
         "update-pending" => "Waiting for a restart to finish an update",
         "require-ac-power" => "Plug in the charger first",
         "lid-is-closed" => "Open the lid first",
         "is-emulated" => "An emulated device",
-        "missing-license" => "Needs a license from its maker",
-        "system-inhibit" => "Updates are held by the system right now",
+        "missing-license" => "Needs a license from the manufacturer",
+        "system-inhibit" => "The system is blocking updates right now",
         "update-in-progress" => "Already updating",
         "in-use" => "In use right now",
-        "display-required" => "Needs a screen plugged in",
-        "insecure-platform" => "Signed with a key that is not safe",
+        "display-required" => "Needs a connected screen",
+        "insecure-platform" => "Signed with a key that isn't safe",
         "firmware-locked" => "Firmware updates are locked in the firmware setup (BIOS)",
         other => return other.replace('-', " "),
     }
@@ -156,12 +156,12 @@ fn words(v: &serde_json::Value, k: &str) -> Vec<String> {
 /// releases where there are any (fwupd 2.x, libfwupd's fwupd_device_add_json and fwupd_release_add_json). An error comes as
 /// `{"Error": {"Domain", "Code", "Message"}}`.
 pub fn parse_updates(json: &str) -> Result<Listing, String> {
-    let v: serde_json::Value = serde_json::from_str(json).map_err(|_| "fwupd gave no answer that could be read".to_string())?;
+    let v: serde_json::Value = serde_json::from_str(json).map_err(|_| "Couldn't read the response from fwupd".to_string())?;
     if v["Error"].is_object() {
         let m = text(&v["Error"], "Message");
-        return Err(if m.is_empty() { "fwupd could not list the devices".into() } else { m });
+        return Err(if m.is_empty() { "fwupd couldn't list your devices".into() } else { m });
     }
-    let Some(devices) = v["Devices"].as_array() else { return Err("fwupd gave no list of devices".into()) };
+    let Some(devices) = v["Devices"].as_array() else { return Err("fwupd didn't return a list of devices".into()) };
     let mut out = Listing::default();
     for d in devices {
         let id = text(d, "DeviceId");
@@ -340,25 +340,25 @@ pub fn update_outcome(before: &Device, f: &Finished, after: Option<&Listing>) ->
     match f.code {
         Some(0) => {
             if after.is_some_and(|l| l.pending.iter().any(|d| same(&d))) {
-                return (format!("{name}: the firmware is written at the next restart. Restart the computer to finish."), false);
+                return (format!("Restart your computer to finish updating {name}."), false);
             }
             match after.and_then(|l| l.updates.iter().find(same)).filter(|d| d.version == before.version) {
-                Some(d) => (format!("{name} was not updated: {}.", d.blocked().unwrap_or_else(|| "fwupd left it as it was".into())), true),
-                None => (format!("{name}: the new firmware is installed."), false),
+                Some(d) => (format!("Couldn't update {name}: {}.", d.blocked().unwrap_or_else(|| "fwupd left it unchanged".into())), true),
+                None => (format!("The new firmware for {name} is installed."), false),
             }
         }
-        Some(2) => (format!("Nothing to install for {name}: it has this firmware already, or waits for a restart."), false),
-        None if f.said.is_empty() => (format!("{name} was not updated: fwupdmgr could not be started."), true),
-        _ => (format!("{name} was not updated: {}", if f.said.is_empty() { "fwupd gave no reason." } else { &f.said }), true),
+        Some(2) => (format!("There's nothing to install for {name}. It already has this firmware or is waiting for a restart."), false),
+        None if f.said.is_empty() => (format!("Couldn't update {name}: fwupdmgr didn't start."), true),
+        _ => (format!("Couldn't update {name}: {}", if f.said.is_empty() { "fwupd didn't give a reason." } else { &f.said }), true),
     }
 }
 
 /// What the page says when a refresh ended.
 pub fn refresh_outcome(f: &Finished) -> (String, bool) {
     match f.code {
-        Some(0) => ("The list of firmware is fresh from LVFS.".into(), false),
-        Some(2) => ("The list was already fetched within the last day: nothing was downloaded.".into(), false),
-        _ => (format!("The list could not be fetched: {}", if f.said.is_empty() { "fwupd gave no reason." } else { &f.said }), true),
+        Some(0) => ("The latest firmware list was downloaded from LVFS.".into(), false),
+        Some(2) => ("The list was already downloaded within the last day, so nothing was downloaded now.".into(), false),
+        _ => (format!("Couldn't download the list: {}", if f.said.is_empty() { "fwupd didn't give a reason." } else { &f.said }), true),
     }
 }
 
@@ -388,7 +388,7 @@ pub struct Known {
 }
 
 pub fn read() -> Known {
-    let listing = Some(ask(&["get-updates", "--json"]).map_or_else(|| Err("fwupdmgr gave no answer".into()), |j| parse_updates(&j)));
+    let listing = Some(ask(&["get-updates", "--json"]).map_or_else(|| Err("fwupdmgr didn't respond".into()), |j| parse_updates(&j)));
     let (fetched, remote) = ask(&["get-remotes", "--json"]).map(|j| parse_remotes(&j)).unwrap_or((0, false));
     Known { listing, fetched, remote }
 }
@@ -535,8 +535,8 @@ impl State {
                     let _ = tx.send(Msg::Installed(now));
                     match r {
                         Ok(()) if now => Msg::Done("Firmware updates are installed.".into(), false, Some(read())),
-                        Ok(()) => Msg::Done("Installed, but fwupdmgr is not there.".into(), true, None),
-                        Err(e) => Msg::Done(format!("Not installed: {e}"), true, None),
+                        Ok(()) => Msg::Done("Installed, but fwupdmgr is missing.".into(), true, None),
+                        Err(e) => Msg::Done(format!("Couldn't install: {e}"), true, None),
                     }
                 }
             };
@@ -555,13 +555,13 @@ impl State {
         let mut refresh = false;
         let fetched = match (self.data.listing.is_some(), self.data.remote, self.data.fetched) {
             (false, ..) => String::new(),
-            (true, false, _) => "No download source is switched on in fwupd (its remotes)".to_string(),
-            (true, true, 0) => "The list of firmware has not been fetched yet: Refresh fetches it".to_string(),
+            (true, false, _) => "No download source is turned on in fwupd (its remotes)".to_string(),
+            (true, true, 0) => "The firmware list hasn't been downloaded yet. Select Refresh to get it".to_string(),
             (true, true, t) => format!("List from LVFS: {}", sysupdate::checked_at(t, yggdrasil_updates::pause::now(), clock_24h)),
         };
         let head = match &self.data.listing {
-            None => "Reading…".to_string(),
-            Some(Err(_)) => "fwupd could not be asked".to_string(),
+            None => "Loading…".to_string(),
+            Some(Err(_)) => "Couldn't reach fwupd".to_string(),
             Some(Ok(l)) if l.updates.is_empty() => "Your devices' firmware is up to date".to_string(),
             Some(Ok(l)) if l.updates.len() == 1 => "1 firmware update".to_string(),
             Some(Ok(l)) => format!("{} firmware updates", l.updates.len()),
@@ -578,13 +578,13 @@ impl State {
         ui::footnote(
             ui,
             pal,
-            "Refresh downloads the list of firmware from the Linux Vendor Firmware Service (LVFS, fwupd.org), where the makers \
-             publish it; no account. Nothing else here contacts it: not opening this page, not a timer.",
+            "Refresh downloads the firmware list from the Linux Vendor Firmware Service (LVFS, fwupd.org), where manufacturers publish it. \
+             You don't need an account. Nothing else here contacts it: not opening this page, and not a timer.",
         );
         self.status_lines(ui, pal);
         let mut update: Option<(String, String)> = None;
         if let Some(Err(e)) = &self.data.listing {
-            ui::group(ui, pal, None, |ui| ui::row(ui, pal, true, e, Some("fwupd's service did not answer"), |_| {}));
+            ui::group(ui, pal, None, |ui| ui::row(ui, pal, true, e, Some("The fwupd service isn't responding"), |_| {}));
         }
         if let Some(Ok(l)) = self.data.listing.clone() {
             if !l.updates.is_empty() {
@@ -603,8 +603,8 @@ impl State {
                 ui::group(ui, pal, Some("Waiting for a restart"), |ui| {
                     for (i, d) in l.pending.iter().enumerate() {
                         let sub = match d.releases.first() {
-                            Some(r) => format!("{} -> {} · written when the computer restarts", d.version, r.version),
-                            None => "Written when the computer restarts".to_string(),
+                            Some(r) => format!("{} -> {} · installs when you restart", d.version, r.version),
+                            None => "Installs when you restart".to_string(),
                         };
                         ui::row(ui, pal, i == 0, &d.name, Some(&sub), |_| {});
                     }
@@ -613,9 +613,9 @@ impl State {
             if !l.current.is_empty() {
                 let n = l.current.len();
                 let line = if n == 1 {
-                    format!("{} has the newest firmware LVFS knows of.", l.current[0])
+                    format!("{} has the latest firmware on LVFS.", l.current[0])
                 } else {
-                    format!("{n} other devices have the newest firmware LVFS knows of: {}.", l.current.join(", "))
+                    format!("{n} other devices have the latest firmware on LVFS: {}.", l.current.join(", "))
                 };
                 ui::footnote(ui, pal, &line);
             }
@@ -723,8 +723,11 @@ impl State {
                 ui,
                 pal,
                 true,
-                "Firmware updates are not installed",
-                Some("Add \"Firmware updates\" from Agora: fwupd, for BIOS, Thunderbolt, dock, fingerprint-reader and SSD firmware from LVFS"),
+                "Firmware updates aren't installed",
+                Some(
+                    "Get \"Firmware updates\" from Agora to install BIOS, Thunderbolt, dock, fingerprint reader, and SSD firmware from \
+                     LVFS with fwupd",
+                ),
                 |ui| {
                     if ui::quiet(ui, pal, "Open in Agora").clicked() && crate::fixture::get().is_none() {
                         let _ = Command::new("agora").env("AGORA_PAGE", format!("detail:{COMPONENT}")).spawn();
@@ -842,20 +845,20 @@ mod tests {
         };
         let bios = dev("System Firmware", "0.1.30");
         let waiting = Listing { pending: vec![dev("System Firmware", "0.1.30")], ..Default::default() };
-        assert!(update_outcome(&bios, &ok, Some(&waiting)).0.contains("Restart the computer to finish"));
+        assert!(update_outcome(&bios, &ok, Some(&waiting)).0.contains("Restart your computer to finish"));
         let dock = dev("Dock", "1.0");
-        assert_eq!(update_outcome(&dock, &ok, Some(&Listing::default())), ("Dock: the new firmware is installed.".into(), false));
+        assert_eq!(update_outcome(&dock, &ok, Some(&Listing::default())), ("The new firmware for Dock is installed.".into(), false));
         let newer_still = Listing { updates: vec![dev("Dock", "1.1")], ..Default::default() };
         assert!(!update_outcome(&dock, &ok, Some(&newer_still)).1, "updated, and LVFS has a newer one still");
         let skipped =
             Listing { updates: vec![Device { problems: vec!["require-ac-power".into()], ..dev("Dock", "1.0") }], ..Default::default() };
         assert_eq!(
             update_outcome(&dock, &ok, Some(&skipped)),
-            ("Dock was not updated: Plug in the charger first.".into(), true),
+            ("Couldn't update Dock: Plug in the charger first.".into(), true),
             "fwupdmgr ends well when it skipped the device"
         );
         let refused = Finished { code: Some(1), said: "Request dismissed".into() };
-        assert_eq!(update_outcome(&dock, &refused, None), ("Dock was not updated: Request dismissed".into(), true));
+        assert_eq!(update_outcome(&dock, &refused, None), ("Couldn't update Dock: Request dismissed".into(), true));
         assert!(!update_outcome(&dock, &Finished { code: Some(2), said: String::new() }, None).1, "nothing to do is no error");
         assert!(!refresh_outcome(&Finished { code: Some(2), said: String::new() }).1, "fetched within the day: fwupd's own rule");
         assert!(refresh_outcome(&Finished { code: Some(101), said: "Failed to download".into() }).1);
@@ -889,7 +892,7 @@ mod tests {
         );
         let f = run(&stand_in.to_string_lossy(), &refresh_args(), |_| {});
         assert_eq!(f, Finished { code: Some(1), said: "Failed to download: no network".into() });
-        assert_eq!(refresh_outcome(&f), ("The list could not be fetched: Failed to download: no network".into(), true));
+        assert_eq!(refresh_outcome(&f), ("Couldn't download the list: Failed to download: no network".into(), true));
         let missing = run(&dir.join("not-there").to_string_lossy(), &refresh_args(), |_| {});
         assert_eq!(missing.code, None);
         let _ = std::fs::remove_dir_all(&dir);
@@ -917,8 +920,8 @@ mod tests {
         assert!(has("2 firmware updates") && has("List from LVFS: ") && has("Refresh"), "{texts:?}");
         assert!(has("System Firmware") && has("Example Computers · 0.1.30 -> 0.1.32 · ") && has("Fingerprint Sensor"));
         assert!(has("This release improves the stability of suspend and resume") && has("Release notes"));
-        assert!(has("NVMe SSD has the newest firmware LVFS knows of."));
-        assert!(has("contacts it: not opening this page, not a timer"));
+        assert!(has("NVMe SSD has the latest firmware on LVFS."));
+        assert!(has("contacts it: not opening this page, and not a timer"));
         let first_update = texts.iter().find(|(t, _)| t == "Update").unwrap().1.center();
         for events in ui::headless::click(first_update) {
             frame(&ctx, &mut st, events);
@@ -937,7 +940,7 @@ mod tests {
         let mut st = State::default();
         let texts = frame(&ctx, &mut st, vec![]);
         let has = |t: &str| texts.iter().any(|(x, _)| x.contains(t));
-        assert!(has("Firmware updates are not installed") && has("Open in Agora") && !has("Install"), "{texts:?}");
+        assert!(has("Firmware updates aren't installed") && has("Open in Agora") && !has("Install"), "{texts:?}");
         st.offer = Some(COMPONENT.into());
         let texts = frame(&ctx, &mut st, vec![]);
         assert!(texts.iter().any(|(x, _)| x == "Install"), "the hardware asks for it: Install, as Peripherals' device software");

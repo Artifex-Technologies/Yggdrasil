@@ -391,7 +391,7 @@ fn windows_shrunk_on_image_files_file_system_first_then_its_partition() {
     let Err(Fail::Stop(why)) = ctx.shrink_dry_run(&vol, too_small, 512) else { panic!("a dry run below the files passed") };
     assert!(
         why.starts_with(&format!(
-            "Windows' partition {vol} cannot be shrunk; nothing on the disk was changed. ntfsresize's dry run said: ERROR"
+            "can't shrink Windows' partition {vol}. Nothing on the disk was changed. ntfsresize's dry run said: ERROR"
         )),
         "{why}"
     );
@@ -407,7 +407,13 @@ fn windows_shrunk_on_image_files_file_system_first_then_its_partition() {
     let mut ctx = Ctx::new(Os::default(), host, &mut f);
     assert!(ctx.shrink_dry_run(&vol, size, 512).is_ok());
     assert!(ctx.shrink_ntfs(&disk, 1, &vol, size, 512).is_ok());
-    assert_eq!(f.said.last().unwrap(), &format!("INFO Windows' partition {vol} is 64 MB now; Windows checks its disk at its next start"));
+    assert_eq!(
+        f.said.last().unwrap(),
+        &format!(
+            "INFO Windows' partition {vol} is now 64 MB. Windows checks its disk the next time it \
+                                                 starts"
+        )
+    );
     // the file system ends within the new size (its boot sector's sector count, the last sector kept for its backup)
     let boot = std::fs::read(&vol).unwrap();
     let sectors = i128::from(u64::from_le_bytes(boot[0x28..0x30].try_into().unwrap()));

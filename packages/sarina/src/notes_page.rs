@@ -223,14 +223,14 @@ impl App {
         }
         if let Some(why) = self.model.vault.error.clone() {
             ui.horizontal_wrapped(|ui| {
-                ui.label(RichText::new(format!("Sarina's notes could not be read: {}", vis(&why))).color(pal.amber));
+                ui.label(RichText::new(format!("Couldn't load Sarina's notes: {}", vis(&why))).color(pal.amber));
                 if ui.add(framed(pal, "Try again")).clicked() {
                     self.model.vault.changed();
                 }
             });
         } else if !self.model.vault.read {
             let (here, all) = (self.model.vault.notes.len(), self.model.vault.total);
-            let words = if all > here { format!("Reading Sarina's notes: {here} of {all}") } else { "Reading Sarina's notes…".into() };
+            let words = if all > here { format!("Loading Sarina's notes: {here} of {all}") } else { "Loading Sarina's notes…".into() };
             ui.label(RichText::new(words).color(pal.dim));
         } else if self.model.vault.notes.is_empty() {
             ui.label("Sarina has no notes yet.");
@@ -257,8 +257,8 @@ impl App {
     fn search_notes(&mut self, ui: &mut egui::Ui, acts: &mut Vec<Act>) {
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             ui.add_space(8.0);
-            let edit = egui::TextEdit::singleline(&mut self.notes.search).hint_text("Search the notes").desired_width(220.0);
-            let r = ui.add(edit.margin(vec2(8.0, 5.0))).accessible_name("Search the notes");
+            let edit = egui::TextEdit::singleline(&mut self.notes.search).hint_text("Search notes").desired_width(220.0);
+            let r = ui.add(edit.margin(vec2(8.0, 5.0))).accessible_name("Search notes");
             if ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, Key::F)) {
                 r.request_focus();
             }
@@ -325,17 +325,17 @@ impl App {
                             self.notes.map.step(f);
                         }
                     }
-                    if ui.add(framed(pal, "Whole tree").min_size(vec2(0.0, 28.0))).clicked() {
+                    if ui.add(framed(pal, "Show all").min_size(vec2(0.0, 28.0))).clicked() {
                         self.notes.map.whole(ui.ctx(), still);
                     }
-                    ui.label(RichText::new("Drag to turn, scroll or pinch to zoom, hold Shift to move").size(11.5).color(pal.dim));
+                    ui.label(RichText::new("Drag to rotate, scroll or pinch to zoom, hold Shift to move").size(11.5).color(pal.dim));
                 });
             },
         );
         let used: HashSet<u32> = self.used_here().into_iter().collect();
         let open = self.opened();
         let page = &mut self.notes;
-        let says = format!("Map of {} notes in {} folders. The list shows the same.", page.paths.len(), page.tree.topics.len());
+        let says = format!("Map of {} notes in {} folders. The list shows the same notes.", page.paths.len(), page.tree.topics.len());
         let shown = Shown {
             tree: &page.tree,
             titles: &page.titles,
@@ -354,7 +354,7 @@ impl App {
         let (used, open) = (self.used_here(), self.opened());
         let page = &self.notes;
         if page.rows.is_empty() && page.found.is_some() {
-            ui.label(RichText::new("No note matches.").color(pal.dim));
+            ui.label(RichText::new("No matching notes.").color(pal.dim));
         }
         let mut to = None;
         egui::ScrollArea::vertical().auto_shrink([false, false]).show_rows(ui, 28.0, page.rows.len(), |ui, rows| {
@@ -455,10 +455,10 @@ impl App {
         let Some(open) = &self.model.vault.open else { return };
         egui::ScrollArea::vertical().id_salt(("note", &open.path)).auto_shrink([false, false]).show(ui, |ui| match &open.text {
             None => {
-                ui.label(RichText::new("Reading…").color(pal.dim));
+                ui.label(RichText::new("Loading…").color(pal.dim));
             }
             Some(Err(why)) => {
-                ui.label(RichText::new(format!("The note could not be read: {}", vis(why))).color(pal.amber));
+                ui.label(RichText::new(format!("Couldn't load the note: {}", vis(why))).color(pal.amber));
             }
             Some(Ok(t)) => to = self.note_text(ui, pal, t, &mut tall),
         });
@@ -479,20 +479,20 @@ impl App {
         let (gone, meanwhile) = (matches!(&self.model.vault.open, Some(o) if matches!(o.text, Some(Err(_)))), self.model.vault.meanwhile());
         self.notes.theirs &= meanwhile;
         if gone {
-            ui.label(RichText::new("This note cannot be read any more. Copy your text before you close it.").color(pal.amber));
+            ui.label(RichText::new("This note can't be opened anymore. Copy your text before you close it.").color(pal.amber));
         }
         if meanwhile {
-            ui.label(RichText::new("The note was changed meanwhile, most likely by Sarina.").color(pal.amber));
+            ui.label(RichText::new("This note was changed while you were editing it, most likely by Sarina.").color(pal.amber));
             ui.horizontal_wrapped(|ui| {
-                let other = if self.notes.theirs { "Show my text" } else { "Show the new text" };
+                let other = if self.notes.theirs { "Show my version" } else { "Show the new version" };
                 if ui.add(framed(pal, other)).clicked() {
                     self.notes.theirs = !self.notes.theirs;
                 }
-                if ui.add(framed(pal, "Save mine over it")).clicked() {
+                if ui.add(framed(pal, "Replace with my version")).clicked() {
                     self.model.vault.over();
                     acts.push(Act::SaveNote);
                 }
-                if ui.add(framed(pal, "Take the new text")).clicked() {
+                if ui.add(framed(pal, "Use the new version")).clicked() {
                     self.notes.leave = Some(Leave::Read);
                 }
             });
@@ -501,11 +501,11 @@ impl App {
         let theirs = self.notes.theirs.then(|| self.model.vault.shown().map(|t| t.text.replace("\r\n", "\n"))).flatten();
         let Some(d) = &mut self.model.vault.draft else { return };
         if let Some(why) = &d.failed {
-            ui.label(RichText::new(format!("Not saved: {}", vis(why))).color(pal.amber));
+            ui.label(RichText::new(format!("Couldn't save the note: {}", vis(why))).color(pal.amber));
         }
         // (they are in the text and stay there; written out they could not be saved as they are)
         if visible::written_out(&d.text) != d.text {
-            ui.label(RichText::new("This text has hidden characters. They are not shown here.").size(12.0).color(pal.amber));
+            ui.label(RichText::new("This text has hidden characters. They aren't shown here.").size(12.0).color(pal.amber));
         }
         let save = !d.saving && !meanwhile && d.changed();
         let keys = ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, Key::S));
@@ -530,7 +530,7 @@ impl App {
             }
             None => {
                 let edit = egui::TextEdit::multiline(&mut d.text).desired_width(f32::INFINITY).desired_rows(12).interactive(!d.saving);
-                ui.add(edit.margin(vec2(8.0, 6.0))).accessible_name("Text of the note");
+                ui.add(edit.margin(vec2(8.0, 6.0))).accessible_name("Note text");
             }
         });
     }
@@ -569,7 +569,7 @@ impl App {
             ui.add_space(6.0);
             ui.label(RichText::new(title).color(pal.dim));
             ui.add_space(6.0);
-            ui.label("This note has changes that are not saved.");
+            ui.label("This note has unsaved changes.");
             ui.add_space(10.0);
             ui.horizontal(|ui| {
                 let save = egui::Button::new(RichText::new("Save").color(pal.on(pal.accent))).fill(pal.accent).min_size(vec2(90.0, 32.0));
@@ -596,10 +596,10 @@ impl App {
             ui.label(RichText::new(format!("Tags: {}", vis(&t.note.tags.join(", ")))).size(12.0).color(pal.dim));
         }
         if t.redacted {
-            ui.label(RichText::new("Something secret was taken out of this text.").size(12.0).color(pal.amber));
+            ui.label(RichText::new("Something secret was removed from this text.").size(12.0).color(pal.amber));
         }
         if t.protected {
-            let words = "Sarina's programs never change this note. You can, in a text editor.";
+            let words = "Sarina's programs never change this note, but you can edit it in a text editor.";
             ui.label(RichText::new(words).size(12.0).color(pal.dim));
         }
         let text = t.text.replace("\r\n", "\n");
@@ -674,7 +674,7 @@ impl App {
                             }
                         }
                         None => {
-                            ui.label(look(RichText::new(vis(shown)).color(pal.dim))).on_hover_text("There is no note with this name yet.");
+                            ui.label(look(RichText::new(vis(shown)).color(pal.dim))).on_hover_text("There's no note with this name yet.");
                         }
                     },
                 }

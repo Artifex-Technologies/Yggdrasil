@@ -4,7 +4,7 @@
 //! Settings: /etc/yggdrasil/greeter.conf (`numlock = on|off`, Num Lock on the login screen, on without it, off also as no, false or 0; `design = split`, `session = yggdrasil-compositor`, `wallpaper = /path/to/picture`). The session is the
 //! name of a file in /usr/share/wayland-sessions (as other login screens list them), or a command; without one, the first session there.
 //! Down and Up switch user while nothing is typed; Enter signs in; Escape clears what was typed. Tab and Shift+Tab move the
-//! keyboard between the password field and the power buttons (power.rs: Suspend when the machine can, Restart, Shut down,
+//! keyboard between the password field and the power buttons (power.rs: Sleep when the machine can, Restart, Shut down,
 //! bottom right; each asks once before logind does it, and what stands in the way of the last two is said in a box, notice.rs).
 //! An account without a picture gets its initials in the accent colour.
 //! With several screens the sign-in is on the main display only and the others are black (screens.rs); which one is main comes
@@ -767,7 +767,7 @@ impl App {
             }
             Err(Fail::Other(e)) => {
                 eprintln!("yggdrasil-greeter: {e}");
-                self.lock_state.message = "Cannot sign in right now".into();
+                self.lock_state.message = "Can't sign in right now".into();
                 self.draw();
             }
         }
@@ -1118,7 +1118,7 @@ pub fn hint_text(sessions: &[Session], sel: usize, users: usize) -> String {
         parts.push(if sessions.len() > 1 { format!("{} session \u{b7} F2 to change", s.name) } else { format!("{} session", s.name) });
     }
     if users > 1 {
-        parts.push("Up/Down: another user".into());
+        parts.push("Up/Down: switch user".into());
     }
     parts.join(" \u{b7} ")
 }
@@ -1478,7 +1478,7 @@ mod session_tests {
         // another desktop somebody installed is offered like any other
         assert_eq!(l.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(), vec!["Yggdrasil", "Hyprland", "Plasma (Wayland)"]);
         assert_eq!(super::hint_text(&l, 0, 1), "Yggdrasil session \u{b7} F2 to change");
-        assert_eq!(super::hint_text(&l, 2, 2), "Plasma (Wayland) session \u{b7} F2 to change \u{b7} Up/Down: another user");
+        assert_eq!(super::hint_text(&l, 2, 2), "Plasma (Wayland) session \u{b7} F2 to change \u{b7} Up/Down: switch user");
         let _ = std::fs::remove_dir_all(&d);
     }
 

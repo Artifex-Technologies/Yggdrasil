@@ -23,7 +23,7 @@ pub fn until(now: i64) -> Option<i64> {
 
 /// Pause for `secs` from `now`.
 pub fn pause(now: i64, secs: i64) -> Result<(), String> {
-    let p = path().ok_or("no home folder")?;
+    let p = path().ok_or("your home folder wasn't found")?;
     if let Some(d) = p.parent() {
         std::fs::create_dir_all(d).map_err(|e| e.to_string())?;
     }

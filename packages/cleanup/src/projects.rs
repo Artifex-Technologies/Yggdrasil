@@ -31,27 +31,22 @@ struct Tool {
 }
 
 const TOOLS: [Tool; 5] = [
-    Tool { folder: &["target"], beside: &[&["Cargo.toml"]], mark: &["CACHEDIR.TAG", ".rustc_info.json"], note: "Cargo builds it again" },
-    Tool {
-        folder: &["target"],
-        beside: &[&["pom.xml"]],
-        mark: &["maven-status", "maven-archiver", "classes"],
-        note: "Maven builds it again",
-    },
+    Tool { folder: &["target"], beside: &[&["Cargo.toml"]], mark: &["CACHEDIR.TAG", ".rustc_info.json"], note: "Cargo rebuilds it" },
+    Tool { folder: &["target"], beside: &[&["pom.xml"]], mark: &["maven-status", "maven-archiver", "classes"], note: "Maven rebuilds it" },
     // without a lock file nobody knows which versions were there; and an app that was only unpacked has none
     Tool {
         folder: &["node_modules"],
         beside: &[&["package.json"], &["package-lock.json", "npm-shrinkwrap.json", "yarn.lock", "pnpm-lock.yaml", "bun.lock", "bun.lockb"]],
         mark: &[],
-        note: "Its packages are downloaded again",
+        note: "Its packages will be downloaded again",
     },
     Tool {
         folder: &[".venv", "venv"],
         beside: &[&["pyproject.toml", "requirements.txt", "Pipfile", "setup.py"]],
         mark: &["pyvenv.cfg"],
-        note: "Its Python packages are downloaded again",
+        note: "Its Python packages will be downloaded again",
     },
-    Tool { folder: &[], beside: &[&["CMakeLists.txt"]], mark: &["CMakeCache.txt"], note: "CMake builds it again" },
+    Tool { folder: &[], beside: &[&["CMakeLists.txt"]], mark: &["CMakeCache.txt"], note: "CMake rebuilds it" },
 ];
 
 /// What makes the folder `name` in `dir` again, when it is a build folder there; `names` are the names in `dir`.

@@ -126,7 +126,7 @@ pub fn ask_where(name: &str, format: Format) -> Result<Option<PathBuf>, String> 
         "SaveFile",
         &("", "Export events", opts),
     )
-    .map_err(|e| format!("the file chooser could not be opened: {e}"))?;
+    .map_err(|e| format!("the save dialog couldn't be opened: {e}"))?;
     let Some(msg) = answers.next() else { return Ok(None) };
     let (code, results): (u32, HashMap<String, OwnedValue>) = msg.body().deserialize().map_err(|e| e.to_string())?;
     if code != 0 {

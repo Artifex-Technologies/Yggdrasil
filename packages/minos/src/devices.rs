@@ -36,7 +36,7 @@ pub fn signature() -> String {
 }
 
 fn run(cmd: &str, args: &[&str]) -> Result<String, String> {
-    said(Command::new(cmd).args(args).output().map_err(|e| format!("could not run {cmd}: {e}"))?)
+    said(Command::new(cmd).args(args).output().map_err(|e| format!("couldn't run {cmd}: {e}"))?)
 }
 
 /// What a program said, or why it failed: its last line, without the names that only programs have for an error.
@@ -91,16 +91,16 @@ impl Device {
     }
 
     fn at(node: PathBuf) -> Result<Device, String> {
-        let identity = identity(&node).ok_or("it is not there any more")?;
+        let identity = identity(&node).ok_or("it's no longer there")?;
         Ok(Device { node, identity, quiet: false, inside: Cell::new(None) })
     }
 
     /// Unlocks an encrypted disk, and returns what is in it. The password goes through a pipe: on a command line every program of this
     /// computer could read it.
     pub fn unlock(&self, password: &str) -> Result<Device, Locked> {
-        let failed = |e: std::io::Error| Locked::Failed(format!("could not run udisksctl: {e}"));
+        let failed = |e: std::io::Error| Locked::Failed(format!("couldn't run udisksctl: {e}"));
         if identity(&self.node).as_ref() != Some(&self.identity) {
-            return Err(Locked::Failed("the drive was taken out".into()));
+            return Err(Locked::Failed("the drive was removed".into()));
         }
         let mut run = Command::new("udisksctl")
             .args(["unlock", "--key-file", "/dev/stdin", "-b"])
@@ -164,7 +164,7 @@ impl Device {
         let mut again = hibernated::asks();
         loop {
             if identity(&self.node).as_ref() != Some(&self.identity) {
-                return Err("the drive was taken out".into());
+                return Err("the drive was removed".into());
             }
             if let Some(at) = self.mounted() {
                 return Ok(self.stays(at));
@@ -208,7 +208,7 @@ fn content(said: &str) -> Option<PathBuf> {
 
 /// Closes the encrypted disk `node`: its files need the password again.
 fn lock(node: &Path) -> Result<(), String> {
-    said(locks(node).output().map_err(|e| format!("could not run udisksctl: {e}"))?).map(|_| ())
+    said(locks(node).output().map_err(|e| format!("couldn't run udisksctl: {e}"))?).map(|_| ())
 }
 
 fn locks(node: &Path) -> Command {
@@ -234,9 +234,9 @@ fn identity_in(block: &Path, node: &Path) -> Option<String> {
 /// Why a partition has no files to show, whoever asks: None when it has some, or may have.
 pub fn no_files(p: &places::Partition) -> Option<&'static str> {
     match p.fs.as_str() {
-        "" | "swap" | "swsuspend" => Some("there is no file system on it"),
+        "" | "swap" | "swsuspend" => Some("it has no file system"),
         // LVM2_member, linux_raid_member, zfs_member
-        fs if fs.ends_with("_member") => Some("it is only a part of a larger disk"),
+        fs if fs.ends_with("_member") => Some("it's only part of a larger disk"),
         _ => None,
     }
 }
@@ -253,7 +253,7 @@ pub fn unmounted_parts(d: &Disk) -> Vec<String> {
 
 fn refuse_system(d: &Disk) -> Result<(), String> {
     if d.holds_system() || !d.removable {
-        return Err(format!("{} is not a removable drive; Minos only changes those", d.display_name()));
+        return Err(format!("{} isn't a removable drive, and Minos only changes removable drives", d.display_name()));
     }
     Ok(())
 }
@@ -269,7 +269,7 @@ pub enum Stuck {
 impl std::fmt::Display for Stuck {
     fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
         match self {
-            Stuck::InUse(label) => write!(f, "{label} is still in use (a file open from it, or a terminal in it); close that first"),
+            Stuck::InUse(label) => write!(f, "{label} is still in use (by an open file or a terminal). Close that first"),
             Stuck::Other(e) => f.write_str(e),
         }
     }
@@ -294,7 +294,7 @@ fn unmount_all(d: &Disk) -> Result<(), Stuck> {
         })?;
     }
     for p in d.parts.iter().filter(|p| p.unlocked.is_some()) {
-        lock(&node(&p.name)).map_err(|e| format!("{} could not be locked: {e}", p.label))?;
+        lock(&node(&p.name)).map_err(|e| format!("{} couldn't be locked: {e}", p.label))?;
     }
     Ok(())
 }
@@ -310,10 +310,10 @@ pub fn eject(d: &Disk) -> Result<(), Stuck> {
 
 /// File systems a drive can be formatted as: (shown name, udisks type, MBR partition type, longest label, what it is good for).
 pub const FORMATS: [(&str, &str, &str, usize, &str); 4] = [
-    ("exFAT", "exfat", "0x07", 15, "Works on Windows, macOS and Linux, and holds files over 4 GB. Best for most USB drives."),
-    ("FAT32", "vfat", "0x0c", 11, "Works almost everywhere (TVs, cars, cameras, firmware updates); no file over 4 GB."),
-    ("NTFS", "ntfs", "0x07", 32, "Windows' own; read and written by Linux too, read-only on macOS."),
-    ("ext4", "ext4", "0x83", 16, "Linux only; keeps Linux permissions."),
+    ("exFAT", "exfat", "0x07", 15, "Works on Windows, macOS, and Linux, and supports files over 4 GB. Best for most USB drives."),
+    ("FAT32", "vfat", "0x0c", 11, "Works almost everywhere (TVs, cars, cameras, firmware updates), but not with files over 4 GB."),
+    ("NTFS", "ntfs", "0x07", 32, "The Windows format. Linux can read and write it, but it's read-only on macOS."),
+    ("ext4", "ext4", "0x83", 16, "Linux only. Keeps Linux permissions."),
 ];
 
 /// The program that makes file system `fs` (an index into FORMATS).
@@ -369,7 +369,7 @@ pub fn format(d: &Disk, fs: usize, label: &str) -> Result<(), Stuck> {
     refuse_system(d)?;
     let (_, kind, mbr, _, _) = FORMATS[fs];
     if !mkfs_here(mkfs(fs)) {
-        return Err(format!("{} cannot be made on this computer (its mkfs program is not installed)", FORMATS[fs].0).into());
+        return Err(format!("Your computer can't format drives as {} (its mkfs program isn't installed)", FORMATS[fs].0).into());
     }
     unmount_all(d)?;
     let obj = format!("/org/freedesktop/UDisks2/block_devices/{}", d.name);
@@ -409,13 +409,13 @@ pub const BOOTABLE: [(&str, &str, &str, &str); 2] = [
         "Write an ISO (Impression)",
         "impression",
         "impression",
-        "Writes one Linux or other ISO image to the drive, like Rufus' default mode.",
+        "Writes one ISO image, such as a Linux installer, to the drive, like Rufus in its default mode.",
     ),
     (
         "Multi-ISO boot drive (Ventoy)",
         "ventoygui",
         "ventoy-bin",
-        "Installs Ventoy once; then copy any number of ISOs (Windows ones too) onto the drive and pick one at boot.",
+        "Installs Ventoy once. Then you can copy any number of ISOs (Windows ones too) to the drive and choose one at startup.",
     ),
 ];
 pub const PARTITIONER: (&str, &str) = ("gparted", "gparted");
@@ -435,7 +435,7 @@ pub fn launch(program: &str, package: &str) -> Result<(), String> {
         .stderr(std::process::Stdio::null())
         .spawn()
         .map(|_| ())
-        .map_err(|e| format!("could not start {program}: {e}"))
+        .map_err(|e| format!("couldn't start {program}: {e}"))
 }
 
 #[cfg(test)]
@@ -535,7 +535,7 @@ mod tests {
         plug(None);
         assert!(of("/dev/sdb1").is_some());
         let _ = std::fs::remove_dir_all(&d);
-        assert_eq!(of("/dev/sdb1"), None, "it was taken out");
+        assert_eq!(of("/dev/sdb1"), None, "it was removed");
     }
 
     #[test]

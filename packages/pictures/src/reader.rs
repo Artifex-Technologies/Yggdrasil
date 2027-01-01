@@ -97,7 +97,7 @@ impl Picture {
     }
 }
 
-const NOTHING: &str = "the program that reads it gave no picture back";
+const NOTHING: &str = "the picture reader didn't return a picture";
 
 /// The description at the end of BYTES, when all of the pixels that it names are there.
 fn told(bytes: &[u8]) -> Option<Made> {
@@ -124,14 +124,14 @@ fn memory() -> u64 {
 /// behind the file's name.
 pub fn read(exe: &Path, path: &Path, stop: &AtomicBool) -> Result<Picture, String> {
     let file = File::open(path).map_err(|e| match e.kind() {
-        std::io::ErrorKind::NotFound => "it is not there any more".to_string(),
-        std::io::ErrorKind::PermissionDenied => "you have no permission to read it".into(),
+        std::io::ErrorKind::NotFound => "it's no longer there".to_string(),
+        std::io::ErrorKind::PermissionDenied => "you don't have permission to read it".into(),
         _ => e.to_string(),
     })?;
     let about = file.metadata().map_err(|e| e.to_string())?;
     // (a pipe or a device could keep the reader waiting for good)
     if !about.is_file() {
-        return Err("it is no file".into());
+        return Err("it isn't a file".into());
     }
     if about.len() > LARGEST_FILE {
         return Err("the file is larger than 1 GB".into());
@@ -150,7 +150,7 @@ pub fn read(exe: &Path, path: &Path, stop: &AtomicBool) -> Result<Picture, Strin
         .stdout(out.try_clone().map_err(|e| e.to_string())?)
         .stderr(Stdio::piped())
         .spawn()
-        .map_err(|e| format!("the program that reads it does not start: {e}"))?;
+        .map_err(|e| format!("the picture reader couldn't start: {e}"))?;
     let began = std::time::Instant::now();
     let status = loop {
         match child.try_wait().map_err(|e| e.to_string())? {
@@ -158,7 +158,7 @@ pub fn read(exe: &Path, path: &Path, stop: &AtomicBool) -> Result<Picture, Strin
             None if stop.load(Ordering::Relaxed) || began.elapsed() > LONGEST => {
                 let _ = child.kill();
                 let _ = child.wait();
-                return Err("it takes too long".into());
+                return Err("it took too long to open".into());
             }
             None => std::thread::sleep(Duration::from_millis(2)),
         }
@@ -170,7 +170,7 @@ pub fn read(exe: &Path, path: &Path, stop: &AtomicBool) -> Result<Picture, Strin
     let mut why = String::new();
     let _ = child.stderr.take().map(|e| e.take(300).read_to_string(&mut why));
     let why: String = why.lines().next().unwrap_or_default().chars().filter(|c| !c.is_control()).collect();
-    Err(if why.is_empty() { "it is damaged, or not what it says it is".into() } else { why })
+    Err(if why.is_empty() { "it's damaged or isn't really a picture".into() } else { why })
 }
 
 /// The font files for the text in a drawing: a plain one, a bold one, and one whose letters all have one width.
@@ -195,7 +195,7 @@ pub fn main(room: Option<&str>) -> ! {
     }
     let fonts = if decode::may_have_text(&data) { fonts() } else { vec![] };
     if let Err(e) = seal::lock_in(room.saturating_add(TOLD)) {
-        quit(&format!("the program that reads it could not be locked in: {e}"));
+        quit(&format!("the picture reader couldn't be sandboxed: {e}"));
     }
     if let Some(code) = std::env::args().nth(3).filter(|_| cfg!(debug_assertions)) {
         misbehave(&code);
@@ -208,7 +208,7 @@ pub fn main(room: Option<&str>) -> ! {
             std::process::exit(0)
         }
         Ok(Err(why)) => quit(&why),
-        Err(_) => quit("it is damaged"),
+        Err(_) => quit("it's damaged"),
     }
 }
 

@@ -24,8 +24,8 @@ const PIXELS: u64 = 50_000_000;
 const MEMORY: u64 = 1 << 30;
 const SECONDS: u64 = 20;
 
-const NOT_ONE: &str = "This is not a picture that can be used here: PNG, JPEG, WebP or SVG.";
-const BROKEN: &str = "This picture is damaged or not complete.";
+const NOT_ONE: &str = "This file can't be used here. Choose a PNG, JPEG, WebP, or SVG picture.";
+const BROKEN: &str = "This picture is damaged or incomplete.";
 
 pub fn main(argv: &[String]) -> i32 {
     // SAFETY: plain calls that only lower this process's own limits
@@ -40,9 +40,9 @@ pub fn main(argv: &[String]) -> i32 {
 
 fn run(argv: &[String], to: &Path) -> i32 {
     let done = match argv.iter().map(String::as_str).collect::<Vec<_>>()[..] {
-        ["set", file] => small(Path::new(file)).and_then(|p| write(&p, to).map_err(|e| format!("The picture could not be saved: {e}"))),
+        ["set", file] => small(Path::new(file)).and_then(|p| write(&p, to).map_err(|e| format!("Couldn't save the picture: {e}"))),
         ["reset"] => match fs::remove_file(to) {
-            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(format!("The picture could not be removed: {e}")),
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(format!("Couldn't remove the picture: {e}")),
             _ => Ok(()),
         },
         _ => {
@@ -68,14 +68,14 @@ fn small(file: &Path) -> Result<RgbaImage, String> {
         Err(_) => drawing(&data)?,
     };
     if picture.pixels().all(|p| p.0[3] == 0) {
-        return Err("There is nothing to see in this picture.".into());
+        return Err("There's nothing to see in this picture.".into());
     }
     Ok(picture)
 }
 
 /// All of a plain file. Opened without waiting: a pipe has no end, and nobody may ever write to it.
 fn read(file: &Path) -> Result<Vec<u8>, String> {
-    let shut = |e: std::io::Error| format!("The file cannot be opened: {e}");
+    let shut = |e: std::io::Error| format!("Couldn't open the file: {e}");
     let open = OpenOptions::new().read(true).custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY).open(file).map_err(shut)?;
     if !open.metadata().map_err(shut)?.is_file() {
         return Err(NOT_ONE.into());
@@ -83,7 +83,7 @@ fn read(file: &Path) -> Result<Vec<u8>, String> {
     let mut data = vec![];
     open.take(FILE + 1).read_to_end(&mut data).map_err(shut)?;
     if data.len() as u64 > FILE {
-        return Err("This file is too large: 32 MB at most.".into());
+        return Err("This file is too large. The limit is 32 MB.".into());
     }
     Ok(data)
 }
@@ -94,7 +94,7 @@ fn pixels(data: &[u8], kind: ImageFormat) -> Result<RgbaImage, String> {
     let (w, h) = decoder.dimensions();
     // (looked at before anything is unpacked: a small file can hold a picture that fills the memory)
     if u64::from(w) * u64::from(h) > PIXELS {
-        return Err(format!("This picture is too large: {w} x {h} pixels, and 50 million are the most."));
+        return Err(format!("This picture is too large: {w} x {h} pixels. The limit is 50 million pixels."));
     }
     let turned = decoder.orientation().map_err(broken)?;
     let mut picture = DynamicImage::from_decoder(decoder).map_err(broken)?;

@@ -16,7 +16,7 @@ The window comes when a program asks, perhaps in the middle of a line that someb
 seconds after the window came, and no Enter for as long after it got the keyboard, nor one that is held down since then.
 
 The program is named by its menu entry (`Name=` in `APP_ID.desktop`, the person's own entries first) when the portal knows its
-app id; otherwise the question says "A program". It never guesses who is asking from the window in front.
+app id; otherwise the question says "the app that asked". It never guesses who is asking from the window in front.
 
 It looks like the password box (yggdrasil-polkit): the same palette, accent and accessibility settings (`packages/yggdrasil-ui`).
 

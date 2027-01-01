@@ -311,15 +311,18 @@ impl Manual {
     fn unready(&self, d: &Disk) -> Option<String> {
         if !self.new_table && d.table.is_empty() {
             return Some(match contents(&d.holds()) {
-                empty if empty == EMPTY => "The disk has no partition table yet: make a new one".into(),
-                data => format!("The disk has no partition table, but it holds {data}: a new partition table erases that"),
+                empty if empty == EMPTY => "This disk doesn't have a partition table yet. Create a new one".into(),
+                data => format!(
+                    "This disk doesn't have a partition table, but it contains {data}. Creating a new partition table \
+                                 erases that"
+                ),
             });
         }
         // (these, too, are the install program's own checks)
         let boots = self.used(d).iter().any(|(_, u)| ["/boot/efi", BOOT_ROLE].contains(&u.mount.as_str()));
         let changes = !self.delete.is_empty() || !self.create.is_empty() || self.shrunk(&d.parts).is_some();
         if let Some(why) = install_system::disks::table_problem(&d.table, changes, boots).filter(|_| !self.new_table) {
-            return Some(format!("The disk cannot be changed so: {why}"));
+            return Some(format!("Can't make these changes to the disk: {why}"));
         }
         if !self.new_table && d.table == "dos" {
             // (the install program's own check: install_system::disks)
@@ -332,23 +335,23 @@ impl Manual {
                 extended_end: d.parts.iter().filter(|p| !self.delete.contains(&p.number)).find_map(|p| p.extended_end).map(i128::from),
             };
             if let Some(why) = install_system::disks::mbr_problem(&parts, &gone, &new, boot, Some(known)) {
-                return Some(format!("The disk cannot be changed so: {why}"));
+                return Some(format!("Can't make these changes to the disk: {why}"));
             }
         }
         // (the disk may have been read again since the shrink was chosen)
         let why = self.shrunk(&d.parts).and_then(|(p, to)| {
             let n = p.ntfs.as_ref()?;
-            let small = (i128::from(to) < n.smallest()).then(|| "it uses more than before".to_string());
+            let small = (i128::from(to) < n.smallest()).then(|| "it's using more space than before".to_string());
             n.refused.clone().or(small)
         });
-        why.map(|why| format!("Windows' C: cannot be shrunk now: {why}"))
+        why.map(|why| format!("Can't shrink Windows' C: drive right now: {why}"))
     }
 
     /// Lines for the summary: what will be done to the disk.
     pub fn describe(&self, disk_size: u64, parts: &[Part]) -> Vec<String> {
         let mut out = vec![];
         if self.new_table {
-            out.push("New partition table: everything on the disk is erased".into());
+            out.push("New partition table. Everything on the disk is erased".into());
         }
         for n in &self.delete {
             if let Some(p) = parts.iter().find(|p| p.number == *n) {
@@ -564,7 +567,7 @@ impl Layout {
             return Some(empty.unwrap_or("Choose a partition for /, the system".into()));
         };
         if ru.format.is_none() {
-            return Some("The partition for / has to be formatted".into());
+            return Some("The partition for / must be formatted".into());
         }
         if !root_disk.big_enough {
             return Some(named(root_disk, "The disk is too small for the system (/)".into()));
@@ -572,12 +575,12 @@ impl Layout {
         if root.size() < MIN_ROOT {
             return Some(format!("/ needs at least {} GB", MIN_ROOT / GB));
         }
-        let Some((esp_disk, efi, eu)) = find("/boot/efi") else { return Some("Choose the EFI partition for /boot/efi".into()) };
+        let Some((esp_disk, efi, eu)) = find("/boot/efi") else { return Some("Choose an EFI partition for /boot/efi".into()) };
         // the install program's own checks (install_system::esp): free space on one kept as it is, size on one formatted
         match (eu.format.is_none(), &efi) {
             (true, Seg::Existing(p)) => {
                 if p.fstype != "vfat" {
-                    return Some("The EFI partition chosen has no FAT file system: format it".into());
+                    return Some("The EFI partition you chose doesn't have a FAT file system. Format it".into());
                 }
                 // unknown here, its free space is checked in the install's step 1, before anything on the disk changes
                 if let Some(free) = p.fs_free {
@@ -596,13 +599,15 @@ impl Layout {
         if self.loader == Loader::SystemdBoot {
             let boot = find(BOOT_ROLE);
             let (size, holds_esp) = match boot {
-                Some((_, _, bu)) if bu.format.is_none() => return Some("The boot partition (/boot) has to be formatted".into()),
+                Some((_, _, bu)) if bu.format.is_none() => return Some("The boot partition (/boot) must be formatted".into()),
                 Some((d, ..)) if d.path != esp_disk.path => {
-                    return Some("The boot partition (/boot) has to be on the same disk as the EFI partition".into())
+                    return Some("The boot partition (/boot) must be on the same disk as the EFI partition".into())
                 }
                 Some((_, boot, _)) => (boot.size(), false),
                 None if eu.format.is_none() => {
-                    return Some("An EFI partition kept as it is needs a boot partition (/boot) beside it, for the start-up files".into())
+                    return Some(
+                        "If you keep the EFI partition as it is, you also need a boot partition (/boot) for the startup files".into(),
+                    )
                 }
                 None => (efi.size(), true),
             };
@@ -731,16 +736,19 @@ fn shrink(disk_size: u64, parts: &[Part], largest: u64, needs: u64, wanted: Opti
         return too_small(None);
     };
     if let Some(why) = &n.refused {
-        return too_small(Some(format!("Windows' C: cannot be shrunk now: {why}")));
+        return too_small(Some(format!("Can't shrink Windows' C: drive right now: {why}")));
     }
     let used: Vec<(i128, i128)> = parts.iter().map(|p| (i128::from(p.start), i128::from(p.size))).collect();
     let room = install_system::ntfs::room(&used, i128::from(disk_size), (i128::from(c.start), i128::from(c.size)), n.smallest());
     let (least, most) = (needs.div_ceil(GB) * GB, room.most.max(0) as u64 / GB * GB);
     if most < least {
-        let can =
-            if room.most > 0 { format!("can give at most {}", less_than(room.most as u64, needs)) } else { "has no room to give".into() };
+        let can = if room.most > 0 {
+            format!("can free up at most {}", less_than(room.most as u64, needs))
+        } else {
+            "has no space to spare".into()
+        };
         return too_small(Some(format!(
-            "Windows' C: {can}: Windows uses {} of it and keeps 20 GB or a tenth of it free",
+            "Windows' C: drive {can}. Windows uses {} of it, and 20 GB or 10% of it stays free",
             human_size(n.used.max(0) as u64)
         )));
     }
@@ -755,18 +763,18 @@ fn shrink(disk_size: u64, parts: &[Part], largest: u64, needs: u64, wanted: Opti
 /// Summary use ("Windows' C: shrinks from 925 GB to 600 GB, Labyrinth OS goes into the 325 GB made; Windows checks its disk at
 /// its next start").
 pub fn shrink_line(os: &str, from: u64, to: u64, size: u64) -> String {
-    format!("{}, {os} goes into the {} made; {CHECKS_ITS_DISK}", shrinks(from, to), human_size(size))
+    format!("{}, {os} uses the {} this frees up, and {CHECKS_ITS_DISK}", shrinks(from, to), human_size(size))
 }
 
-const CHECKS_ITS_DISK: &str = "Windows checks its disk at its next start";
+const CHECKS_ITS_DISK: &str = "Windows checks its disk the next time it starts";
 
 fn shrinks(from: u64, to: u64) -> String {
-    format!("Windows' C: shrinks from {} to {}", human_size(from), human_size(to))
+    format!("Windows' C: drive shrinks from {} to {}", human_size(from), human_size(to))
 }
 
 /// The same for a shrink chosen among the partitions (YGG-314), where what goes into the room made is chosen too.
 pub fn shrink_alone(from: u64, to: u64) -> String {
-    format!("{}; {CHECKS_ITS_DISK}", shrinks(from, to))
+    format!("{}, and {CHECKS_ITS_DISK}", shrinks(from, to))
 }
 
 /// A size in whole GB on a slider as wide as the page, and in a field beside it that sets the same (YGG-317). To screen readers both
@@ -803,14 +811,14 @@ fn shrink_ui(ui: &mut egui::Ui, pal: &Palette, m: &mut Manual, c: &Part, parts: 
     let range = match (&n.refused, m.shrink_range(c, n.smallest().max(0) as u64)) {
         (None, Some(range)) => range,
         (refused, _) => {
-            let why = refused.clone().unwrap_or_else(|| format!("it uses {uses} and keeps 20 GB or a tenth of it free"));
-            ui.add(egui::Label::new(RichText::new(format!("Windows' C: cannot be shrunk now: {why}")).color(pal.dim)).wrap());
+            let why = refused.clone().unwrap_or_else(|| format!("it uses {uses}, and 20 GB or 10% of it stays free"));
+            ui.add(egui::Label::new(RichText::new(format!("Can't shrink Windows' C: drive right now: {why}")).color(pal.dim)).wrap());
             return false;
         }
     };
     let Some((_, to)) = m.shrunk(parts) else {
         let shrink = ui.button("Shrink Windows");
-        let says = format!("Makes room after it. Windows keeps its files: it uses {uses}");
+        let says = format!("Makes room after it. Windows keeps its files, which use {uses}");
         crate::readers::describe(&shrink, &says);
         ui.label(RichText::new(says).color(pal.dim));
         // half of what it can give at first
@@ -829,11 +837,11 @@ fn shrink_ui(ui: &mut egui::Ui, pal: &Palette, m: &mut Manual, c: &Part, parts: 
         m.shrink_to(c, gib);
     }
     ui.label(
-        RichText::new(format!("From {} GB to {} GB. It uses {uses}, and keeps 20 GB or a tenth of it free.", range.start(), range.end()))
+        RichText::new(format!("From {} GB to {} GB. It uses {uses}, and 20 GB or 10% of it stays free.", range.start(), range.end()))
             .color(pal.dim),
     );
     ui.add(egui::Label::new(line).wrap());
-    if ui.button("Leave Windows as large as it is").clicked() {
+    if ui.button("Keep Windows at its current size").clicked() {
         m.shrink = None;
         m.drop_covered(parts);
         return true;
@@ -845,7 +853,7 @@ fn shrink_ui(ui: &mut egui::Ui, pal: &Palette, m: &mut Manual, c: &Part, parts: 
 /// ("Labyrinth OS goes into the 530 GB of free space after Windows; Windows and its files are kept").
 pub fn beside_line(os: &str, size: u64, after: bool) -> String {
     format!(
-        "{os} goes into the {} of free space {} Windows; Windows and its files are kept",
+        "{os} uses the {} of free space {} Windows. Windows and its files are kept",
         human_size(size),
         if after { "after" } else { "before" }
     )
@@ -853,7 +861,7 @@ pub fn beside_line(os: &str, size: u64, after: bool) -> String {
 
 /// Why Next waits when the disk has too little free space beside Windows.
 pub fn too_small_line(needs: u64) -> String {
-    format!("Installing beside Windows needs {} of free space: make room in Windows first", whole_gb(needs))
+    format!("Installing alongside Windows needs {} of free space. Make room in Windows first", whole_gb(needs))
 }
 
 /// How to make room in Windows first (YGG-274): on the Disk page when the chosen disk holds Windows and has too little free
@@ -864,8 +872,8 @@ pub fn make_room_hint(needs: u64, largest: u64) -> String {
         "Make room in Windows first",
         needs,
         largest,
-        "In Windows, turn off Fast Startup (Control Panel > Power Options > Choose what the power buttons do) and hibernation \
-         (powercfg /h off, as administrator), so Windows closes its disk fully. Then open",
+        "In Windows, turn off Fast Startup (Control Panel > Power Options > Choose what the power buttons do) and hibernation (powercfg \
+         /h off, as an administrator), so Windows closes its disk completely. Then open",
     )
 }
 
@@ -873,7 +881,7 @@ pub fn make_room_hint(needs: u64, largest: u64) -> String {
 /// instead; its Fast Startup steps not a second time when the reason (hibernated, Fast Startup) has just given them.
 pub fn refused_hint(why: &str, needs: u64, largest: u64) -> String {
     if why.contains("turn off Fast Startup") {
-        format!("{why}. {}", room_hint("Or make room in Windows yourself", needs, largest, "After those steps, open"))
+        format!("{why}. {}", room_hint("You can also make room in Windows yourself", needs, largest, "After those steps, open"))
     } else {
         format!("{why}. {}", make_room_hint(needs, largest))
     }
@@ -881,13 +889,13 @@ pub fn refused_hint(why: &str, needs: u64, largest: u64) -> String {
 
 fn room_hint(lead: &str, needs: u64, largest: u64, open: &str) -> String {
     let has = if largest == 0 {
-        "This disk has no free space".to_string()
+        "This disk doesn't have any free space".to_string()
     } else {
         format!("The largest free space on this disk is {}", less_than(largest, needs))
     };
     format!(
-        "{lead}. {has}, and installing beside Windows needs {} in one piece. {open} Disk Management, right-click C:, choose \
-         Shrink Volume and enter at least {} MB. Start from this USB stick again afterwards.",
+        "{lead}. {has}, and installing alongside Windows needs {} in one piece. {open} Disk Management, right-click C:, choose Shrink \
+         Volume, and enter at least {} MB. Then start from this USB stick again.",
         whole_gb(needs),
         shrink_by(needs)
     )
@@ -1088,12 +1096,13 @@ pub fn has_bitlocker(parts: &[Part]) -> bool {
 /// The note under an encrypted partition that is kept: how it is opened from then on, in a new system that is encrypted or not.
 fn kept_encrypted_note(encrypt: bool) -> String {
     let opened = if encrypt {
-        "the new system gets a key of its own for it, so you type only the new system's password when the computer starts"
+        "the new system gets its own key for it, so you only enter the new system's password when your computer starts"
     } else {
-        "the new system asks for this password each time the computer starts, unless a key that this computer's TPM has for it opens it"
+        "the new system asks for this password each time your computer starts, unless a key in your computer's TPM unlocks it"
     };
     format!(
-        "Kept as it is, with its files and its password: {opened}. Another system that uses this partition too may have to ask for this password from then on, and has to find the partition by its UUID."
+        "Kept as it is, with its files and its password: {opened}. Another system that also uses this partition may have to ask for \
+         this password from then on, and must find the partition by its UUID."
     )
 }
 
@@ -1103,15 +1112,15 @@ pub fn kept_esp_note(p: &Part, loader: Loader) -> String {
     let needs = esp::KEPT_NEEDS as u64 / MIB;
     let room = match p.fs_free {
         Some(free) => format!("It has {} MB free; {needs} MB is needed.", free / MIB),
-        None => format!("It needs {needs} MB free, which is checked as the install starts, before anything on the disk changes."),
+        None => format!("It needs {needs} MB free. This is checked when installation starts, before anything on the disk changes."),
     };
     match loader {
         Loader::Grub => {
-            format!("Kept as it is: the new system's boot menu is added beside what is there (another system keeps its own). {room}")
+            format!("Kept as it is. The new system's boot menu is added next to what's there (another system keeps its own). {room}")
         }
         Loader::SystemdBoot => format!(
-            "Kept as it is: the new system's boot loader is added beside what is there (another system keeps its own), and its \
-             start-up files go onto a boot partition (/boot, at least {} GB). {room}",
+            "Kept as it is. The new system's boot loader is added next to what's there (another system keeps its own), and its startup \
+             files go on a boot partition (/boot, at least {} GB). {room}",
             esp::BOOT_MIN as u64 / GB
         ),
     }
@@ -1138,7 +1147,7 @@ fn disk_choice(ui: &mut egui::Ui, pal: &Palette, layout: &mut Layout, disks: &[D
             layout.show(&d.path);
         }
     }
-    ui.label(RichText::new("Partitions can go on more than one disk: the system on one and /home on another, say.").color(pal.dim));
+    ui.label(RichText::new("You can use partitions on more than one disk, such as the system on one and /home on another.").color(pal.dim));
     ui.add_space(8.0);
 }
 
@@ -1232,8 +1241,8 @@ fn editor(
                     };
                     (p.path.clone(), p.size, content(p) + &more)
                 }
-                Seg::New(n) => ("New partition".to_string(), n.size, "made when installing".to_string()),
-                Seg::Free { size, .. } => ("Free space".to_string(), *size, "select to make a partition here".to_string()),
+                Seg::New(n) => ("New partition".to_string(), n.size, "created during installation".to_string()),
+                Seg::Free { size, .. } => ("Free space".to_string(), *size, "select to create a partition here".to_string()),
             };
             let title = format!("{what}   {}", human_size(size));
             let role = m
@@ -1299,11 +1308,11 @@ fn editor(
             let mut sized = false;
             ui.horizontal(|ui| {
                 let label = ui.label("Size");
-                // the exact size of the gap is the most: "All of it" really takes all of it (not the whole GB below it)
+                // the exact size of the gap is the most: "Use all" really takes all of it (not the whole GB below it)
                 let max = (size as f64 / GB as f64).max(0.4);
                 let field = ui.add(egui::DragValue::new(&mut m.form_size).range(0.4..=max).speed(1.0).suffix(" GB").max_decimals(1));
                 sized = entered(&field.labelled_by(label.id));
-                if ui.small_button("All of it").clicked() {
+                if ui.small_button("Use all").clicked() {
                     m.form_size = size as f64 / GB as f64;
                 }
             });
@@ -1338,7 +1347,7 @@ fn editor(
         Some(Seg::Existing(p)) => {
             ui.label(RichText::new(format!("{}  ·  {}", p.path, content(p))).strong());
             if p.mounted {
-                ui.label(RichText::new("In use by the running system: it cannot be changed").color(pal.amber));
+                ui.label(RichText::new("In use by the running system, so it can't be changed").color(pal.amber));
             } else {
                 let cur = m.use_of(&p.path).cloned().unwrap_or(Use { mount: String::new(), format: None });
                 let (mut mount, mut fs) = (cur.mount.clone(), cur.format.clone().unwrap_or_default());
@@ -1352,7 +1361,7 @@ fn editor(
                     ui.add_space(6.0);
                 }
                 if install_system::disks::is_extended(p.number.into(), p.size.into()) {
-                    ui.label(RichText::new("An extended partition: it only holds others (from number 5 on)").color(pal.dim));
+                    ui.label(RichText::new("An extended partition only contains other partitions (numbered 5 and up)").color(pal.dim));
                 } else if m.shrunk(parts).is_none_or(|(c, _)| c.path != p.path) {
                     use_choice(ui, &format!("use-{}", p.path), &mut mount, &mut fs, false, (loader, on_root));
                 }
@@ -1363,7 +1372,7 @@ fn editor(
                     if must {
                         format = true;
                     }
-                    ui.add_enabled(!must, egui::Checkbox::new(&mut format, "Format it (erases what is on it)"));
+                    ui.add_enabled(!must, egui::Checkbox::new(&mut format, "Format (erases everything on it)"));
                     if format && fs.is_empty() {
                         fs = fs_options(&mount).first().unwrap_or(&"").to_string();
                     }
@@ -1374,8 +1383,8 @@ fn editor(
                     if let Some(typed) = m.password_of(p, &kept).filter(|_| !format).map(str::to_string) {
                         let mut now = typed.clone();
                         let edit = egui::TextEdit::singleline(&mut now).id_salt(("kept password", &p.path)).desired_width(360.0);
-                        let edit = edit.hint_text("Password of this partition").margin(vec2(8.0, 6.0));
-                        let field = yggdrasil_ui::widgets::password(ui, edit).accessible_name("Password of this partition");
+                        let edit = edit.hint_text("Password for this partition").margin(vec2(8.0, 6.0));
+                        let field = yggdrasil_ui::widgets::password(ui, edit).accessible_name("Password for this partition");
                         let note = kept_encrypted_note(encrypt);
                         crate::readers::describe(&field, &note);
                         ui.label(RichText::new(note).color(pal.dim));
@@ -1402,7 +1411,7 @@ fn editor(
         }
         None => {
             ui.label(
-                RichText::new("Choose a piece of the disk above to use it, delete it, or make a partition in free space.").color(pal.dim),
+                RichText::new("Select a part of the disk above to use it, delete it, or create a partition in free space.").color(pal.dim),
             );
         }
     }
@@ -1639,27 +1648,29 @@ mod tests {
         // refused, with the install program's reason
         let hibernated = Ntfs { refused: Some(Refusal::Hibernated.words()), ..fine.clone() };
         let Beside::TooSmall { refused: Some(why), .. } = beside(disk, &read(hibernated), 30 * GB, None, Loader::Grub) else { panic!() };
-        assert!(why.starts_with("Windows' C: cannot be shrunk now: Windows is hibernated or was shut down with Fast Startup on"), "{why}");
+        assert!(
+            why.starts_with("Can't shrink Windows' C: drive right now: Windows is hibernated or was shut down with Fast Startup on"),
+            "{why}"
+        );
         // its steps once: the reason gives the Fast Startup ones, making room in Windows the rest
         let panel = refused_hint(&why, 30 * GB, 5 * GB);
         assert_eq!(panel.matches("turn off Fast Startup").count(), 1, "{panel}");
-        assert!(panel.contains(". Or make room in Windows yourself. The largest free space on this disk is 5.0 GB"), "{panel}");
+        assert!(panel.contains(". You can also make room in Windows yourself. The largest free space on this disk is 5.0 GB"), "{panel}");
         assert!(
             panel.ends_with(
-                "After those steps, open Disk Management, right-click C:, choose Shrink Volume and enter at least \
-                 30800 MB. Start from this USB stick again afterwards."
+                "After those steps, open Disk Management, right-click C:, choose Shrink Volume, and enter at least 30800 MB. Then start from this USB stick again."
             ),
             "{panel}"
         );
-        let dirty = format!("Windows' C: cannot be shrunk now: {}", Refusal::Dirty.words());
+        let dirty = format!("Can't shrink Windows' C: drive right now: {}", Refusal::Dirty.words());
         assert_eq!(refused_hint(&dirty, 30 * GB, 5 * GB), format!("{dirty}. {}", make_room_hint(30 * GB, 5 * GB)));
         // too full to give 30 GB: 460 GB used, 20 GB kept free (a tenth would be 51 GB: 460 is nine tenths of 511)
         let full = Ntfs { used: 460 * GB as i128, min: 450 * GB as i128, ..fine.clone() };
         let Beside::TooSmall { refused: Some(why), .. } = beside(disk, &read(full), 30 * GB, None, Loader::Grub) else { panic!() };
-        assert_eq!(why, "Windows' C: has no room to give: Windows uses 460 GB of it and keeps 20 GB or a tenth of it free");
+        assert_eq!(why, "Windows' C: drive has no space to spare. Windows uses 460 GB of it, and 20 GB or 10% of it stays free");
         let tight = Ntfs { used: 440 * GB as i128, min: 430 * GB as i128, ..fine.clone() };
         let Beside::TooSmall { refused: Some(why), .. } = beside(disk, &read(tight), 30 * GB, None, Loader::Grub) else { panic!() };
-        assert_eq!(why, "Windows' C: can give at most 9.1 GB: Windows uses 440 GB of it and keeps 20 GB or a tenth of it free");
+        assert_eq!(why, "Windows' C: drive can free up at most 9.1 GB. Windows uses 440 GB of it, and 20 GB or 10% of it stays free");
         // BitLocker: nothing to read, the steps in Windows instead
         let mut bitlocker = read(fine.clone());
         bitlocker[1].fstype = "BitLocker".into();
@@ -1671,8 +1682,8 @@ mod tests {
         assert!(matches!(beside(disk, &roomy, 30 * GB, None, Loader::Grub), Beside::Fits { .. }));
         assert_eq!(
             shrink_line("Labyrinth OS", 925 * GB, 600 * GB, 325 * GB),
-            "Windows' C: shrinks from 925 GB to 600 GB, Labyrinth OS goes into the 325 GB made; Windows checks its disk at its \
-             next start"
+            "Windows' C: drive shrinks from 925 GB to 600 GB, Labyrinth OS uses the 325 GB this frees up, and Windows checks its disk \
+             the next time it starts"
         );
     }
 
@@ -1716,7 +1727,7 @@ mod tests {
         assert_eq!(problem(&manual, size, &parts, "gpt"), None);
         assert_eq!(
             beside_line("Labyrinth OS", 120 << 30, true),
-            "Labyrinth OS goes into the 120 GB of free space after Windows; Windows and its files are kept"
+            "Labyrinth OS uses the 120 GB of free space after Windows. Windows and its files are kept"
         );
         assert!(beside_line("Labyrinth OS", 120 << 30, false).contains("free space before Windows"));
         // not enough: what is needed and what there is, the OS's minimum or what / needs, whichever is more
@@ -1724,7 +1735,7 @@ mod tests {
         assert_eq!((largest, needs), (free, free + MIB));
         let Beside::TooSmall { needs, .. } = beside(315 * GB, &parts, 10 << 30, None, Loader::Grub) else { panic!() };
         assert_eq!(needs, 20 << 30, "/ needs 20 GB whatever the OS says");
-        assert_eq!(too_small_line(30 << 30), "Installing beside Windows needs 30 GB of free space: make room in Windows first");
+        assert_eq!(too_small_line(30 << 30), "Installing alongside Windows needs 30 GB of free space. Make room in Windows first");
         // no free space at all
         let Beside::TooSmall { largest: 0, needs, .. } = beside(300 * MIB + 299 * GB + 2 * MIB, &parts, 30 << 30, None, Loader::Grub)
         else {
@@ -1733,13 +1744,14 @@ mod tests {
         let hint = make_room_hint(needs, 0);
         assert!(
             hint.starts_with(
-                "Make room in Windows first. This disk has no free space, and installing beside Windows needs 30 GB in one piece."
+                "Make room in Windows first. This disk doesn't have any free space, and installing alongside Windows needs 30 GB in one \
+                 piece."
             ),
             "{hint}"
         );
         assert!(hint.contains("enter at least 30800 MB"), "{hint}");
         assert!(make_room_hint(40 << 30, 3 << 30)
-            .contains("The largest free space on this disk is 3.0 GB, and installing beside Windows needs 40 GB"));
+            .contains("The largest free space on this disk is 3.0 GB, and installing alongside Windows needs 40 GB"));
     }
 
     /// YGG-806: whoever enters the number in Windows gets enough room wherever Windows' partition, the next one or the disk ends; and too
@@ -1771,7 +1783,7 @@ mod tests {
         assert_eq!(less_than(30 * GB - MIB, 30 * GB), "29.9 GB");
         assert_eq!(less_than(120 * GB - MIB, 120 * GB), "119.9 GB");
         assert_eq!([less_than(5 * GB, 30 * GB), less_than(0, 30 * GB)], ["5.0 GB", "0 B"]);
-        assert!(make_room_hint(30 * GB, 30 * GB - MIB).contains("is 29.9 GB, and installing beside Windows needs 30 GB"));
+        assert!(make_room_hint(30 * GB, 30 * GB - MIB).contains("is 29.9 GB, and installing alongside Windows needs 30 GB"));
     }
 
     #[test]
@@ -1815,8 +1827,7 @@ mod tests {
             (
                 Some(17 * MIB),
                 Some(
-                    "The EFI partition /dev/vda1 has 17 MB free; installing beside what is on it needs 18 MB free (2 MB for the boot \
-                     menu, and 16 MB left for the system already there to update its own start-up files)",
+                    "The EFI partition /dev/vda1 has 17 MB free, but installing next to what's on it needs 18 MB free (2 MB for the boot menu, and 16 MB so the system already there can update its own startup files)",
                 ),
             ),
         ] {
@@ -1826,9 +1837,9 @@ mod tests {
         parts[0].fs_free = Some(66 * MIB);
         assert!(kept_esp_note(&parts[0], Loader::Grub).ends_with("It has 66 MB free; 18 MB is needed."));
         parts[0].fs_free = None;
-        assert!(kept_esp_note(&parts[0], Loader::Grub).contains("checked as the install starts"));
+        assert!(kept_esp_note(&parts[0], Loader::Grub).contains("checked when installation starts"));
         m.set_use("/dev/vda1", Some(Use { mount: "/boot/efi".into(), format: Some("vfat".into()) }));
-        assert_eq!(problem(&m, size, &parts, "gpt").as_deref(), Some("An EFI partition formatted for the install needs at least 260 MB"));
+        assert_eq!(problem(&m, size, &parts, "gpt").as_deref(), Some("An EFI partition that's formatted needs at least 260 MB"));
     }
 
     /// YGG-314: Windows shrunk among the partitions: never below what it needs, never over a partition made in the room it gave; its
@@ -1874,12 +1885,12 @@ mod tests {
         now[1].size = 200 * GB;
         assert!(m.shrunk(&now).is_none() && m.plan(&now).get("shrink").is_none());
         for (n, why) in [
-            (read(190), "it uses more than before"),
+            (read(190), "it's using more space than before"),
             (install_system::ntfs::Ntfs { refused: Some("it is hibernated".into()), ..read(100) }, "it is hibernated"),
         ] {
             now = parts.clone();
             now[1].ntfs = Some(n);
-            assert_eq!(problem(&m, size, &now, "gpt"), Some(format!("Windows' C: cannot be shrunk now: {why}")));
+            assert_eq!(problem(&m, size, &now, "gpt"), Some(format!("Can't shrink Windows' C: drive right now: {why}")));
         }
         // full: nothing to give
         assert_eq!(m.shrink_range(&c, 299 * GB), None);
@@ -1909,7 +1920,7 @@ mod tests {
             [
                 ("/dev/vda1, 300 MB", "EFI system partition (FAT32), as /boot/efi, kept", false),
                 ("/dev/vda2, 299 GB", "NTFS", false),
-                ("New partition, 201 GB", "made when installing, as /, formatted", true),
+                ("New partition, 201 GB", "created during installation, as /, formatted", true),
             ]
         );
         // the bar over the list is a picture, its pieces in words
@@ -1949,13 +1960,13 @@ mod tests {
         let root = Some("Choose a partition for /, the system".to_string());
         assert_eq!(said(&mut m), (root.clone(), root));
         m.set_use("/dev/vda2", Some(Use { mount: "/".into(), format: Some("btrfs".into()) }));
-        let efi = Some("Choose the EFI partition for /boot/efi".to_string());
+        let efi = Some("Choose an EFI partition for /boot/efi".to_string());
         assert_eq!(said(&mut m), (efi.clone(), efi));
         m.set_use("/dev/vda1", Some(Use { mount: "/boot/efi".into(), format: None }));
         assert_eq!(problem(&m, size, &parts, "gpt"), None);
         let (description, after) = said(&mut m);
         assert_eq!(description, None);
-        assert!(after.is_some_and(|t| t.starts_with("Choose a piece of the disk above")), "the next line follows the list");
+        assert!(after.is_some_and(|t| t.starts_with("Select a part of the disk above")), "the next line follows the list");
     }
 
     /// YGG-443: with systemd-boot the layout beside Windows starts with a 1 GiB boot partition, the free space it needs grows
@@ -1996,10 +2007,10 @@ mod tests {
         m.set_use("new:1", None);
         assert_eq!(
             problem(&m, size, &parts, "gpt").as_deref(),
-            Some("An EFI partition kept as it is needs a boot partition (/boot) beside it, for the start-up files")
+            Some("If you keep the EFI partition as it is, you also need a boot partition (/boot) for the startup files")
         );
         m.set_use("new:1", Some(Use { mount: "/boot".into(), format: None }));
-        assert_eq!(problem(&m, size, &parts, "gpt").as_deref(), Some("The boot partition (/boot) has to be formatted"));
+        assert_eq!(problem(&m, size, &parts, "gpt").as_deref(), Some("The boot partition (/boot) must be formatted"));
         let mut small = manual.clone();
         small.create[0].size = GB - MIB;
         assert_eq!(problem(&small, size, &parts, "gpt").as_deref(), Some("The boot partition (/boot) needs at least 1 GB"));
@@ -2119,12 +2130,12 @@ mod tests {
         let mut boot = l.clone();
         boot.show("/dev/vda");
         boot.here().add(420 * GB, 2 * GB, new(BOOT_ROLE, "vfat"));
-        assert_eq!(boot.problem(&disks).as_deref(), Some("The boot partition (/boot) has to be on the same disk as the EFI partition"));
+        assert_eq!(boot.problem(&disks).as_deref(), Some("The boot partition (/boot) must be on the same disk as the EFI partition"));
         // the EFI partition on another disk than / is fine, with all that systemd-boot needs beside it
         let mut efi = Layout::new(Loader::SystemdBoot, "/dev/vdb");
         efi.here().new_table = true;
         efi.here().add(MIB, 100 * GB, new("/", "btrfs"));
-        assert_eq!(efi.problem(&disks).as_deref(), Some("Choose the EFI partition for /boot/efi"));
+        assert_eq!(efi.problem(&disks).as_deref(), Some("Choose an EFI partition for /boot/efi"));
         efi.show("/dev/vda");
         efi.here().add(420 * GB, 2 * GB, new("/boot/efi", "vfat"));
         assert_eq!(efi.problem(&disks), None);
@@ -2207,7 +2218,10 @@ mod tests {
             disks[0].parts.push(Part { number: n, path: format!("/dev/vda{n}"), start: at, size: MIB, ..two[0].clone() });
         }
         let said = l.problem(&disks).unwrap();
-        assert!(said.starts_with("Sample vda, 500 GB: The disk cannot be changed so: it has an old (MBR) partition table"), "{said}");
+        assert!(
+            said.starts_with("Sample vda, 500 GB: Can't make these changes to the disk: it has an old (MBR) partition table"),
+            "{said}"
+        );
         disks[0].parts = two;
         ext4(&mut disks, [5, 6]);
         // the first of two logical ones deleted, the other kept
@@ -2215,7 +2229,7 @@ mod tests {
         deleting.show("/dev/vda");
         deleting.here().create.clear();
         deleting.here().delete.push(5);
-        assert!(deleting.problem(&disks).unwrap().contains("would remove or renumber others that are kept"));
+        assert!(deleting.problem(&disks).unwrap().contains("would remove or renumber others you're keeping"));
         deleting.here().delete = vec![6];
         assert_eq!(deleting.problem(&disks), None);
         // kept as /home: only what can hold it
@@ -2225,7 +2239,7 @@ mod tests {
         keeping.here().set_use("/dev/vda6", Some(Use { mount: "/home".into(), format: None }));
         assert_eq!((keeping.problem(&disks), keeping.unencrypted(&disks)), (None, vec!["/home".to_string()]));
         disks[0].parts[1].fstype = "crypto_LUKS".into();
-        let said = "/dev/vda6 is encrypted: type its password to keep it as /home";
+        let said = "/dev/vda6 is encrypted. Enter its password to keep it as /home";
         assert_eq!(keeping.problem(&disks).as_deref(), Some(said));
         // (and the page does not call it unencrypted)
         assert_eq!(keeping.unencrypted(&disks), Vec::<String>::new());
@@ -2244,7 +2258,7 @@ mod tests {
         assert_eq!(keeping.passwords().collect::<Vec<_>>(), ["its password"]);
         assert_eq!(keeping.with_own_password(&disks), ["/home"]);
         keeping.here().set_use("/dev/vda6", Some(Use { mount: "swap".into(), format: None }));
-        assert_eq!(keeping.problem(&disks).as_deref(), Some("/dev/vda6 is no swap partition: format it or choose another partition"));
+        assert_eq!(keeping.problem(&disks).as_deref(), Some("/dev/vda6 isn't a swap partition. Format it, or choose another partition"));
         keeping.here().set_use("/dev/vda6", Some(Use { mount: "/home".into(), format: Some("ext4".into()) }));
         assert_eq!(keeping.problem(&disks), None);
         assert!(with_password(&keeping).is_empty(), "formatted: the password typed before is not sent");
@@ -2270,12 +2284,12 @@ mod tests {
             field.map(|(_, n)| (n.label().unwrap_or_default().to_string(), n.description().unwrap_or_default().to_string()))
         };
         let (name, says) = shows("/home", None, true).unwrap();
-        assert_eq!(name, "Password of this partition");
+        assert_eq!(name, "Password for this partition");
         assert!(
-            says.contains("you type only the new system's password") && says.contains("Another system that uses this partition"),
+            says.contains("you only enter the new system's password") && says.contains("Another system that also uses this partition"),
             "{says}"
         );
-        assert!(shows("/srv", None, false).unwrap().1.contains("asks for this password each time the computer starts"));
+        assert!(shows("/srv", None, false).unwrap().1.contains("asks for this password each time your computer starts"));
         assert_eq!(shows("/home", Some("ext4"), true), None);
         assert_eq!(shows("swap", None, true), None);
     }
@@ -2314,7 +2328,7 @@ mod tests {
         m.create.clear();
         for mount in [BOOT_ROLE, "/boot/efi"] {
             m.set_use("/dev/vda1", Some(Use { mount: mount.into(), format: Some("vfat".into()) }));
-            assert!(m.unready(&disks[0]).unwrap().contains("where systemd-boot cannot be installed"));
+            assert!(m.unready(&disks[0]).unwrap().contains("where systemd-boot can't be installed"));
         }
         m.loader = Loader::Grub;
         assert_eq!(m.unready(&disks[0]), None);
@@ -2382,7 +2396,7 @@ mod tests {
         (disks[0].size, disks[0].table, disks[0].parts) = (3000 * GB, "dos".into(), vec![part]);
         let mut m = Manual::default();
         m.add(1025 * GB, 1900 * GB, None);
-        assert!(m.unready(&disks[0]).unwrap().ends_with("make the new partition no larger than 1022 GB"), "{:?}", m.unready(&disks[0]));
+        assert!(m.unready(&disks[0]).unwrap().ends_with("Make the new partition no larger than 1022 GB"), "{:?}", m.unready(&disks[0]));
         m.create[0].size = 1022 * GB;
         assert_eq!(m.unready(&disks[0]), None);
         m.create[0].size = 1900 * GB;
@@ -2398,7 +2412,7 @@ mod tests {
         let mut m = Manual::default();
         assert_eq!(m.unready(&disks[0]), None);
         m.delete.push(disks[0].parts[0].number);
-        assert!(m.unready(&disks[0]).unwrap().contains("the installer cannot change (mac): start with a new table"));
+        assert!(m.unready(&disks[0]).unwrap().contains("the installer can't change (mac). Create a new partition table"));
         m.new_table = true;
         assert_eq!(m.unready(&disks[0]), None);
     }

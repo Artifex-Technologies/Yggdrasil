@@ -261,15 +261,21 @@ impl Ctx<'_> {
     fn boot_files_of(&mut self, name: &str) -> R<()> {
         let Some((dir, desc)) = record_of(&self.t(LOCAL_DB), name) else {
             return self
-                .say("INFO", &format!("{name} is not installed in the new system: none of its files are taken from the install medium"));
+                .say("INFO", &format!("{name} isn't installed in the new system, so none of its files are copied from the USB stick"));
         };
         let what = if desc.is_empty() { name.to_string() } else { format!("{name} ({desc})") };
-        let later = format!("{name}'s next update brings them, or now: sudo pacman -S {name}");
+        let later = format!("{name}'s next update adds them, or you can add them now with: sudo pacman -S {name}");
         let entries = match read_record(&py::join(&dir, "mtree")) {
             Ok(text) => boot_entries(&text),
             Err(e) => {
                 let e = why(&e);
-                return self.say("WARN", &format!("{what}: its record could not be read ({e}), so nothing was copied into /boot; {later}"));
+                return self.say(
+                    "WARN",
+                    &format!(
+                        "{what}: couldn't read its package record ({e}), so nothing was copied to /boot. \
+                                                  {later}"
+                    ),
+                );
             }
         };
         let target = self.os.target.clone();
@@ -284,8 +290,8 @@ impl Ctx<'_> {
             };
             let dst = py::join(&target, &e.path);
             let part = format!("{dst}.part");
-            let differs = |w: String| format!("from the install medium does not match the package's record ({w})");
-            let failed = |err: std::io::Error| format!("could not be copied from the install medium ({})", why(&err));
+            let differs = |w: String| format!("on the USB stick doesn't match the package's record ({w})");
+            let failed = |err: std::io::Error| format!("couldn't be copied from the USB stick ({})", why(&err));
             let placed = same_size(len, e)
                 .map_err(differs)
                 .and_then(|()| {
@@ -296,7 +302,7 @@ impl Ctx<'_> {
             if let Err(problem) = placed {
                 let _ = std::fs::remove_file(&part);
                 undo(&made);
-                return self.say("WARN", &format!("{what}: /{} {problem}, so none of its files were kept in /boot; {later}", e.path));
+                return self.say("WARN", &format!("{what}: /{} {problem}, so none of its files were kept in /boot. {later}", e.path));
             }
             made.push(dst);
             copied.push(format!("/{}", e.path));
@@ -305,16 +311,16 @@ impl Ctx<'_> {
             let checked = if fat { "size, SHA-256" } else { "size, SHA-256, mode, owner, time" };
             self.say(
                 "INFO",
-                &format!("{name}: {} taken from the install medium, checked against the package's record ({checked})", copied.join(", ")),
+                &format!("{name}: {} copied from the USB stick and checked against the package's record ({checked})", copied.join(", ")),
             )?;
         }
         if !absent.is_empty() {
             let reason = if py::isdir(&self.host.copytoram) {
-                "this live system runs from memory, so the install medium is not mounted"
+                "the installer is running from memory, so the USB stick isn't mounted"
             } else {
-                "the install medium does not have them"
+                "the USB stick doesn't have them"
             };
-            self.say("WARN", &format!("{what}: {} not copied, as {reason}; {later}", absent.join(", ")))?;
+            self.say("WARN", &format!("{what}: {} not copied, because {reason}. {later}", absent.join(", ")))?;
         }
         Ok(())
     }

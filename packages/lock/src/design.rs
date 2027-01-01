@@ -667,7 +667,7 @@ fn typed(pix: &mut Pixmap, s: &Scene, p: &Place) {
     let Some(said) = &p.said else { return };
     field(pix, s, &p.ink, p.field);
     let help = said.help && s.message.is_empty();
-    let text = if help { "Enter signs you in, Escape clears the field" } else { s.message };
+    let text = if help { "Press Enter to sign in, Escape to clear" } else { s.message };
     if text.is_empty() {
         return;
     }
@@ -2295,7 +2295,7 @@ mod tests {
         for (w, h) in [(1366u32, 768u32), (1280, 720), (1024, 600), (800, 1280), (1080, 1920), (1366, 422), (1280, 440), (1024, 428)] {
             for text in [1.0, 1.5, 1.75, 2.0, 2.5] {
                 let look = Look { text, high_contrast: false, ..Look::default() };
-                let hint = "Yggdrasil session \u{b7} F2 to change \u{b7} Up/Down: another user";
+                let hint = "Yggdrasil session \u{b7} F2 to change \u{b7} Up/Down: switch user";
                 let of = |message, characters| Scene { message, characters, power: &power, ..usual(&fonts, look) };
                 let (mut said, mut silent, mut plain) =
                     (Pixmap::new(w, h).unwrap(), Pixmap::new(w, h).unwrap(), Pixmap::new(w, h).unwrap());
@@ -2326,7 +2326,7 @@ mod tests {
     }
 
     const POWER: [PowerButton; 3] = [
-        PowerButton { label: "Suspend", question: "Suspend now?", focused: false, asking: false },
+        PowerButton { label: "Sleep", question: "Sleep now?", focused: false, asking: false },
         PowerButton { label: "Restart", question: "Restart now?", focused: false, asking: false },
         PowerButton { label: "Shut down", question: "Shut down now?", focused: false, asking: false },
     ];
@@ -2375,7 +2375,7 @@ mod tests {
                     (pix, field)
                 };
                 let ((said, field), (silent, same)) =
-                    (drawn("Yggdrasil session \u{b7} F2 to change \u{b7} Up/Down: another user"), drawn(""));
+                    (drawn("Yggdrasil session \u{b7} F2 to change \u{b7} Up/Down: switch user"), drawn(""));
                 assert_eq!(field, same, "the field stays where it is, whatever is said");
                 let what = format!("{w}x{h}, text {text}, {} power buttons", power.len());
                 for asks in 0..power.len() {
@@ -2761,7 +2761,7 @@ mod tests {
                     let mut under = Pixmap::new(w, h).unwrap();
                     let place = ground(d, &mut under, &s, &kb);
                     let mut full = under.clone();
-                    over(&mut full, &Scene { dots: 20, message: "Wrong password: wait 16 s", ..s }, &kb, &place);
+                    over(&mut full, &Scene { dots: 20, message: "Wrong password. Wait 16 s", ..s }, &kb, &place);
                     let within = |(x0, y0, x1, y1): Area, (x, y, pw, ph): Area| x0 >= x && y0 >= y && x1 <= x + pw && y1 <= y + ph;
                     let (part, hit) = (place.part(w as f32, h as f32), changed(&under, &full));
                     assert!(within(hit, part), "{d:?} {w}x{h} {look:?} {shown}: {hit:?} in {part:?}");

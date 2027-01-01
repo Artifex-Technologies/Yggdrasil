@@ -34,9 +34,9 @@ The session opens a short menu in a terminal (`yggdrasil-safe menu` opens it aga
    [INTEGRATIONS.md](INTEGRATIONS.md)). It asks for an administrator's password: in the password box, or, on a text console, in
    the terminal, where an account may have to be picked by its number first. A system that offers none has no entry 1.
    [What it goes back to](#what-the-undo-goes-back-to) is below.
-2. **Switch the network on or off.**
+2. **Turn the network on or off.**
 3. **Open a terminal.**
-4. **Set the desktop's settings aside**: `~/.config/yggdrasil` is renamed to `yggdrasil.before-safe-mode-DATE`, so the next
+4. **Reset desktop settings**: `~/.config/yggdrasil` is renamed to `yggdrasil.before-safe-mode-DATE`, so the next
    normal sign-in starts with the defaults and nothing is lost. It asks for a typed `yes`.
 5. **Restart normally.** While programs are being updated it waits for them, as everywhere
    ([PANEL.md](PANEL.md#a-restart-while-programs-are-updated)); on a text console it says so and the menu stays.
@@ -93,8 +93,8 @@ The desktop was installed from packages and used as a person would use it:
 
 1. **The mark.** The normal session started at 21:05:25; at 21:15:25 its journal said "the desktop has run 600 s: its 10
    programs are marked good for Safe Mode".
-2. **The update.** The panel's package was installed again through the package manager. Its output: "Keeping the desktop
-   that works, for Safe Mode... Safe Mode keeps the desktop that is installed now (10 programs)". The copy was root's, 55 MB.
+2. **The update.** The panel's package was installed again through the package manager. Its output said that
+   the installed desktop was saved for Safe Mode (10 programs). The copy was root's, 55 MB.
 3. **The broken update.** The installed compositor was replaced by a program that only fails. The normal session: "the
    compositor ended after 0 s (status 1)", and no desktop.
 4. **Safe Mode.** Started as the login screen's entry starts it: "Safe Mode with the copy kept 2026-11-29 21:15 (10
@@ -106,7 +106,7 @@ The desktop was installed from packages and used as a person would use it:
 5. **The menu.** "Open a terminal" opened one, as a unit of its own. "Restart normally" closed the windows and restarted
    the machine ("reboot, now that the session has ended").
 6. **The repair.** Installing the compositor's package again, while the broken one was the installed one, did not replace
-   the copy: "Safe Mode keeps its last copy: nobody has used the installed desktop for ten minutes yet".
+   the copy, and the output said why: nobody had used the installed desktop for ten minutes yet.
 
 ![Safe Mode in the test machine: the kept desktop with the menu](../assets/screenshots/safe-mode.png)
 

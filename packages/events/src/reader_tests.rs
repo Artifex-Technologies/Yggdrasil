@@ -37,7 +37,7 @@ fn every_control_has_a_name() {
     let list = w.nodes().filter(|n| n.role() == Role::ListBoxOption).count();
     assert!(list > 5, "{list}");
     // (two entries may read the same: not all_named)
-    for name in ["Find", "Live", "Which start of the computer", "Since when", "Refresh", "Export", "Services", "Problems", "Error"] {
+    for name in ["Find", "Live", "Boot", "Time range", "Refresh", "Export", "Services", "Problems", "Error"] {
         w.node(name);
     }
     w.app.selected = Some(w.app.rows[0].seq);
@@ -49,7 +49,7 @@ fn every_control_has_a_name() {
 #[test]
 fn an_open_drop_down_closes_when_tab_leaves_it() {
     let mut w = open(Log::System);
-    for name in ["Which start of the computer", "Since when"] {
+    for name in ["Boot", "Time range"] {
         w.drop_down_closes(name);
     }
 }

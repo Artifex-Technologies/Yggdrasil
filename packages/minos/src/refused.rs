@@ -50,10 +50,10 @@ impl Refusals {
     pub fn show(&mut self, ctx: &egui::Context, pal: &Palette) -> Option<Answer> {
         let (name, reason, can_allow) = self.current()?;
         let mut choice = None;
-        let shown = smallwin::window(egui::Id::unique("minos-refused"), format!("Not unpacked: {name}")).show(ctx, |ui| {
+        let shown = smallwin::window(egui::Id::unique("minos-refused"), format!("Not extracted: {name}")).show(ctx, |ui| {
             ui.label(format!("{reason}."));
             ui.add_space(4.0);
-            ui.label(RichText::new("Heimdall stopped it and nothing was unpacked.").small().color(pal.dim));
+            ui.label(RichText::new("Heimdall blocked it, and nothing was extracted.").small().color(pal.dim));
             let no = smallwin::quiet(if can_allow { "Don't allow" } else { "OK" }, false);
             choice = smallwin::answers(ui, pal, std::iter::once(no).chain(can_allow.then(|| smallwin::dangerous("Allow", true))));
         });
@@ -131,12 +131,12 @@ mod tests {
     fn the_reasons_are_in_plain_words() {
         let mut r = refusal("bomb", Some("ratio"), true);
         (r.value, r.max) = (900, 100);
-        assert_eq!(r.plain(), "This archive unpacks to more than 100 times its own size");
+        assert_eq!(r.plain(), "This archive extracts to more than 100 times its own size");
         let mut r = refusal("bomb", Some("entries"), true);
         (r.value, r.max) = (2_000_000, 1_000_000);
-        assert_eq!(r.plain(), "This archive holds more than the 1000000 files and folders allowed");
+        assert_eq!(r.plain(), "This archive has more than the 1000000 files and folders allowed");
         let mut r = refusal("escape", None, false);
         r.why = "a name leaves the folder (zip slip).".into();
-        assert!(r.plain().starts_with("This archive has a name that would unpack outside its folder"), "{}", r.plain());
+        assert!(r.plain().starts_with("This archive has a file that would be extracted outside its folder"), "{}", r.plain());
     }
 }

@@ -47,7 +47,7 @@ fn matches(hay: &str, q: &str) -> bool {
 fn keys_of(tab: Tab, can_paste: bool) -> String {
     let paste = if can_paste { " · Shift+Enter pastes" } else { "" };
     match tab {
-        Tab::History => format!("Enter copies{paste} · Ctrl+P keeps as a snippet · Del removes · Tab: snippets"),
+        Tab::History => format!("Enter copies{paste} · Ctrl+P saves as a snippet · Del removes · Tab: snippets"),
         Tab::Snippets => format!("Enter copies{paste} · Ctrl+P pins · Ctrl+E edits · Ctrl+N new · Del removes · Tab: history"),
     }
 }
@@ -181,7 +181,7 @@ impl App {
             return; // (the person's own file)
         }
         if let Err(e) = snippets::save(&self.snippets) {
-            self.note = format!("Snippets could not be saved: {e}");
+            self.note = format!("Couldn't save your snippets: {e}");
         }
     }
 
@@ -218,7 +218,7 @@ impl App {
             }
             self.close = true;
         } else {
-            self.note = "Could not put it on the clipboard (is wl-clipboard installed?).".into();
+            self.note = "Couldn't copy it (is wl-clipboard installed?).".into();
         }
     }
 
@@ -247,7 +247,7 @@ impl App {
                 if !self.snippets.iter().any(|s| s.text == e.text) {
                     self.snippets.push(Snippet { title: snippets::title_from(&e.text), text: e.text.clone(), pinned: true, used: 0 });
                     self.save_snippets();
-                    self.note = "Kept as a pinned snippet.".into();
+                    self.note = "Saved as a pinned snippet.".into();
                 } else {
                     self.note = "Already a snippet.".into();
                 }
@@ -409,11 +409,11 @@ impl eframe::App for App {
                 let resp = ui.add(
                     egui::TextEdit::singleline(&mut self.query)
                         .id(egui::Id::unique(FIELD))
-                        .hint_text(if self.tab == Tab::History { "Search what you copied" } else { "Search snippets" })
+                        .hint_text(if self.tab == Tab::History { "Search history" } else { "Search snippets" })
                         .desired_width(f32::INFINITY)
                         .margin(vec2(10.0, 8.0)),
                 );
-                let resp = resp.accessible_name(if self.tab == Tab::History { "Search what you copied" } else { "Search snippets" });
+                let resp = resp.accessible_name(if self.tab == Tab::History { "Search history" } else { "Search snippets" });
                 if ctx.memory(|m| m.focused().is_none()) {
                     resp.request_focus();
                 }
@@ -483,14 +483,14 @@ impl eframe::App for App {
                         ui.add_space(20.0);
                         let msg = match (self.tab, self.history_on) {
                             (Tab::History, None) => {
-                                "The clipboard service is not running (systemctl --user enable --now yggdrasil-clipboard)."
+                                "The clipboard service isn't running (systemctl --user enable --now yggdrasil-clipboard)."
                             }
                             (Tab::History, Some(false)) => "Clipboard history is off. Turn it on in Settings > Appearance.",
                             (Tab::History, _) if self.history.is_empty() => "Nothing copied yet.",
                             (Tab::Snippets, _) if self.snippets.is_empty() => {
-                                "No snippets yet. Ctrl+N writes one; Ctrl+P keeps a copied text as one."
+                                "No snippets yet. Press Ctrl+N to write one, or Ctrl+P on copied text to save it as one."
                             }
-                            _ => "Nothing matches.",
+                            _ => "No results.",
                         };
                         ui.vertical_centered(|ui| ui.label(RichText::new(msg).color(pal.dim)));
                     }
@@ -656,12 +656,12 @@ mod reader_tests {
         let mut w = open();
         w.all_named();
         w.margins(12.0);
-        assert_eq!(w.at(), "Search what you copied");
+        assert_eq!(w.at(), "Search history");
         w.press(Key::ArrowDown);
         assert_eq!(w.at(), "Picture 40 × 30");
         assert_eq!((w.node("Picture 40 × 30").is_selected(), w.node("first").is_selected()), (Some(true), Some(false)));
         w.type_text("t");
-        assert_eq!(w.at(), "Search what you copied");
+        assert_eq!(w.at(), "Search history");
         w.press(Key::Tab);
         w.press(Key::ArrowUp);
         w.all_named();
@@ -712,12 +712,12 @@ mod reader_tests {
         w.press(Key::Delete);
         assert_eq!(w.app.history.len(), 3);
         for _ in 0..20 {
-            if w.at() == "Search what you copied" {
+            if w.at() == "Search history" {
                 break;
             }
             w.press(Key::Tab);
         }
-        assert!(w.at() == "Search what you copied" && w.app.tab == Tab::History, "{}", w.at());
+        assert!(w.at() == "Search history" && w.app.tab == Tab::History, "{}", w.at());
         w.press(Key::Tab);
         assert_eq!(w.at(), "Search snippets");
         // the list's name pressed from the keyboard changes it, and the keyboard stays there

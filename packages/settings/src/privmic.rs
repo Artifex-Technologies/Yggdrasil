@@ -157,8 +157,8 @@ pub fn set_disguise_preset(p: Preset) -> Result<(), String> {
 
 /// The disguise rows' titles and grey line: honest about what it does not do.
 pub const DISGUISE_TITLE: &str = "Disguise my voice";
-pub const DISGUISE_ABOUT: &str = "Shifts your voice's pitch and formants so it is not recognised at a casual listen. A determined \
-     listener can partly undo it";
+pub const DISGUISE_ABOUT: &str = "Changes the pitch and tone of your voice so a casual listener won't recognize it. A determined listener \
+                                  can partly undo it";
 pub const DISGUISE_PRESET_TITLE: &str = "Voice";
 
 /// The disguise rows are shown: the program knows the disguise and the private microphone is on (with it off, apps record
@@ -169,12 +169,13 @@ pub fn disguise_row(m: Option<Mic>) -> bool {
 
 /// The row's grey line under the title.
 pub const ABOUT: &str =
-    "Removes the sounds that can place or date a call or recording (aircraft overhead, mains hum). Turn off for full bass, e.g. music";
+    "Removes sounds that can reveal where or when a call or recording was made, such as aircraft overhead and power line hum. Turn off for full \
+     bass, such as for music";
 
 /// The Sarina row's title and grey line (LykanOS only).
 pub const SARINA_TITLE: &str = "Sarina's voice input uses the real microphone";
-pub const SARINA_ABOUT: &str = "Off: Sarina hears the private microphone like every app. On: only her voice input records the real \
-     microphone; every other app stays private";
+pub const SARINA_ABOUT: &str = "When off, Sarina hears the private microphone, as every app does. When on, only Sarina's voice input \
+                                records the real microphone. Every other app stays private";
 
 /// The Sarina row is shown: LykanOS, the program installed and the private microphone on (with it off there is nothing to
 /// make an exception from).
@@ -189,12 +190,12 @@ pub fn shown(m: Option<Mic>) -> bool {
 
 /// The words on the right of the row when it cannot be switched, or None when the switch shows.
 pub fn note(m: Option<Mic>) -> Option<&'static str> {
-    m.is_none().then_some("Could not be read")
+    m.is_none().then_some("Couldn't load this setting")
 }
 
 /// The line under the switch while it is on but the node is missing (PipeWire not restarted since the install, say).
 pub fn warning(m: Mic) -> Option<&'static str> {
-    (m.installed && m.enforce && !m.node).then_some("On, but \"Microphone (private)\" is not running: log out and in again")
+    (m.installed && m.enforce && !m.node).then_some("This is on, but \"Microphone (private)\" isn't running. Log out and back in")
 }
 
 #[cfg(test)]
@@ -258,7 +259,7 @@ mod tests {
 
     #[test]
     fn the_row_says_why_it_cannot_be_switched() {
-        assert_eq!(note(None), Some("Could not be read"));
+        assert_eq!(note(None), Some("Couldn't load this setting"));
         assert_eq!(note(Some(Mic { installed: true, node: true, ..Mic::default() })), None);
     }
 

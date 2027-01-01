@@ -157,7 +157,7 @@ fn a_frozen_screen_is_written_down_at_15_s_and_told_once_at_30_s() {
     m.run(&mut w, 12.0);
     assert!(m.offers.is_empty());
     m.run(&mut w, 300.0);
-    assert_eq!(m.offers, ["The screen HDMI-A-1 stands"]);
+    assert_eq!(m.offers, ["The screen HDMI-A-1 is"]);
     assert_eq!(m.said.len(), 1, "{:?}", m.said);
     // it is seen to last, and nothing calls it ended
     assert!(m.last().last > 1_000_400 && m.last().end == End::Open);

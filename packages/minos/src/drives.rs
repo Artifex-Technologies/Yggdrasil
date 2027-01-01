@@ -395,8 +395,8 @@ impl CloudDrive {
         let folder = short(self.folder());
         if let Some(other) = self.clash() {
             return Some(format!(
-                "{folder} is also the folder of {}, or one of the two is inside the other. The files in it stay as they are. Remove one \
-                 of the two drives and add it again with a folder of its own.",
+                "{folder} is also the folder of {}, or one of the two is inside the other. The files in it weren't changed. Remove one of \
+                 the two drives and add it again with its own folder.",
                 other.label()
             ));
         }
@@ -404,7 +404,7 @@ impl CloudDrive {
         let at = real(&info, self.folder());
         if let Some(m) = places::mounts(&info).find(|m| m.point.starts_with(&at)) {
             return Some(format!(
-                "The drive's folder has another disk in it, mounted at {}. The files in it stay as they are. Unmount that disk, then \
+                "The drive's folder has another disk in it, mounted at {}. The files in it weren't changed. Unmount that disk, then \
                  mount the drive again.",
                 short(&m.point)
             ));
@@ -422,8 +422,8 @@ impl CloudDrive {
         let own = known && cd::own_unit(&cd::Paths::user(), &self.drive);
         (!own).then(|| {
             format!(
-                "{folder} is not empty, and it is not known whether its files are for this drive. They stay as they are. Move them to \
-                 another folder, then mount the drive again."
+                "{folder} isn't empty, and Minos can't tell if its files are for this drive. They weren't changed. Move them to another \
+                 folder, then mount the drive again."
             )
         })
     }
@@ -460,7 +460,7 @@ impl CloudDrive {
         self.check_folder()?;
         let taken = held::take_folder(self.folder(), &self.places).inspect_err(|e| {
             self.stays_off(&format!(
-                "The files saved in {} while the drive was off cannot be set aside: {}. Move them to another folder, then mount the \
+                "The files saved in {} while the drive was off can't be set aside: {}. Move them to another folder, then mount the \
                  drive again.",
                 short(self.folder()),
                 fileops::reason(e)
@@ -500,7 +500,7 @@ impl CloudDrive {
             return self.folder_is_fine();
         }
         self.stays_off(&format!(
-            "Files that are not uploaded yet cannot be set aside: {}. They are in {}. The drive stays off, so that they replace nothing \
+            "Files that aren't uploaded yet can't be set aside: {}. They're in {}. The drive stays off so they don't replace anything \
              newer in it.",
             fileops::reason(e),
             short(data)
@@ -591,7 +591,7 @@ impl CloudDrive {
     /// its name. The copies of what the cloud has are deleted.
     pub fn move_out(&self) -> io::Result<()> {
         if self.in_use() {
-            return Err(io::Error::other("it is still mounted"));
+            return Err(io::Error::other("it's still mounted"));
         }
         let _turn = turn();
         let caches = self.caches().ok_or(io::ErrorKind::NotFound)?;

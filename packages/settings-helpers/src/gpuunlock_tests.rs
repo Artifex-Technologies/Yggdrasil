@@ -308,7 +308,7 @@ fn the_same_card_on_the_other_driver_is_not() {
 fn no_driver_means_no_firmware_version_and_no_offer() {
     let t = T::new();
     t.card(&MSI, OPEN, false);
-    assert!(t.reason().contains("driver is not loaded"));
+    assert!(t.reason().contains("driver isn't loaded"));
 }
 
 #[test]
@@ -340,7 +340,7 @@ fn a_wildcard_a_missing_field_or_another_method_makes_the_table_refused() {
         });
         let s = t.status();
         assert_eq!(s["state"], "unsupported", "{field}={bad}");
-        assert!(t.reason().contains("support table is not valid"), "{field}={bad}");
+        assert!(t.reason().contains("support table isn't valid"), "{field}={bad}");
     }
 }
 
@@ -493,15 +493,15 @@ fn an_unlock_from_an_earlier_start_is_gone() {
 fn the_module_its_firmware_and_its_start_up_hook_must_be_installed() {
     let t = T::new();
     t.fake.borrow_mut().fail.insert("modinfo".into());
-    assert!(t.blocker().unwrap().contains("module is not installed"));
+    assert!(t.blocker().unwrap().contains("module isn't installed"));
     assert_eq!(t.arm(), 2);
     assert!(t.ran("snapper").is_empty(), "refused before anything was done");
     t.fake.borrow_mut().fail.clear();
     fs::remove_dir_all(format!("{}/usr/lib/firmware/turing-unlock", t.g.root)).unwrap();
-    assert!(t.blocker().unwrap().contains("firmware is not installed"));
+    assert!(t.blocker().unwrap().contains("firmware isn't installed"));
     t.root("usr/lib/firmware/turing-unlock/610.43.03/x", "fw");
     fs::remove_file(format!("{}/etc/mkinitcpio.conf.d/zz-turing-unlock.conf", t.g.root)).unwrap();
-    assert!(t.blocker().unwrap().contains("start-up image"));
+    assert!(t.blocker().unwrap().contains("startup image"));
 }
 
 #[test]
@@ -641,7 +641,7 @@ fn a_file_that_cannot_be_written_puts_everything_back() {
     fs::create_dir_all(t.state("power-hold.tmp/x")).unwrap();
     assert_eq!(t.arm(), 1);
     let err = t.g.captured.as_ref().unwrap().borrow().1.clone();
-    assert!(err.contains(&format!("not armed: {}: Is a directory; everything was put back", t.state("power-hold.tmp"))), "{err}");
+    assert!(err.contains(&format!("not armed: {}: Is a directory. Everything was restored", t.state("power-hold.tmp"))), "{err}");
     assert!(!t.exists("entry.cfg") && !t.exists("armed") && !t.exists("power-hold"));
     assert!(!text(&t.g.grub_cfg).contains("graphics card unlock"));
 }
@@ -724,7 +724,7 @@ fn an_attempt_that_never_reached_the_desktop_is_a_failure() {
     t.g.cmd_boot().unwrap(); // the power button, the normal entry
     let s = t.status();
     assert_eq!(s["state"], "failed");
-    assert!(t.reason().contains("did not reach the desktop"));
+    assert!(t.reason().contains("didn't reach the desktop"));
     assert_eq!(t.arm(), 2, "no arming until re-enabled");
     t.g.cmd_verify().unwrap(); // that normal start's desktop takes the entry out of the menu
     assert!(!t.exists("entry.cfg"));
@@ -753,7 +753,7 @@ fn a_module_that_did_not_run() {
     t.picked("bbbb-2222");
     t.g.cmd_boot().unwrap();
     t.g.cmd_verify().unwrap();
-    assert!(t.reason().contains("did not run at this start"));
+    assert!(t.reason().contains("didn't run at this start"));
 }
 
 #[test]
@@ -844,7 +844,7 @@ fn on_systemd_boot_an_arming_from_before_is_shown_as_it_is_and_cancelled_without
     t.g.cmd_status(false).unwrap();
     let out = t.g.captured.as_ref().unwrap().borrow().0.clone();
     assert!(out.contains(&format!("State: armed. {SYSTEMD_BOOT_ARMED_REASON}\n")), "{out}");
-    assert!(!out.contains("in the boot menu at the next restart"), "{out}");
+    assert!(!out.contains("in the boot menu the next time you restart"), "{out}");
     // a start that is not the attempt: nothing changes, as on GRUB
     t.g.cmd_verify().unwrap();
     assert!(t.exists("armed") && t.exists("entry.cfg") && t.exists("power-hold"));
@@ -874,7 +874,10 @@ fn on_systemd_boot_boot_and_verify_never_run_grub_mkconfig() {
     t.g.cmd_boot().unwrap();
     assert!(t.exists("trying") && !t.exists("armed"));
     let s = t.status();
-    assert_eq!((&s["state"], &s["reason"]), (&json!("armed"), &json!("This start is the attempt; it is checked once the desktop is up")));
+    assert_eq!(
+        (&s["state"], &s["reason"]),
+        (&json!("armed"), &json!("This start is the attempt. It's checked once the desktop has started"))
+    );
     assert_eq!(s["arm_blocker"], json!(SYSTEMD_BOOT_REASON));
     t.g.cmd_verify().unwrap();
     assert_eq!(t.status()["state"], "failed");
@@ -886,9 +889,9 @@ fn on_systemd_boot_boot_and_verify_never_run_grub_mkconfig() {
 #[test]
 fn on_systemd_boot_a_recorded_result_is_shown_first() {
     let t = on_systemd_boot();
-    put(&t.state("state.json"), r#"{"state": "failed", "why": "The module did not run at this start"}"#);
+    put(&t.state("state.json"), r#"{"state": "failed", "why": "The module didn't run at this start"}"#);
     let s = t.status();
-    assert_eq!((&s["state"], &s["reason"]), (&json!("failed"), &json!("The module did not run at this start")));
+    assert_eq!((&s["state"], &s["reason"]), (&json!("failed"), &json!("The module didn't run at this start")));
     assert_eq!(s["arm_blocker"], json!(SYSTEMD_BOOT_REASON), "and why no other try can be armed here");
     assert_eq!(t.g.cmd_reenable().unwrap(), 0);
     let s = t.status();
@@ -936,7 +939,7 @@ fn rule_eight_judges_the_unlock() {
     for base in [with(&locked(), &[("mma_f16_acc_f32", json!("nan"))]), with(&locked(), &[("mma_f16_acc_f16", json!("inf"))])] {
         let (ok, _, why) = judge(Some(&obj(&base)), &u).unwrap();
         assert!(!ok);
-        assert!(why.contains("not usable"), "{why}");
+        assert!(why.contains("can't be used"), "{why}");
     }
     let (ok, _, why) = judge(None, &u).unwrap();
     assert!(!ok);
@@ -952,7 +955,7 @@ fn arming_waits_for_a_full_baseline_of_this_card() {
     assert_eq!(t.blocker(), None);
     for (bad, expect) in [
         (None, "No locked baseline"),
-        (Some(with(&locked(), &[("quick", json!(true))])), "not a full, correct run"),
+        (Some(with(&locked(), &[("quick", json!(true))])), "isn't a full, correct run"),
         (Some(with(&locked(), &[("bdf", json!("0000:02:00.0")), ("vbios", json!("90.02.17.00.3E"))])), "another card"),
         (Some(with(&locked(), &[("bdf", json!(MSI_BDF)), ("vbios", json!("90.02.17.00.47"))])), "another card"),
     ] {
@@ -1026,7 +1029,7 @@ fn a_confirmed_unlock_needs_the_benchmark() {
     t.set_bench(Err("the CUDA toolkit is not installed".into()));
     let (ok, _, why) = t.g.check_unlock().unwrap();
     assert!(!ok);
-    assert!(why.contains("could not be checked: the CUDA toolkit"));
+    assert!(why.contains("couldn't be checked: the CUDA toolkit"));
 }
 
 // ---------------------------------------------------------------- Ollama's port
@@ -1087,7 +1090,7 @@ fn reading_the_modules_result() {
     assert!(why.contains("did not stop"));
     assert_eq!(
         module_result("usb 1-3: new device\n"),
-        (false, "The module did not run at this start (it must be in the start-up image)".into())
+        (false, "The module didn't run at this start (it must be in the startup image)".into())
     );
     assert_eq!(module_result("turing_unlock: loading\n"), (false, "The module gave no result (turing_unlock: loading)".into()));
 }

@@ -57,7 +57,7 @@ impl BtAgent {
             ask_text(
                 &question,
                 &format!("Pairing with “{name}”"),
-                "Type the PIN shown on the device, or the one in its manual (often 0000).",
+                "Enter the PIN shown on the device or in its manual (often 0000).",
                 "PIN",
             )
         })
@@ -74,8 +74,10 @@ impl BtAgent {
     ) -> Result<(), BtError> {
         let question = self.question(&hdr)?;
         let name = device_name(conn, &device).await;
-        blocking::unblock(move || show(&question, &format!("Pairing with “{name}”"), &format!("Type {pincode} on “{name}”, then Enter.")))
-            .await;
+        blocking::unblock(move || {
+            show(&question, &format!("Pairing with “{name}”"), &format!("Type {pincode} on “{name}”, then press Enter."))
+        })
+        .await;
         Ok(())
     }
 
@@ -88,7 +90,7 @@ impl BtAgent {
         let question = self.question(&hdr)?;
         let name = device_name(conn, &device).await;
         let t = blocking::unblock(move || {
-            ask_text(&question, &format!("Pairing with “{name}”"), "Type the six-digit code shown on the device.", "Code")
+            ask_text(&question, &format!("Pairing with “{name}”"), "Enter the six-digit code shown on the device.", "Code")
         })
         .await;
         t.and_then(|t| t.trim().parse::<u32>().ok()).filter(|n| *n <= 999_999).ok_or_else(|| BtError::Rejected("no code".into()))
@@ -107,8 +109,10 @@ impl BtAgent {
         if entered == 0 {
             let name = device_name(conn, &device).await;
             let code = passkey_text(passkey);
-            blocking::unblock(move || show(&question, &format!("Pairing with “{name}”"), &format!("Type {code} on “{name}”, then Enter.")))
-                .await;
+            blocking::unblock(move || {
+                show(&question, &format!("Pairing with “{name}”"), &format!("Type {code} on “{name}”, then press Enter."))
+            })
+            .await;
         }
         Ok(())
     }
@@ -124,7 +128,7 @@ impl BtAgent {
         let name = device_name(conn, &device).await;
         let code = passkey_text(passkey);
         let yes = blocking::unblock(move || {
-            confirm(&question, &format!("Pair with “{name}”?"), &format!("Check that “{name}” shows {code}."), "Pair")
+            confirm(&question, &format!("Pair with “{name}”?"), &format!("Make sure “{name}” shows {code}."), "Pair")
         })
         .await;
         if yes {
@@ -143,7 +147,7 @@ impl BtAgent {
         let question = self.question(&hdr)?;
         let name = device_name(conn, &device).await;
         let yes = blocking::unblock(move || {
-            confirm(&question, &format!("Pair with “{name}”?"), &format!("“{name}” wants to pair with this computer."), "Pair")
+            confirm(&question, &format!("Pair with “{name}”?"), &format!("“{name}” wants to pair with your computer."), "Pair")
         })
         .await;
         if yes {
@@ -170,7 +174,7 @@ impl BtAgent {
             confirm(
                 &question,
                 &format!("Allow “{name}”?"),
-                &format!("“{name}”, which is not paired, wants to connect to this computer."),
+                &format!("“{name}” wants to connect to your computer, but it isn't paired."),
                 "Allow",
             )
         })

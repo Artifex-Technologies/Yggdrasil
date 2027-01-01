@@ -307,7 +307,7 @@ fn set_on_grub_is_what_it_was() {
     calls.borrow_mut().clear();
     assert_eq!(
         set(&p, &host(&calls, &["grub-mkconfig"]), "animation", None).unwrap(),
-        Err("GRUB could not be updated, nothing was changed: grub-mkconfig failed".into())
+        Err("couldn't update GRUB, so nothing was changed: grub-mkconfig failed".into())
     );
     assert_eq!(std::fs::read_to_string(&p.grub_default).unwrap(), GRUB);
     assert_eq!(*calls.borrow(), [argv(&["grub-mkconfig", "-o", "/boot/grub/grub.cfg"])]);
@@ -316,7 +316,7 @@ fn set_on_grub_is_what_it_was() {
     calls.borrow_mut().clear();
     assert_eq!(
         set(&p, &host(&calls, &["mkinitcpio"]), "messages", None).unwrap(),
-        Err("the start-up image could not be rebuilt: mkinitcpio failed".into())
+        Err("couldn't rebuild the startup image: mkinitcpio failed".into())
     );
 
     // not root: nothing is run
@@ -445,7 +445,7 @@ fn a_refused_theme_on_systemd_boot_leaves_the_drop_in_alone() {
         let calls = Calls::default();
         assert_eq!(
             set(&p, &host(&calls, &["plymouth-set-default-theme"]), what, None).unwrap(),
-            Err("Plymouth did not take the theme: plymouth-set-default-theme failed".into())
+            Err("Plymouth didn't accept the theme: plymouth-set-default-theme failed".into())
         );
         assert_eq!(std::fs::read_to_string(&dropin).unwrap(), kept, "{before}, then {what} refused");
         assert_eq!(calls.borrow().len(), 1, "{before}, then {what} refused: no rebuild");
@@ -465,7 +465,7 @@ fn the_picture_again_keeps_the_picture_and_writes_this_versions_script() {
     let d = TempDir::new();
     let p = world(&d, true);
     let calls = Calls::default();
-    let refused = Err("the picture was not found".to_string());
+    let refused = Err("couldn't find the picture".to_string());
     assert_eq!(set(&p, &host(&calls, &[]), "picture", None).unwrap(), refused, "no picture set before");
     assert!(calls.borrow().is_empty());
     let picture = d.p("mine.png");
@@ -503,9 +503,11 @@ fn a_failed_rebuild_on_systemd_boot_keeps_the_drop_in() {
         let calls = Calls::default();
         assert_eq!(
             set(&p, &host(&calls, &["mkinitcpio"]), what, None).unwrap(),
-            Err("the start-up image could not be rebuilt (the boot screen's kernel option stays in /etc/cmdline.d/yggdrasil-bootscreen.conf \
+            Err(
+                "couldn't rebuild the startup image (the boot screen's kernel option was kept in /etc/cmdline.d/yggdrasil-bootscreen.conf \
                  for the next build): mkinitcpio failed"
-                .into())
+                    .into()
+            )
         );
         assert_eq!(std::fs::read_to_string(d.p("root/etc/cmdline.d/yggdrasil-bootscreen.conf")).unwrap(), want, "{what}");
         assert_eq!(*calls.borrow(), [argv(&["plymouth-set-default-theme", theme]), argv(&["mkinitcpio", "-P"])]);

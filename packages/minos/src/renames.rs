@@ -70,11 +70,11 @@ impl Renames {
                 let ready = other > 0 && bad == 0 && self.there.is_some();
                 let enter = ui.input(|i| i.key_pressed(egui::Key::Enter)) && crate::stop::free(ctx);
                 let said = match (other, bad) {
-                    (_, 1) => "1 name cannot be used".into(),
-                    (_, 2..) => format!("{bad} names cannot be used"),
-                    (0, _) => "All names stay as they are".into(),
-                    _ if self.there.is_none() => "Looking at the folder...".into(),
-                    _ if other < self.items.len() => format!("{} of {} get a new name", other, self.items.len()),
+                    (_, 1) => "1 name can't be used".into(),
+                    (_, 2..) => format!("{bad} names can't be used"),
+                    (0, _) => "No names will change".into(),
+                    _ if self.there.is_none() => "Checking the folder...".into(),
+                    _ if other < self.items.len() => format!("{} of {} will be renamed", other, self.items.len()),
                     _ => String::new(),
                 };
                 let said = RichText::new(said).color(if bad > 0 { pal.amber } else { pal.dim });
@@ -100,7 +100,7 @@ impl Renames {
             }
             field(ui, "Replace with", &mut rule.with);
             field(ui, "New name", &mut rule.form).on_hover_text(format!(
-                "{NAME} is the name with the changes above, {NUMBER} counts, {DATE} is the day it was last changed"
+                "{NAME} is the name with the changes above, {NUMBER} counts up, and {DATE} is the date it was last modified"
             ));
             ui.label("");
             ui.horizontal_wrapped(|ui| {
@@ -114,12 +114,12 @@ impl Renames {
                     }
                 }
                 if rule.form.contains(NUMBER) {
-                    let l = ui.label("First number");
+                    let l = ui.label("Start numbering at");
                     ui.add(egui::DragValue::new(&mut rule.from).range(0..=1_000_000)).labelled_by(l.id);
                 }
             });
             ui.end_row();
-            let l = ui.label("Letters");
+            let l = ui.label("Capitalization");
             egui::ComboBox::from_id_salt("minos-renames-letters")
                 .selected_text(rule.letters.label())
                 .show_ui(ui, |ui| {
@@ -132,7 +132,7 @@ impl Renames {
             ui.end_row();
         });
         ui.horizontal_wrapped(|ui| {
-            ui.checkbox(&mut rule.exact, "Match capital letters");
+            ui.checkbox(&mut rule.exact, "Match case");
             ui.checkbox(&mut rule.extension, "Change the extension too");
         });
     }
@@ -181,10 +181,10 @@ impl App {
         let pane = &self.panes[self.focus];
         let tab = &pane.tabs[pane.active];
         if places::is_virtual(&tab.dir()) {
-            return self.status = "Drives cannot be renamed here".into();
+            return self.status = "Drives can't be renamed here".into();
         }
         if paths.iter().any(|p| archive::inside(p)) {
-            return self.status = "Items inside an archive cannot be renamed".into();
+            return self.status = "Items in an archive can't be renamed".into();
         }
         if paths.iter().any(|p| fileops::trash_of(p).is_some()) {
             return;

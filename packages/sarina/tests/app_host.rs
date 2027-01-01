@@ -120,7 +120,7 @@ fn the_app_against_sarinas_own_host() {
         assert!(model.session_id.is_empty() && model.items.is_empty(), "{model:#?}");
     }
     model.delete_session("s-voice");
-    until(&mut model, "a second delete", &|m| m.notice.as_deref() == Some("That conversation was already gone."));
+    until(&mut model, "a second delete", &|m| m.notice.as_deref() == Some("That conversation was already deleted."));
 
     // the notes: each with its folder, tags and links; a changed one comes by itself, and so does its text while it is open
     let settle = |model: &mut Model, what: &str, done: &dyn Fn(&Model) -> bool| {

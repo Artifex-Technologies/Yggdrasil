@@ -1,7 +1,7 @@
 [Desktop Entry]
 Type=Application
-Name=Yggdrasil authentication agent
-Comment=The password box for administrator rights
+Name=Password prompt
+Comment=Asks for your password when something needs administrator rights
 Exec=/usr/bin/yggdrasil-polkit
 OnlyShowIn=Yggdrasil;
 NoDisplay=true

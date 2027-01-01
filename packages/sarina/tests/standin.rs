@@ -463,7 +463,7 @@ fn a_refused_delete_says_why() {
     app.until("conflict", |m| m.notice.as_deref().is_some_and(|n| n.contains("not a file of this account's own")));
     assert_eq!(app.model.sessions.len(), 3);
     app.model.delete_session("s-elsewhere");
-    app.until("gone already", |m| m.notice.as_deref() == Some("That conversation was already gone."));
+    app.until("gone already", |m| m.notice.as_deref() == Some("That conversation was already deleted."));
     app.model.delete_session("s-backup");
     app.until("another one deleted while the run goes on", |m| m.sessions.len() == 2 && m.notice.is_none());
     assert!(app.model.run.is_some() && app.model.waiting_cards() == 1);
@@ -852,7 +852,7 @@ fn what_is_not_sarina_is_not_talked_to() {
     let mut app = App::new(&rt);
     app.until("refused", |m| matches!(m.link, Link::Down(Down::Refused(_))));
     let Link::Down(Down::Refused(why)) = &app.model.link else { unreachable!() };
-    assert!(why.contains("not Sarina's"), "{why}");
+    assert!(why.contains("other than Sarina's"), "{why}");
     let got = peer.join().unwrap();
     assert_eq!(got.len(), 1, "{got:?}");
     assert!(got[0].contains("\"hello\":\"yggdrasil-sarina\""), "{got:?}");

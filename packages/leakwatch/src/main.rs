@@ -122,7 +122,7 @@ fn report(json: bool) -> i32 {
             human(v.per_hour_kb as u64)
         );
     }
-    println!("\"then\" and \"now\" are the lowest readings of the first and last hour, so short peaks do not count.");
+    println!("\"then\" and \"now\" are the lowest readings of the first and last hour, so short peaks don't count.");
     0
 }
 

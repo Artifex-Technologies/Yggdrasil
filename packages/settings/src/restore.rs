@@ -489,7 +489,7 @@ pub fn view() -> View {
 fn load() -> State {
     let out = std::process::Command::new("snapper").args(["--jsonout", "-c", "root", "list"]).output();
     match out {
-        Err(e) => State::Unavailable(format!("Snapper did not start: {e}")),
+        Err(e) => State::Unavailable(format!("Snapper didn't start: {e}")),
         Ok(o) => {
             let text = String::from_utf8_lossy(&o.stdout).to_string();
             let err = String::from_utf8_lossy(&o.stderr).to_string();
@@ -498,9 +498,9 @@ fn load() -> State {
             } else if err.contains("No permissions") || text.contains("No permissions") {
                 State::NoPermission
             } else if err.contains("config") || err.contains("Unknown config") {
-                State::Unavailable("There is no restore-point setup for this system (it needs a btrfs system disk)".into())
+                State::Unavailable("Restore points aren't set up on this system (they need a btrfs system disk)".into())
             } else {
-                State::Unavailable(err.lines().next().unwrap_or("Snapper did not answer").to_string())
+                State::Unavailable(err.lines().next().unwrap_or("Snapper isn't responding").to_string())
             }
         }
     }
@@ -510,7 +510,7 @@ fn load() -> State {
 pub fn allow_me() -> Result<(), String> {
     let user = crate::sys::run("id", &["-un"]).map(|s| s.trim().to_string()).unwrap_or_default();
     if user.is_empty() || !user.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-' || c == '.') {
-        return Err("cannot tell who you are".into());
+        return Err("Couldn't tell which account you're using".into());
     }
     crate::sys::act("pkexec", &["snapper", "-c", "root", "set-config", &format!("ALLOW_USERS={user}"), "SYNC_ACL=yes"])
 }

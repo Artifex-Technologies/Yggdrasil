@@ -56,7 +56,7 @@ impl Desk {
 
     fn start(mut self) -> Desk {
         let fixture = self.comp.dir.join("fixture.json");
-        // (no Wi-Fi, no Bluetooth, no battery: quick settings has Accessibility, Night light and Dark mode)
+        // (no Wi-Fi, no Bluetooth, no battery: quick settings has Accessibility, Night Light and Dark mode)
         std::fs::write(&fixture, r#"{"volume": [64, false]}"#).unwrap();
         let (time, fixture) = (self.comp.dir.join("time").display().to_string(), fixture.display().to_string());
         let env = [

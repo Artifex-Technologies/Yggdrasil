@@ -44,7 +44,7 @@ fn since(pid: u64) -> io::Result<Option<u64>> {
     };
     // the program's name in front, in brackets, can have spaces in it
     let field = stat.rsplit_once(')').and_then(|(_, rest)| rest.split_whitespace().nth(19)?.parse().ok());
-    field.map(Some).ok_or_else(|| io::Error::other("what the kernel says of a process cannot be read"))
+    field.map(Some).ok_or_else(|| io::Error::other("couldn't read the process information"))
 }
 
 impl Maker {

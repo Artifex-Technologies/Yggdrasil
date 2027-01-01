@@ -55,7 +55,7 @@ pub fn pick() -> Option<PathBuf> {
 fn taken(mut c: std::process::Child) -> Result<(), String> {
     match c.wait() {
         Ok(status) if status.success() => Ok(()),
-        _ => Err("the clipboard did not take it".into()),
+        _ => Err("the clipboard didn't accept it".into()),
     }
 }
 
@@ -70,7 +70,7 @@ pub fn copy(path: &Path, format: &str) -> Result<(), String> {
         "TIFF" => "image/tiff",
         "SVG" => "image/svg+xml",
         "JPEG XL" => "image/jxl",
-        _ => return Err(format!("other programs do not take {format} pictures")),
+        _ => return Err(format!("other apps don't accept {format} pictures")),
     };
     let file = std::fs::File::open(path).map_err(|e| e.to_string())?;
     let mut run = Command::new("wl-copy");
@@ -83,7 +83,7 @@ pub fn copy_text(text: &str) -> Result<(), String> {
     let mut run = Command::new("wl-copy");
     let run = run.args(["--type", "text/plain"]).stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null());
     let mut c = run.spawn().map_err(|e| format!("wl-copy: {e}"))?;
-    let mut to = c.stdin.take().ok_or("wl-copy takes nothing")?;
+    let mut to = c.stdin.take().ok_or("wl-copy isn't accepting anything")?;
     let _ = std::io::Write::write_all(&mut to, text.as_bytes());
     drop(to);
     taken(c)
@@ -91,7 +91,7 @@ pub fn copy_text(text: &str) -> Result<(), String> {
 
 /// Brings back what went to the trash, and says where it is now.
 pub fn put_back(b: &Binned) -> Result<PathBuf, String> {
-    let gone = "it is not in the trash any more";
+    let gone = "it's no longer in the trash";
     let (root, name) = b.item.parent().and_then(Path::parent).zip(b.item.file_name()).ok_or(gone)?;
     // (another thing can have its name there by now)
     let mut record = name.to_os_string();

@@ -52,8 +52,8 @@ struct Row {
     lines: Vec<Line>,
 }
 
-const NOT_ALONE: &str = "That key alone would no longer type. Hold Win, Ctrl or Alt with it";
-const NOT_HEARD: &str = "The keys were not heard. Press the button to try again";
+const NOT_ALONE: &str = "You couldn't type with that key anymore. Hold Win, Ctrl, or Alt with it";
+const NOT_HEARD: &str = "No keys were detected. Press the button to try again";
 
 fn path() -> std::path::PathBuf {
     yggdrasil_conf::dirs::config().join("shortcuts.conf")
@@ -206,8 +206,8 @@ impl Ask {
                     return Some(None);
                 }
                 let against = match now {
-                    Some(l) => Some(format!("{} is \"{}\" now, which would have no keys then", shown(&k), name(l))),
-                    None if of_programs(&k) => Some(format!("Many programs use {} themselves, and would no longer hear it", shown(&k))),
+                    Some(l) => Some(format!("{} is already used for \"{}\", which would lose its shortcut", shown(&k), name(l))),
+                    None if of_programs(&k) => Some(format!("Many apps use {} themselves, and it would stop working in them", shown(&k))),
                     None => None,
                 };
                 match against {
@@ -263,7 +263,7 @@ impl State {
             Some(d) if crate::fixture::get().is_none() => d.reload(),
             _ => Ok(()),
         });
-        self.error = r.err().map(|e| format!("The shortcut could not be changed: {e}"));
+        self.error = r.err().map(|e| format!("Couldn't change the shortcut: {e}"));
         self.read();
     }
 
@@ -280,7 +280,7 @@ impl State {
             ui.label(RichText::new(e).color(pal.red));
         }
         if self.lines.is_some() {
-            ui.label(RichText::new("Click a shortcut's keys to give it others").color(pal.dim));
+            ui.label(RichText::new("Click a shortcut's keys to change them").color(pal.dim));
         }
         let q = self.query.trim().to_lowercase();
         let found = |s: &Shortcut| q.is_empty() || s.what.to_lowercase().contains(&q) || s.keys.to_lowercase().contains(&q);
@@ -297,7 +297,7 @@ impl State {
             any = true;
             ui::group(ui, pal, Some(g), |ui| {
                 for (i, r) in work.iter().enumerate() {
-                    let was = before(&lines, &r.lines[0]).map(|l| format!("{} until you changed it", shown(&l.keys)));
+                    let was = before(&lines, &r.lines[0]).map(|l| format!("{} before you changed it", shown(&l.keys)));
                     ui::row(ui, pal, i == 0, &r.shown.what, was.as_deref(), |ui| {
                         if keys_button(ui, pal, &r.shown.keys, &format!("Change {}: {}", r.shown.keys, r.shown.what)).clicked() {
                             ask = Some(r.lines.clone());
@@ -317,12 +317,12 @@ impl State {
         let without: Vec<Row> = rows(&lines, |l| !l.works() && !own(l)).into_iter().filter(|r| found(&r.shown)).collect();
         if !without.is_empty() {
             any = true;
-            ui::group(ui, pal, Some("Without keys"), |ui| {
+            ui::group(ui, pal, Some("Without a shortcut"), |ui| {
                 for (i, r) in without.iter().enumerate() {
                     let was = format!("Was {}", r.shown.keys);
                     ui::row(ui, pal, i == 0, &r.shown.what, Some(&was), |ui| {
-                        let give = ui::quiet(ui, pal, "Give it keys");
-                        give.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("Give it keys: {}", r.shown.what)));
+                        let give = ui::quiet(ui, pal, "Add keys");
+                        give.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("Add keys: {}", r.shown.what)));
                         if give.clicked() {
                             ask = Some(r.lines.clone());
                         }
@@ -342,11 +342,11 @@ impl State {
             });
         }
         if lines.is_empty() && self.fixed.is_empty() {
-            ui.label(RichText::new("The compositor did not answer").color(pal.dim));
+            ui.label(RichText::new("The desktop isn't responding").color(pal.dim));
         } else if !any {
-            ui.label(RichText::new("No shortcut matches").color(pal.dim));
+            ui.label(RichText::new("No shortcuts found").color(pal.dim));
         } else if self.lines.is_none() {
-            ui.label(RichText::new("They can be changed here after the next sign-in").color(pal.dim));
+            ui.label(RichText::new("You can change them here the next time you sign in").color(pal.dim));
         }
         ui.add_space(8.0);
         ui::line(ui, |ui| {
@@ -354,7 +354,7 @@ impl State {
                 self.ask = Some(Ask::new(What::New { app: None, command: String::new() }));
             }
             let changed = lines.iter().any(|l| matches!(l.from, Origin::Own(_) | Origin::Off(_)));
-            if changed && ui::quiet(ui, pal, "Back to the built-in ones…").clicked() {
+            if changed && ui::quiet(ui, pal, "Reset shortcuts…").clicked() {
                 self.all = true;
             }
             if ui::quiet(ui, pal, "Open the file").on_hover_text("~/.config/yggdrasil/shortcuts.conf, one line for each").clicked() {
@@ -435,20 +435,20 @@ impl State {
             let words = match (&ask.got, ask.said) {
                 (Some((_, why)), _) => why.clone(),
                 (_, Some(why)) => why.into(),
-                _ if ask.listens => "Esc leaves it as it is".into(),
-                _ if !ready => "Choose first what it is to do".into(),
-                _ => "They work everywhere, whatever program is in front".into(),
+                _ if ask.listens => "Press Esc to cancel".into(),
+                _ if !ready => "First choose what it does".into(),
+                _ => "Works everywhere, in any app".into(),
             };
             ui.add(egui::Label::new(RichText::new(words).color(pal.dim)).wrap());
             let old = ask.old();
             let built_in = old.first().and_then(|l| before(lines, l));
             let mine = old.first().is_some_and(|l| matches!(l.from, Origin::Own(_))) && built_in.is_none();
-            let back = built_in.map(|b| smallwin::aside(format!("Back to {}", shown(&b.keys)), Some(as_built_in(lines, old))));
+            let back = built_in.map(|b| smallwin::aside(format!("Reset to {}", shown(&b.keys)), Some(as_built_in(lines, old))));
             let works = old.first().is_some_and(Line::works);
             let none = works.then(|| smallwin::aside(if mine { "Remove" } else { "Turn off" }, Some(off(old))));
             let new = ask.got.as_ref().and_then(|(k, _)| Some(moved(lines, old, action.as_deref()?, k)));
             let ready = new.is_some();
-            let line = [smallwin::quiet("Cancel", None), smallwin::main("Use them", new).on(ready)];
+            let line = [smallwin::quiet("Cancel", None), smallwin::main("Save", new).on(ready)];
             done = smallwin::answers(ui, pal, back.into_iter().chain(none).chain(line)).or(done.take());
         });
         // (while it listens Escape is a key it hears, which leaves it as it is)
@@ -466,9 +466,9 @@ impl State {
             return;
         }
         let mut sure = None;
-        let escaped = ui::dialog("Back to the built-in shortcuts?").width(400.0).show(ctx, |ui| {
-            ui.add(egui::Label::new("The keys you changed are as they were, and the shortcuts you added go.").wrap());
-            sure = smallwin::answers(ui, pal, [smallwin::quiet("Cancel", false), smallwin::dangerous("Change them back", true)]);
+        let escaped = ui::dialog("Reset shortcuts?").width(400.0).show(ctx, |ui| {
+            ui.add(egui::Label::new("Shortcuts you changed go back to their original keys, and shortcuts you added are removed.").wrap());
+            sure = smallwin::answers(ui, pal, [smallwin::quiet("Cancel", false), smallwin::dangerous("Reset", true)]);
         });
         if let Some(sure) = sure.or(escaped.then_some(false)) {
             self.all = false;
@@ -487,7 +487,7 @@ impl State {
     pub fn asks_twice(&mut self) {
         if let Some(a) = &mut self.ask {
             a.listens = false;
-            a.got = Some(("Super+l".into(), "Win + L is \"Lock the screen\" now, which would have no keys then".into()));
+            a.got = Some(("Super+l".into(), "Win + L is already used for \"Lock the screen\", which would lose its shortcut".into()));
         }
     }
 }
@@ -597,8 +597,8 @@ mod tests {
         assert_eq!(hear("Escape"), (Some(None), None, None));
         assert_eq!(hear("Super+e"), (Some(None), None, None), "the keys it has");
         assert_eq!(hear("y"), (None, None, Some(NOT_ALONE)));
-        assert_eq!(hear("Super+l").1.as_deref(), Some("Win + L is \"lock\" now, which would have no keys then"));
-        assert!(hear("Ctrl+c").1.unwrap().contains("Many programs use Ctrl + C"));
+        assert_eq!(hear("Super+l").1.as_deref(), Some("Win + L is already used for \"lock\", which would lose its shortcut"));
+        assert!(hear("Ctrl+c").1.unwrap().contains("Many apps use Ctrl + C"));
         let mut a = Ask::new(What::New { app: None, command: " ".into() });
         assert_eq!((a.heard(Heard::Nothing, &lines), a.said, a.action(&[])), (None, Some(NOT_HEARD), None));
     }

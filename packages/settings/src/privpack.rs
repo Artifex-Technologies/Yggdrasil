@@ -97,30 +97,31 @@ pub fn load() -> Pack {
 
 /// Switch the viewers' rule for this person (asks for the password).
 pub fn set_viewers(on: bool) -> Result<(), String> {
-    let net = network_command().ok_or("this system has no per-app network rules")?;
+    let net = network_command().ok_or("Network rules for apps aren't available on this system.")?;
     crate::sys::act("pkexec", &[&net, "viewers", if on { "on" } else { "off" }])
 }
 
 /// The rows' titles and grey lines.
 pub const GUARD_TITLE: &str = "Check downloads";
-pub const GUARD_ABOUT: &str = "Tells you when a finished download would contact a server as soon as it is opened (remote templates, \
-     PDF actions, playlists and shortcuts that point online). The file itself is never changed";
+pub const GUARD_ABOUT: &str = "Tells you when a finished download would contact a server as soon as you open it (remote templates, PDF \
+                               actions, and playlists and shortcuts that point online). The file itself is never changed";
 pub const FOLDERS_TITLE: &str = "Check new files in my folders";
-pub const FOLDERS_ABOUT: &str = "Also checks files that appear in Desktop, Documents, Pictures, Music and Videos, and offers a scan \
-     when a drive is connected";
+pub const FOLDERS_ABOUT: &str = "Also checks files that appear in Desktop, Documents, Pictures, Music, and Videos, and offers a scan when \
+                                 a drive is connected";
 pub const STRIP_TITLE: &str = "Remove hidden info in Minos";
-pub const STRIP_ABOUT: &str = "Right-click a photo, video, song or document to save a copy without where it was made, the device, \
-     the author and other hidden details";
+pub const STRIP_ABOUT: &str = "Right-click a photo, video, song, or document to save a copy without the location, device, author, and \
+                               other hidden details";
 pub const VIEWERS_TITLE: &str = "Viewer apps ask before going online";
-pub const VIEWERS_ABOUT: &str = "PDF viewers, office apps, image viewers and media players ask you the first time they try to connect, \
-     so opening a file cannot quietly tell a server you did";
+pub const VIEWERS_ABOUT: &str =
+    "PDF viewers, office apps, image viewers, and media players ask you the first time they try to connect, so opening a file can't \
+     secretly tell a server that you did";
 pub const LOOKALIKE_TITLE: &str = "Warn about look-alike names";
-pub const LOOKALIKE_ABOUT: &str = "Marks app names that imitate others with letters from another alphabet or hidden characters, \
-     and shows the program they really are";
+pub const LOOKALIKE_ABOUT: &str = "Marks app names that imitate others with letters from another alphabet or hidden characters, and shows \
+                                   what they really start";
 
 /// The folders' row note: None when it can be switched (Check downloads on). Its row is there only with the guard installed.
 pub fn folders_note(guard_on: bool) -> Option<&'static str> {
-    (!guard_on).then_some("Needs Check downloads")
+    (!guard_on).then_some("Turn on Check downloads first")
 }
 
 /// The program an app's desktop entry starts: the Exec line's first word (after `env` and its VAR=value words), unquoted, and
@@ -180,7 +181,7 @@ pub fn name_warning(name: &str, exec: &str, warnings_on: bool) -> Option<(String
     }
     let real = program_of(exec);
     let what = if real.is_empty() { String::new() } else { format!(" It starts {real}.") };
-    Some((r.words(), format!("Its name as written: {}.{what}", yggdrasil_ui::lookalike::visible(name))))
+    Some((r.words(), format!("The name's actual characters: {}.{what}", yggdrasil_ui::lookalike::visible(name))))
 }
 
 #[cfg(test)]
@@ -212,9 +213,9 @@ mod tests {
         let (why, what) = name_warning("Viv\u{0430}ldi", "/home/x/.local/bin/v %U", true).unwrap();
         assert!(why.contains("Latin and Cyrillic"), "{why}");
         assert!(why.contains("\"Vivaldi\""), "{why}");
-        assert_eq!(what, "Its name as written: Viv\u{0430}ldi. It starts /home/x/.local/bin/v.");
+        assert_eq!(what, "The name's actual characters: Viv\u{0430}ldi. It starts /home/x/.local/bin/v.");
         let (_, what) = name_warning("Fire\u{200B}fox", "", true).unwrap();
-        assert_eq!(what, "Its name as written: Fire<U+200B>fox.");
+        assert_eq!(what, "The name's actual characters: Fire<U+200B>fox.");
         assert_eq!(name_warning("Viv\u{0430}ldi", "/usr/bin/v", false), None, "warnings switched off");
     }
 
@@ -222,7 +223,7 @@ mod tests {
     #[test]
     fn the_folders_switch_needs_check_downloads() {
         assert_eq!(folders_note(true), None);
-        assert_eq!(folders_note(false), Some("Needs Check downloads"));
+        assert_eq!(folders_note(false), Some("Turn on Check downloads first"));
     }
 
     #[test]

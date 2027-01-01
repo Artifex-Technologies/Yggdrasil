@@ -306,11 +306,11 @@ pub fn duplicate_targets(outs: &[Output], name: &str) -> Vec<String> {
 /// that goes become screens of their own, the copies of one that becomes a copy show what it copies (never a copy of a copy),
 /// and one switched on goes to the right of the others.
 pub fn set_mode(outs: &mut [Output], name: &str, mode: &ScreenMode) -> Result<(), String> {
-    let Some(i) = outs.iter().position(|o| o.name == name) else { return Err(format!("{name} is not attached")) };
+    let Some(i) = outs.iter().position(|o| o.name == name) else { return Err(format!("{name} isn't connected")) };
     if mode_of(&outs[i]) == *mode {
         return Ok(());
     }
-    let last = "At least one display stays connected and showing the desktop";
+    let last = "At least one display must stay connected and show the desktop";
     match mode {
         ScreenMode::Disconnect => {
             if !can_disconnect(outs, name) {
@@ -328,7 +328,7 @@ pub fn set_mode(outs: &mut [Output], name: &str, mode: &ScreenMode) -> Result<()
         }
         ScreenMode::Duplicate(of) => {
             if !duplicate_targets(outs, name).contains(of) {
-                return Err(if can_disconnect(outs, name) { format!("{of} cannot be copied") } else { last.into() });
+                return Err(if can_disconnect(outs, name) { format!("{of} can't be duplicated") } else { last.into() });
             }
             for o in outs.iter_mut().filter(|o| o.mirror_of.as_deref() == Some(name)) {
                 o.mirror_of = Some(of.clone());
@@ -380,7 +380,7 @@ impl Change {
     }
 
     pub fn apply(&self, outs: &mut [Output]) -> Result<(), String> {
-        let find = |outs: &mut [Output], n: &str| outs.iter().position(|o| o.name == n).ok_or(format!("{n} is not attached"));
+        let find = |outs: &mut [Output], n: &str| outs.iter().position(|o| o.name == n).ok_or(format!("{n} isn't connected"));
         match self {
             Change::Mode(n, m) => return set_mode(outs, n, m),
             Change::Arrange(n, want, align) => {
@@ -391,7 +391,7 @@ impl Change {
             Change::Resolution(n, id) => {
                 let i = find(outs, n)?;
                 if !outs[i].modes.iter().any(|m| m.id == *id) {
-                    return Err(format!("{n} does not offer {id}"));
+                    return Err(format!("{n} doesn't support {id}"));
                 }
                 outs[i].current = id.clone();
             }

@@ -298,11 +298,11 @@ impl App {
     pub(crate) fn page_storage(&mut self, ui: &mut egui::Ui, pal: &Palette) {
         let Some(s) = self.data.storage.clone() else { return loading(ui) };
         if s.disks.is_empty() {
-            ui::group(ui, pal, None, |ui| ui::row(ui, pal, true, "No disks could be read", None, |_| {}));
+            ui::group(ui, pal, None, |ui| ui::row(ui, pal, true, "Couldn't read any disks", None, |_| {}));
         }
         let mut map: Option<Disk> = None;
         for d in &s.disks {
-            let title = if d.mount == "/" { "This computer".to_string() } else { d.mount.clone() };
+            let title = if d.mount == "/" { "Your computer".to_string() } else { d.mount.clone() };
             ui::group(ui, pal, Some(&title), |ui| {
                 ui.add_space(8.0);
                 ui.label(RichText::new(format!("{} of {} used", human_size(d.used), human_size(d.size))).size(15.0).strong());
@@ -332,19 +332,19 @@ impl App {
         }
         let mut open: Option<Page> = None;
         ui::group(ui, pal, None, |ui| {
-            if ui::nav_row(ui, pal, true, crate::cleanup_ui::TITLE, Some("App caches, the trash, old packages and logs"), |_| {}) {
+            if ui::nav_row(ui, pal, true, crate::cleanup_ui::TITLE, Some("App caches, the trash, old packages, and logs"), |_| {}) {
                 self.free_up = true;
             }
-            if ui::nav_row(ui, pal, false, "Apps", Some("How much space each app and its data take"), |_| {}) {
+            if ui::nav_row(ui, pal, false, "Apps", Some("How much space each app and its data use"), |_| {}) {
                 open = Some(Page::Apps);
             }
             if crate::restore::set_up()
-                && ui::nav_row(ui, pal, false, "Restore points", Some("Snapshots of the system, kept on the same disk"), |_| {})
+                && ui::nav_row(ui, pal, false, "Restore points", Some("Saved states of your system, kept on the same disk"), |_| {})
             {
                 open = Some(Page::Restore);
             }
         });
-        ui::footnote(ui, pal, "Space is read when this page opens; nothing is measured in the background.");
+        ui::footnote(ui, pal, "Space is measured when you open this page, never in the background.");
         if let Some(p) = open {
             self.open_page(p, ui.ctx());
         }
@@ -364,8 +364,8 @@ impl App {
     }
 
     /// General > Software Update: the big update icon with its badge, the state and when it was checked, Check for updates
-    /// (Install updates once the assistant approved exactly these updates); then More options (Available Updates, Pause
-    /// updates, Update history, App Updates, Firmware) and Help with updates.
+    /// (Install updates once the assistant approved exactly these updates); then More options (Available updates, Pause
+    /// updates, Update history, App updates, Firmware) and Help with updates.
     pub(crate) fn page_software_update(&mut self, ui: &mut egui::Ui, pal: &Palette, ctx: &egui::Context) {
         match self.upd_sub {
             sysupdate::Sub::Available => return self.page_available_updates(ui, pal),
@@ -445,14 +445,14 @@ impl App {
             };
             // as the head: without an update, the new packages are what waits
             let waiting = if n == 0 { s.joined } else { n };
-            if option_row(ui, pal, true, Icon::Info, "Available Updates", Some(&sub), &waiting.to_string()) {
+            if option_row(ui, pal, true, Icon::Info, "Available updates", Some(&sub), &waiting.to_string()) {
                 go = Some(sysupdate::Sub::Available);
             }
             let (title, sub) = match paused {
-                Some(t) => (format!("Paused until {}", sysupdate::day(t)), "Nothing looks for updates by itself until then"),
+                Some(t) => (format!("Paused until {}", sysupdate::day(t)), "There are no automatic checks until then"),
                 None => (
                     "Pause updates".to_string(),
-                    "No automatic checks for a week; pacman in a terminal is never held. Game time already holds them during games",
+                    "Stops automatic checks for a week. You can still use pacman in a terminal. Checks already wait while you play games",
                 ),
             };
             ui::row_with(
@@ -476,11 +476,11 @@ impl App {
             if option_row(ui, pal, false, Icon::Clock, "Update history", Some("Every update and install, newest first"), "") {
                 go = Some(sysupdate::Sub::History);
             }
-            if option_row(ui, pal, false, Icon::Apps, "App Updates", Some("Apps, Flatpaks and the system's own apps, in Agora"), "") {
+            if option_row(ui, pal, false, Icon::Apps, "App updates", Some("Apps, Flatpaks, and the system's own apps, in Agora"), "") {
                 open_updates();
             }
             let count = self.firmware.count().map(|n| n.to_string()).unwrap_or_default();
-            let sub = "BIOS, Thunderbolt, docks, fingerprint readers and disks, through fwupd";
+            let sub = "BIOS, Thunderbolt, docks, fingerprint readers, and disks, through fwupd";
             if option_row(ui, pal, false, Icon::Gear, "Firmware", Some(sub), &count) {
                 go = Some(sysupdate::Sub::Firmware);
             }
@@ -489,11 +489,11 @@ impl App {
         ui::group(ui, pal, Some("Related support"), |ui| {
             egui::CollapsingHeader::new(RichText::new("Help with updates").size(14.0)).id_salt("upd-help").show(ui, |ui| {
                 for line in [
-                    "Check for updates asks the update servers what is new, without changing anything; it never needs a password.",
-                    "Installing is Agora's: its Updates page installs the system's and the apps' updates with one administrator password, and shows its progress.",
+                    "Check for updates asks the update servers what's new. It doesn't change anything and never needs a password.",
+                    "You install updates in Agora. Its Updates page installs system and app updates with one administrator password and shows the progress.",
                     "Update history lists every update and install, including those made with pacman in a terminal.",
-                    "Firmware lists the devices fwupd can update (BIOS, Thunderbolt, docks, fingerprint readers, disks) from LVFS; its list is fetched only when you press Refresh there.",
-                    "More in the Yggdrasil documentation: docs/APPS_SETTINGS.md, Software Update.",
+                    "Firmware lists the devices fwupd can update (BIOS, Thunderbolt, docks, fingerprint readers, and disks) from LVFS. The list is only downloaded when you press Refresh there.",
+                    "To learn more, see Software Update in the Yggdrasil documentation: docs/APPS_SETTINGS.md.",
                 ] {
                     ui.add(egui::Label::new(RichText::new(line).color(pal.dim)).wrap());
                 }
@@ -507,7 +507,7 @@ impl App {
                 if on { yggdrasil_updates::pause::pause(now, yggdrasil_updates::pause::WEEK) } else { yggdrasil_updates::pause::resume() };
             match r {
                 Ok(()) => self.sys_paused = yggdrasil_updates::pause::until(now),
-                Err(e) => self.status = format!("Not changed: {e}"),
+                Err(e) => self.status = format!("Nothing was changed: {e}"),
             }
         }
         if let Some(g) = go {
@@ -526,7 +526,7 @@ impl App {
         }
     }
 
-    /// Software Update > Available Updates: each update with its versions, size and repository, the kernel, drivers and the
+    /// Software Update > Available updates: each update with its versions, size and repository, the kernel, drivers and the
     /// base system first; installing them is Agora's.
     fn page_available_updates(&mut self, ui: &mut egui::Ui, pal: &Palette) {
         let Some(s) = self.data.sys_updates.clone() else { return loading(ui) };
@@ -541,12 +541,19 @@ impl App {
             return;
         }
         ui::group(ui, pal, None, |ui| {
-            let sub = format!("{} to download · Agora installs them with one administrator password", human_size(s.download));
-            ui::row(ui, pal, true, &format!("{} updates", s.updates.len()), Some(&sub), |ui| {
-                if ui::action(ui, pal, "Update in Agora").clicked() {
-                    open_updates();
-                }
-            });
+            let sub = format!("{} to download · Update in Agora with one administrator password", human_size(s.download));
+            ui::row(
+                ui,
+                pal,
+                true,
+                &if s.updates.len() == 1 { "1 update".to_string() } else { format!("{} updates", s.updates.len()) },
+                Some(&sub),
+                |ui| {
+                    if ui::action(ui, pal, "Update in Agora").clicked() {
+                        open_updates();
+                    }
+                },
+            );
         });
         for g in sysupdate::GROUPS {
             let list: Vec<&yggdrasil_updates::Update> = s.updates.iter().filter(|u| sysupdate::group(u) == g).collect();
@@ -569,7 +576,7 @@ impl App {
         }
     }
 
-    /// Software Update > Update History: every package transaction in pacman's log, newest first, each opening to its packages.
+    /// Software Update > Update history: every package transaction in pacman's log, newest first, each opening to its packages.
     fn page_update_history(&mut self, ui: &mut egui::Ui, pal: &Palette) {
         let Some(h) = self.sys_history.clone() else { return loading(ui) };
         if h.is_empty() {
@@ -586,7 +593,7 @@ impl App {
                 let ended = match t.outcome {
                     yggdrasil_updates::history::Outcome::Completed => "",
                     yggdrasil_updates::history::Outcome::Failed => "failed",
-                    yggdrasil_updates::history::Outcome::Unfinished => "did not finish",
+                    yggdrasil_updates::history::Outcome::Unfinished => "didn't finish",
                 };
                 let head = |dot: &str, comma: &str| {
                     let parts = [when.clone(), counts.join(comma), ended.to_string()];
@@ -616,7 +623,7 @@ impl App {
                 });
             }
         });
-        ui::footnote(ui, pal, "From pacman's log: updates and installs made here, in Agora or in a terminal (the newest 300).");
+        ui::footnote(ui, pal, "From pacman's log: the newest 300 updates and installs made here, in Agora, or in a terminal.");
     }
 
     /// General > Language & Region: the system's language (and region) for every account.
@@ -650,8 +657,8 @@ impl App {
         ui::footnote(
             ui,
             pal,
-            "The language of menus and messages, and how dates, times and numbers are written, for every account on this \
-             computer. It applies the next time you sign in. Keyboard layouts are under Keyboard.",
+            "The language of menus and messages, and how dates, times, and numbers are written, for every account on your computer. \
+             Changes apply the next time you sign in. Keyboard layouts are in Keyboard.",
         );
         if let Some(c) = pick {
             let arg = format!("LANG={c}");

@@ -427,7 +427,7 @@ fn the_task_manager_the_clipboard_and_settings_through_the_layer() {
     // the shortcut lists: the compositor's own bindings with their modifier masks
     let binds = d.binds().unwrap();
     assert!(
-        binds.iter().any(|b| b.modmask == 64 && b.key == "q" && b.desc == "Close the window (programs that keep running: hide it)"),
+        binds.iter().any(|b| b.modmask == 64 && b.key == "q" && b.desc == "Close the window (or hide it, for apps that keep running)"),
         "{binds:?}"
     );
     assert!(!yggdrasil_conf::shortcuts::list(&binds).is_empty());

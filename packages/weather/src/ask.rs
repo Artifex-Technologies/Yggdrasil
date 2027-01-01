@@ -113,7 +113,7 @@ pub fn load_config() -> Result<Config, String> {
     if let Some(c) = saved.as_ref().filter(|c| c.mode != "timezone") {
         return Ok(c.clone());
     }
-    let f = locate::from_timezone().map_err(|e| format!("no place: {e}; choose one in Weather's settings"))?;
+    let f = locate::from_timezone().map_err(|e| format!("no location: {e}. Choose one in Weather's settings"))?;
     // the time zone's place, with what else was saved (units, the last chosen place)
     let base = saved.unwrap_or(Config {
         name: String::new(),
@@ -133,7 +133,7 @@ pub fn load_config() -> Result<Config, String> {
 /// new place within a minute, also when it was chosen in Settings.
 pub fn save_place(c: &Config) -> Result<(), String> {
     let path = config::config_path().ok_or("No config folder on this system.")?;
-    config::save(&path, c).map_err(|e| format!("Could not save: {e}"))?;
+    config::save(&path, c).map_err(|e| format!("Couldn't save: {e}"))?;
     let told = yggdrasil_conf::dirs::cache().join("weather-place");
     let _ = std::fs::create_dir_all(&told).and_then(|()| std::fs::write(told.join("changed"), ""));
     Ok(())

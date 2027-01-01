@@ -97,9 +97,9 @@ impl State {
         match self {
             State::On => "Secure Boot is on",
             State::Off => "Secure Boot is off",
-            State::SetupMode => "Secure Boot is in setup mode (no keys enrolled, so nothing is checked at start-up)",
-            State::Absent => "this computer's firmware has no Secure Boot",
-            State::Unknown => "Secure Boot's state could not be read",
+            State::SetupMode => "Secure Boot is in setup mode (no keys are enrolled, so nothing is checked at startup)",
+            State::Absent => "this computer doesn't support Secure Boot",
+            State::Unknown => "couldn't read the state of Secure Boot",
         }
     }
 }
@@ -169,15 +169,15 @@ mod tests {
                 Some(&[0][..]),
                 Some(&[1][..]),
                 State::SetupMode,
-                "Secure Boot is in setup mode (no keys enrolled, so nothing is checked at start-up)",
+                "Secure Boot is in setup mode (no keys are enrolled, so nothing is checked at startup)",
             ),
             // older firmware without SetupMode still says SecureBoot
             ("on-no-setup", Some(&[1][..]), None, State::On, "Secure Boot is on"),
-            ("absent", None, None, State::Absent, "this computer's firmware has no Secure Boot"),
-            ("bad-value", Some(&[2][..]), Some(&[0][..]), State::Unknown, "Secure Boot's state could not be read"),
-            ("bad-setup", Some(&[1][..]), Some(&[7][..]), State::Unknown, "Secure Boot's state could not be read"),
-            ("too-long", Some(&[1, 0][..]), Some(&[0][..]), State::Unknown, "Secure Boot's state could not be read"),
-            ("empty", Some(&[][..]), Some(&[0][..]), State::Unknown, "Secure Boot's state could not be read"),
+            ("absent", None, None, State::Absent, "this computer doesn't support Secure Boot"),
+            ("bad-value", Some(&[2][..]), Some(&[0][..]), State::Unknown, "couldn't read the state of Secure Boot"),
+            ("bad-setup", Some(&[1][..]), Some(&[7][..]), State::Unknown, "couldn't read the state of Secure Boot"),
+            ("too-long", Some(&[1, 0][..]), Some(&[0][..]), State::Unknown, "couldn't read the state of Secure Boot"),
+            ("empty", Some(&[][..]), Some(&[0][..]), State::Unknown, "couldn't read the state of Secure Boot"),
         ] {
             let dir = efivars(name, secure, setup);
             assert_eq!(state(&dir), want, "{name}");

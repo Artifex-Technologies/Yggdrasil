@@ -24,7 +24,7 @@ fn items_to_ask(root: Option<&Path>) -> Option<Vec<Asked>> {
 /// Why there is nothing to ask about, when that is not because the trash called `name` is empty.
 fn refusal(root: &Path, name: &str) -> Option<(String, Vec<String>)> {
     let why = fileops::refused(root);
-    (!why.is_empty()).then(|| (format!("The {name} cannot be emptied:"), why))
+    (!why.is_empty()).then(|| (format!("The {name} can't be emptied:"), why))
 }
 
 /// How far it is with `of` items: the words, and the part that is done, which one item alone does not tell.
@@ -44,7 +44,7 @@ fn failure_report(done: &fileops::Emptied) -> Option<(String, Vec<String>)> {
     }
     let n = done.failed.len();
     let head = format!(
-        "Deleted {} for good. {} could not be deleted:",
+        "Permanently deleted {}. {} couldn't be deleted:",
         if done.removed == 1 { "1 item".to_string() } else { format!("{} items", done.removed) },
         if n == 1 { "1 item".to_string() } else { format!("{n} items") }
     );
@@ -125,7 +125,7 @@ impl eframe::App for Dialog {
             match &self.stage {
                 Stage::Ask => {
                     ui.label(&self.question);
-                    ui.label("This cannot be undone.");
+                    ui.label("This can't be undone.");
                     ui.add_space(14.0);
                     ui.horizontal(|ui| {
                         // Enter chooses Cancel unless the other button was moved to
@@ -136,7 +136,7 @@ impl eframe::App for Dialog {
                         if cancel.clicked() {
                             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                         }
-                        if ui.add(egui::Button::new("OK").min_size(vec2(90.0, 30.0))).clicked() {
+                        if ui.add(egui::Button::new("Delete").min_size(vec2(90.0, 30.0))).clicked() {
                             self.start(&ctx);
                         }
                     });
@@ -241,7 +241,7 @@ mod tests {
     fn ok_deletes_exactly_the_items_the_question_counted() {
         let d = bin("full", 3);
         let asked = items_to_ask(Some(&d)).unwrap();
-        assert_eq!(crate::delete_question(asked.len(), None), "Delete 3 items for good?");
+        assert_eq!(crate::delete_question(asked.len(), None), "Delete 3 items permanently?");
         // trashed while the pop-up was open: not in the count, so not deleted
         std::fs::write(d.join("files/late"), "x").unwrap();
         let done = fileops::empty_trash(&d, &asked);
@@ -259,7 +259,7 @@ mod tests {
         std::os::unix::fs::symlink(d.join("elsewhere"), d.join("files")).unwrap();
         assert_eq!(items_to_ask(Some(&d)), None);
         let (head, lines) = refusal(&d, "Recycle Bin").unwrap();
-        assert_eq!(head, "The Recycle Bin cannot be emptied:");
+        assert_eq!(head, "The Recycle Bin can't be emptied:");
         assert!(lines.len() == 1 && lines[0].contains("a link to somewhere else"), "{lines:?}");
         let _ = std::fs::remove_dir_all(d);
     }
@@ -279,7 +279,7 @@ mod tests {
     fn what_could_not_be_deleted_is_named_to_the_user() {
         let done = fileops::Emptied { removed: 2, failed: vec!["locked: Permission denied".into()] };
         let (head, lines) = failure_report(&done).unwrap();
-        assert_eq!(head, "Deleted 2 items for good. 1 item could not be deleted:");
+        assert_eq!(head, "Permanently deleted 2 items. 1 item couldn't be deleted:");
         assert_eq!(lines, vec!["locked: Permission denied".to_string()]);
     }
 }

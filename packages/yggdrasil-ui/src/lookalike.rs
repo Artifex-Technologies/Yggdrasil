@@ -451,7 +451,7 @@ impl Report {
                 }
                 Reason::LooksLike(a) => format!("it has letters that only look like \"{a}\""),
                 Reason::Invisible => "it has invisible characters".into(),
-                Reason::Direction => "it has characters that reverse the text, so it may read differently from what it is".into(),
+                Reason::Direction => "it has characters that reverse the text, so it might not be what it looks like".into(),
                 Reason::Control => "it has control characters".into(),
             });
         }

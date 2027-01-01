@@ -313,7 +313,7 @@ fn every_text_on_every_card_can_be_read_in_every_accent() {
                 assert!(!texts.is_empty(), "nothing is written on {card}");
                 for (text, ratio, ink, ground) in texts {
                     // (these two lie on the volume, partly on its fill: `what_stands_on_the_accent_is_in_its_ink`)
-                    let on_the_volume = card == "Fylgja, section 0" && ["Master", "60%"].contains(&text.as_str());
+                    let on_the_volume = card == "Fylgja, section 0" && ["Volume", "60%"].contains(&text.as_str());
                     if ratio + 0.01 < LEAST && !on_the_volume {
                         low.insert(format!(
                             "{ratio:.1}:1 for {text:?} on {card} ({accent}, dark {dark}, high contrast {high_contrast}): {ink:?} on {ground:?}"
@@ -387,7 +387,7 @@ fn what_is_under_the_pointer_in_fylgja_can_still_be_read() {
         let at = (h.rect.0 + h.rect.2 / 2.0, h.rect.1 + h.rect.3 / 2.0);
         for (text, ratio, ink, ground) in written(|| _ = fylgja::paint(&mut pix, 1.0, &m, &st, 1.0, at, &Moment::now(), &fonts, &mut icons))
         {
-            let on_the_volume = ["Master", "60%"].contains(&text.as_str());
+            let on_the_volume = ["Volume", "60%"].contains(&text.as_str());
             assert!(ratio + 0.01 >= LEAST || on_the_volume, "{ratio:.1}:1 for {text:?} with the pointer at {at:?}: {ink:?} on {ground:?}");
         }
     }

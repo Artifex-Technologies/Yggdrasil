@@ -38,19 +38,11 @@ pub fn paint(pix: &mut Pixmap, s: f32, list: &[Shortcut], dark: bool, fonts: &Fo
     let (x0, y0) = ((w - card_w) / 2.0, (h - card_h) / 2.0);
     paint::fill_rounded(pix, x0 * s, y0 * s, card_w * s, card_h * s, 16.0 * s, bg);
     paint::draw_text(pix, &fonts.bold, 16.0 * s, (x0 + pad) * s, (y0 + pad + 6.0) * s, text, "Keyboard shortcuts");
-    let hint = "Any key closes this";
+    let hint = "Press any key to close";
     let hw = paint::text_width(&fonts.regular, 11.5 * s, hint);
     paint::draw_text(pix, &fonts.regular, 11.5 * s, (x0 + card_w - pad) * s - hw, (y0 + pad + 6.0) * s, dim, hint);
     if groups.is_empty() {
-        paint::draw_text(
-            pix,
-            &fonts.regular,
-            13.0 * s,
-            (x0 + pad) * s,
-            (y0 + 70.0) * s,
-            dim,
-            "No shortcuts could be read from the compositor.",
-        );
+        paint::draw_text(pix, &fonts.regular, 13.0 * s, (x0 + pad) * s, (y0 + 70.0) * s, dim, "Couldn't load your keyboard shortcuts.");
         return;
     }
     let top = y0 + 60.0;

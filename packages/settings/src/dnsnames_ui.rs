@@ -27,12 +27,11 @@ pub const DROPIN: &str = "/etc/systemd/system/NetworkManager.service.d/heimdall-
 /// Heimdall's polkit action for `pkexec /usr/bin/heimdalld dns-names ...`: there exactly when Heimdall has the switch.
 pub const POLICY: &str = "/usr/share/polkit-1/actions/org.heimdall.dns-names.policy";
 
-pub const TITLE: &str = "Names beside addresses";
-pub const SWITCH_TITLE: &str = "Read the names programs look up";
+pub const TITLE: &str = "Names for addresses";
+pub const SWITCH_TITLE: &str = "Read the names apps look up";
 /// What it does, then the risk in one sentence.
-pub const ABOUT: &str = "Heimdall keeps each name beside the address it gave, in memory only, for its checks of new \
-     connections. While this is on, every name lookup waits for Heimdall: if Heimdall stops reading, lookups stall until it \
-     reads again";
+pub const ABOUT: &str = "Heimdall keeps each name with the address it gave, in memory only, to check new connections. While this is on, \
+                         every name lookup waits for Heimdall. If Heimdall stops reading, lookups stall until it reads again";
 
 fn there(path: &str) -> bool {
     match crate::fixture::get() {
@@ -66,9 +65,9 @@ pub fn set_switch(root: &Root, on: bool) -> Outcome {
         return o;
     }
     match r.code {
-        Some(0) if on => Outcome { ok: true, text: "On: Heimdall reads the names programs look up, in memory only.".into(), lines: vec![] },
-        Some(0) => Outcome { ok: true, text: "Off: Heimdall no longer reads the names programs look up.".into(), lines: vec![] },
-        _ => Outcome { ok: false, text: format!("Heimdall did not finish: {}", holds_ui::why(&r)), lines: vec![] },
+        Some(0) if on => Outcome { ok: true, text: "On. Heimdall reads the names apps look up, in memory only.".into(), lines: vec![] },
+        Some(0) => Outcome { ok: true, text: "Off. Heimdall no longer reads the names apps look up.".into(), lines: vec![] },
+        _ => Outcome { ok: false, text: format!("Heimdall didn't finish: {}", holds_ui::why(&r)), lines: vec![] },
     }
 }
 
@@ -133,7 +132,7 @@ impl Panel {
             });
         });
         if busy {
-            ui::footnote(ui, pal, "Working… the password box may be open.");
+            ui::footnote(ui, pal, "Working… You may be asked for your password.");
         } else if let Some(o) = self.outcome.as_ref().filter(|o| !o.text.is_empty()) {
             ui.add_space(4.0);
             ui.horizontal(|ui| {
@@ -190,7 +189,7 @@ mod tests {
         assert_eq!(set_switch(&root, true).text, "");
         let _ = std::fs::remove_dir_all(&dir);
         let (dir, root) = stand_in("denied", 127, "");
-        assert!(set_switch(&root, true).text.contains("password was not accepted"));
+        assert!(set_switch(&root, true).text.contains("password wasn't accepted"));
         let _ = std::fs::remove_dir_all(&dir);
         let missing = Root { pkexec: vec!["/nonexistent/pkexec".into()] };
         assert!(set_switch(&missing, false).text.starts_with("Nothing was changed: /nonexistent/pkexec"));

@@ -326,7 +326,7 @@ fn a_logind_that_falls_silent_does_not_end_the_wait_for_an_update() {
         assert_eq!(code, 0);
         assert_eq!(w.log("power"), ["reboot", "reboot"], "{shown}");
         assert!(w.journal("given up").is_empty() && !shown.contains("stays on"), "{shown}");
-        assert_eq!(shown.matches("hold the power button until the computer is off.").count(), 1, "{shown}");
+        assert_eq!(shown.matches("hold the power button until your computer turns off.").count(), 1, "{shown}");
     }
 }
 

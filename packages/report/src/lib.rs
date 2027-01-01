@@ -16,7 +16,7 @@ use scrub::Personal;
 
 /// What a report can be about (the form's first choice).
 pub const AREAS: [&str; 10] = [
-    "The desktop and windows",
+    "Desktop and windows",
     "Settings",
     "Files (Minos)",
     "Store (Agora)",
@@ -29,7 +29,11 @@ pub const AREAS: [&str; 10] = [
 ];
 
 /// What the form says goes in a report.
-pub const WHAT_IT_HOLDS: &str = "The report holds what you write here and what is needed to fix the problem: this computer's make and model, its processor, memory, graphics cards and drivers, screens, disks and sound, the software's versions, and recent error messages. Your name, the computer's name, your files' names, the web addresses you visit, network addresses, Wi-Fi names and serial numbers are taken out. Pictures you add go as they are.";
+pub const WHAT_IT_HOLDS: &str = "The report includes what you write here and what's needed to fix the problem: your computer's make and \
+                                 model, processor, memory, graphics cards and drivers, screens, disks, sound devices, software versions, \
+                                 and recent error messages. Your name, your computer's name, the names of your files, network \
+                                 addresses, Wi-Fi names, and serial numbers are removed. Web links are cut down to the site's name. \
+                                 Pictures you add are included as they are.";
 
 /// The most of one log kept (its end, where the problem is).
 const LOG_TAIL: usize = 400 * 1024;
@@ -571,7 +575,7 @@ pub fn message(req: &Request, m: &Machine, file: &str) -> (String, String) {
 pub fn make(req: &Request, support: Option<&Support>) -> Result<Made, String> {
     let run_cmd = |argv: &[&str]| run(argv, Duration::from_secs(15));
     let env = |k: &str| std::env::var(k).ok().filter(|v| !v.is_empty());
-    let home = PathBuf::from(std::env::var("HOME").map_err(|_| "no home folder".to_string())?);
+    let home = PathBuf::from(std::env::var("HOME").map_err(|_| "your home folder wasn't found".to_string())?);
     let now = jiff::Timestamp::now();
     let m = Machine {
         root: PathBuf::from("/"),
@@ -581,13 +585,13 @@ pub fn make(req: &Request, support: Option<&Support>) -> Result<Made, String> {
         now: now.strftime("%Y-%m-%d %H:%M UTC").to_string(),
     };
     let folder = format!("{}-report-{}", os_id(&m), now.strftime("%Y-%m-%d-%H%M"));
-    let data = zip(&gather(req, &m, support), &folder).map_err(|e| format!("the report could not be packed: {e}"))?;
+    let data = zip(&gather(req, &m, support), &folder).map_err(|e| format!("its files couldn't be packed: {e}"))?;
     let downloads = run(&["xdg-user-dir", "DOWNLOAD"], Duration::from_secs(5))
         .map(|s| PathBuf::from(s.trim()))
         .filter(|p| p.is_dir() && *p != home)
         .unwrap_or_else(|| home.clone());
     let path = downloads.join(format!("{folder}.zip"));
-    std::fs::write(&path, data).map_err(|e| format!("the report could not be saved in {}: {e}", downloads.display()))?;
+    std::fs::write(&path, data).map_err(|e| format!("it couldn't be saved in {}: {e}", downloads.display()))?;
     let (subject, message) = message(req, &m, &format!("{folder}.zip"));
     Ok(Made { path, subject, message })
 }
@@ -621,7 +625,7 @@ pub fn email(to: &str, report: &Path, subject: &str, body: &str) -> Mail {
         return Mail::NoMailApp;
     }
     let name = report.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-    let body = format!("{body}\n\nPlease attach the report file {name} (in the folder that just opened) before sending.");
+    let body = format!("{body}\n\nBefore you send this, attach the report: {name}, in the folder that just opened.");
     let url = format!("mailto:{to}?subject={}&body={}", encode(subject), encode(&body));
     if Command::new("xdg-open").arg(url).spawn().is_err() {
         return Mail::NoMailApp;
@@ -634,7 +638,7 @@ pub fn email(to: &str, report: &Path, subject: &str, body: &str) -> Mail {
 /// shows the report's folder to drag the file in from. On GitHub the issue is public, under the person's account.
 pub fn github_issue(repo: &str, subject: &str, message: &str, report: &Path) -> bool {
     let name = report.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-    let body = format!("{message}\n\n(Drag {name} from the folder that opened into this box to attach it.)");
+    let body = format!("{message}\n\n(To attach the report, drag {name} from the folder that just opened into this box.)");
     let url = format!("{repo}/issues/new?title={}&body={}", encode(subject), encode(&body));
     let opened = Command::new("xdg-open").arg(url).spawn().is_ok();
     if opened {

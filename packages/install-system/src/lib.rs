@@ -284,7 +284,7 @@ fn rest_of_plan(
     }
     if let Some(d) = first.as_dict() {
         if d.iter().any(|(k, v)| k != "stage" && p.get(k) != Some(v)) {
-            return install::stop("the disk's choices changed after it was prepared");
+            return install::stop("your choices for the disk changed after it was prepared");
         }
     }
     Ok(p)
@@ -323,7 +323,7 @@ pub fn main_with(args: &[String], stdin: Box<dyn Read + Send>, env: &Env, host: 
                 Ok(()) => 0,
                 Err(e) => traceback(ctx.sys, e),
             },
-            Ok(None) => match ctx.say("ERROR", &format!("{disk} is not a disk it could install onto")) {
+            Ok(None) => match ctx.say("ERROR", &format!("{disk} isn't a disk you can install on")) {
                 Ok(()) => 2,
                 Err(e) => traceback(ctx.sys, e),
             },
@@ -383,7 +383,7 @@ pub fn main_with(args: &[String], stdin: Box<dyn Read + Send>, env: &Env, host: 
         Ok(lock::Taken::Theirs(pid)) => return say(&mut ctx, "ERROR", &lock::already_running(pid), 1),
         Err(e) => {
             let path = ctx.host.install_lock.clone();
-            return say(&mut ctx, "ERROR", &format!("the install's lock {path} could not be taken: {e}"), 1);
+            return say(&mut ctx, "ERROR", &format!("couldn't get the installation lock {path}: {e}"), 1);
         }
     };
     let two_part = plan.at("stage").as_str() == Some("disk");

@@ -122,7 +122,7 @@ impl App {
         if self.demo.is_some() {
             self.problems.solved.mark(id, when);
         } else if let Err(e) = self.problems.solved.mark_in(&Solved::path(), id, when) {
-            self.error = Some(format!("The mark could not be saved: {e}"));
+            self.error = Some(format!("Couldn't save the change: {e}"));
         }
     }
 
@@ -153,13 +153,13 @@ impl App {
         ui.horizontal(|ui| {
             // as high as the field, so that all of them stand on one line
             ui.set_min_height(24.0);
-            if ui.button("Refresh").on_hover_text("Read the journal again (F5)").clicked() {
+            if ui.button("Refresh").on_hover_text("Reload the problems (F5)").clicked() {
                 self.reload(ctx);
             }
             widgets::switch(ui, pal, &mut self.problems.show_solved)
-                .on_hover_text("Show the problems marked solved as well")
-                .accessible_name("Solved ones too");
-            ui.label("Solved ones too");
+                .on_hover_text("Also show problems marked as solved")
+                .accessible_name("Show solved");
+            ui.label("Show solved");
             let find = egui::TextEdit::singleline(&mut self.problems.find).hint_text("Find").desired_width(220.0).margin(vec2(8.0, 4.0));
             let find = ui.add(find).accessible_name("Find");
             if std::mem::take(&mut self.focus_find) {
@@ -178,10 +178,10 @@ impl App {
                 counted(f.entries as usize, "entry").replace("entrys", "entries")
             );
             if let Some(u) = f.update_us {
-                says += &format!("  ·  {new} new since the update of {}", to_the_minute(u, &tz));
+                says += &format!("  ·  {new} new since the update on {}", to_the_minute(u, &tz));
             }
             if f.left_out > 0 {
-                says += &format!("  ·  {} more entries are not sorted: too many different ones", f.left_out);
+                says += &format!("  ·  {} more entries aren't grouped because there are too many different ones", f.left_out);
             }
             ui.label(RichText::new(says).size(12.5).color(pal.dim));
         }
@@ -194,11 +194,11 @@ impl App {
         if rows.is_empty() {
             let all = self.problems.found.as_ref().map(|f| f.problems.len());
             let what = match all {
-                None if self.loading => "Reading the last 30 days...",
+                None if self.loading => "Loading the last 30 days...",
                 None => "",
-                Some(0) => "No errors and no crashes in the last 30 days.",
-                Some(_) if !self.problems.find.trim().is_empty() => "No problem matches.",
-                Some(_) => "Every problem is marked solved.",
+                Some(0) => "No errors or crashes in the last 30 days.",
+                Some(_) if !self.problems.find.trim().is_empty() => "No problems match.",
+                Some(_) => "All problems are marked as solved.",
             };
             ui.add_space(24.0);
             ui.vertical_centered(|ui| ui.label(RichText::new(what).color(pal.dim)));
@@ -243,9 +243,9 @@ impl App {
             if let Some((standing, _)) = &known {
                 let solved = *standing == Standing::Solved;
                 let (text, says) = if solved {
-                    ("Not solved", "Take the mark away")
+                    ("Mark as unsolved", "Put it back on the list")
                 } else {
-                    ("Mark as solved", "It leaves the list, and comes back when it happens again")
+                    ("Mark as solved", "Take it off the list until it happens again")
                 };
                 if ui.button(text).on_hover_text(says).clicked() {
                     mark = Some(!solved);
@@ -439,7 +439,7 @@ mod tests {
     fn a_problem_opens_its_entries_and_is_marked_solved() {
         let mut w = Window::open();
         let rows = w.rows();
-        assert!(rows[0].starts_with("New, ") && w.says("new since the update of 2026-11-28 02:13"), "{rows:#?}");
+        assert!(rows[0].starts_with("New, ") && w.says("new since the update on 2026-11-28 02:13"), "{rows:#?}");
         assert!(
             rows.iter().any(|r| r.starts_with("New, Crash, example-editor crashed (SIGABRT), ") && r.ends_with("4 times")),
             "{rows:#?}"
@@ -470,7 +470,7 @@ mod tests {
         assert!(w.rows()[0].starts_with("Came back, Crash, example-editor"), "{:#?}", w.rows());
         w.press("Came back, ");
         w.press("Mark as solved");
-        w.press("Not solved");
+        w.press("Mark as unsolved");
         w.press("Back to Problems");
         assert!(w.rows().iter().any(|r| r.starts_with("New, Crash, example-editor")), "{:#?}", w.rows());
     }

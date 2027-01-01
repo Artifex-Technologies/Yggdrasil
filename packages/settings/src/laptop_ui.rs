@@ -124,9 +124,9 @@ pub fn tablet_group(ui: &mut egui::Ui, pal: &Palette, t: &Tablet) -> Option<Acti
         if t.accelerometer {
             let mut lock = t.lock;
             let note = if t.switch {
-                "Folded into a tablet, the screen turns with the device; this keeps it as it is"
+                "Keeps the screen from rotating when you turn the device in tablet mode"
             } else {
-                "The screen turns with the device; this keeps it as it is"
+                "Keeps the screen from rotating when you turn the device"
             };
             ui::row(ui, pal, true, "Lock rotation", Some(note), |ui| {
                 if ui::switch(ui, pal, &mut lock).changed() {
@@ -137,7 +137,7 @@ pub fn tablet_group(ui: &mut egui::Ui, pal: &Palette, t: &Tablet) -> Option<Acti
         }
         if keyboard {
             let mut kb = t.keyboard;
-            let note = "Shown when the screen is folded back and no keyboard is plugged in";
+            let note = "Appears when the screen is folded back and no keyboard is connected";
             ui::row(ui, pal, first, "On-screen keyboard", Some(note), |ui| {
                 if ui::switch(ui, pal, &mut kb).changed() {
                     out = Some(Action::Tablet("keyboard", kb));
@@ -153,22 +153,22 @@ pub fn fingerprint_group(ui: &mut egui::Ui, pal: &Palette, fp: &Fingerprint, bus
     let mut out = None;
     ui::group(ui, pal, Some("Fingerprint"), |ui| {
         let enrolled = if fp.fingers.is_empty() {
-            "No finger enrolled".to_string()
+            "No fingerprints added".to_string()
         } else {
             fp.fingers.iter().map(|f| finger_name(f)).collect::<Vec<_>>().join(", ")
         };
         if !fp.trusted() {
             // visible, greyed out: a fingerprint is only as safe as the system that checks it
-            let safe = "A fingerprint is only as safe as the system that checks it";
+            let safe = "Fingerprints are only as secure as the system that checks them";
             let (why, note) = match (fp.secure_boot, fp.keys_enrolled, fp.encrypted) {
                 (false, Some(false), _) => (
-                    "The reader cannot be used on this system yet",
-                    "A fingerprint is only as safe as the system that checks it, and nothing checks this system when it starts",
+                    "The reader can't be used on this system yet",
+                    "Fingerprints are only as secure as the system that checks them, and nothing checks this system when it starts",
                 ),
                 (false, None, _) => (
-                    "The reader cannot be used on this system yet",
-                    "A fingerprint is only as safe as the system that checks it. Whether this system would start with Secure Boot on is \
-                     not known, as the firmware's keys cannot be read",
+                    "The reader can't be used on this system yet",
+                    "Fingerprints are only as secure as the system that checks them. The firmware's keys can't be read, so it isn't known \
+                     whether this system would start with Secure Boot on",
                 ),
                 (false, Some(true), false) => ("Turned off until Secure Boot is on and the system disk is encrypted", safe),
                 (false, Some(true), true) => ("Turned off until Secure Boot is on", safe),
@@ -178,9 +178,9 @@ pub fn fingerprint_group(ui: &mut egui::Ui, pal: &Palette, fp: &Fingerprint, bus
         }
         ui::row(ui, pal, fp.trusted(), &fp.reader, Some(&enrolled), |ui| {
             if busy {
-                ui.label(RichText::new("Touch the reader until it is done").color(pal.dim));
+                ui.label(RichText::new("Keep touching the reader until it's finished").color(pal.dim));
             } else {
-                if ui.add_enabled_ui(fp.trusted(), |ui| ui::action(ui, pal, "Add a finger")).inner.clicked() {
+                if ui.add_enabled_ui(fp.trusted(), |ui| ui::action(ui, pal, "Add a fingerprint")).inner.clicked() {
                     out = Some(Action::Enroll);
                 }
                 if !fp.fingers.is_empty() && ui::quiet(ui, pal, "Remove all").clicked() {
@@ -190,9 +190,10 @@ pub fn fingerprint_group(ui: &mut egui::Ui, pal: &Palette, fp: &Fingerprint, bus
         });
         let mut sudo = fp.sudo;
         let note = if fp.fingers.is_empty() && !fp.sudo {
-            "Enrol a finger first. Off until you turn it on; the password always works too"
+            "Add a fingerprint first. This is off until you turn it on, and your password always works too"
         } else {
-            "A finger instead of your password in the terminal; the password always works too (an administrator's password to change)"
+            "Use your fingerprint instead of your password in the terminal. Your password always works too. Changing this needs an \
+             administrator's password"
         };
         ui::row(ui, pal, false, "Use for sudo", Some(note), |ui| {
             // turning it off always works; on waits for a finger, Secure Boot and an encrypted disk
@@ -201,7 +202,7 @@ pub fn fingerprint_group(ui: &mut egui::Ui, pal: &Palette, fp: &Fingerprint, bus
                 out = Some(Action::Sudo(sudo));
             }
         });
-        ui::row(ui, pal, false, "Lock screen and password boxes", Some("Still the password (planned)"), |_| {});
+        ui::row(ui, pal, false, "Lock screen and password prompts", Some("Password only for now (fingerprint is planned)"), |_| {});
     });
     out
 }
@@ -273,11 +274,11 @@ mod tests {
         };
         for encrypted in [false, true] {
             let texts = draw(false, Some(false), encrypted);
-            assert!(texts.iter().any(|s| s == "The reader cannot be used on this system yet"), "{texts:?}");
+            assert!(texts.iter().any(|s| s == "The reader can't be used on this system yet"), "{texts:?}");
             assert!(!texts.iter().any(|s| s.contains("Secure Boot")), "the unsigned boot loader would not start: {texts:?}");
             let texts = draw(false, None, encrypted);
-            assert!(texts.iter().any(|s| s == "The reader cannot be used on this system yet"), "{texts:?}");
-            assert!(texts.iter().any(|s| s.contains("not known")) && !texts.iter().any(|s| s.starts_with("Turned off")), "{texts:?}");
+            assert!(texts.iter().any(|s| s == "The reader can't be used on this system yet"), "{texts:?}");
+            assert!(texts.iter().any(|s| s.contains("isn't known")) && !texts.iter().any(|s| s.starts_with("Turned off")), "{texts:?}");
         }
         for (secure_boot, encrypted, why) in [
             (false, false, "Turned off until Secure Boot is on and the system disk is encrypted"),
@@ -287,7 +288,7 @@ mod tests {
             let texts = draw(secure_boot, Some(true), encrypted);
             assert!(texts.iter().any(|s| s == why), "with keys: {texts:?}");
         }
-        assert!(!draw(true, None, true).iter().any(|s| s.contains("Turned off") || s.contains("cannot be used")));
+        assert!(!draw(true, None, true).iter().any(|s| s.contains("Turned off") || s.contains("can't be used")));
     }
 
     #[test]

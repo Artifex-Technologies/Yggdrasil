@@ -128,27 +128,27 @@ impl Cause {
                 let then = if keeps_drafts {
                     "rclone is set to leave it there (replace_existing_draft = false)."
                 } else {
-                    "If that does not help, unmount the drive and mount it again: then rclone replaces the half upload."
+                    "If that doesn't help, unmount the drive and mount it again so rclone replaces the incomplete upload."
                 };
                 format!(
-                    "A half upload of this file is in the way in {drive}. It is from an earlier try, or another computer is sending the \
-                     file right now. Retry sends it again. {then}"
+                    "An incomplete upload of this file is in the way in {drive}. It's from an earlier try, or another computer is \
+                     uploading the file right now. Retry uploads it again. {then}"
                 )
             }
-            Cause::Full => format!("There is no room left in {drive}."),
-            Cause::DiskFull => "There is no room left on the disk of this computer.".into(),
+            Cause::Full => format!("There's no space left in {drive}."),
+            Cause::DiskFull => "There's no space left on your computer's disk.".into(),
             Cause::TooBig => format!("The file is too big for {drive}."),
-            Cause::SignedOut => format!("{drive} does not accept the sign-in any more. Sign in again in Settings > Cloud Storage."),
-            Cause::NoConnection => format!("There is no connection to {drive}."),
-            Cause::NoAnswer => format!("{drive} did not answer in time, or the connection broke off."),
-            Cause::Busy => format!("{drive} cannot take files right now."),
-            Cause::Changed => "The file was changed while it was uploaded.".into(),
-            Cause::Altered => format!("What arrived in {drive} was not what was sent."),
-            Cause::Folder => format!("{drive} has a folder of this name."),
-            Cause::Denied => format!("{drive} does not allow you to save this file there."),
-            Cause::Unknown => "The last try failed, and rclone does not say why any more. Retry to find out.".into(),
-            Cause::Said(said) => format!("{drive} did not take it: {said}"),
-            Cause::Here(why) => format!("It is not in the drive: {why}."),
+            Cause::SignedOut => format!("{drive} no longer accepts your sign-in. Sign in again in Settings > Cloud Storage."),
+            Cause::NoConnection => format!("There's no connection to {drive}."),
+            Cause::NoAnswer => format!("{drive} didn't respond in time, or the connection was lost."),
+            Cause::Busy => format!("{drive} can't accept files right now."),
+            Cause::Changed => "The file changed while it was being uploaded.".into(),
+            Cause::Altered => format!("What arrived in {drive} doesn't match what was sent."),
+            Cause::Folder => format!("{drive} has a folder with this name."),
+            Cause::Denied => format!("{drive} doesn't allow you to save this file there."),
+            Cause::Unknown => "The last try failed, and rclone no longer says why. Retry to find out.".into(),
+            Cause::Said(said) => format!("{drive} didn't accept it: {said}"),
+            Cause::Here(why) => format!("It isn't in the drive: {why}."),
         }
     }
 }
@@ -349,7 +349,7 @@ pub fn list(drive: &CloudDrive, added: bool) -> List {
 /// Has uploads of these files of the drive tried again now, those that go on by themselves later. An error says how many of them it is
 /// not, and why: nothing is changed about those.
 pub fn retry(drive: &CloudDrive, names: &[PathBuf]) -> Result<usize, String> {
-    let (stay, queue) = (drive.stay(), cloud::upload_queue_at(&drive.socket).ok_or("The drive's rclone does not answer.")?);
+    let (stay, queue) = (drive.stay(), cloud::upload_queue_at(&drive.socket).ok_or("The drive's rclone isn't responding.")?);
     // the uploads that rclone kept from its last run have the first numbers
     let kept = |i: &QueueItem| i.id <= stay.len() as u64 && stay.iter().any(|s| s.name == i.name);
     let sender = UnixDatagram::unbound().and_then(|s| {
@@ -369,10 +369,11 @@ pub fn retry(drive: &CloudDrive, names: &[PathBuf]) -> Result<usize, String> {
         let told = looked_after.then(|| {
             let told = sender.as_ref().is_ok_and(|s| s.send(name.as_os_str().as_bytes()).is_ok());
             // nobody would ask the cloud first whether it has something newer
-            told.then_some(())
-                .ok_or_else(|| "the part of Minos that sends them is not at work. They go in at the drive's next start".into())
+            told.then_some(()).ok_or_else(|| {
+                "the part of Minos that uploads them isn't running. They'll be uploaded the next time the drive starts".into()
+            })
         });
-        match own.into_iter().chain(told).reduce(Result::and).unwrap_or_else(|| Err("nothing waits there any more".into())) {
+        match own.into_iter().chain(told).reduce(Result::and).unwrap_or_else(|| Err("nothing is waiting there anymore".into())) {
             Ok(()) => {
                 if let Some(i) = item.filter(|_| drive.drive.is_proton()) {
                     cloud::note_retry(i);
@@ -390,8 +391,8 @@ pub fn retry(drive: &CloudDrive, names: &[PathBuf]) -> Result<usize, String> {
     }
     match why {
         None => Ok(done),
-        Some(why) if names.len() == 1 => Err(format!("Not sent again: {why}.")),
-        Some(why) => Err(format!("{} of {} files are not sent again: {why}.", names.len() - done, names.len())),
+        Some(why) if names.len() == 1 => Err(format!("Couldn't retry: {why}.")),
+        Some(why) => Err(format!("Couldn't retry {} of {} files: {why}.", names.len() - done, names.len())),
     }
 }
 
@@ -407,7 +408,7 @@ pub fn keep_here(drive: &CloudDrive, upload: &Upload) -> Result<PathBuf, String>
         At::Queue(_) => return Err("Nothing was changed: the drive is on.".into()),
     };
     kept.map_err(|e| match e.kind() {
-        std::io::ErrorKind::NotFound => "Nothing was changed: the file does not wait any more.".into(),
+        std::io::ErrorKind::NotFound => "Nothing was changed: the file is no longer waiting.".into(),
         _ => format!("Nothing was changed: {}.", crate::fileops::reason(&e)),
     })
 }
@@ -516,7 +517,7 @@ mod tests {
         let drive = yggdrasil_clouddrives::Drive { name: "work".into(), kind };
         let drive = CloudDrive { drive, remote: "work:".into(), socket, places: vec![] };
         let said = retry(&drive, &["a", "b", "c"].map(PathBuf::from)).unwrap_err();
-        assert!(said.starts_with("3 of 3 files are not sent again"), "{said}");
+        assert!(said.starts_with("Couldn't retry 3 of 3 files"), "{said}");
         assert_eq!(rx.try_iter().count(), 1);
         let _ = fs::remove_dir_all(&dir);
     }

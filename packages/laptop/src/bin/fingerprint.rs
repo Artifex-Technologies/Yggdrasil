@@ -47,9 +47,9 @@ fn main() {
             let finger = args.get(1).map(String::as_str).unwrap_or("right-index-finger");
             let trust = fingerprint::Trust::here();
             if !trust.ok() {
-                Err(format!("{}: a fingerprint is only as safe as the system that checks it", trust.why_not()))
+                Err(format!("{}. Fingerprints are only as secure as the system that checks them", trust.why_not()))
             } else if !FINGERS.contains(&finger) {
-                Err(format!("not a finger fprintd knows: {finger}"))
+                Err(format!("fprintd doesn't recognize this finger: {finger}"))
             } else {
                 println!("Touch the reader with your finger");
                 system().and_then(|c| {
@@ -62,7 +62,7 @@ fn main() {
         Some("sudo") => match args.get(1).map(String::as_str) {
             _ if unsafe { libc::geteuid() } != 0 => Err("only through pkexec: Settings > Users".into()),
             Some("on") if !fingerprint::Trust::here().ok() => {
-                Err(format!("{}: a fingerprint is only as safe as the system that checks it", fingerprint::Trust::here().why_not()))
+                Err(format!("{}. Fingerprints are only as secure as the system that checks them", fingerprint::Trust::here().why_not()))
             }
             Some(v @ ("on" | "off")) => fingerprint::set_sudo(Path::new(fingerprint::SUDO_PAM), v == "on", Path::new(fingerprint::MODULE))
                 .map(|changed| println!("{}", if changed { "changed" } else { "unchanged" })),

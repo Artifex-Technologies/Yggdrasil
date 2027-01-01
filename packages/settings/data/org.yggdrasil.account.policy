@@ -3,8 +3,8 @@
 <policyconfig>
   <vendor>Yggdrasil</vendor>
   <action id="org.yggdrasil.account.manage">
-    <description>Add, remove or change accounts on this computer</description>
-    <message>Authentication is required to add, remove or change an account</message>
+    <description>Add, remove, or change accounts on your computer</description>
+    <message>Authentication is required to add, remove, or change an account</message>
     <defaults>
       <allow_any>no</allow_any>
       <allow_inactive>no</allow_inactive>

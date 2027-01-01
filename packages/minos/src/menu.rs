@@ -71,7 +71,7 @@ pub(crate) fn show(ui: &mut egui::Ui, of: egui::Id, entries: impl FnOnce(&mut Me
     entries(&mut m);
     let n = m.n;
     if n == 0 {
-        ui.label(RichText::new("Nothing here is called that").weak());
+        ui.label(RichText::new("No matching actions").weak());
     }
     if t.at >= n.max(1) {
         t.at = n.max(1) - 1;
@@ -153,7 +153,7 @@ impl<'a> Menu<'a> {
 
     /// A tag: its dot before the name, and behind it a tick when the files have it.
     pub fn tag(&mut self, name: &str, color: Option<Colour>, on: bool) -> bool {
-        if let Some(taken) = self.undrawn(name, true, if on { "it has this" } else { "" }) {
+        if let Some(taken) = self.undrawn(name, true, if on { "already has this tag" } else { "" }) {
             return taken;
         }
         // room for the two

@@ -919,31 +919,31 @@ fn more() -> Vec<(&'static str, Page, &'static str, &'static str, Setup)> {
             });
         }),
         ("system", Page::General, "Clean up?", "Clean up?", |r| press(r, &["Storage", "Free up space", "Clean up"])),
-        ("system", Page::General, "Clean up everything?", "What is deleted from the trash cannot be brought back.", |r| {
+        ("system", Page::General, "Clean up everything?", "Items deleted from the trash can't be recovered.", |r| {
             press(r, &["Storage", "Free up space", "Game shaders", "Trash", "Old downloads", "Clean up"]);
         }),
-        ("system", Page::General, "cleaned up", "12 things could not be removed", |r| {
+        ("system", Page::General, "cleaned up", "12 items couldn't be removed", |r| {
             press(r, &["Storage", "Free up space"]);
             r.app.cleanup.as_mut().unwrap().result = Some(cleaned());
         }),
         ("system", Page::General, "only new packages", "Update in Agora", |r| {
-            press(r, &["Software Update", "Available Updates"]);
+            press(r, &["Software Update", "Available updates"]);
             let checked = yggdrasil_updates::pause::now();
             let new = crate::sysupdate::State { checked, joined: 2, asked: yggdrasil_updates::Asked::Not, ..Default::default() };
             r.app.data.sys_updates = Some(new);
         }),
-        ("system", Page::Peripherals, "keys that act as another", "Change it", |r| {
+        ("system", Page::Peripherals, "keys that act as another", "Choose or press a key", |r| {
             press(r, &["Keyboard"]);
             r.app.peri.acts();
         }),
-        ("system", Page::Peripherals, "a shortcut's new keys", "Use them", |r| {
+        ("system", Page::Peripherals, "a shortcut's new keys", "Save", |r| {
             press(r, &["Keyboard", "Shortcuts", "Change Win + E: Files (Minos)"]);
             r.app.shortcuts.asks_twice();
         }),
-        ("system", Page::Peripherals, "the built-in shortcuts again", "Change them back", |r| {
-            press(r, &["Keyboard", "Shortcuts", "Back to the built-in ones…"]);
+        ("system", Page::Peripherals, "the built-in shortcuts again", "Shortcuts you changed go back", |r| {
+            press(r, &["Keyboard", "Shortcuts", "Reset shortcuts…"]);
         }),
-        ("system", Page::Peripherals, "a shortcut that has other keys", "Back to Win + C", |r| {
+        ("system", Page::Peripherals, "a shortcut that has other keys", "Reset to Win + C", |r| {
             press(r, &["Keyboard", "Shortcuts", "Change Win + Shift + D: Calendar"]);
         }),
         ("system", Page::Displays, "Keep these display settings?", "Revert", |r| {
@@ -953,8 +953,8 @@ fn more() -> Vec<(&'static str, Page, &'static str, &'static str, Setup)> {
         ("system", Page::CloudStorage, "Remove a drive", "Remove OneDrive?", |r| press(r, &["OneDrive details", "Remove"])),
         ("system", Page::CloudStorage, "add Google Drive", "Sign in", |r| add_drive(r, "Google Drive")),
         ("system", Page::CloudStorage, "add an rclone remote", "Remote", |r| add_drive(r, "An existing rclone remote")),
-        ("system", Page::CloudStorage, "add a folder", "Give it a name that is not used yet", |r| {
-            add_drive(r, "A folder a sync app keeps");
+        ("system", Page::CloudStorage, "add a folder", "Enter a name that isn't in use yet", |r| {
+            add_drive(r, "A folder from a sync app");
             press(r, &["Add"]);
         }),
         ("system", Page::Bluetooth, "a controller's options", "Light bar", |r| {
@@ -995,12 +995,12 @@ fn more() -> Vec<(&'static str, Page, &'static str, &'static str, Setup)> {
         ("system", Page::CloudStorage, "a drive that is being unmounted", "Unmounting Proton Drive", |r| {
             r.app.cloud_panel.as_mut().unwrap().begin("proton", "Unmounting Proton Drive".into(), false);
         }),
-        ("system", Page::CloudStorage, "a drive that is about to be removed", "Looking for files that are not in OneDrive yet", |r| {
+        ("system", Page::CloudStorage, "a drive that is about to be removed", "Checking for files that aren't in OneDrive yet", |r| {
             press(r, &["OneDrive details"]);
-            r.app.cloud_panel.as_mut().unwrap().begin("OneDrive", "Looking for files that are not in OneDrive yet".into(), false);
+            r.app.cloud_panel.as_mut().unwrap().begin("OneDrive", "Checking for files that aren't in OneDrive yet".into(), false);
         }),
         ("parts", Page::Security, "Remove a license?", "Remove Windows 11 Pro?", |r| {
-            press(r, &["Limbo", "Remove Windows 11 Pro", "Remove Windows 11 Pro: press again to go on"]);
+            press(r, &["Limbo", "Remove Windows 11 Pro", "Remove Windows 11 Pro: press again to continue"]);
         }),
         ("parts", Page::Security, "a guest's snapshots", "Snapshots of windows-11-for-the-scanner", |r| {
             press(r, &["Limbo", "More for windows-11-for-the-scanner", "Snapshots…"]);
@@ -1013,10 +1013,10 @@ fn more() -> Vec<(&'static str, Page, &'static str, &'static str, Setup)> {
         }),
         ("system", Page::Bluetooth, "Forget?", "Forget “Example Headphones”?", |r| press(r, &["Example Headphones details", "Forget"])),
         ("system", Page::Bluetooth, "a new controller", "8BitDo", |r| r.app.pad_add = Some(Some(gamepads::Model::EightBitDo))),
-        ("system", Page::Vpn, "OpenVPN", "Import", |r| press(r, &["Add VPN Configuration…", "OpenVPN"])),
+        ("system", Page::Vpn, "OpenVPN", "Import", |r| press(r, &["Add VPN configuration…", "OpenVPN"])),
         ("system", Page::Vpn, "IKEv2", "Server", |r| {
             r.app.data.vpn.as_mut().unwrap().ikev2 = true;
-            press(r, &["Add VPN Configuration…", "IKEv2"]);
+            press(r, &["Add VPN configuration…", "IKEv2"]);
         }),
         ("system", Page::Appearance, "quiet hours", "From", |r| press(r, &["Notifications", "Quiet hours"])),
         ("system", Page::Appearance, "Match wallpaper", "From the picture's colors", |r| {
@@ -1038,9 +1038,9 @@ fn more() -> Vec<(&'static str, Page, &'static str, &'static str, Setup)> {
             let at = "ipp://Example%20OfficeJet%20Pro%209010%20series%20%5B5A0010%5D._ipp._tcp.local/";
             printers.found = vec![("Example OfficeJet Pro 9010 series [5A0010]".into(), at.into())];
         }),
-        ("laptop", Page::Weather, "follows the computer", "Rough: the city or the region", |_| {}),
+        ("laptop", Page::Weather, "follows the computer", "Approximate: the city or region", |_| {}),
         ("system", Page::Weather, "a search with long names, after a failure", "Truth or Consequences", |r| {
-            press(r, &["Chosen place"]);
+            press(r, &["Chosen location"]);
             let place = |name: &str| crate::weather_ui::Found { name: name.into(), lat: 53.22, lon: -4.2 };
             r.app.weather_answered(Ok(crate::weather_ui::Weather {
                 mode: Some("timezone".into()),
@@ -1049,7 +1049,7 @@ fn more() -> Vec<(&'static str, Page, &'static str, &'static str, Setup)> {
                 results: vec![place("Truth or Consequences, New Mexico, United States"), place("Oslo, Norway")],
                 ..Default::default()
             }));
-            r.app.weather_answered(Err("The weather did not answer.".into()));
+            r.app.weather_answered(Err("The weather service isn't responding.".into()));
         }),
         ("system", Page::Restore, "not allowed", "Get access", |r| {
             let view = r.app.data.restore.as_mut().expect("it is read");
@@ -1060,17 +1060,17 @@ fn more() -> Vec<(&'static str, Page, &'static str, &'static str, Setup)> {
             r.app.data.restore.as_mut().expect("it is read").once.chosen = Some(41);
         }),
         ("system", Page::Restore, "none can be started now", "Start once isn't available right now", |r| {
-            let why = "Your computer was hibernated and hasn't resumed yet. Starting an older version now could damage your files.";
+            let why = "Your computer was hibernated and hasn't resumed yet. Starting a restore point now could damage your files.";
             r.app.data.restore.as_mut().expect("it is read").once.why = Some(why.into());
         }),
         ("system", Page::Restore, "in an older version", "You're using a restore point", |r| {
             let older = yggdrasil_conf::older::Older { taken: Some(1_798_484_709), home_stays: false, normal_next: true };
             r.app.data.restore.as_mut().expect("it is read").older = Some(older);
         }),
-        ("system", Page::Users, "a password that was refused", "the current password is not right", |r| {
+        ("system", Page::Users, "a password that was refused", "the current password is incorrect", |r| {
             press(r, &["Change…"]);
             (r.app.pw_cur, r.app.pw_new, r.app.pw_confirm) = ("a".into(), "abcdefgh".into(), "abcdefgi".into());
-            let why = "The password was not changed: the current password is not right, or the new one is too simple";
+            let why = "Couldn't change the password: the current password is incorrect, or the new one is too simple";
             r.app.pw_msg = Some((why.into(), false));
         }),
         ("system", Page::Users, "a new account, filled in wrong", "Account name", |r| {
@@ -1112,7 +1112,7 @@ fn more() -> Vec<(&'static str, Page, &'static str, &'static str, Setup)> {
             r.app.holds_panel.as_mut().unwrap().confirming = true;
         }),
         ("parts", Page::Users, "another account", "Can sign in", |r| press(r, &["Casey Example with a Rather Long Name"])),
-        ("parts", Page::Users, "an account that is kept", "Kept by the operating system", |r| press(r, &["Backup Helper"])),
+        ("parts", Page::Users, "an account that is kept", "Managed by the operating system", |r| press(r, &["Backup Helper"])),
         ("wifi", Page::Network, "a password", "Connect to “Harbor Lights 7”", |r| press(r, &["Harbor Lights 7"])),
         ("wifi", Page::Network, "a password, with two adapters", "Copy", |r| {
             let usb = yggdrasil_netjoin::mac::Adapter {
@@ -1126,11 +1126,11 @@ fn more() -> Vec<(&'static str, Page, &'static str, &'static str, Setup)> {
             let network = r.app.data.network.as_mut().unwrap();
             network.addresses.push(usb);
             network.private_wifi = true;
-            let real = "Use this computer's real address (for networks that reserve or allow addresses)";
+            let real = "Use your computer's real address (for networks that reserve or allow specific addresses)";
             press(r, &["Harbor Lights 7", real]);
         }),
-        ("wifi", Page::Network, "Join it anyway?", "Join anyway", |r| press(r, &["Maple Street"])),
-        ("wifi", Page::Network, "all it can ask", "Name or address, a colon, the port", |r| {
+        ("wifi", Page::Network, "Join this network anyway?", "Join anyway", |r| press(r, &["Maple Street"])),
+        ("wifi", Page::Network, "all it can ask", "Name or address, a colon, and the port", |r| {
             press(r, &["Lantern Hall details", "Delete", "Custom", "Manual"]);
             // (the first "Manual" is IPv4's)
             let asked = r.app.net_draft.as_mut().unwrap();
@@ -1142,7 +1142,7 @@ fn more() -> Vec<(&'static str, Page, &'static str, &'static str, Setup)> {
             r.app.net_draft.as_mut().unwrap().proxy = crate::netconf::ProxyMode::Auto;
         }),
         ("wifi", Page::Network, "several connections, their limits", "Done", |r| press(r, &["Several connections at once", "Limits"])),
-        ("wifi", Page::Network, "what a check found", "What was found", |r| check_said(r, crate::wifihealth::parse(CHECK))),
+        ("wifi", Page::Network, "what a check found", "Results", |r| check_said(r, crate::wifihealth::parse(CHECK))),
         ("wifi", Page::Network, "a check that failed", "Heimdall could not run the check.", |r| {
             check_said(r, Err("Heimdall could not run the check.".into()));
         }),
@@ -1938,10 +1938,10 @@ fn once_child() {
         return;
     }
     const BUTTON: &str = "Start once\u{2026}";
-    const CHOSEN: &str = "An older version is chosen";
+    const CHOSEN: &str = "Starting from a restore point";
     let ctx = context();
     let shows = |r: &mut Rig, name: &str| r.look().things.iter().any(|(_, t)| t.name == name);
-    let line = |r: &mut Rig| r.look().things.iter().any(|(_, t)| t.name.contains("cannot be started with a desktop"));
+    let line = |r: &mut Rig| r.look().things.iter().any(|(_, t)| t.name.contains("Only some restore points can be started once"));
     let mut r = Rig::new(&ctx, Page::Restore, None);
     r.size = SIZES[0];
     r.frames(3);

@@ -603,7 +603,7 @@ mod tests {
 
     #[test]
     fn the_card_has_the_first_three_and_the_pill_a_sign() {
-        let mut v = json!({"text": "3\u{00B0}", "state": "ok", "icon": "sun", "lines": [{"title": "Now"}, {"title": "Place"}]});
+        let mut v = json!({"text": "3\u{00B0}", "state": "ok", "icon": "sun", "lines": [{"title": "Now"}, {"title": "Location"}]});
         let all = us();
         add(&mut v, &[], now(), CLOCK);
         assert_eq!((v["icon"].as_str(), v["lines"].as_array().unwrap().len()), (Some("sun"), 2));

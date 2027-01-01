@@ -81,7 +81,7 @@ or Add keeps it. A line without a time, or with one that has passed, is not kept
 - **The list** under the field shows five at a time, the next one first. A click on one puts it into the field to be changed, its x
   removes it. With the keyboard: a letter or Down goes to the field, Down on to the list, Enter changes one, Delete removes it,
   Escape empties the field, then leaves it.
-- **At its time** a reminder is a notification with Done and In 10 minutes that stays until it is answered. With Do not disturb or
+- **At its time** a reminder is a notification with Done and Snooze 10 min that stays until it is answered. With Do not disturb or
   over a full-screen window nothing pops up: it waits in the list of notifications, with its buttons. Muting "Reminders" in
   Settings > Notifications works as for an app. One whose time passed while the computer slept or was off is told of once, right
   after, with the time that it was for.

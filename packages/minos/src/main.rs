@@ -219,8 +219,8 @@ fn privacy_menu(ui: &mut menu::Menu, e: &Entry, actions: &mut Vec<Action>) {
     };
     let list = privacy::entries(facts);
     let waiting: Vec<(privacy::Entry, &str)> = [
-        (has_audio.is_none(), privacy::Entry::ScrubSounds, "Looking for sound in it..."),
-        (strippable.is_none(), privacy::Entry::RemoveHidden, "Looking at what kind of file it is..."),
+        (has_audio.is_none(), privacy::Entry::ScrubSounds, "Checking for sound..."),
+        (strippable.is_none(), privacy::Entry::RemoveHidden, "Checking the file type..."),
     ]
     .into_iter()
     .filter_map(|(w, en, why)| w.then_some((en, why)))
@@ -520,7 +520,7 @@ const EVENT_VIEWER: &str = "/usr/bin/yggdrasil-events";
 /// Starts the Event Viewer in a process group of its own (it stays open when Minos closes); a thread waits for it, so it never
 /// lingers as a zombie.
 fn open_event_viewer() -> Result<(), String> {
-    start(std::process::Command::new(EVENT_VIEWER)).map_err(|e| format!("Could not open the Event Viewer: {e}"))
+    start(std::process::Command::new(EVENT_VIEWER)).map_err(|e| format!("Couldn't open Event Viewer: {e}"))
 }
 
 fn start(mut program: std::process::Command) -> std::io::Result<()> {
@@ -553,22 +553,22 @@ enum TrashAsk {
 }
 
 /// Said when what is inside an archive is to be deleted.
-const IN_ARCHIVE_STAYS: &str = "Items inside an archive cannot be deleted from here";
+const IN_ARCHIVE_STAYS: &str = "Items in an archive can't be deleted here";
 
 /// "Delete N items for good?", naming the item when it is a single one.
 fn delete_question(n: usize, name: Option<&str>) -> String {
     match (n, name) {
-        (1, Some(name)) => format!("Delete \"{name}\" for good?"),
-        (1, None) => "Delete 1 item for good?".to_string(),
-        _ => format!("Delete {n} items for good?"),
+        (1, Some(name)) => format!("Delete \"{name}\" permanently?"),
+        (1, None) => "Delete 1 item permanently?".to_string(),
+        _ => format!("Delete {n} items permanently?"),
     }
 }
 
 /// "Delete the N items in the Trash on DATA for good?": what emptying a trash is about.
 fn empty_question(n: usize, trash: &str) -> String {
     match n {
-        1 => format!("Delete the item in the {trash} for good?"),
-        _ => format!("Delete the {n} items in the {trash} for good?"),
+        1 => format!("Delete the item in the {trash} permanently?"),
+        _ => format!("Delete the {n} items in the {trash} permanently?"),
     }
 }
 
@@ -602,7 +602,7 @@ enum DevEvent {
 fn opened(p: usize, name: &str, at: Result<PathBuf, String>) -> DevEvent {
     match at {
         Ok(at) => DevEvent::Done(format!("Opened at {}", at.display()), Some((p, at))),
-        Err(e) => DevEvent::Done(format!("Could not open {name}: {e}"), None),
+        Err(e) => DevEvent::Done(format!("Couldn't open {name}: {e}"), None),
     }
 }
 
@@ -618,13 +618,13 @@ fn open_device(p: usize, name: String, device: Device) -> DevEvent {
 /// hibernated system may have open stays closed. Returns what to say of those that are not open.
 fn open_by_itself(parts: &[(String, String)]) -> Vec<String> {
     let open = |(name, part): &(String, String)| {
-        let failed = |e| format!("{name} could not be opened: {e}");
+        let failed = |e| format!("Couldn't open {name}: {e}");
         match Device::quietly(part).map_err(failed)?.open() {
             // (an administrator may, and is asked at a click)
-            Ok(Err(e)) if e.contains("Not authorized") => Err(format!("{name} was not opened by itself; a click opens it")),
+            Ok(Err(e)) if e.contains("Not authorized") => Err(format!("{name} wasn't opened automatically. Click it to open it")),
             Ok(at) => at.map_err(failed),
-            Err(Doubt::InUse(_)) => Err(format!("{name} cannot be opened: a hibernated system has it open")),
-            Err(Doubt::Unknown(_)) => Err(format!("{name} was not opened by itself; a click opens it")),
+            Err(Doubt::InUse(_)) => Err(format!("Can't open {name}: a hibernated system is using it")),
+            Err(Doubt::Unknown(_)) => Err(format!("{name} wasn't opened automatically. Click it to open it")),
         }
     };
     // some at a time, so that one that takes long does not hold up the others; a drive can have a hundred
@@ -895,7 +895,9 @@ impl TabView {
                 self.error = None;
                 self.pending = Some(pending);
             }
-            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => self.take_listing(Err("the listing stopped".into()), dir),
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                self.take_listing(Err("reading the folder stopped unexpectedly".into()), dir)
+            }
         }
     }
 
@@ -945,7 +947,7 @@ impl TabView {
         let mut got = match p.rx.try_recv() {
             Ok(listed) => listed,
             Err(std::sync::mpsc::TryRecvError::Empty) => return true,
-            Err(std::sync::mpsc::TryRecvError::Disconnected) => Err("the listing stopped".into()),
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => Err("reading the folder stopped unexpectedly".into()),
         };
         let Some(p) = self.pending.take() else { return false };
         if p.dir == self.dir() {
@@ -1326,22 +1328,22 @@ pub(crate) fn file_entries(
             (
                 throwaway::Way::Open,
                 "Open in a throwaway guest",
-                "For a file you do not trust: it opens in a sealed guest that is gone when you close it",
+                "For files you don't trust. Opens in a sealed guest that's deleted when you close it",
             ),
             (
                 throwaway::Way::OpenWithInternet,
                 "Open in a throwaway guest with internet",
-                "The same, and the file may load what it wants from the internet. Asks for your password",
+                "The same, but the file can load anything from the internet. Asks for your password",
             ),
             (
                 throwaway::Way::HarmlessCopy,
                 "Make a harmless copy",
-                "For a file you do not trust: a copy beside it with pictures of its pages and nothing else, safe to keep and to send on",
+                "For files you don't trust. Saves a copy next to it with only pictures of its pages, safe to keep and share",
             ),
             (
                 throwaway::Way::HarmlessCopyWithText,
                 "Make a harmless copy with text",
-                "The same, and you can search in it. The text is read from the pictures and can have mistakes: what counts is the picture",
+                "The same, but searchable. The text is recognized from the pictures and can have mistakes, so rely on the pictures",
             ),
         ] {
             // (in the Trash there is no room for a copy)
@@ -1354,7 +1356,7 @@ pub(crate) fn file_entries(
             privacy_menu(ui, e, actions);
         }
     }
-    if ui.entry_if(true, "Look at it large", "Space") {
+    if ui.entry_if(true, "Quick look", "Space") {
         actions.push(Action::Look);
     }
     ui.line();
@@ -1380,13 +1382,13 @@ pub(crate) fn file_entries(
     } else if ui.entry("Move to trash") {
         actions.push(Action::Trash(targets.to_vec()));
     }
-    if !in_bin && e.usage.is_none() && ui.entry_if(true, "Put in the drawer", "Ctrl+D") {
+    if !in_bin && e.usage.is_none() && ui.entry_if(true, "Add to drawer", "Ctrl+D") {
         actions.push(Action::IntoDrawer(targets.to_vec()));
     }
     if ui.entry("Copy path") {
         actions.push(Action::CopyPath(e.path.clone()));
     }
-    if !in_bin && e.usage.is_none() && !archive::inside(&e.path) && ui.entry("Programs using it") {
+    if !in_bin && e.usage.is_none() && !archive::inside(&e.path) && ui.entry("Apps using it") {
         actions.push(Action::UsedBy(targets.to_vec()));
     }
     if e.usage.is_none() && !archive::inside(&e.path) && ui.entry("Properties") {
@@ -1397,7 +1399,7 @@ pub(crate) fn file_entries(
         actions.push(Action::RetrySync(e.path.clone()));
     }
     if matches!(avail, Some(cloud::Avail::Cloud | cloud::Avail::Partial))
-        && ui.entry_if(true, "Download to this computer", "Keep a copy here, so it opens at once and works offline")
+        && ui.entry_if(true, "Download to your computer", "Keeps a copy here so it opens right away and works offline")
     {
         actions.push(Action::Download(targets.to_vec()));
     }
@@ -1546,7 +1548,7 @@ fn edges_for_readers<'a>(ui: &egui::Ui, pi: usize, before: (egui::Pos2, usize), 
         ui.ctx().accesskit_node_builder(id, |node| {
             node.set_role(egui::Role::Splitter);
             node.set_label(format!("Right edge of {name}"));
-            node.set_description("A double-click fits the column to what is in it");
+            node.set_description("Double-click to fit the column to its contents");
         });
     }
 }
@@ -1789,20 +1791,20 @@ fn paint_avail(p: &egui::Painter, center: egui::Pos2, a: cloud::Avail, pal: &Pal
 
 fn avail_tip(a: cloud::Avail) -> &'static str {
     match a {
-        cloud::Avail::Local => "On this computer (also in Proton Drive)",
-        cloud::Avail::Partial => "Partly downloaded; the rest comes from Proton Drive when opened",
-        cloud::Avail::Cloud => "Only in Proton Drive; opening it downloads it",
+        cloud::Avail::Local => "On your computer and in Proton Drive",
+        cloud::Avail::Partial => "Partly downloaded. The rest downloads when you open it",
+        cloud::Avail::Cloud => "Only in Proton Drive. Downloads when you open it",
         cloud::Avail::Syncing => "Syncing to Proton Drive",
-        cloud::Avail::Failed => "Could not sync to Proton Drive (for a folder: something inside it). Right-click it and choose Retry sync",
+        cloud::Avail::Failed => "Couldn't sync to Proton Drive (for a folder, something inside it). Right-click it and choose Retry sync",
     }
 }
 
 fn badge_tip(b: Badge) -> &'static str {
     match b {
-        Badge::Synced => "Synced with Proton Drive (verified by hash)",
-        Badge::SizeOnly => "Same size as Proton Drive, but contents could not be hash-checked",
-        Badge::Problem => "Differs from Proton Drive (see Verify now)",
-        Badge::Unverified => "Linked to Proton Drive; not verified yet",
+        Badge::Synced => "Synced with Proton Drive (contents verified)",
+        Badge::SizeOnly => "Same size as in Proton Drive, but the contents couldn't be verified",
+        Badge::Problem => "Doesn't match Proton Drive (see Verify now)",
+        Badge::Unverified => "Linked to Proton Drive, not verified yet",
         Badge::ContainsLink => "Contains a folder linked to Proton Drive",
     }
 }
@@ -2288,7 +2290,7 @@ fn draw_pane(
         // nothing flashes up for a listing that is soon in
         if t.waits() {
             let dir = t.dir();
-            let what = if archive::split(&dir).is_some() { "Reading the archive" } else { "Waiting for the drive to answer" };
+            let what = if archive::split(&dir).is_some() { "Reading the archive" } else { "Waiting for the drive to respond" };
             ui.colored_label(pal.dim, format!("{what}: {}", dir.display()));
             ui.add_space(6.0);
             if ui.button("Cancel").clicked() {
@@ -2781,8 +2783,8 @@ fn draw_pane(
         let t = &mut pane.tabs[pane.active];
         let idle = t.search.as_ref().map(|s| s.finished()).unwrap_or(true);
         if order.is_empty() && !t.query.trim().is_empty() && idle && t.search_root != Path::new("/") {
-            ui.label(RichText::new("Nothing found here.").color(pal.dim));
-            if ui.button("Search the whole computer").clicked() {
+            ui.label(RichText::new("No results here.").color(pal.dim));
+            if ui.button("Search your whole computer").clicked() {
                 let c = ui.ctx().clone();
                 t.search_from(&c, hidden, PathBuf::from("/"));
             }
@@ -2897,7 +2899,7 @@ impl PreviewState {
                     return Arc::new(preview::message(
                         &name,
                         "Only in Proton Drive",
-                        "Open it, or right-click > Download to this computer, to see it here",
+                        "To preview it, open it or right-click > Download to your computer",
                     ));
                 }
             }
@@ -3458,7 +3460,7 @@ impl App {
             let dest =
                 springs::spot_at(spots, pt).map(|s| s.dest.clone()).unwrap_or_else(|| self.panes[pane].tabs[self.panes[pane].active].dir());
             if places::is_virtual(&dest) || archive::split(&dest).is_some() {
-                self.status = "Drop on a drive or a folder".into();
+                self.status = "Drop it on a drive or folder".into();
                 continue;
             }
             // dropped back where they came from (a drag can leave this window and return): nothing to do
@@ -3500,17 +3502,16 @@ impl App {
         if paths.is_empty() {
             return;
         }
-        let n = paths.len();
+        let items = fileops::items_word(paths.len());
         let ahead = self.transfers.push(ctx, paths, dest, mv);
         let verb = if mv { "Moving" } else { "Copying" };
-        self.status =
-            if ahead == 0 { format!("{verb} {n} item(s)...") } else { format!("{verb} {n} item(s) after the transfers before it") };
+        self.status = if ahead == 0 { format!("{verb} {items}...") } else { format!("{verb} {items} after the current transfers") };
     }
 
     /// Sends things to the trash of their drive.
     fn send_to_trash(&mut self, ctx: &egui::Context, paths: Vec<PathBuf>) {
         let Some(home) = fileops::trash_root() else {
-            self.status = format!("There is no {} without a home folder", self.st.layout.trash_name());
+            self.status = format!("Can't use the {} because there's no home folder", self.st.layout.trash_name());
             return;
         };
         let what = format!("Moving to the {}", self.st.layout.trash_name());
@@ -3538,7 +3539,7 @@ impl App {
     /// is anything taken out of an archive for it: Delete would take the original.
     fn drop_in_trash(&mut self, ctx: &egui::Context, paths: Vec<PathBuf>, copy: bool) {
         if copy || paths.iter().any(|p| archive::inside(p)) {
-            self.status = format!("Nothing is copied into the {}", self.st.layout.trash_name());
+            self.status = format!("You can't copy items to the {}", self.st.layout.trash_name());
         } else if !paths.is_empty() {
             self.send_to_trash(ctx, paths);
         }
@@ -3556,7 +3557,7 @@ impl App {
         let c = ctx.clone();
         self.ask_drive(ctx, &format!("Scrubbing {name}"), start, move |app, started| match started {
             Ok((running, draft, input)) => app.watch_scrub(&c, name, input, draft, running),
-            Err(e) => app.status = format!("Could not scrub {name}: {e}"),
+            Err(e) => app.status = format!("Couldn't scrub {name}: {e}"),
         });
     }
 
@@ -3595,7 +3596,7 @@ impl App {
                     let r = r.map_err(|e| if job.stopped { "Stopped".into() } else { e });
                     status = Some(match &r {
                         Ok(p) => format!("Scrubbed copy saved: {}", p.file_name().unwrap_or_default().to_string_lossy()),
-                        Err(e) => format!("Scrubbing {} failed: {e}", job.name),
+                        Err(e) => format!("Couldn't scrub {}: {e}", job.name),
                     });
                     job.result = Some(r);
                 }
@@ -3615,7 +3616,9 @@ impl App {
                             );
                             ui.add_space(4.0);
                             ui.label(
-                                RichText::new("Removing aircraft sounds and mains hum; the original stays as it is").small().color(pal.dim),
+                                RichText::new("Removing aircraft sounds and power line hum. The original won't change")
+                                    .small()
+                                    .color(pal.dim),
                             );
                             if smallwin::answers(ui, pal, [smallwin::quiet("Stop", ())]).is_some() && !job.stopped {
                                 job.stopped = true;
@@ -3636,7 +3639,7 @@ impl App {
                             if !job.stopped {
                                 ui.label(e);
                             }
-                            ui.label(RichText::new("No copy was kept; the original is untouched").small().color(pal.dim));
+                            ui.label(RichText::new("No copy was saved, and the original wasn't changed").small().color(pal.dim));
                             open = smallwin::answers(ui, pal, [smallwin::quiet("Close", ())]).is_none();
                         }
                     }
@@ -3679,7 +3682,7 @@ impl App {
         let c = ctx.clone();
         self.ask_drive(ctx, &format!("Removing hidden info from {name}"), start, move |app, started| match started {
             Ok((running, draft, input)) => app.watch_strip(&c, name, input, draft, running),
-            Err(e) => app.status = format!("Could not clean {name}: {e}"),
+            Err(e) => app.status = format!("Couldn't remove hidden info from {name}: {e}"),
         });
     }
 
@@ -3722,7 +3725,7 @@ impl App {
             move || fileops::refuse_trash(&parent).map(|()| (parent, file)),
             move |app, to| match to {
                 Ok((parent, name)) => app.compress_into(&c, parent, name, paths, format),
-                Err(e) => app.status = format!("Compress failed: {e}"),
+                Err(e) => app.status = format!("Couldn't create the archive: {e}"),
             },
         );
     }
@@ -3739,7 +3742,7 @@ impl App {
             };
             let _ = tx.send(match archive::make(&parent, &n, &paths, format, Arc::new(minos_core::flush::Drives), &mut on) {
                 Ok(p) => format!("Created {}", p.file_name().unwrap_or_default().to_string_lossy()),
-                Err(e) => format!("Compress failed: {e}"),
+                Err(e) => format!("Couldn't create the archive: {e}"),
             });
             c.request_repaint();
         });
@@ -3780,7 +3783,7 @@ impl App {
     fn poll_refusals(&mut self, ctx: &egui::Context, pal: &Palette) {
         match self.refusals.show(ctx, pal) {
             Some(refused::Answer::Allow(spec)) => self.start_extract(ctx, vec![spec]),
-            Some(refused::Answer::Dismissed(name)) => self.status = format!("Not unpacked: {name}"),
+            Some(refused::Answer::Dismissed(name)) => self.status = format!("Not extracted: {name}"),
             None => {}
         }
     }
@@ -3799,8 +3802,8 @@ impl App {
                         Ok(privacy::Stripped { wrote: Some(p), .. }) => {
                             format!("Clean copy saved: {}", p.file_name().unwrap_or_default().to_string_lossy())
                         }
-                        Ok(_) => format!("Nothing hidden was found in {}", job.name),
-                        Err(e) => format!("Removing hidden info from {} failed: {e}", job.name),
+                        Ok(_) => format!("No hidden info found in {}", job.name),
+                        Err(e) => format!("Couldn't remove hidden info from {}: {e}", job.name),
                     });
                     job.result = Some(r);
                 }
@@ -3815,7 +3818,7 @@ impl App {
                         None => {
                             ui.horizontal(|ui| {
                                 ui.spinner();
-                                ui.label("Writing a clean copy; the original stays as it is");
+                                ui.label("Saving a clean copy. The original won't change");
                             });
                             if smallwin::answers(ui, pal, [smallwin::quiet("Stop", ())]).is_some() && !job.stopped {
                                 job.stopped = true;
@@ -3839,8 +3842,8 @@ impl App {
                             }
                         }
                         Some(Ok(_)) => {
-                            ui.label(RichText::new("Nothing hidden was found").strong());
-                            ui.label(RichText::new("No copy was made: the file has nothing to remove").small().color(pal.dim));
+                            ui.label(RichText::new("No hidden info found").strong());
+                            ui.label(RichText::new("No copy was saved because there was nothing to remove").small().color(pal.dim));
                             open = smallwin::answers(ui, pal, [smallwin::quiet("Close", ())]).is_none();
                         }
                         Some(Err(e)) => {
@@ -3848,7 +3851,7 @@ impl App {
                             if !job.stopped {
                                 ui.label(e);
                             }
-                            ui.label(RichText::new("No copy was kept; the original is untouched").small().color(pal.dim));
+                            ui.label(RichText::new("No copy was saved, and the original wasn't changed").small().color(pal.dim));
                             open = smallwin::answers(ui, pal, [smallwin::quiet("Close", ())]).is_none();
                         }
                     }
@@ -3897,7 +3900,7 @@ impl App {
                     _ => {}
                 }
                 if !opening {
-                    self.journal.add(Deed::made("unpacked", x.unpacked));
+                    self.journal.add(Deed::made("extracted", x.unpacked));
                     self.dirty = true;
                     self.reload_all();
                 }
@@ -3999,7 +4002,7 @@ impl App {
     fn still_opening(&mut self, d: &places::Disk) -> bool {
         let opening = self.arriving.contains(&d.name);
         if opening {
-            self.status = format!("Still busy: Opening {}", d.display_name());
+            self.status = format!("Still in progress: Opening {}", d.display_name());
         }
         opening
     }
@@ -4019,7 +4022,7 @@ impl App {
         }
         let listed = self.disks.iter().flat_map(|d| &d.parts).find(|x| x.name == part);
         if let Some(why) = listed.and_then(devices::no_files) {
-            self.status = format!("{name} cannot be opened: {why}");
+            self.status = format!("Can't open {name}: {why}");
             return;
         }
         if let Some(locked) = listed.filter(|x| x.locked() && self.dev_busy.is_none()) {
@@ -4028,13 +4031,13 @@ impl App {
             let name = drive.map_or(name.clone(), |d| format!("{} ({part})", d.display_name()));
             match Device::named(&part) {
                 Ok(device) => self.unlock_ask = Some(UnlockAsk::new(p, name, device, locked.fs == places::BITLOCKER)),
-                Err(e) => self.status = format!("Could not open {name}: {e}"),
+                Err(e) => self.status = format!("Couldn't open {name}: {e}"),
             }
             return;
         }
         let part = listed.map_or(part, |x| x.device().to_string());
         let what = match hibernated::asks() {
-            true => format!("Checking whether a hibernated system has {name} open"),
+            true => format!("Checking if a hibernated system is using {name}"),
             false => format!("Opening {name}"),
         };
         self.dev_job(ctx, what, move || match Device::named(&part) {
@@ -4077,7 +4080,7 @@ impl App {
     /// Runs a drive job in the background; its result comes back as a status line (and maybe a folder to open).
     fn dev_job(&mut self, ctx: &egui::Context, what: String, job: impl FnOnce() -> DevEvent + Send + 'static) {
         if let Some(b) = &self.dev_busy {
-            self.status = format!("Still busy: {b}");
+            self.status = format!("Still in progress: {b}");
             return;
         }
         self.status = format!("{what}...");
@@ -4095,7 +4098,7 @@ impl App {
         let (name, at) = (trash::name(&root, self.st.layout.trash_name()), root.clone());
         self.ask_drive(
             ctx,
-            &format!("Looking into the {name}"),
+            &format!("Checking the {name}"),
             move || (fileops::trash_items(&at), fileops::refused(&at)),
             move |app, (items, refused)| {
                 if items.is_empty() && !refused.is_empty() {
@@ -4115,7 +4118,7 @@ impl App {
             self.status = IN_ARCHIVE_STAYS.into();
         } else if let Some(root) = items.first().and_then(|p| fileops::trash_of(p)) {
             let look = move || Asked::all(items);
-            let what = format!("Looking into the {}", trash::name(&root, self.st.layout.trash_name()));
+            let what = format!("Checking the {}", trash::name(&root, self.st.layout.trash_name()));
             self.ask_drive(ctx, &what, look, move |app, items| app.trash_ask = Some(TrashAsk::Items(root, items)));
         }
     }
@@ -4132,23 +4135,23 @@ impl App {
             TrashAsk::Empty(root, items) => {
                 let mut lines = vec![empty_question(items.len(), &trash::name(root, trash))];
                 if drivetrash::is_home(&root.join("files")) {
-                    let stays = |e: &trash::Elsewhere| format!("What is in the {} stays.", trash::name(&e.root, trash));
+                    let stays = |e: &trash::Elsewhere| format!("Items in the {} won't be deleted.", trash::name(&e.root, trash));
                     lines.extend(self.drive_trashes.all().iter().map(stays));
                 }
                 (self.st.layout.empty_trash_label(), lines)
             }
-            TrashAsk::Items(_, items) => ("Delete for good", vec![chosen(items)]),
-            TrashAsk::NoTrash(why, items, _) => ("Delete for good", vec![why.clone(), chosen(items)]),
+            TrashAsk::Items(_, items) => ("Delete permanently", vec![chosen(items)]),
+            TrashAsk::NoTrash(why, items, _) => ("Delete permanently", vec![why.clone(), chosen(items)]),
         };
         let mut answer = None;
         let shown = smallwin::window(egui::Id::unique("minos-empty-trash"), title).show(ctx, |ui| {
             for l in lines {
                 ui.label(l);
             }
-            ui.label("This cannot be undone.");
+            ui.label("This can't be undone.");
             // Enter chooses Cancel unless the other button was moved to
             let no = smallwin::quiet("Cancel", false).focus(stop::free(ctx));
-            answer = smallwin::answers(ui, pal, [no, smallwin::dangerous("Delete for good", true)]);
+            answer = smallwin::answers(ui, pal, [no, smallwin::dangerous("Delete permanently", true)]);
         });
         if answer == Some(false) || shown.is_some_and(|s| s.escaped) {
             self.trash_ask = None;
@@ -4170,7 +4173,7 @@ impl App {
                     let what = format!("Deleting from the {}", trash::name(&root, trash));
                     self.dev_job(ctx, what, move || done(fileops::delete_from_trash(&root, &items), None))
                 }
-                Some(TrashAsk::NoTrash(_, items, of)) => self.dev_job(ctx, "Deleting for good".into(), move || {
+                Some(TrashAsk::NoTrash(_, items, of)) => self.dev_job(ctx, "Deleting permanently".into(), move || {
                     let r = fileops::delete_for_good(&items);
                     items.iter().map(|i| &i.path).filter(|p| std::fs::symlink_metadata(p).is_err()).for_each(|p| tagged::gone(p));
                     done(r, of)
@@ -4206,7 +4209,7 @@ impl App {
                 ui.label(RichText::new(format!("Will be named: {shown}")).small().color(pal.dim));
             }
             ui.add_space(6.0);
-            ui.label(RichText::new(format!("The whole drive is erased and made one {} partition again, its full size, even if an ISO or other partitions were put on it.", listing::human_size(d.size))).small());
+            ui.label(RichText::new(format!("This erases the whole drive and creates one {} partition that fills it, even if it has an ISO or other partitions on it now.", listing::human_size(d.size))).small());
             ui.checkbox(&mut f.sure, format!("Erase everything on {}", d.display_name()));
             answer = smallwin::answers(ui, pal, [smallwin::quiet("Cancel", false), smallwin::dangerous("Format", true).on(f.sure)]);
         });
@@ -4218,8 +4221,8 @@ impl App {
             let fsname = devices::FORMATS[f.fs].0;
             self.dev_job(ctx, format!("Formatting {} as {fsname}", d.display_name()), move || match devices::format(&d, f.fs, &f.label) {
                 Ok(()) => DevEvent::Done(format!("Formatted as {fsname}"), None),
-                Err(e @ devices::Stuck::InUse(_)) => DevEvent::InUse(d.name, format!("Could not format: {e}"), false),
-                Err(e) => DevEvent::Done(format!("Could not format: {e}"), None),
+                Err(e @ devices::Stuck::InUse(_)) => DevEvent::InUse(d.name, format!("Couldn't format: {e}"), false),
+                Err(e) => DevEvent::Done(format!("Couldn't format: {e}"), None),
             });
         }
     }
@@ -4241,7 +4244,7 @@ impl App {
         match self.used_by.as_mut().and_then(|u| u.show(ctx, pal)) {
             None => return,
             Some(usedby::Answer::Close) => {}
-            Some(usedby::Answer::Gone(name)) => self.status = format!("{name} was taken out"),
+            Some(usedby::Answer::Gone(name)) => self.status = format!("{name} was removed"),
             Some(usedby::Answer::Eject(drive)) => actions.push(Action::Eject(drive)),
         }
         self.used_by = None;
@@ -4302,11 +4305,11 @@ impl App {
         match made {
             Ok(new) => {
                 self.status = format!("{what} created");
-                self.journal.add(Deed::made("made", vec![new.clone()]));
+                self.journal.add(Deed::made("created", vec![new.clone()]));
                 self.reload_all();
                 self.rename = Some(RenameDlg { text: new.file_name().unwrap().to_string_lossy().into_owned(), path: new, fresh: true });
             }
-            Err(e) => self.status = format!("New {} failed: {e}", what.to_lowercase()),
+            Err(e) => self.status = format!("Couldn't create the {}: {e}", what.to_lowercase()),
         }
     }
 
@@ -4335,7 +4338,7 @@ impl App {
                     (saved.tabs, saved.active, saved.split, saved.right_tabs, saved.right_active);
             }
             if let Err(e) = st.save_to(p) {
-                self.status = format!("Could not save settings: {e}");
+                self.status = format!("Couldn't save settings: {e}");
             }
         }
         self.dirty = false;
@@ -4410,15 +4413,15 @@ impl App {
                 Action::NewFile(p) => {
                     let dir = self.panes[p].tabs[self.panes[p].active].dir();
                     if places::is_virtual(&dir) || archive::split(&dir).is_some() || fileops::in_trash_tree(&dir) {
-                        self.status = "Open a normal folder first (archives are read-only here)".into();
+                        self.status = "Open a regular folder first (archives are read-only here)".into();
                         continue;
                     }
-                    self.ask_drive(ctx, "Making the file", move || fileops::new_file(&dir), |app, made| app.made("File", made));
+                    self.ask_drive(ctx, "Creating the file", move || fileops::new_file(&dir), |app, made| app.made("File", made));
                 }
                 Action::PastePicture(p, picture) => {
                     let dir = self.panes[p].tabs[self.panes[p].active].dir();
                     if places::is_virtual(&dir) || archive::split(&dir).is_some() || fileops::in_trash_tree(&dir) {
-                        self.status = "Open a normal folder to paste the picture into".into();
+                        self.status = "Open a regular folder to paste the picture into".into();
                         continue;
                     }
                     let save = move || fileops::new_picture(&dir, &png(&picture)?, std::time::SystemTime::now());
@@ -4438,7 +4441,7 @@ impl App {
                     } else if let Some(part) = path.to_string_lossy().strip_prefix(places::PART_PREFIX) {
                         queue.push_back(Action::Mount(p, part.to_string()));
                     } else {
-                        t.error = Some(format!("{}: not a folder", path.display()));
+                        t.error = Some(format!("{} isn't a folder", path.display()));
                     }
                 }
                 Action::OpenTab(p, path) => {
@@ -4625,9 +4628,9 @@ impl App {
                             }
                         }
                         self.dev_job(ctx, format!("Ejecting {shown}"), move || match devices::eject(&d) {
-                            Ok(()) => DevEvent::Done(format!("{shown} can be removed safely"), None),
-                            Err(e @ devices::Stuck::InUse(_)) => DevEvent::InUse(d.name, format!("Could not eject {shown}: {e}"), true),
-                            Err(e) => DevEvent::Done(format!("Could not eject {shown}: {e}"), None),
+                            Ok(()) => DevEvent::Done(format!("It's safe to remove {shown}"), None),
+                            Err(e @ devices::Stuck::InUse(_)) => DevEvent::InUse(d.name, format!("Couldn't eject {shown}: {e}"), true),
+                            Err(e) => DevEvent::Done(format!("Couldn't eject {shown}: {e}"), None),
                         });
                     }
                 }
@@ -4652,7 +4655,7 @@ impl App {
                 Action::Launch(program, package) => match devices::launch(&program, &package) {
                     Ok(()) => self.status = format!("Started {program}"),
                     Err(pkg) if pkg == package => {
-                        self.status = format!("{program} is not installed: opening a terminal to install {package}");
+                        self.status = format!("{program} isn't installed. Opening a terminal to install {package}");
                         queue.push_back(Action::Install(package));
                     }
                     Err(e) => self.status = e,
@@ -4708,7 +4711,7 @@ impl App {
                 Action::ToGuest(file, way) => {
                     // (what happens from here on Limbo says itself, in a notification)
                     if let Err(e) = throwaway::ask(&file, way) {
-                        self.status = format!("Limbo could not be started: {e}");
+                        self.status = format!("Couldn't start Limbo: {e}");
                     }
                 }
                 Action::Own(a, files) => {
@@ -4721,7 +4724,7 @@ impl App {
                     });
                     self.status = match started {
                         Ok(()) => format!("{} started", a.name.trim()),
-                        Err(e) => format!("{} was not started: {e}", a.name.trim()),
+                        Err(e) => format!("Couldn't start {}: {e}", a.name.trim()),
                     };
                 }
                 Action::OpenTrash { in_tab } => self.open_trash(ctx, in_tab),
@@ -4733,7 +4736,7 @@ impl App {
                 }
                 Action::Install(pkg) => {
                     if let Err(e) = run::install_in_terminal(&pkg) {
-                        self.status = format!("Could not install {pkg}: {e}");
+                        self.status = format!("Couldn't install {pkg}: {e}");
                     }
                 }
                 Action::OpenFile(p) if self.picker.is_some() => {
@@ -4754,7 +4757,7 @@ impl App {
                         move || run::run_in_terminal(&p),
                         move |app, started| {
                             if let Err(e) = started {
-                                app.status = format!("Could not run {name}: {e}");
+                                app.status = format!("Couldn't run {name}: {e}");
                             }
                         },
                     );
@@ -4784,17 +4787,17 @@ impl App {
                 // nothing is cut out of the trash
                 Action::Cut(v) if v.iter().any(|p| in_trash(p) || in_trash_tree(p)) => {}
                 Action::Cut(v) if v.iter().any(|p| archive::inside(p)) => {
-                    self.status = "Items inside an archive cannot be cut; copy them out instead".into();
+                    self.status = "Items in an archive can't be cut. Copy them instead".into();
                 }
                 Action::Cut(v) => {
-                    self.status = format!("{} item(s) cut", v.len());
+                    self.status = format!("{} cut", fileops::items_word(v.len()));
                     let text = uri_list(&v);
                     ctx.copy_text(text.clone());
                     self.clip_text = Some(text);
                     self.clipboard = Some((v, true));
                 }
                 Action::Copy(v) => {
-                    self.status = format!("{} item(s) copied", v.len());
+                    self.status = format!("{} copied", fileops::items_word(v.len()));
                     let text = uri_list(&v);
                     ctx.copy_text(text.clone());
                     self.clip_text = Some(text);
@@ -4808,7 +4811,7 @@ impl App {
                         continue;
                     }
                     if archive::split(&dest).is_some() {
-                        self.status = "Archives are read-only here: extract first, then add files".into();
+                        self.status = "Archives are read-only here. To add files, extract the archive first".into();
                         continue;
                     }
                     if cut {
@@ -4831,11 +4834,11 @@ impl App {
                 }
                 Action::Move(paths, dest) => {
                     if places::is_virtual(&dest) {
-                        self.status = "Drop on a drive or a folder".into();
+                        self.status = "Drop it on a drive or folder".into();
                         continue;
                     }
                     if archive::split(&dest).is_some() {
-                        self.status = "Archives are read-only here: extract first, then add files".into();
+                        self.status = "Archives are read-only here. To add files, extract the archive first".into();
                         continue;
                     }
                     // Like Windows: the same drive moves, another drive copies; Shift forces a move, Ctrl a copy.
@@ -4856,7 +4859,7 @@ impl App {
                 Action::EmptyDrawer => self.out_of_drawer(None),
                 Action::FromDrawer(mv) => self.bring_here(ctx, mv),
                 Action::Rename(path) if archive::inside(&path) => {
-                    self.status = "Items inside an archive cannot be renamed".into();
+                    self.status = "Items in an archive can't be renamed".into();
                 }
                 // in the trash F2 and a click on the name do nothing
                 Action::Rename(path) if fileops::trash_of(&path).is_some() => {}
@@ -4893,10 +4896,10 @@ impl App {
                 Action::NewFolder(p) => {
                     let dir = self.panes[p].tabs[self.panes[p].active].dir();
                     if places::is_virtual(&dir) || archive::split(&dir).is_some() || fileops::in_trash_tree(&dir) {
-                        self.status = "Open a normal folder first (archives are read-only here)".into();
+                        self.status = "Open a regular folder first (archives are read-only here)".into();
                         continue;
                     }
-                    self.ask_drive(ctx, "Making the folder", move || fileops::new_folder(&dir), |app, made| app.made("Folder", made));
+                    self.ask_drive(ctx, "Creating the folder", move || fileops::new_folder(&dir), |app, made| app.made("Folder", made));
                 }
                 Action::Tag(files, name, on) => self.tag(ctx, files, name, on),
                 Action::NewTag(files) => self.ask_new_tag(files),
@@ -4951,7 +4954,7 @@ impl App {
                                 }
                                 queue.push_front(Action::CloseTab(p, i));
                             }
-                            Err(e) => self.status = format!("Could not open a new window: {e}"),
+                            Err(e) => self.status = format!("Couldn't open a new window: {e}"),
                         }
                     }
                 }
@@ -4972,7 +4975,7 @@ impl App {
                                 app.status = match tried {
                                     Ok(1) => format!("Uploading {name} to Proton Drive again..."),
                                     Ok(n) => format!("Uploading {n} files in {name} to Proton Drive again..."),
-                                    Err(e) => format!("Retry sync: {e}"),
+                                    Err(e) => format!("Couldn't retry the sync: {e}"),
                                 };
                             },
                         );
@@ -4992,9 +4995,9 @@ impl App {
                             }
                         });
                         say(if failed == 0 {
-                            "Downloaded: it is on this computer now".into()
+                            "Downloaded to your computer".into()
                         } else {
-                            format!("Downloaded, but {failed} files could not be read (see Proton Drive's connection)")
+                            format!("Downloaded, but {failed} files couldn't be read. Check Proton Drive's connection")
                         });
                     });
                 }
@@ -5019,7 +5022,7 @@ impl App {
                 Action::SetView(p, to) => self.change_view(p, |v| v.view = to),
                 Action::ProtonConnect => {
                     let c = ctx.clone();
-                    self.ask_drive(ctx, "Connecting Proton Drive", cloud::proton_configured, move |app, set_up| {
+                    self.ask_drive(ctx, "Connecting to Proton Drive", cloud::proton_configured, move |app, set_up| {
                         app.apply(&c, vec![Action::ProtonStart(set_up)])
                     });
                 }
@@ -5246,7 +5249,7 @@ impl App {
             format!(
                 "{}\n{}",
                 if d.model.is_empty() { d.name.clone() } else { format!("{} ({})", d.model, d.name) },
-                if d.removable { "Right-click for eject, format, partition and bootable drive" } else { "" }
+                if d.removable { "Right-click to eject, format, partition, or make bootable" } else { "" }
             )
             .trim()
             .to_string(),
@@ -5273,7 +5276,7 @@ impl App {
                 actions.push(Action::Eject(d.name.clone()));
                 ui.close();
             }
-            if d.parts.iter().any(|p| !p.mounts.is_empty()) && ui.button("Programs using it").clicked() {
+            if d.parts.iter().any(|p| !p.mounts.is_empty()) && ui.button("Apps using it").clicked() {
                 actions.push(Action::DriveUsedBy(d.name.clone()));
                 ui.close();
             }
@@ -5311,7 +5314,7 @@ impl App {
             section_heading(ui, pal, "Places");
             self.nav_row(ui, pal, Icon::Computer, pal.drive, &places::pc_name(), &places::this_pc(), None, None, actions);
             if let Some(home) = dirs::home_dir() {
-                self.nav_row(ui, pal, Icon::Home, pal.drive, "My User Home", &home, None, None, actions);
+                self.nav_row(ui, pal, Icon::Home, pal.drive, "Home", &home, None, None, actions);
             }
 
             section_heading(ui, pal, "Favorites");
@@ -5402,7 +5405,7 @@ impl App {
                         if r.clicked() && !self.proton_busy {
                             actions.push(Action::ProtonConnect);
                         }
-                        r.on_hover_text(format!("Not connected. Click to sign in; it will appear at {}", c.path.display()));
+                        r.on_hover_text(format!("Not connected. Click to sign in. Your files will appear in {}", c.path.display()));
                     }
                 }
             }
@@ -5589,7 +5592,7 @@ impl eframe::App for App {
                 }
                 DevEvent::Held(ask) => {
                     self.dev_busy = None;
-                    self.status = format!("{} was not opened", ask.name);
+                    self.status = format!("{} wasn't opened", ask.name);
                     self.disk_ask = Some(ask);
                 }
                 DevEvent::InUse(drive, msg, eject) => {
@@ -5630,7 +5633,7 @@ impl eframe::App for App {
             self.proton_busy = false;
             match res {
                 Ok(()) => {
-                    self.status = "Proton Drive is connecting; its files appear in a few seconds".into();
+                    self.status = "Connecting to Proton Drive. Your files will appear in a few seconds".into();
                     self.proton_form = None;
                 }
                 Err(e) => match e.strip_prefix(cloud::SIGN_IN_AGAIN) {
@@ -5668,7 +5671,7 @@ impl eframe::App for App {
                     self.status = format!("{name}: {}", r.summary());
                     self.reports.insert(name, r);
                 }
-                Err(e) => self.status = format!("{name}: verification failed: {e}"),
+                Err(e) => self.status = format!("Couldn't verify {name}: {e}"),
             }
         }
 
@@ -5859,7 +5862,7 @@ impl eframe::App for App {
                     Some(t) if self.clip_text.as_deref().map(same_text) != Some(same_text(&t)) => {
                         let paths = paths_from_clipboard(&t);
                         if paths.is_empty() {
-                            self.status = "The clipboard holds text, not files".into();
+                            self.status = "The clipboard has text, not files".into();
                         } else {
                             self.clipboard = Some((paths, false));
                             self.clip_text = Some(t);
@@ -5929,7 +5932,7 @@ impl eframe::App for App {
                     }
                     // the system's tools: the Event Viewer, when it is installed
                     if std::path::Path::new(EVENT_VIEWER).is_file()
-                        && ui.button("Event Viewer").on_hover_text("The system's logs: errors, sign-ins, updates").clicked()
+                        && ui.button("Event Viewer").on_hover_text("System logs: errors, sign-ins, and updates").clicked()
                     {
                         actions.push(Action::OpenEventViewer);
                     }
@@ -6252,7 +6255,7 @@ impl eframe::App for App {
                                 app.status = parts.join("; ");
                                 app.journal.add(Deed::renamed(&r.done, 1));
                             }
-                            Err(e) => app.status = format!("Rename failed: {e}"),
+                            Err(e) => app.status = format!("Couldn't rename: {e}"),
                         }
                         app.reload_all();
                     },
@@ -6290,7 +6293,7 @@ impl eframe::App for App {
             if own != self.st.own_actions {
                 self.st.own_actions = own;
                 if let Some(Err(e)) = self.st_path.as_deref().map(|p| own_actions::save(p, &self.st.own_actions)) {
-                    self.status = format!("Your actions were not saved: {e}");
+                    self.status = format!("Couldn't save your actions: {e}");
                 }
             }
             if manage {
@@ -6309,10 +6312,10 @@ impl eframe::App for App {
                 ui.label("Password");
                 yggdrasil_ui::widgets::password(ui, egui::TextEdit::singleline(&mut f[1]).desired_width(f32::INFINITY));
                 ui.add_space(4.0);
-                ui.label("Two-factor code (if you use one; it lasts about 30 seconds)");
+                ui.label("Two-factor code, if you use one (valid for about 30 seconds)");
                 ui.add(egui::TextEdit::singleline(&mut f[3]).desired_width(f32::INFINITY));
                 ui.label(
-                    RichText::new("Kept, scrambled, in rclone's own config, which only you can read; never on a command line.")
+                    RichText::new("Saved, scrambled, in rclone's config file, which only you can read. Never passed on a command line.")
                         .small()
                         .color(pal.dim),
                 );
@@ -6667,7 +6670,7 @@ mod out_of_archive_tests {
         let copies = opened("lands");
         assert_eq!(copies.len(), 1, "opened once: {}", app.status);
         assert!(copies[0].starts_with(yggdrasil_conf::dirs::cache().join("minos-open")) && copies[0].ends_with("note.txt"));
-        assert!(app.status.starts_with("note.txt is a read-only copy out of quick.7z"), "{}", app.status);
+        assert!(app.status.starts_with("note.txt is a read-only copy from quick.7z"), "{}", app.status);
         assert!(app.transfers.is_empty(), "an open file needs no line in the list");
         app.panes[0].cur().selected = [quick_7z.join("docs")].into();
         quick(&mut app, Action::KeyOpen(0));
@@ -6678,12 +6681,12 @@ mod out_of_archive_tests {
         app.clipboard = Some((vec![quick_7z.join("docs/deep.txt")], false));
         quick(&mut app, Action::Paste(0));
         settle(&mut app);
-        assert_eq!((names(&mut app), app.status.as_str()), (vec!["deep.txt".to_string()], "Copied deep.txt out of quick.7z"));
+        assert_eq!((names(&mut app), app.status.as_str()), (vec!["deep.txt".to_string()], "Copied deep.txt from quick.7z"));
         quick(&mut app, Action::Move(vec![quick_7z.join("docs"), quick_7z.join("note.txt")], d.join("to")));
         settle(&mut app);
         assert_eq!(
             (names(&mut app), app.status.as_str()),
-            (vec!["docs".into(), "deep.txt".into(), "note.txt".into()], "Copied 2 items out of quick.7z")
+            (vec!["docs".into(), "deep.txt".into(), "note.txt".into()], "Copied 2 items from quick.7z")
         );
         assert!(!app.transfers.is_empty(), "these are listed like any transfer");
         quick(&mut app, Action::ExtractTo(vec![quick_7z.join("note.txt"), quick_7z.join("docs")]));
@@ -6732,7 +6735,7 @@ mod out_of_archive_tests {
                         let _ = std::fs::remove_file(&p).or_else(|_| std::fs::remove_dir_all(&p));
                     }
                 }
-                let why = ["takes only what is deleted", "Nothing is copied into the", "Open a normal folder first"];
+                let why = ["only holds deleted items", "You can't copy items to the", "Open a regular folder first"];
                 if copied.is_none() && !why.iter().any(|w| app.status.contains(w)) {
                     faults.push(format!("{what} {way} says: {}", app.status));
                 }
@@ -6741,7 +6744,7 @@ mod out_of_archive_tests {
             for delete in [Action::Trash(vec![one.clone()]), Action::DeleteForGood(vec![one.clone()])] {
                 quick(&mut app, delete);
                 assert!(app.trash_ask.take().is_none(), "it is asked about what cannot be deleted");
-                assert!(app.status.starts_with("Items inside an archive cannot be deleted"), "{}", app.status);
+                assert!(app.status.starts_with("Items in an archive can't be deleted"), "{}", app.status);
             }
             app.clipboard = Some((vec![plain.clone()], true));
             quick(&mut app, Action::Paste(0));
@@ -6771,7 +6774,7 @@ mod out_of_archive_tests {
         app.apply(&ctx, vec![Action::Compress(vec![d.join("gone")], Format::Zip)]);
         std::fs::write(d.join("gone.zip"), "somebody's").unwrap();
         settle(&mut app);
-        assert!(app.status.starts_with("Compress failed: ") && !app.status.contains("minos-tmp"), "{}", app.status);
+        assert!(app.status.starts_with("Couldn't create the archive: ") && !app.status.contains("minos-tmp"), "{}", app.status);
         assert_eq!(std::fs::read_to_string(d.join("gone.zip")).unwrap(), "somebody's");
         let mut there: Vec<_> = std::fs::read_dir(&d).unwrap().map(|e| e.unwrap().file_name()).collect();
         there.sort();
@@ -6864,7 +6867,7 @@ mod out_of_archive_tests {
         transfers::tests::stand_in(&d.join("guard"), body);
         quick(&mut app, Action::OpenFile(d.join("big.zip/note.txt")));
         settle(&mut app);
-        assert_eq!(app.status, "Not unpacked: big.zip");
+        assert_eq!(app.status, "Not extracted: big.zip");
         assert_eq!(app.refusals.current(), Some(("big.zip".into(), "One file in this archive is over the 256 MB limit".into(), true)));
         assert!(!app.transfers.is_empty(), "a failure stays listed");
         app.transfers = Default::default();

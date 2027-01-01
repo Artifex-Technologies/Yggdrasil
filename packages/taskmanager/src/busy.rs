@@ -77,7 +77,7 @@ impl App {
         ui.horizontal(|ui| {
             ui.set_min_height(28.0);
             ui.spacing_mut().item_spacing.x = 4.0;
-            for (which, words) in [(false, "Since they started"), (true, "What was busy")] {
+            for (which, words) in [(false, "Since apps started"), (true, "What was busy")] {
                 if (Tab { name: words, number: None }).show(ui, pal, which == busy, 26.0).clicked() {
                     self.busy_shown = Some(which);
                 }
@@ -99,14 +99,14 @@ impl App {
             return self.since_start(ui, pal, data);
         }
         let Some(kept) = kept else {
-            ui.label(RichText::new("Reading...").color(pal.dim));
+            ui.label(RichText::new("Loading...").color(pal.dim));
             return;
         };
         if !kept.on && kept.bytes == 0 {
             ui.add_space(6.0);
-            let about = "With a record you can see later which programs were busy. Once a minute it writes down how busy \
-                         the computer was and the names of the programs that used the most. It never holds window titles or addresses, \
-                         and it stays on this computer.";
+            let about = "Keep a record to see later which apps were busy. Once a minute, it saves how busy your computer was and the \
+                         names of the apps that used the most. It never includes window titles or addresses, and it stays on your \
+                         computer.";
             ui.add(egui::Label::new(RichText::new(about).color(pal.dim)).wrap());
             return;
         }
@@ -116,9 +116,9 @@ impl App {
         let Some(at) = self.bars(ui, pal, kept, bars) else {
             ui.add_space(6.0);
             let why = match kept.bytes {
-                0 => "Nothing was recorded yet. A minute is added at the end of every minute.",
+                0 => "Nothing has been recorded yet. The record is updated every minute.",
                 _ if kept.on && self.view == View::default() => "Nothing was recorded in the last hour. Choose a longer time to see more.",
-                _ => "Nothing was recorded in this time.",
+                _ => "Nothing was recorded during this time.",
             };
             ui.label(RichText::new(why).color(pal.dim));
             return;
@@ -127,14 +127,14 @@ impl App {
         let title = when(bars.begins(at), bars.secs, kept.now, kept.clock_24h);
         ui.horizontal(|ui| {
             ui.label(RichText::new(title).size(15.0).strong());
-            if bars.secs > 60 && ui.button("Look closer").on_hover_text("This time in shorter bars, down to single minutes").clicked() {
+            if bars.secs > 60 && ui.button("Zoom in").on_hover_text("Show this time in shorter bars, down to single minutes").clicked() {
                 self.wider.push(self.view);
                 let begins = bars.begins(at);
                 self.show_part(self.view.closer(begins), Some(begins + bars.secs / 2));
             }
         });
         let Some(m) = &bars.all[at] else {
-            ui.label(RichText::new("Nothing was recorded then: the computer was off or asleep, or the record was.").color(pal.dim));
+            ui.label(RichText::new("Nothing was recorded then. Your computer was off or asleep, or the record was off.").color(pal.dim));
             return;
         };
         ui.add(egui::Label::new(RichText::new(whole(m)).color(pal.dim)).wrap());
@@ -167,7 +167,7 @@ impl App {
                 self.wider.clear();
                 self.show_part(View { hours, end: None }, None);
             }
-            if !self.wider.is_empty() && ui.button("Back").on_hover_text("The longer time again").clicked() {
+            if !self.wider.is_empty() && ui.button("Back").on_hover_text("Go back to the longer time").clicked() {
                 let view = self.wider.pop().unwrap_or_default();
                 self.show_part(view, self.moment);
             }
@@ -179,11 +179,11 @@ impl App {
                     ui.selectable_value(&mut chosen, d, days(d));
                 }
             });
-            list.response.accessible_name("How long the record is kept");
+            list.response.accessible_name("How long to keep the record");
             if chosen != kept.days {
                 acts.push(Act::RecordDays(chosen));
             }
-            if kept.bytes > 0 && ui.button("Delete the record").on_hover_text(format!("It takes {}.", human_size(kept.bytes))).clicked() {
+            if kept.bytes > 0 && ui.button("Delete the record").on_hover_text(format!("It's using {}.", human_size(kept.bytes))).clicked() {
                 acts.push(Act::DeleteRecord);
             }
         });
@@ -322,7 +322,7 @@ impl App {
             c(Col::Cpu, "CPU", wide(100.0, 72.0), true),
             c(Col::Mem, "Memory", wide(120.0, 92.0), true),
             c(Col::Disk, "Disk", wide(120.0, 88.0), true)
-                .tip("Of your own programs: Linux does not say what another account's use, the system's included"),
+                .tip("Only for your own apps. Linux doesn't show what the system and other accounts use."),
         ];
         if gpu.0 {
             cols.push(c(Col::Gpu, "GPU", wide(80.0, 62.0), true));
@@ -335,7 +335,7 @@ impl App {
         let all: Vec<Busy> = sorted(m.busy.iter().filter(|b| self.matches(&b.name)).cloned().collect(), self.busy_sort);
         if all.is_empty() {
             ui.add_space(8.0);
-            let none = if self.search.is_empty() { "No program used anything worth naming." } else { "No program of that name." };
+            let none = if self.search.is_empty() { "No app used much." } else { "No app with that name." };
             ui.label(RichText::new(none).color(pal.dim));
             return;
         }

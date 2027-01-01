@@ -358,9 +358,9 @@ fn end(f: &Found, code: Option<i32>, system: &System) -> Result<Option<i32>, Str
             "Agora was closed before the rest was removed".into()
         } else if step > 0 {
             // an install that began with the whole system's update (`install::steps`)
-            format!("the system is updated, but Agora was closed before {} was {}", g.title, g.op.done())
+            format!("the system was updated, but Agora was closed before {} was {}", g.title, g.op.done())
         } else {
-            "Agora was closed before it was done".into()
+            "Agora was closed before it finished".into()
         });
     }
     drop(g);
@@ -368,7 +368,7 @@ fn end(f: &Found, code: Option<i32>, system: &System) -> Result<Option<i32>, Str
     let mut left: Vec<(usize, String)> = vec![];
     for (n, (prog, known)) in f.steps.iter().enumerate().skip(step) {
         if prog == JOINED && !(system.joined)().is_empty() {
-            left.push((n, format!("what is new in {} was installed", crate::catalog::system_name())));
+            left.push((n, format!("the new software for {} was installed", crate::catalog::system_name())));
         } else if prog == AUR && n == step && all_in(&known.iter().map(String::as_str).collect::<Vec<_>>()) {
             // the updates that were known before are all in
         } else if prog == AUR && (system.outside)().is_none_or(|o| !o.foreign.iter().all(|p| o.skip.contains(p))) {
@@ -588,7 +588,7 @@ pub mod tests {
         let built = "/home/x/.cache/yay/zoom/zoom-6.1-1-x86_64.pkg.tar.zst";
         for (words, title, op) in [
             (&INSTALL[..], "krita", Op::Install),
-            (&["pacman", "-S", "--noconfirm", "hunspell-de", "qt6-base", "vlc"], "hunspell-de, qt6-base and vlc", Op::Install),
+            (&["pacman", "-S", "--noconfirm", "hunspell-de", "qt6-base", "vlc"], "hunspell-de, qt6-base, and vlc", Op::Install),
             (&["SNAP_PAC_SKIP=y", "pacman", "-S", "--noconfirm", "notes"], "notes", Op::Install),
             (&["pacman", "-U", "--noconfirm", "--config", "/etc/pacman.conf", "--", built], "zoom", Op::Install),
             (&["pacman", "-Rs", "--noconfirm", "hunspell-de"], "hunspell-de", Op::Remove),
@@ -657,7 +657,7 @@ pub mod tests {
         let update = ("*update*", "All updates", Op::UpdateAll);
         let all = install::update_steps(vec![], vec![]);
         let words = ["pacman", "-Syu", "--noconfirm"];
-        let (new, aur) = (format!("what is new in {os} was installed"), "the apps from the AUR were updated");
+        let (new, aur) = (format!("the new software for {os} was installed"), "the apps from the AUR were updated");
         for (joined, foreign, note, step) in [
             (1, &["zoom", "own-build"][..], format!("Agora was closed before {new} and {aur}"), 1),
             (1, &["own-build"], format!("Agora was closed before {new}"), 1),
@@ -704,12 +704,12 @@ pub mod tests {
     /// A step that had nothing to follow, or was more than what was followed, is cut off: the words, and what Retry runs.
     #[test]
     fn a_job_that_was_cut_off_says_so_and_can_be_run_again() {
-        let closed = "Agora was closed before it was done";
+        let closed = "Agora was closed before it finished";
         let (yay, app) = (("yay".to_string(), vec!["-S".to_string(), "zoom".into()]), step(&INSTALL));
         let component =
             ("/usr/lib/agora/sudo".to_string(), ["--broker", "--", "/usr/bin/os-apps", "install", "razer"].map(String::from).to_vec());
         let whole = ["pacman", "-Syu", "--noconfirm"];
-        let (update, updated) = (step(&whole), "the system is updated, but Agora was closed before Krita was installed");
+        let (update, updated) = (step(&whole), "the system was updated, but Agora was closed before Krita was installed");
         let setup = ["component", "setup", "razer"];
         for (steps, at, words, why, left) in [
             // the password was not given yet; yay was building; it had built a dependency; a component's packages were in
@@ -887,7 +887,7 @@ pub mod tests {
         drop(service);
         ends.join().unwrap();
         let g = job.lock().unwrap();
-        assert_eq!((&g.status, g.phase.as_str()), (&Status::Cancelled, "Canceled; what it had downloaded or installed was removed"));
+        assert_eq!((&g.status, g.phase.as_str()), (&Status::Cancelled, "Canceled. Anything downloaded or installed was removed."));
         assert!(!folder.exists() && !file.exists());
     }
 

@@ -219,15 +219,15 @@ pub fn stays_low_for(pid: u32, nice: i32) -> bool {
 pub fn off_note(name: &str, back: Back, failed: bool) -> String {
     if back.nice_refused {
         format!(
-            "Efficiency mode off for {name}: its processor priority stays low until it restarts (this system's \"Max nice \
-             priority\" limit, RLIMIT_NICE, does not let it go back up)"
+            "Turned off Efficiency mode for {name}. Its processor priority stays low until it restarts, because this system's \"Max nice \
+             priority\" limit (RLIMIT_NICE) doesn't let it go back up."
         )
     } else if failed {
-        format!("Efficiency mode off for {name}: not every process could be changed back")
+        format!("Turned off Efficiency mode for {name}, but some of its processes couldn't be changed back")
     } else if let Some(n) = back.nice_capped {
-        format!("Efficiency mode off for {name}: its processor priority came back as far as its limit allows (nice {n}), not higher")
+        format!("Turned off Efficiency mode for {name}. Its processor priority only went back up as far as its limit allows (nice {n}).")
     } else {
-        format!("Efficiency mode off for {name}")
+        format!("Turned off Efficiency mode for {name}")
     }
 }
 
@@ -389,9 +389,9 @@ mod tests {
         // an app's processes together: a refusal anywhere is said, and the lowest priority one came back to
         assert_eq!(Back::default().and(capped).and(refused), Back { nice_refused: true, nice_capped: Some(0) });
         assert_eq!(capped.and(Back { nice_capped: Some(5), ..capped }).nice_capped, Some(5));
-        assert_eq!(off_note("Steam", Back::default(), false), "Efficiency mode off for Steam");
+        assert_eq!(off_note("Steam", Back::default(), false), "Turned off Efficiency mode for Steam");
         assert!(off_note("Steam", refused, true).contains("stays low until it restarts"));
-        assert!(off_note("Steam", Back::default(), true).ends_with("not every process could be changed back"));
+        assert!(off_note("Steam", Back::default(), true).ends_with("some of its processes couldn't be changed back"));
         assert!(off_note("Steam", capped, false).contains("as far as its limit allows (nice 0)"));
     }
 

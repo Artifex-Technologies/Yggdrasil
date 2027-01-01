@@ -8,7 +8,7 @@
 //!
 //!   yggdrasil-share-picker [--app APP_ID] [--multiple]
 //!
-//! The program is named by its menu entry (Name= in APP_ID.desktop) when the portal knows its app id, else "A program": the
+//! The program is named by its menu entry (Name= in APP_ID.desktop) when the portal knows its app id, else "the app that asked": the
 //! question never guesses who is asking.
 
 use std::io::Write;
@@ -41,9 +41,9 @@ fn parse_args(args: &[String]) -> Result<Opts, String> {
 
 /// The question's words.
 fn summary(app: Option<&str>, multiple: bool) -> String {
-    let who = app.unwrap_or("A program");
-    let what = if multiple { "the screens you choose" } else { "the screen you choose" };
-    format!("{who} wants to see {what}.")
+    let who = app.unwrap_or("the app that asked");
+    let what = if multiple { "one or more screens" } else { "a screen" };
+    format!("Choose {what} to share with {who}.")
 }
 
 /// A screen as the list shows it: its maker and model with its name and size below, or (when it tells no model) its name with
@@ -182,7 +182,7 @@ impl App {
                 });
                 ui.add_space(12.0);
                 if self.screens.is_empty() {
-                    ui.label(RichText::new("No screen can be shared: the compositor did not list any.").color(pal.dim));
+                    ui.label(RichText::new("There are no screens to share.").color(pal.dim));
                 }
                 for (i, s) in self.screens.iter().enumerate() {
                     let picked = self.choice.picked[i];
@@ -400,8 +400,8 @@ mod tests {
 
     #[test]
     fn the_question_names_the_program_or_says_a_program() {
-        assert_eq!(summary(None, false), "A program wants to see the screen you choose.");
-        assert_eq!(summary(Some("Example Call"), true), "Example Call wants to see the screens you choose.");
+        assert_eq!(summary(None, false), "Choose a screen to share with the app that asked.");
+        assert_eq!(summary(Some("Example Call"), true), "Choose one or more screens to share with Example Call.");
     }
 
     #[test]

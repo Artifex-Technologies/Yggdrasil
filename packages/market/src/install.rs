@@ -52,9 +52,9 @@ impl Op {
     /// before the cancel (the add-ons of an app, removed before it) stays removed.
     pub fn cancelled(self) -> &'static str {
         match self {
-            Op::Remove => "what was already removed stays removed",
-            Op::UpdateAll => "what was already updated stays updated",
-            _ => "what it had downloaded or installed was removed",
+            Op::Remove => "Anything already removed stays removed.",
+            Op::UpdateAll => "Anything already updated stays updated.",
+            _ => "Anything downloaded or installed was removed.",
         }
     }
 }
@@ -101,12 +101,13 @@ impl Names {
     }
 }
 
-/// Names in a sentence ("Tarot, Ciphers and Hardware bench"), and whether they are several.
+/// Names in a sentence ("Tarot, Ciphers, and Hardware bench"), and whether they are several.
 pub fn listed(names: &[String]) -> (String, bool) {
     match names {
         [] => (String::new(), false),
         [one] => (one.clone(), false),
-        [first @ .., last] => (format!("{} and {last}", first.join(", ")), true),
+        [one, other] => (format!("{one} and {other}"), true),
+        [first @ .., last] => (format!("{}, and {last}", first.join(", ")), true),
     }
 }
 
@@ -610,7 +611,7 @@ fn install_joined(j: &Shared, system: &System, since: &Since, run: impl Fn(Step)
     while let Some(group) = tries.pop() {
         let heading = match &group[..] {
             [p] if all > 1 => format!("Installing {} by itself...", p.name),
-            _ => format!("Installing what is new in {os}..."),
+            _ => format!("Installing new software for {os}..."),
         };
         {
             let mut g = j.lock().unwrap();
@@ -664,9 +665,9 @@ fn joined_note(os: &str, all: usize, out: &[(String, String)]) -> String {
     }
     let some: Vec<String> = reasons.iter().map(|(reason, names)| format!("{} ({reason})", listed(names).0)).collect();
     match &reasons[..] {
-        _ if out.len() < all => format!("not all that is new in {os} could be installed: {}", some.join("; ")),
-        [(reason, names)] if names.len() > 1 => format!("what is new in {os} could not be installed: {reason}"),
-        _ => format!("what is new in {os} could not be installed: {}", some.join("; ")),
+        _ if out.len() < all => format!("some of the new software for {os} couldn't be installed: {}", some.join("; ")),
+        [(reason, names)] if names.len() > 1 => format!("the new software for {os} couldn't be installed: {reason}"),
+        _ => format!("the new software for {os} couldn't be installed: {}", some.join("; ")),
     }
 }
 
@@ -676,14 +677,14 @@ pub const NO_LISTS: &str = "a package list is missing";
 
 /// What the job's note and the Updates page say of an AUR that could not be asked.
 pub fn aur_unchecked(why: &str) -> String {
-    format!("the apps from the AUR could not be checked: {why}")
+    format!("the apps from the AUR couldn't be checked: {why}")
 }
 
 /// The last step of `update_steps`: the apps from the AUR, by yay, which is not started when nothing here is the AUR's to
 /// update. The update before it stands whatever happens here: the job's note names the apps that are not updated, or says why
 /// the AUR could not be asked. `run` runs a command of the job.
 fn update_aur(j: &Shared, system: &System, run: impl Fn(Step) -> Result<Option<i32>, String>) {
-    let heading = "Updating the apps from the AUR...";
+    let heading = "Updating apps from the AUR...";
     {
         let mut g = j.lock().unwrap();
         push_log(&mut g, heading);
@@ -704,15 +705,15 @@ fn update_aur(j: &Shared, system: &System, run: impl Fn(Step) -> Result<Option<i
             match (end, silent) {
                 // yay ended with an error after all of them went in
                 _ if apps.is_empty() && !g.aur_updates.is_empty() => return,
-                (Err(e), _) => format!("the apps from the AUR could not be updated: {e}"),
+                (Err(e), _) => format!("the apps from the AUR couldn't be updated: {e}"),
                 (Ok(_), Some(why)) if apps.is_empty() => aur_unchecked(why),
                 // the system's word, not pkexec's: yay names the apps before it asks for any rights
-                (Ok(Some(127)), _) if apps.is_empty() => "the apps from the AUR could not be updated: yay does not start".into(),
-                (Ok(code), _) if apps.is_empty() => format!("the apps from the AUR could not be updated: {}", why(code)),
-                (Ok(code @ Some(126 | 127)), _) => format!("{apps} from the AUR could not be updated: {}", why(code)),
-                (Ok(_), Some(why)) => format!("{apps} from the AUR could not be updated: {why}"),
+                (Ok(Some(127)), _) if apps.is_empty() => "the apps from the AUR couldn't be updated: yay couldn't be started".into(),
+                (Ok(code), _) if apps.is_empty() => format!("the apps from the AUR couldn't be updated: {}", why(code)),
+                (Ok(code @ Some(126 | 127)), _) => format!("{apps} from the AUR couldn't be updated: {}", why(code)),
+                (Ok(_), Some(why)) => format!("{apps} from the AUR couldn't be updated: {why}"),
                 // yay's exit code tells nothing more, its words are under Show details
-                (Ok(_), None) => format!("{apps} from the AUR could not be updated"),
+                (Ok(_), None) => format!("{apps} from the AUR couldn't be updated"),
             }
         }
     };
@@ -763,7 +764,7 @@ fn ready((prog, args): Step, cancel_file: &Path, own: bool) -> Step {
 fn why(code: Option<i32>) -> String {
     match code {
         // pkexec: 126 = the password box was dismissed or the password was wrong, 127 = not authorised
-        Some(126) | Some(127) => "administrator rights were not given".into(),
+        Some(126) | Some(127) => "this needs an administrator".into(),
         Some(c) => format!("it stopped with an error (code {c})"),
         None => "it was stopped".into(),
     }
@@ -812,10 +813,10 @@ fn source_command(source: &Source, op: Op, component: Option<Vec<String>>) -> Op
 pub fn aur_silent(said: &[String]) -> Option<&'static str> {
     let last = said.iter().rev().find_map(|l| l.strip_prefix("-> "))?;
     if last.starts_with("status 429") {
-        return Some("it takes no more questions from this internet connection for now");
+        return Some("it isn't accepting more requests from your internet connection for now");
     }
     let silent = ["request failed: ", "AUR is unavailable", "response decoding failed", "status "];
-    silent.iter().any(|s| last.starts_with(s)).then_some("it did not answer")
+    silent.iter().any(|s| last.starts_with(s)).then_some("it didn't respond")
 }
 
 /// The overall progress from what is known: downloading and installing are two stretches (when there was a download, each is half).
@@ -1063,7 +1064,7 @@ pub fn request_cancel(job: &Shared) {
         return;
     }
     g.cancel_requested = true;
-    g.phase = "Cancelling and cleaning up. A package that is being installed right now is finished first...".into();
+    g.phase = "Canceling and cleaning up. A package that's being installed right now will finish first...".into();
     let _ = std::fs::write(&g.cancel_file, b"cancel");
     if let Some(pid) = g.pid {
         // the user-level programs (yay, makepkg, flatpak ...) are in their own group
@@ -1100,7 +1101,7 @@ pub fn queued(id: &str, title: &str, op: Op) -> Shared {
         title: title.to_string(),
         op,
         log: vec![],
-        phase: "Waiting until the one before it is done".into(),
+        phase: "Waiting for the previous one to finish".into(),
         frac: None,
         step: 0,
         shares: vec![true],
@@ -1256,9 +1257,9 @@ pub fn finish(j: &Shared, end: Result<Option<i32>, String>, undo: &Undo, ended: 
     match status {
         Status::Done => {
             g.frac = Some(1.0);
-            g.phase = "Done".into();
+            g.phase = "Finished".into();
         }
-        Status::Cancelled => g.phase = format!("Canceled; {}", g.cancelled()),
+        Status::Cancelled => g.phase = format!("Canceled. {}", g.cancelled()),
         _ => {}
     }
     // what it printed, kept for Activity after Agora closes (YGG-194)
@@ -1289,7 +1290,7 @@ fn run_step(
         .stderr(Stdio::piped())
         .process_group(0)
         .spawn();
-    let mut child = child.map_err(|e| format!("could not start {prog}: {e}"))?;
+    let mut child = child.map_err(|e| format!("couldn't start {prog}: {e}"))?;
     let pid = child.id() as i32;
     j.lock().unwrap().pid = Some(pid);
     // cancelled before the process existed
@@ -1407,15 +1408,15 @@ impl Job {
                 return Op::UpdateAll.cancelled().into();
             }
             let undone = if install && self.parts.get(self.step) == Some(&true) {
-                "what it was downloading or installing was removed, what it had installed before that stays"
+                "What was being downloaded or installed was removed. What was installed before that stays."
             } else {
                 self.op.cancelled()
             };
-            return format!("{undone}{}", if after_update { ", the update of the system before it stays" } else { "" });
+            return format!("{undone}{}", if after_update { " The system update before it stays." } else { "" });
         }
         let (gone, many) = listed(&self.names.gone);
         let (were, stay) = if many { ("were", "stay") } else { ("was", "stays") };
-        format!("{gone} {were} removed and {stay} removed, the removal of {} was stopped", listed(&self.names.left.concat()).0)
+        format!("{gone} {were} removed and {stay} removed. The removal of {} was stopped.", listed(&self.names.left.concat()).0)
     }
 
     /// The next step begins: what was read of the one before (its downloads, its counts) is not the new one's.
@@ -2010,7 +2011,7 @@ mod tests {
         let (rest, names_again) = j.again(&[step(0), step(126)]);
         assert_eq!(rest, [step(126)]);
         let j = ends(rest, names_again);
-        let text = "Canceled: administrator rights were not given. Tarot and Ciphers were removed; Sarina is still installed.";
+        let text = "Canceled: this needs an administrator. Tarot and Ciphers were removed; Sarina is still installed.";
         assert_eq!(j.status, failed(text));
         let j = ends(vec![step(0)], j.names);
         assert_eq!(j.status, Status::Done);
@@ -2018,7 +2019,7 @@ mod tests {
         // a command that is not there
         let j = ends(vec![step(0), ("/nowhere/os-apps".into(), vec![])], names(&["Tarot"]));
         let Status::Failed(why) = &j.status else { panic!("{:?}", j.status) };
-        assert!(why.starts_with("could not start /nowhere/os-apps"), "{why}");
+        assert!(why.starts_with("couldn't start /nowhere/os-apps"), "{why}");
         assert!(why.ends_with(". Tarot was removed; Sarina is still installed."), "{why}");
         // nothing is gone: the words of any job
         let j = ends(vec![step(3), step(0)], names(&["Tarot"]));
@@ -2043,7 +2044,7 @@ mod tests {
         run(job.clone(), steps, Undo::default(), cancel_once_heard, |_| {});
         let j = wait(&job);
         assert_eq!(j.status, Status::Cancelled);
-        assert_eq!(j.phase, "Canceled; Tarot was removed and stays removed, the removal of Sarina was stopped");
+        assert_eq!(j.phase, "Canceled. Tarot was removed and stays removed. The removal of Sarina was stopped.");
     }
 
     /// YGG-402: a cancel stops the step that runs and starts no further one, and a cancelled removal does not say that
@@ -2067,8 +2068,8 @@ mod tests {
         assert_eq!(j.status, Status::Cancelled);
         assert_eq!(j.step, 0);
         assert!(!marker.exists(), "the second step never started");
-        assert_eq!(j.phase, "Canceled; what was already removed stays removed");
-        assert_eq!(Op::Install.cancelled(), "what it had downloaded or installed was removed", "an install is taken back");
+        assert_eq!(j.phase, "Canceled. Anything already removed stays removed.");
+        assert_eq!(Op::Install.cancelled(), "Anything downloaded or installed was removed.", "an install is taken back");
         // cancelled while the first step was ending (it takes no signal and ends well): the second never starts, and the
         // job stands at the second, so run again it does not repeat the first
         let first: Step = ("sh".into(), vec!["-c".into(), "trap '' TERM; echo first; sleep 0.3".into()]);
@@ -2341,7 +2342,7 @@ log '[ALPM] transaction started'
         let (j, did, _) = c.update(&["limbo", "notes", "viewer"], &["limbo", "notes", "viewer"]);
         assert_eq!(did[2..6], ["limbo notes viewer", "limbo", "notes", "viewer"].map(|names| installs(names, false)));
         assert_eq!(j.status, Status::Done);
-        assert_eq!(j.note, format!("not all that is new in {os} could be installed: LIMBO (conflicting files)"));
+        assert_eq!(j.note, format!("some of the new software for {os} couldn't be installed: LIMBO (conflicting files)"));
         assert!(j.log.iter().any(|l| l == "Installing NOTES by itself..."), "the output says which try it is");
         let d = c.0.join("jobs");
         keep_output(&j, &d, 1000);
@@ -2353,9 +2354,9 @@ log '[ALPM] transaction started'
         c.has("no-gimp", needs);
         let (j, _, _) = c.update(&[], &["limbo", "notes", "viewer", "gimp"]);
         let out = "LIMBO (conflicting files); NOTES and GIMP (could not satisfy dependencies)";
-        assert_eq!(j.note, format!("not all that is new in {os} could be installed: {out}"));
+        assert_eq!(j.note, format!("some of the new software for {os} couldn't be installed: {out}"));
         // none of it: by name, or the reason alone when it is one for all of several
-        let none = format!("what is new in {os} could not be installed");
+        let none = format!("the new software for {os} couldn't be installed");
         let (j, did, _) = c.update(&[], &["limbo"]);
         assert_eq!((did.len(), j.note), (all_done(None).len() + 1, format!("{none}: LIMBO (conflicting files)")), "one package is one try");
         assert_eq!(c.update(&[], &["notes", "gimp"]).0.note, format!("{none}: could not satisfy dependencies"));
@@ -2393,7 +2394,7 @@ log '[ALPM] transaction started'
             all.iter().for_each(|n| c.has(&format!("no-{n}"), &format!("{}{end} ({reason})\n", file(n, why))));
             let (j, did, _) = c.update(&[], &all);
             assert_eq!(installs_of(did), ["limbo notes viewer", "limbo", "notes"].map(|names| installs(names, true)), "{why}");
-            assert_eq!((&j.status, j.note), (&Status::Done, format!("what is new in {os} could not be installed: {reason}")));
+            assert_eq!((&j.status, j.note), (&Status::Done, format!("the new software for {os} couldn't be installed: {reason}")));
         }
         // it went away only after the first of them
         c.has("no-limbo", "error: failed to commit transaction (conflicting files)\n");
@@ -2487,10 +2488,10 @@ log '[ALPM] transaction started'
             let note = job.lock().unwrap().note.clone();
             (done.get(), note)
         };
-        let none = format!("what is new in {} could not be installed", crate::catalog::system_name());
-        assert_eq!(refused(0), (1, format!("{none}: administrator rights were not given")));
+        let none = format!("the new software for {} couldn't be installed", crate::catalog::system_name());
+        assert_eq!(refused(0), (1, format!("{none}: this needs an administrator")));
         // given for the first tries and not after them
-        let late = "LIMBO (it stopped with an error (code 1)); NOTES and VIEWER (administrator rights were not given)";
+        let late = "LIMBO (it stopped with an error (code 1)); NOTES and VIEWER (this needs an administrator)";
         assert_eq!(refused(2), (3, format!("{none}: {late}")));
     }
 
@@ -2499,11 +2500,11 @@ log '[ALPM] transaction started'
     #[test]
     fn an_aur_that_does_not_answer_does_not_make_the_update_a_failure() {
         let c = Computer::new("silent-aur");
-        let limit = "it takes no more questions from this internet connection for now";
+        let limit = "it isn't accepting more requests from your internet connection for now";
         for (said, why) in [
-            ("-> request failed: Get \"https://aur.archlinux.org/rpc?arg%5B%5D=spotify\": dial tcp: no route", "it did not answer"),
-            ("-> AUR is unavailable at this moment", "it did not answer"),
-            ("-> response decoding failed: invalid character '<' looking for beginning of value", "it did not answer"),
+            ("-> request failed: Get \"https://aur.archlinux.org/rpc?arg%5B%5D=spotify\": dial tcp: no route", "it didn't respond"),
+            ("-> AUR is unavailable at this moment", "it didn't respond"),
+            ("-> response decoding failed: invalid character '<' looking for beginning of value", "it didn't respond"),
             ("-> status 429: Rate limit reached", limit),
         ] {
             c.has("waits", "mesa 1-1 -> 2-1\n");
@@ -2517,7 +2518,7 @@ log '[ALPM] transaction started'
         }
         let os = crate::catalog::system_name();
         c.has("no-notes", "error: failed to commit transaction (conflicting files)\n");
-        let out = format!("what is new in {os} could not be installed: NOTES (conflicting files); ");
+        let out = format!("the new software for {os} couldn't be installed: NOTES (conflicting files); ");
         assert_eq!(c.update(&[], &["notes"]).0.note, out + &aur_unchecked(limit));
         // yay is not there
         let mut system = c.system(&[]);
@@ -2526,7 +2527,7 @@ log '[ALPM] transaction started'
         run_on(job.clone(), c.steps(&[], &[]), Undo::default(), system, || {}, |_| {});
         let j = wait(&job);
         assert_eq!(j.status, Status::Done);
-        assert!(j.note.starts_with("the apps from the AUR could not be updated: could not start /nowhere/yay"), "{}", j.note);
+        assert!(j.note.starts_with("the apps from the AUR couldn't be updated: couldn't start /nowhere/yay"), "{}", j.note);
     }
 
     /// YGG-542: an app from the AUR that is not updated does not take the update back: the job is done and says which app it is, by
@@ -2542,27 +2543,27 @@ log '[ALPM] transaction started'
             (1, "-> could not find all required packages: dep-a", ""),
             (1, "-> error fetching spotify: Cloning into 'spotify'...", ""),
             (1, "-> error installing repo packages", ""),
-            (126, "exit status 126", ": administrator rights were not given"),
-            (1, "==> Making package: spotify 2-1\n-> request failed: Get \"https://aur.archlinux.org/x\"", ": it did not answer"),
+            (126, "exit status 126", ": this needs an administrator"),
+            (1, "==> Making package: spotify 2-1\n-> request failed: Get \"https://aur.archlinux.org/x\"", ": it didn't respond"),
         ] {
             c.has("waits", "mesa 1-1 -> 2-1\n");
             // it asked again about a dependency and got further: only its last word counts
             c.aur(ends, &format!("-> status 429: Rate limit reached\n{both}{said}"));
             let (j, _, _) = c.update(&[], &["notes"]);
             assert_eq!(j.status, Status::Done, "{said}");
-            assert_eq!((j.note, j.aur_left), (format!("spotify from the AUR could not be updated{why}"), true), "{said}");
+            assert_eq!((j.note, j.aur_left), (format!("spotify from the AUR couldn't be updated{why}"), true), "{said}");
         }
         c.aur(1, &format!("{both}3  aur/slack  3:1-1 -> 3:2-1\n-> error"));
-        assert_eq!(c.update(&[], &[]).0.note, "spotify and slack from the AUR could not be updated");
+        assert_eq!(c.update(&[], &[]).0.note, "spotify and slack from the AUR couldn't be updated");
         // all of them are in, whatever it stopped at afterwards; and an end before it said what it would update
         c.has("installed", "spotify 2-1\nzoom 2-1\n");
         c.aur(1, both);
         let (j, _, _) = c.update(&[], &[]);
         assert_eq!((j.status, j.note.as_str(), j.aur_left), (Status::Done, "", false));
-        let refused = "administrator rights were not given";
-        for (ends, why) in [(4, "it stopped with an error (code 4)"), (126, refused), (127, "yay does not start")] {
+        let refused = "this needs an administrator";
+        for (ends, why) in [(4, "it stopped with an error (code 4)"), (126, refused), (127, "yay couldn't be started")] {
             c.aur(ends, "-> something else");
-            assert_eq!(c.update(&[], &[]).0.note, format!("the apps from the AUR could not be updated: {why}"));
+            assert_eq!(c.update(&[], &[]).0.note, format!("the apps from the AUR couldn't be updated: {why}"));
         }
     }
 
@@ -2574,7 +2575,7 @@ log '[ALPM] transaction started'
         let c = Computer::new("first");
         c.has("waits", "mesa 1-1 -> 2-1\n");
         let error = "it stopped with an error (code 1)";
-        for (file, why) in [("no-update", error), ("no-lists", error), ("no-rights", "Canceled: administrator rights were not given")] {
+        for (file, why) in [("no-update", error), ("no-lists", error), ("no-rights", "Canceled: this needs an administrator")] {
             c.has(file, "");
             let (j, did, _) = c.update(&["notes"], &["notes"]);
             assert_eq!((did, &j.status), (vec!["pacman -Syu --noconfirm".into()], &Status::Failed(why.into())), "{file}");
@@ -2652,7 +2653,7 @@ log '[ALPM] transaction started'
             };
             run_on(job.clone(), steps, Undo::default(), system, cancel_once_heard, |_| {});
             let j = wait(&job);
-            assert_eq!((j.status, j.phase.as_str()), (Status::Cancelled, "Canceled; what was already updated stays updated"));
+            assert_eq!((j.status, j.phase.as_str()), (Status::Cancelled, "Canceled. Anything already updated stays updated."));
             let did = std::fs::read_to_string(c.0.join("did")).unwrap().lines().count();
             assert_eq!(did, [1, 3, 5][step], "step {step}");
             assert_eq!((j.note.as_str(), j.aur_left), ("", false));
@@ -2676,18 +2677,18 @@ log '[ALPM] transaction started'
             assert_eq!((j.step, j.note.as_str()), (1, ""), "again: the app alone");
         }
         let mut j = job();
-        assert_eq!(j.cancelled(), "what it had downloaded or installed was removed");
+        assert_eq!(j.cancelled(), "Anything downloaded or installed was removed.");
         j.shares = vec![true; 2];
-        assert_eq!(j.cancelled(), "what was already updated stays updated");
+        assert_eq!(j.cancelled(), "Anything already updated stays updated.");
         j.step = 1;
-        assert_eq!(j.cancelled(), "what it had downloaded or installed was removed, the update of the system before it stays");
+        assert_eq!(j.cancelled(), "Anything downloaded or installed was removed. The system update before it stays.");
     }
 
     /// YGG-583: yay and a component's command ask the helper several times, and a cancel takes back only the request that runs:
     /// what the ones before it installed stays, and is not said to be gone.
     #[test]
     fn a_cancel_does_not_say_that_the_parts_before_it_are_gone() {
-        let stays = "what it was downloading or installing was removed, what it had installed before that stays";
+        let stays = "What was being downloaded or installed was removed. What was installed before that stays.";
         let update = ("pkexec".to_string(), vec![]);
         for (prog, op, first, words) in [
             ("yay", Op::Install, false, stays.to_string()),
@@ -2695,7 +2696,7 @@ log '[ALPM] transaction started'
             (SUDO_WRAPPER, Op::Remove, false, Op::Remove.cancelled().into()),
             ("pkexec", Op::Install, false, Op::Install.cancelled().into()),
             ("flatpak", Op::Reinstall, false, Op::Install.cancelled().into()),
-            ("yay", Op::Reinstall, true, format!("{stays}, the update of the system before it stays")),
+            ("yay", Op::Reinstall, true, format!("{stays} The system update before it stays.")),
         ] {
             let step = (prog.to_string(), vec![]);
             let steps = if first { vec![update.clone(), step] } else { vec![step] };

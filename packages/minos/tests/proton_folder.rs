@@ -535,7 +535,7 @@ fn a_file_whose_name_looks_like_an_option_is_told_too() {
     let w = World::new("dash");
     w.save("-notes.txt", "my notes");
     assert!(w.start());
-    assert!(w.told(1)[0].ends_with("[-notes.txt is in the drive now. You saved it while the drive was off.]"));
+    assert!(w.told(1)[0].ends_with("[-notes.txt is now in the drive. You saved it while the drive was off.]"));
 }
 
 #[test]
@@ -656,7 +656,7 @@ fn files_saved_while_another_drive_was_off_are_in_it_once_it_is_on() {
     w.save("Docs/new.txt", "new");
     assert!(w.start(), "the drive comes up though something was saved in its folder");
     let told = w.told(1);
-    assert!(told[0].contains("[a_b-c]") && told[0].contains("2 files are in the drive now"), "{told:?}");
+    assert!(told[0].contains("[a_b-c]") && told[0].contains("2 files are now in the drive"), "{told:?}");
     assert!(w.has("there.txt", "on the drive") && w.has("Docs/new.txt", "new"));
     assert!(w.has("Docs/report.txt", "the drive's report"), "nothing on the drive is replaced");
     w.nothing_aside();
@@ -719,7 +719,7 @@ fn a_folder_that_was_not_empty_under_the_drive_is_left_alone() {
         }
         assert!(!w.standin("asking").exists() && !w.standin("settings").exists(), "rclone was not even started");
         let told = w.told(1);
-        let why = format!("~/{folder} is not empty, and it is not known whether its files are for this drive.");
+        let why = format!("~/{folder} isn't empty, and Minos can't tell if its files are for this drive.");
         assert!(told[0].contains("[a_b-c]") && told[0].contains(&why), "{told:?}");
         assert!(cd::why(&w.paths(), &w.drive).is_some_and(|w| w.starts_with(&why)));
         // the person does what helps
@@ -906,10 +906,10 @@ fn why_the_files_cannot_be_set_aside_is_told() {
     locked(0o700);
     assert!(!up);
     assert_eq!(tree(&w.folder()), ["a.txt"]);
-    let why = "The files saved in ~/locked/Drive while the drive was off cannot be set aside: Permission denied.";
+    let why = "The files saved in ~/locked/Drive while the drive was off can't be set aside: Permission denied.";
     assert!(w.told(1)[0].contains(why) && cd::why(&w.paths(), &w.drive).is_some_and(|w| w.starts_with(why)));
     assert!(w.start());
-    assert!(w.told(2)[1].contains("a.txt is in the drive now"));
+    assert!(w.told(2)[1].contains("a.txt is now in the drive"));
 }
 
 /// Nothing is copied to another disk: they wait beside the folder that the link leads to.
@@ -950,7 +950,7 @@ fn why_an_upload_cannot_be_set_aside_is_told() {
     let up = w.start() || w.start();
     locked(0o700);
     assert!(!up);
-    let why = "Files that are not uploaded yet cannot be set aside: Permission denied. They are in ~/.cache/rclone/vfs/a_b-c.";
+    let why = "Files that aren't uploaded yet can't be set aside: Permission denied. They're in ~/.cache/rclone/vfs/a_b-c.";
     assert!(w.told(1)[0].contains(why) && cd::why(&w.paths(), &w.drive).is_some_and(|w| w.starts_with(why)));
     assert!(w.start() && cd::why(&w.paths(), &w.drive).is_none());
     assert!(w.told(2)[1].contains("conflict"));
@@ -1459,7 +1459,7 @@ fn a_drive_that_is_mounted_elsewhere_is_not_removed_while_something_waits() {
     let before = tree(&w.home());
     fs::write(w.dir.join("mountinfo"), "40 22 0:98 / /mnt/x rw shared:20 - fuse.rclone a_b-c: rw\n").unwrap();
     let args = ["move-out", "a_b-c", "drive", w.drive.path().to_str().unwrap()];
-    assert_eq!(cd::Sys::act(&w, "minos-cloud", &args), Err("it is still mounted".into()));
+    assert_eq!(cd::Sys::act(&w, "minos-cloud", &args), Err("it's still mounted".into()));
     assert_eq!(tree(&w.home()), before);
 }
 
@@ -1660,7 +1660,7 @@ fn a_refused_upload_is_listed_with_its_cause_and_goes_up_again_at_once() {
     assert_eq!(w.uploads("list"), r#"Docs/b.txt 0 Failed(Draft) ["retry"]"#, "it cannot be taken from a running rclone");
     assert_eq!(w.uploads("retry Docs/b.txt"), "Ok(1)");
     assert_eq!(w.asked("vfs/queue-set-expiry"), 1);
-    assert!(w.uploads("retry Docs/c.txt").contains("nothing waits there any more"));
+    assert!(w.uploads("retry Docs/c.txt").contains("nothing is waiting there anymore"));
     // also when the window did not see yet that the drive is on
     let before = w.cached();
     assert!(w.uploads("keep-cached Docs/b.txt").contains("Nothing was changed: Proton Drive is on"));
@@ -1783,7 +1783,7 @@ fn an_upload_that_stayed_is_sent_again_only_by_the_one_who_asks_the_cloud_first(
     w.until("it is looked after", || listens.exists());
     assert_eq!(w.uploads("retry a.txt"), "Ok(1)");
     fs::remove_file(listens).unwrap();
-    assert!(w.uploads("retry a.txt").contains("is not at work"), "{}", w.uploads("retry a.txt"));
+    assert!(w.uploads("retry a.txt").contains("isn't running"), "{}", w.uploads("retry a.txt"));
 }
 
 /// Writes an executable script with `install -m 755`, a program of its own: another test's program started meanwhile would inherit

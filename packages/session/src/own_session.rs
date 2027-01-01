@@ -317,8 +317,8 @@ fn patience() -> Duration {
 
 /// The one way on that needs nothing of a system that has stopped answering. (Whether another console can be signed in to then, or
 /// Ctrl+Alt+Del does anything, depends on what broke.)
-const NO_ANSWER: &str = "The system has stopped answering: if it stays so and the update is surely over by now, \
-    hold the power button until the computer is off.";
+const NO_ANSWER: &str = "The system isn't responding. If it stays this way and you're sure the update is finished, \
+    hold the power button until your computer turns off.";
 
 /// Restarts or shuts down (`what`), now that the session has ended. When a hold that came in between refuses it, nobody may stand
 /// at a login screen without a word, with the computer still on: this waits, says so on the console the compositor has given back

@@ -128,13 +128,13 @@ fn names(list: &[Offer]) -> String {
 
 /// The notification's title and text.
 fn wording(list: &[Offer]) -> (String, String) {
-    let tail = "Installing asks for your password. Agora can add or remove it later.";
+    let tail = "You'll need your password to install the software. You can add or remove it later in Agora.";
     match list {
         [one] => {
             let note = if one.note.is_empty() { String::new() } else { format!("{} ", one.note) };
-            (format!("Software for {}", one.name), format!("Found on this computer. {note}{tail}"))
+            (format!("Software for {}", one.name), format!("Found on your computer. {note}{tail}"))
         }
-        _ => ("Software for your devices".into(), format!("Found on this computer: {}. {tail}", names(list))),
+        _ => ("Software for your devices".into(), format!("Found on your computer: {}. {tail}", names(list))),
     }
 }
 
@@ -182,7 +182,7 @@ fn ask(list: &[Offer]) -> Answer {
 fn install(os: &Os, list: &[Offer]) -> bool {
     let ids: Vec<String> = list.iter().flat_map(|o| o.components.iter().cloned()).collect();
     let names = names(list);
-    tell(&format!("Installing {names}"), "Your password is asked once; this can take a while.");
+    tell(&format!("Installing {names}"), "You'll be asked for your password once. This can take a while.");
     let log_path = yggdrasil_conf::dirs::state().join("device-offers.log");
     let _ = std::fs::create_dir_all(log_path.parent().unwrap_or(Path::new("/")));
     let log = std::fs::OpenOptions::new().append(true).create(true).open(&log_path);
@@ -215,7 +215,10 @@ fn install(os: &Os, list: &[Offer]) -> bool {
         tell("Installed", &format!("Ready: {names}."));
         true
     } else {
-        tell(&format!("Could not install {names}"), "Agora can install it too. Details: ~/.local/state/yggdrasil/device-offers.log");
+        tell(
+            &format!("Couldn't install {names}"),
+            "You can also install it from Agora. Details: ~/.local/state/yggdrasil/device-offers.log",
+        );
         false
     }
 }

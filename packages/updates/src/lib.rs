@@ -82,7 +82,8 @@ impl Update {
         match &self.replaces[..] {
             [] => versions,
             [one] => format!("{versions}, replaces {one}"),
-            [first @ .., last] => format!("{versions}, replaces {} and {last}", first.join(", ")),
+            [one, other] => format!("{versions}, replaces {one} and {other}"),
+            [first @ .., last] => format!("{versions}, replaces {}, and {last}", first.join(", ")),
         }
     }
 }
@@ -108,10 +109,10 @@ impl Asked {
     pub fn note(self) -> Option<&'static str> {
         match self {
             Asked::Answered => None,
-            Asked::NoAnswer => Some("an update server did not answer"),
-            Asked::Failed => Some("the package lists could not be refreshed"),
+            Asked::NoAnswer => Some("an update server didn't respond"),
+            Asked::Failed => Some("the package lists couldn't be refreshed"),
             Asked::Busy => Some("another update check was still running"),
-            Asked::Not => Some("the package lists are from the system's last sync, the update servers were not asked"),
+            Asked::Not => Some("the package lists are from the last time the system checked"),
         }
     }
 }

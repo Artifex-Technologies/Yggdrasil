@@ -1,7 +1,7 @@
 title = Shiratani
 place = Shiratani Unsui gorge, Yakushima, Kagoshima Prefecture
 figure = Kodama, the spirit of an old tree
-about = A great cedar in a gorge where moss grows on everything and some trees are thousands of years old. A kodama is a spirit that lives in an old tree, and to cut such a tree down is said to bring misfortune.
+about = A great cedar in a gorge where moss grows on everything and some trees are thousands of years old. A kodama is a spirit that lives in an old tree, and cutting down such a tree is said to bring misfortune.
 maker = Artifex Technologies
 license = MPL-2.0
 source = https://www.mlit.go.jp/tagengo-db/en/R5-00527.html

@@ -44,15 +44,15 @@ hidden items; network and cloud drives are not searched. It works in the open an
 
 ![Go to folder](../../assets/screenshots/minos-go-to-folder.png)
 
-**A large look:** Space shows the chosen file over the window, as does "Look at it large" in the right-click menu: a picture, the start
+**A large look:** Space shows the chosen file over the window, as does "Quick look" in the right-click menu: a picture, the start
 of a text, the first page of a PDF, a frame of a video, the cover of a song, what is in a folder or an archive. It is what the preview
 pane can show, with a picture read at up to 2560 pixels. The arrows go on to the next file; with several chosen they go through those.
 PageUp and PageDown scroll a text, Enter opens the file, and Space, Escape or a click beside it closes the look. While a name is being
 typed to find a file, Space belongs to the name. Nothing is run or changed, and a file that is only in Proton Drive is not downloaded
 for it. Code: `src/look.rs`, `src/preview.rs`. Tests: `cargo test look_tests` in packages/minos.
 
-**A folder's own view:** the layout menu's "Own view" lets the open folder keep its layout (details or gallery), order and grouping;
-they are changed for this folder only from then on, and it opens with them, also after a restart. "Also for the folders in it" shows
+**A folder's own view:** the layout menu's "Custom view" lets the open folder keep its layout (details or gallery), order and grouping;
+they are changed for this folder only from then on, and it opens with them, also after a restart. "Include subfolders" shows
 those the same way, unless one has a view of its own; in such a folder the menu names the one above it, and a change there is a change
 for all of them. Without the tick a folder is shown the usual way again. It goes with a folder that is renamed or moved in Minos, and
 it is kept in Minos's own state, never in the folder. Columns and the thumbnail size are the same everywhere. Code:
@@ -79,14 +79,14 @@ program changed it. Settings are Minos's own. Code: `src/foot.rs`. Tests: `cargo
 after the time ("Picture 2026-12-29 22.15.png"), and its name can be typed at once. Text in the clipboard is not made
 into a file. Ctrl+Z puts the picture in the Trash. Code: `fileops::new_picture`.
 
-**Programs using it** (right-click a file, a folder or a drive in the left pane) lists the programs that have it, or something in it,
+**Apps using it** (right-click a file, a folder or a drive in the left pane) lists the programs that have it, or something in it,
 open, work in it or run from it. Show brings a program's window to the front, to save and close there; End asks once more and then
 ends the program: it gets three seconds to finish what it writes, then it is ended by force. The list follows by itself while it is open. When a drive
 is to be ejected and something still uses it, the list opens on its own, with Eject again. Parts of the desktop, and Minos itself,
 are listed without End. Programs of the system and of other accounts are not in it, since Linux does not show what those have open;
 one's own that cannot be looked into are named below the list.
 
-**The drawer** collects files from different folders. Ctrl+D, "Put in the drawer" in the right-click menu, or letting files go on it
+**The drawer** collects files from different folders. Ctrl+D, "Add to drawer" in the right-click menu, or letting files go on it
 puts them there; while files are dragged and it is empty, a field at the bottom of the window shows where. It holds where the files
 are, not copies of them, and nothing moves for it. Browse on, then "Move here" or "Copy here" brings all of it into the open folder,
 in one step for Ctrl+Z. One item, or all of them by the word "Drawer", can also be dragged out to a folder. What was moved leaves the
@@ -127,20 +127,20 @@ the preview pane on the right. A button that does not apply is greyed (Paste wit
 selected, everything that changes files in This PC or inside an archive); every button's tooltip names its shortcut.
 Share is greyed: the system has no file sharing service. In the trash folder the New button is not there: **Empty Trash**
 (**Empty Recycle Bin** in the Windows-style layout) stands in its place while the trash holds something, and so does the same
-entry in the right-click menu of the empty area of the list (nothing is made or pasted in the trash). It asks once ("Delete N
-items for good? This cannot be undone", Cancel chosen first), then deletes the items that were in the trash when it asked
+entry in the right-click menu of the empty area of the list (nothing is made or pasted in the trash). It asks once ("Delete
+the N items in the Trash permanently? This can't be undone", Cancel chosen first), then deletes the items that were in the trash when it asked
 (the N in the question; something trashed while it asks stays, also when it has the name of one that another window put back
 meanwhile) and their records (`Trash/files`, `Trash/info`) in the
 background; an item that cannot be deleted is named in the status line and the rest still goes. A record left without its item
 is removed too, once it is older than a minute (the record of an item being trashed at that moment is written before the item
 arrives, so a younger one is left alone); names that are not UTF-8 find their record byte for byte. `minos
-trash: --empty-trash` (the dock's Empty Trash) shows only a small pop-up with that question and **OK** / **Cancel** (Cancel
-chosen first), loads no file window, and on OK deletes the counted items with the same code. When that takes longer than two
+trash: --empty-trash` (the dock's Empty Trash) shows only a small pop-up with that question and **Delete** / **Cancel** (Cancel
+chosen first), loads no file window, and on Delete deletes the counted items with the same code. When that takes longer than two
 seconds, the pop-up says which item it is at and how many files and folders are gone so far. A trash that is not used at all (its
 folder is a link, or is not yours) is not called empty: the pop-up says why nothing can be deleted. When something could not be
 deleted, the pop-up stays open, names each item with the reason, and **OK** closes it. In the trash, **Delete** (the key, the
 trash button on the bar and the right-click entry) deletes the selected items for good after one ask in the same style (Cancel
-chosen first; "Delete N items for good? This cannot be undone", and one item is named), removing each item and its record (what has
+chosen first; "Delete N items permanently? This can't be undone", and one item is named), removing each item and its record (what has
 its name by then and is not what I was asked about stays, and the status line says so). **A folder that is deleted for good goes with
 everything in it, also what came into it while the question was open**; links are removed as links, never followed, and a `files` or `info` folder that is itself a link is refused. A read-only item (a folder without the write bit, or without read or search permission, that you own) is deleted too: the permission is given back to that folder first, only inside `Trash/files` and never through a link; a folder owned by someone else is named with its owner and left. **Restore** (a
 button on the bar and an entry in the right-click menu, there only: elsewhere it is not shown) puts each selected item back
@@ -181,7 +181,7 @@ bar, and a narrow pane puts Sort, Group, the layout and the preview pane in one 
   ("on DATA"), and what is in the others stays. I chose a line for each drive and not one list of everything, so that it is
   always clear which drive gets its room back and Empty never reaches further than what is on the screen.
 - **On a stick, a card or another drive with an Eject button** there is no trash, as on Windows. Minos asks first: "STICK has no
-  Trash. Delete N items for good? This cannot be undone" (one item is named), with Cancel chosen. A trash that such a drive
+  Trash. Delete N items permanently? This can't be undone" (one item is named), with Cancel chosen. A trash that such a drive
   already has, made by another file manager, gets its line too.
 - **Where a trash cannot be used** (a full drive, a drive whose top folder is not yours, a btrfs subvolume of its own) Minos asks
   the same and names the reason. An administrator can give everybody a trash on such a drive with a folder `.Trash` at its top
@@ -218,9 +218,9 @@ something is replaced, taken back, or deleted because its copy is safe, and for 
 are empty files in `$XDG_RUNTIME_DIR/minos-drives`, one for each drive, so they work on every kind of drive, and a drive that
 hangs holds up only what goes to it. A lock is never kept while something is copied, written out or asked, only while a copy that
 is to be taken back is compared with its original (see below). Nobody waits for one while holding another, so two windows cannot
-block each other. A transfer that has waited for 2 seconds says "Waiting for the drive, which another job uses…", and Cancel ends
+block each other. A transfer that has waited for 2 seconds says "Waiting for another task on this drive…", and Cancel ends
 the wait: what is in its place by then stays, and if it was not written out yet the list says so. When the others do not let go
-for 60 seconds, nothing is done and the line says "another job keeps the drive busy, in this window or another, try again". A
+for 60 seconds, nothing is done and the line says "the drive is busy with another task, in this window or another. Try again". A
 transfer ends there, as it does after a flush that failed; it does not wait again for each file. A move within a drive is copied
 only when the drive says that it cannot do it in one step; after any other error nothing is copied and the line says why. Without
 a folder for what runs (a session without systemd) the locks are in `~/.cache/minos-drives-<uid>`, and in `/tmp` only when the home
@@ -272,7 +272,7 @@ list says so.
 - **The panel with the transfers stays as you left it**: open, or only the line in the bottom bar, also the next time Minos starts.
 - **To a stick, a card or another drive with an Eject button** a copy, a move or an extraction is done only when everything is
   written. The data is written out as it goes, about two seconds' worth at a time (4 to 64 MB), so the bar tells the truth; at
-  the end the list says "Writing to the drive…". A stick may be pulled out once it says "All transfers done".
+  the end the list says "Writing to the drive…". A stick may be pulled out once it says "All transfers finished".
 - **To a disk that stays in the computer** a copy is done when it is made. Only a move, and a copy that replaces something, wait
   for the disk. **A folder that a program keeps** on such a disk (gocryptfs, mergerfs) counts as one too: a flush there reaches the
   program but not the disk below, so Minos then flushes the drives of the computer as well. When the top folder of one of them is
@@ -284,7 +284,7 @@ list says so.
   so, and the half copy is removed again.
 - **Cancel** stops copying, and what is copied already is still written out, so no file is lost. Cancel again, or while it already
   waits for another job or for the drive to write, ends the wait: the originals of a move stay ("Copied, and the original is
-  still there"), a copy says "Maybe not written to the drive yet", and one that was still to replace a file is removed again
+  still there"), a copy says "Might not be written to the drive yet", and one that was still to replace a file is removed again
   ("Stopped"), with the old file untouched. Closing the window gives the drive up to 3 seconds and then does the same.
 - The window never waits for a drive, and transfers behind the one that waits keep their turn.
 
@@ -331,14 +331,14 @@ a copy that another program keeps, and the row opens it. Code: `src/cloudside.rs
 
 **Files that are not in a cloud yet** have a line under their drive's row, "3 files not in GoogleDrive yet": saved while the drive
 was off, set aside at its start, refused by the cloud, not uploaded yet when the drive went off, or on their way for more than
-half a minute. When some of them failed the line has a red dot and says "3 files wait, 1 failed", and the bottom bar has "1 upload
+half a minute. When some of them failed the line has a red dot and says "3 files waiting, 1 failed", and the bottom bar has "1 upload
 failed" where the transfers are. A click on either lists them.
 
 **The list of them** has each file with its folder, its size, since when it waits, and how it stands. What failed comes first,
 with the cause in words: no connection, no answer in time, no room left, the sign-in is not accepted any more, a half upload is in
 the way, the file was changed while it was uploaded, and so on. What the drive says in other words is shown as it is, its first
 300 characters. rclone's queue does not have the cause, so Minos takes it from rclone's list of the last hundred transfers
-(`core/transferred`); of an older one it says that rclone does not say why any more. The list asks the drive again every two
+(`core/transferred`); of an older one it says that rclone no longer says why. The list asks the drive again every two
 seconds or less often, and only while it is open.
 
 - **Retry** and **Retry all** send it again now and not after rclone's pause, which grows to five minutes. An upload that stayed
@@ -599,13 +599,13 @@ in its `/etc/fstab` cannot be told from one that is free. Labyrinth OS's docs/CO
 `src/main.rs`. Tests: `cargo test hibernated` and `cargo test disk_tests` (stand-ins for `pkexec`, `udisksctl` and `lsblk`;
 `MINOS_HIBERNATED` names another program, `MINOS_SYS_BLOCK` another list of disks).
 
-**Menu > Settings...** (Minos's own settings, in a window over Minos): where it
-opens, Browsing (search inside subfolders, show hidden items, and Proton Drive's file marks once Proton Drive was added), the
-see-through window and how solid it is, and a button to Settings > Cloud Storage. Each change is saved at once into the
+**Menu > Settings...** (Minos's own settings, in a window over Minos): new windows
+and tabs, Browsing (search subfolders, show hidden items, and Proton Drive's file marks once Proton Drive was added), the
+transparent window and its opacity, and a button to Settings > Cloud Storage. Each change is saved at once into the
 desktop's settings file (read again first, so another program's changes stay) and every open Minos window follows within a
 second. Code: `src/settings_win.rs`.
 
-**Where it opens:** Menu > Settings... sets the first window (Home or where you left off), a window opened while another is open (Home or a copy of that window's folder) and a new tab (Home or a copy of the current tab). Open windows list their folder in $XDG_RUNTIME_DIR/minos/.
+**New windows and tabs:** Menu > Settings... sets the first window (Home or where you left off), a window opened while another is open (Home or that window's current folder) and a new tab (Home or the current tab's folder). Open windows list their folder in $XDG_RUNTIME_DIR/minos/.
 
 **Right-click > Scrub location sounds** (on one file with sound in it: an audio file, or a video with an audio track): Heimdall's
 `heimdall-scrub` writes a copy beside it, "name (scrubbed).ext" ("name (scrubbed 2).ext" when that is taken; the original is never
@@ -660,7 +660,7 @@ comes out is one folder or one file, that goes beside the archive without a new 
 pasted elsewhere, or dragged out of it, is the same kind of transfer (always a copy; a file lands in the folder by itself, a
 folder with the folders it is in). The total is the unpacked size in the archive's own listing (`7z l -slt`, read first; the bar
 says "reading the archive" meanwhile). An archive with a password is refused before it starts ("This
-archive needs a password (not supported yet)"). The bytes done are what has
+archive needs a password, which isn't supported yet"). The bytes done are what has
 come out so far: the worker thread measures the hidden folder the tool unpacks into (`.minos-tmp-…` inside the destination) about every
 500 ms, less often when the tree is so big that measuring takes long (measuring never takes more than a fifth of the time), so the window
 never walks it. When the listing cannot be read the total is unknown: the bar then only slides, and the line shows the bytes
@@ -674,8 +674,8 @@ extraction or copy and waits up to 3 s for it, and for the drive; the tool is al
 killed leaves no tool unpacking on, an archive that is being made is given up with it and removed (it has a hidden name until it is
 whole, so two that are made at once never write into one file), and the hidden folders a killed Minos left are
 removed the next time something is extracted into that folder (never those of a Minos that is at work on another computer). When it ends the status line says
-"Extracted NAME" (or "Extracted to FOLDER"), "Stopped extracting NAME", "Not unpacked: NAME" for a refusal (its reason is in
-the pop-up below; the panel's line says only "Not unpacked"), or the reason it failed, which is listed in the panel
+"Extracted NAME" (or "Extracted to FOLDER"), "Stopped extracting NAME", "Not extracted: NAME" for a refusal (its reason is in
+the pop-up below; the panel's line says only "Not extracted"), or the reason it failed, which is listed in the panel
 too (the pointer on its line shows the whole of a long one). Code: `take_out` in `src/archive.rs`, the transfer and what the
 status line says in `src/transfers.rs` (`Job::extraction`, `Extracted::said`), `start_extract` and `poll_transfer` in
 `src/main.rs`. Tests: `cargo test archive` and `cargo test transfers` in packages/minos (a made-up archive of eight files, a
@@ -709,8 +709,8 @@ afterwards would not have been checked.
 **Opening a file in an archive** (a double-click, Enter, or right-click > Open) takes it out in the same way and opens the copy.
 Each opening has a new folder of its own (`~/.cache/yggdrasil/minos-open/PID/N`), so it is always the file out of this archive
 that opens and never one of the same name out of another (YGG-534). The copy can only be read and nothing can be saved beside
-it, so a program that is asked to save offers another place; the status line says "readme.txt is a read-only copy out of a.zip:
-to keep changes, save them as a file of your own". A file that unpacks to more than 256 MB is not opened from inside the
+it, so a program that is asked to save offers another place; the status line says "readme.txt is a read-only copy from a.zip.
+To keep changes, save them as a new file". A file that unpacks to more than 256 MB is not opened from inside the
 archive (Extract is there for it). The size is the one in the archive's listing; for a .gz that is only its last four bytes, which
 can be anything, so there the guard counts what comes out. The copies of a Minos that has ended are removed the next time something is opened out of an
 archive. One that somebody changed all the same is kept: Minos writes down what it put into the folder (`N.was` beside it: the
@@ -723,7 +723,7 @@ failure and the note in amber stay). Code: `src/opening.rs`, `push_aside` in `sr
 
 **The window goes on while an archive is read** (YGG-378). An archive is listed on a thread of its own, as every folder is, and
 what is taken out of one is a transfer. For half a second nothing is said; after that the list says "Reading the archive: PATH" (for a folder on a slow drive
-"Waiting for the drive to answer: PATH") with **Cancel**, which goes back to where you were and stops that 7-Zip. The listing of
+"Waiting for the drive to respond: PATH") with **Cancel**, which goes back to where you were and stops that 7-Zip. The listing of
 the last archive is kept until its file changes, so going around in it does not run 7-Zip again. Whether `x.zip` is an archive or a
 folder of that name is asked of the disk each time, so an archive that was gone and is there again opens, and a folder that takes
 its name is a folder. Only a network or cloud drive is not asked by the window: there what its last listing found counts, and
@@ -733,16 +733,16 @@ files was there after about a second; the window was held for 0.2 seconds, once,
 ten seconds, an archive of 50,000 files, and one that was gone for a while).
 
 **When the file guard could not do the work** (YGG-515), that is a failure and not a refusal: no pop-up, and never "Heimdall
-refused it". It is a full disk or too little room on it, a folder that could not be made, a sandbox or a decompressor (xz, zstd,
+blocked it". It is a full disk or too little room on it, a folder that could not be made, a sandbox or a decompressor (xz, zstd,
 bzip2) that could not start, or an archive that cannot be read (the guard's exit 2). The reason is in plain words, without
-system error numbers or the hidden folder's name, and a want of room says what to do: "Heimdall's file guard could not unpack
-it: the disk is full. Free some space on that disk, or unpack it on one with more room". A Heimdall with HEI-102 marks these
+system error numbers or the hidden folder's name, and a want of room says what to do: "Heimdall's file guard couldn't extract
+it: the disk is full. Free up some space on that disk, or extract it to one with more room". A Heimdall with HEI-102 marks these
 answers itself (`kind` "write"); an older one calls them "other", like a damaged archive, and there Minos knows them by how
 their reason begins (`OLDER_GUARD_FAILURES`). Code: `guard_extract` and `could_not_unpack` in `src/archive.rs`.
 
 **Files not fully scanned** (YGG-515): the virus scanner has limits of its own, so a very large file is unpacked without all of
-it having been checked. The bottom bar then says so once, in amber beside "All transfers done": "1 file not fully scanned". A
-click on it opens the panel, where each of those files is listed under its archive ("Unpacked, but not fully scanned for
+it having been checked. The bottom bar then says so once, in amber beside "All transfers finished": "1 file not fully scanned". A
+click on it opens the panel, where each of those files is listed under its archive ("Extracted, but not fully scanned for
 viruses"; the pointer on a line shows where the file is). It is a note: the files are there, nothing is held back, and it goes
 when the list is cleared. A Heimdall with HEI-100 says `"scan": "partial"`, which also covers a file the scanner gave no answer
 for among others it did; with an older one Minos goes by each file's own `clamav` "not-fully-scanned". When the scanner was not
@@ -755,9 +755,9 @@ The tests of both, and of the refusals below, use what the older and the newer `
 **When Heimdall's file guard refuses an archive** (YGG-367), a pop-up in the middle of the window names the archive and the
 reason in plain words, from the fields of the guard's `extract --json` document (`kind`, `limit`, `value`, `max`, `allowable`):
 "This archive is over the 512 MB limit" (the guard's `value` is where it stopped counting, never shown as a size; when
-Minos's own listing gives the total, and it is no compressed tar, "This archive unpacks to 7.2 GB, over the 512 MB limit"),
-"One file in this archive is over the 256 MB limit" (`file-size`), "This archive unpacks to more than 100 times its own
-size", "This archive holds more than the 10000 files and folders allowed" (`entries`, for a tar and a ZIP alike). (What the
+Minos's own listing gives the total, and it is no compressed tar, "This archive extracts to 7.2 GB, which is over the 512 MB limit"),
+"One file in this archive is over the 256 MB limit" (`file-size`), "This archive extracts to more than 100 times its own
+size", "This archive has more than the 10000 files and folders allowed" (`entries`, for a tar and a ZIP alike). (What the
 guard says in its own words keeps its MiB and GiB.) Only a refusal of `kind` "bomb" with a `limit` and `allowable` true has **Allow**
 and **Don't allow**: Allow runs that one extraction again with `--allow-large` (or opens that one file, also over the 256 MB
 for opening; the guard still checks every file, and refuses
@@ -766,7 +766,7 @@ entries, has only OK from the start); before that run Minos compares the listing
 destination and says so instead of starting when it does not fit; it is never remembered, so the next archive, or this one
 another time, asks again. A name that escapes, a trick, a file the checks refused or a damaged archive (`escape`, `trick`, `scan`, `other`) show only
 the reason and **OK**. Esc is Don't allow or OK. Don't allow leaves nothing: the guard removes what it wrote and Minos its hidden
-folder, and the status line says "Not unpacked: NAME". Several refusals ask one after the other. Code: `Refusal`, `guard_extract`
+folder, and the status line says "Not extracted: NAME". Several refusals ask one after the other. Code: `Refusal`, `guard_extract`
 and `ExtractSpec::allow_large` in `src/archive.rs` (the refusal also goes into `Progress::refused`), `Extracted::refusal` in
 `src/transfers.rs`, the pop-up in `src/refused.rs`, `poll_refusals` in `src/main.rs`. Tests: `cargo test refus` in packages/minos
 (`MINOS_FILEGUARD` stands in for the guard: a bomb refusal, Allow with `--allow-large`, Don't allow, an escape without Allow).

@@ -60,26 +60,26 @@ pub(crate) struct Finder {
 /// The keys of an action that has some.
 pub(crate) fn keys(action: &str) -> &'static str {
     match action {
-        "Look at it large" => "Space",
+        "Quick look" => "Space",
         "Cut" => "Ctrl+X",
         "Copy" => "Ctrl+C",
         "Paste" => "Ctrl+V",
         "Rename" | "Rename..." => "F2",
         "Move to trash" | "Delete" => "Delete",
-        "Put in the drawer" => "Ctrl+D",
+        "Add to drawer" => "Ctrl+D",
         "Properties" => "Alt+Enter",
         "New folder" => "Ctrl+Shift+N",
         "Select all" => "Ctrl+A",
         "Search" => "Ctrl+F",
         "Go to folder..." => "Ctrl+K",
-        "Type an address" => "Ctrl+L",
+        "Type a location" => "Ctrl+L",
         "Back" => "Alt+Left",
         "Forward" => "Alt+Right",
-        "Up to the folder above" => "Alt+Up",
+        "Up one folder" => "Alt+Up",
         "Refresh" => "F5",
         "New tab" => "Ctrl+T",
         "Close tab" => "Ctrl+W",
-        "Reopen the closed tab" => "Ctrl+Shift+T",
+        "Reopen closed tab" => "Ctrl+Shift+T",
         "Next tab" => "Ctrl+Tab",
         "Previous tab" => "Ctrl+Shift+Tab",
         "Go to the other pane" => "Tab",
@@ -199,7 +199,7 @@ impl App {
                 .filter(|(name, ..)| there.insert(name.clone()))
                 .map(|(name, enabled, note)| {
                     let beside = if note.is_empty() { keys(&name).into() } else { note };
-                    let (low, tip) = (name.to_lowercase(), if enabled { "" } else { "Not for what is chosen now" });
+                    let (low, tip) = (name.to_lowercase(), if enabled { "" } else { "Not available for the current selection" });
                     Row { low, name, beside, place: String::new(), enabled, tip: tip.into(), to: None }
                 })
                 .collect();
@@ -252,7 +252,7 @@ impl App {
             if let Some(to) = &address {
                 ui.label(RichText::new(format!("Enter opens {}", to.display())).color(pal.dim));
             } else if f.fits.is_empty() {
-                let none = if f.what == What::Actions { "Nothing is called that" } else { "No folder is called that" };
+                let none = if f.what == What::Actions { "No matching actions" } else { "No matching folders" };
                 ui.label(RichText::new(none).color(pal.dim));
             }
             ui.spacing_mut().item_spacing.y = 0.0;
@@ -328,7 +328,7 @@ impl App {
                 return actions.append(&mut of_files);
             }
         } else if files(&dir) {
-            for name in ["Cut", "Copy", "Rename", "Move to trash", "Put in the drawer", "Look at it large"] {
+            for name in ["Cut", "Copy", "Rename", "Move to trash", "Add to drawer", "Quick look"] {
                 m.entry_if(false, name, "");
             }
             does(m, commandbar::enabled(Command::Paste, &facts), "Paste", Action::Paste(f));
@@ -351,15 +351,15 @@ impl App {
             let open = commandbar::enabled(Command::NewFolder, &facts);
             does(m, open, "Drawer: Move here", Action::FromDrawer(true));
             does(m, open, "Drawer: Copy here", Action::FromDrawer(false));
-            does(m, true, "Drawer: Empty it", Action::EmptyDrawer);
+            does(m, true, "Drawer: Empty", Action::EmptyDrawer);
         }
 
         does(m, true, "Go to folder...", Action::Find(What::Folders));
         does(m, true, "Search", Action::Search(f));
-        does(m, true, "Type an address", Action::EditAddress(f));
+        does(m, true, "Type a location", Action::EditAddress(f));
         does(m, t.tab.history.can_back(), "Back", Action::Back(f));
         does(m, t.tab.history.can_forward(), "Forward", Action::Forward(f));
-        does(m, true, "Up to the folder above", Action::Up(f));
+        does(m, true, "Up one folder", Action::Up(f));
         if let Some(home) = dirs::home_dir() {
             does(m, true, "Go home", Action::Go(f, home));
         }
@@ -368,7 +368,7 @@ impl App {
         let (n, at) = (pane.tabs.len(), pane.active);
         does(m, true, "New tab", Action::NewTab(f));
         does(m, n > 1 && !t.tab.pinned, "Close tab", Action::CloseTab(f, at));
-        does(m, !self.closed_tabs.is_empty(), "Reopen the closed tab", Action::ReopenTab);
+        does(m, !self.closed_tabs.is_empty(), "Reopen closed tab", Action::ReopenTab);
         does(m, n > 1, "Next tab", Action::SelectTab(f, (at + 1) % n));
         does(m, n > 1, "Previous tab", Action::SelectTab(f, (at + n - 1) % n));
         does(m, true, if t.tab.pinned { "Unpin tab" } else { "Pin tab" }, Action::PinTab(f, at));
@@ -387,17 +387,17 @@ impl App {
         let turned = Sort { descending: !pane.sort.descending, ..pane.sort };
         does(m, true, if turned.descending { "Sort descending" } else { "Sort ascending" }, Action::SetSort(f, turned));
         for g in GroupBy::ALL {
-            let name = if g == GroupBy::None { "Do not group".into() } else { format!("Group by {}", g.label().to_lowercase()) };
+            let name = if g == GroupBy::None { "Don't group".into() } else { format!("Group by {}", g.label().to_lowercase()) };
             does(m, st.group_in(&dir) != g, &name, Action::SetGroup(f, g));
         }
         for c in columns::ListColumn::CHOOSABLE {
             let word = if st.columns.shows(c) { "Hide" } else { "Show" };
-            does(m, view == ViewMode::Details, &format!("{word} the column {}", c.label()), Action::ToggleColumn(c));
+            does(m, view == ViewMode::Details, &format!("{word} the {} column", c.label()), Action::ToggleColumn(c));
         }
         let side = |on: bool, what: &str| format!("{} the {what}", if on { "Hide" } else { "Show" });
         does(m, true, &side(st.preview, "preview pane"), Action::TogglePreview);
         does(m, true, &side(!st.sidebar_hidden, "sidebar"), Action::ToggleSidebar);
-        does(m, true, if st.split { "One pane" } else { "Split pane" }, Action::ToggleSplit);
+        does(m, true, if st.split { "Single pane" } else { "Split pane" }, Action::ToggleSplit);
         does(m, true, "Full screen", Action::FullScreen);
         does(m, true, "Settings...", Action::OpenSettings);
         if Path::new(crate::EVENT_VIEWER).is_file() {

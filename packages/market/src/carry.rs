@@ -1,4 +1,4 @@
-//! "Take your apps along" (YGG-720): the apps someone installed, as a small file that another computer's Agora reads. It holds names
+//! "Take your apps with you" (YGG-720): the apps someone installed, as a small file that another computer's Agora reads. It holds names
 //! only, no settings and no files. What comes with the system is left out, and so is what was only installed because something needed
 //! it. Packages without a menu entry (tools, drivers, headers) stand in a part of their own, which the other computer does not tick by
 //! itself: they often belong to the computer they were on.
@@ -188,7 +188,7 @@ pub fn write(list: &List) -> String {
     };
     let part = |items: &[Item]| items.iter().filter_map(item).collect::<Vec<Value>>();
     let v = json!({
-        "about": "Apps installed on a computer, for Agora: History, then Open a list. It holds names only, no settings and no files.",
+        "about": "A list of installed apps for Agora. To open it, go to History > Take your apps with you > Open a list. It has only the names of the apps, not their settings or files.",
         "agora_list": VERSION,
         "saved": list.saved,
         "apps": part(&list.apps),
@@ -199,12 +199,12 @@ pub fn write(list: &List) -> String {
 
 /// Reads a list, or says why it is not one.
 pub fn read(text: &str) -> Result<List, String> {
-    let not = "This file is not a list of apps that Agora saved.";
+    let not = "This file isn't an app list from Agora.";
     let v: Value = serde_json::from_str(text).map_err(|_| not)?;
     match v.get("agora_list").and_then(Value::as_u64) {
         Some(VERSION) => {}
         Some(n) if n > VERSION => {
-            return Err("This list was saved by a newer Agora. Update this computer first, then open it again.".into())
+            return Err("This list was saved by a newer version of Agora. Update your computer, then open it again.".into())
         }
         _ => return Err(not.into()),
     }
@@ -212,7 +212,7 @@ pub fn read(text: &str) -> Result<List, String> {
         let Some(items) = v.get(key) else { return Ok(vec![]) };
         let items = items.as_array().ok_or(not)?;
         if items.len() > MOST_ITEMS {
-            return Err("This list is too long to be a computer's apps, so Agora does not use it.".into());
+            return Err("Couldn't open the list. It's too long to be a list of apps.".into());
         }
         let mut out: Vec<Item> = vec![];
         for x in items {
@@ -234,7 +234,7 @@ pub fn read(text: &str) -> Result<List, String> {
 fn source_of(x: &Value) -> Result<Source, String> {
     let odd = |what: &str| {
         let what: String = what.chars().take(40).collect();
-        format!("This list has something in it that is not the name of an app ({what:?}), so Agora does not use it.")
+        format!("Couldn't open the list. It has something in it that isn't the name of an app: {what:?}")
     };
     let name = |v: &Value| match v.as_str() {
         Some(s) if catalog::plain(s) && s.len() <= 200 => Ok(s.to_string()),
@@ -256,14 +256,14 @@ fn source_of(x: &Value) -> Result<Source, String> {
 
 /// Reads the list in `path`: a plain file, and no more of it than a list can be.
 pub fn open(path: &Path) -> Result<List, String> {
-    let failed = |e: std::io::Error| format!("The file could not be read: {e}");
+    let failed = |e: std::io::Error| format!("Couldn't read the file: {e}");
     if !std::fs::metadata(path).map_err(failed)?.is_file() {
-        return Err("This is not a file.".into());
+        return Err("This isn't a file.".into());
     }
     let mut text = String::new();
     let file = std::fs::File::open(path).map_err(failed)?;
     if file.take(MOST_BYTES + 1).read_to_string(&mut text).is_err() || text.len() as u64 > MOST_BYTES {
-        return Err("This file is not a list of apps that Agora saved.".into());
+        return Err("This file isn't an app list from Agora.".into());
     }
     read(&text)
 }
@@ -367,7 +367,7 @@ pub fn judge(list: &List, own: &[Entry], installed: &Installed, known: &Known) -
             State::Here
         } else {
             match &source {
-                Source::Pacman(p) if in_repositories(p) == Some(false) => gone("not in this computer's repositories"),
+                Source::Pacman(p) if in_repositories(p) == Some(false) => gone("not in your computer's repositories"),
                 Source::Aur(p) if p.iter().any(|x| known.own_builds.contains(x)) => gone("part of the system, not from the AUR"),
                 Source::Aur(p) if known.aur.as_ref().is_some_and(|a| !p.iter().all(|x| a.contains(x))) => gone("no longer in the AUR"),
                 Source::Flatpak(id) if known.flathub.as_ref().is_some_and(|f| !f.contains_key(id)) => gone("no longer on Flathub"),
@@ -488,7 +488,7 @@ pub fn size_words(bytes: u64) -> String {
 /// The desktop's file window (the FileChooser portal): Ok(None) when nothing was chosen. `save`: the name offered for a new file.
 pub fn choose(title: &str, save: Option<&str>) -> Result<Option<PathBuf>, String> {
     use zbus::zvariant::{OwnedValue, Value};
-    let unreachable = |_| "The desktop's file window could not be opened.".to_string();
+    let unreachable = |_| "Couldn't open the file window.".to_string();
     let conn = zbus::blocking::Connection::session().map_err(unreachable)?;
     let token = format!("agora_list_{}", std::process::id());
     let sender = conn.unique_name().ok_or("No name on the session bus.")?.trim_start_matches(':').replace('.', "_");
@@ -498,7 +498,7 @@ pub fn choose(title: &str, save: Option<&str>) -> Result<Option<PathBuf>, String
     let mut answers = proxy.receive_signal("Response").map_err(unreachable)?;
     let mut opts: HashMap<&str, Value> = HashMap::new();
     opts.insert("handle_token", Value::from(token.as_str()));
-    opts.insert("filters", Value::from(vec![("Lists of apps", vec![(0u32, "*.json")])]));
+    opts.insert("filters", Value::from(vec![("App lists", vec![(0u32, "*.json")])]));
     if let Some(name) = save {
         opts.insert("current_name", Value::from(name));
     }

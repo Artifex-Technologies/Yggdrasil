@@ -113,17 +113,17 @@ pub fn launch(a: &AppInfo) -> Result<(), String> {
             return Ok(());
         }
     }
-    let st = Command::new("gio").arg("launch").arg(&a.desktop).status().map_err(|e| format!("could not start it: {e}"))?;
+    let st = Command::new("gio").arg("launch").arg(&a.desktop).status().map_err(|e| format!("Couldn't open the app: {e}"))?;
     if st.success() {
         Ok(())
     } else {
-        Err("could not start it".into())
+        Err("Couldn't open the app".into())
     }
 }
 
 /// Changes an app's network rule with the launcher's network command (asks for the password).
 pub fn set_network(id: &str, mode: NetMode) -> Result<(), String> {
-    let net = rules().and_then(|r| r.path("network")).ok_or("there are no network rules on this system")?;
+    let net = rules().and_then(|r| r.path("network")).ok_or("Network rules aren't available on this system")?;
     if let Some(slice) = slice_name(id) {
         let _ = Command::new("systemctl").args(["--user", "start", &slice]).status();
     }
@@ -281,7 +281,7 @@ pub fn load_policy(id: &str) -> AppPolicy {
 }
 
 pub fn save_policy(id: &str, p: &AppPolicy) -> Result<(), String> {
-    save_policy_in(&rules().and_then(|r| r.path("settings")).ok_or("there is no sandbox on this system")?, id, p)
+    save_policy_in(&rules().and_then(|r| r.path("settings")).ok_or("The sandbox isn't available on this system")?, id, p)
 }
 
 fn load_policy_in(dir: &Path, id: &str) -> AppPolicy {

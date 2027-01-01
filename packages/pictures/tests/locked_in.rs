@@ -85,13 +85,13 @@ fn what_cannot_be_read_says_why() {
         std::fs::write(d.join(name), data).unwrap();
         read(&d.join(name)).err().unwrap_or_else(|| panic!("{name}"))
     };
-    assert_eq!(at("a.png", b"hello"), "this kind of picture is not known here");
-    assert_eq!(at("empty.png", b""), "this kind of picture is not known here");
+    assert_eq!(at("a.png", b"hello"), "this picture format isn't supported");
+    assert_eq!(at("empty.png", b""), "this picture format isn't supported");
     let mut png = vec![];
     image::DynamicImage::new_rgb8(300, 300).write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png).unwrap();
     assert!(!at("half.png", &png[..png.len() / 2]).is_empty());
-    assert_eq!(read(&d.join("none.png")).err().unwrap(), "it is not there any more");
-    assert_eq!(read(&d).err().unwrap(), "it is no file");
+    assert_eq!(read(&d.join("none.png")).err().unwrap(), "it's no longer there");
+    assert_eq!(read(&d).err().unwrap(), "it isn't a file");
     let stopped = reader::read(Path::new(EXE), &d.join("half.png"), &AtomicBool::new(true));
     assert!(stopped.is_err());
     std::fs::remove_dir_all(&d).unwrap();

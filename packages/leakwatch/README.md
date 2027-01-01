@@ -28,7 +28,7 @@ A program is followed once it uses 20 MB (8 MB for buffers left with the composi
 Hourly lows ignore short peaks: a game loading a level, or a build, comes back down and is not a leak. A program that is
 restarted starts a fresh history.
 
-A suspect gets one notification ("Memory keeps growing: …" or "… is not giving back its images"), then none for the same
+A suspect gets one notification ("… keeps using more memory" or "… isn't freeing memory used by its images"), then none for the same
 program for a day. The leak watch never stops or restarts anything.
 
 ## Commands

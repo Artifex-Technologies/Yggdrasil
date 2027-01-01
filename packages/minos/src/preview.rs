@@ -241,7 +241,7 @@ fn fmt_duration(d: Duration) -> String {
 
 fn audio(p: &Path, details: &mut Vec<(String, String)>, max_px: u32) -> Body {
     use lofty::prelude::*;
-    let Ok(tagged) = lofty::read_from_path(p) else { return Body::Message("Could not read audio tags".into()) };
+    let Ok(tagged) = lofty::read_from_path(p) else { return Body::Message("Couldn't read the audio tags".into()) };
     let props = tagged.properties();
     if props.duration().as_secs() > 0 {
         details.push(("Duration".into(), fmt_duration(props.duration())));
@@ -324,7 +324,7 @@ pub fn build(path: &Path, max_px: u32, stop: &Progress) -> PreviewData {
                         }
                         Body::Image { width: sw, height: sh, rgba: px }
                     }
-                    Err(e) => Body::Message(format!("Cannot decode image: {e}")),
+                    Err(e) => Body::Message(format!("Can't show this image: {e}")),
                 }
             }
         }
@@ -337,7 +337,7 @@ pub fn build(path: &Path, max_px: u32, stop: &Progress) -> PreviewData {
                     None => Body::Message("Binary file".into()),
                 }
             }
-            Err(e) => Body::Message(format!("Cannot read: {e}")),
+            Err(e) => Body::Message(format!("Can't read this file: {e}")),
         },
         Kind::Audio => audio(path, &mut details, max_px),
         // a PDF's page and a video's frame are drawn by poppler and ffmpeg(thumbnailer): without them the preview has the
@@ -352,7 +352,7 @@ pub fn build(path: &Path, max_px: u32, stop: &Progress) -> PreviewData {
                 let out = stem.with_extension("png");
                 let r = if ok { decode_scaled(ImageSource::Path(&out), max_px).ok().map(|(_, _, w, h, px, _)| (w, h, px)) } else { None };
                 let _ = std::fs::remove_file(&out);
-                image_body(r, "Could not render the first page")
+                image_body(r, "Couldn't show the first page")
             } else {
                 Body::None
             }
@@ -372,7 +372,7 @@ pub fn build(path: &Path, max_px: u32, stop: &Progress) -> PreviewData {
             };
             let r = if ok { decode_scaled(ImageSource::Path(&out), max_px).ok().map(|(_, _, w, h, px, _)| (w, h, px)) } else { None };
             let _ = std::fs::remove_file(&out);
-            image_body(r, "Could not read a frame")
+            image_body(r, "Couldn't get a frame from the video")
         }
         Kind::Archive => return build_archive(path, &title, stop),
         Kind::Folder => {
@@ -406,14 +406,14 @@ fn build_archive(arc: &Path, title: &str, stop: &Progress) -> PreviewData {
     let mut details = common_details(arc, meta.as_ref(), &label);
     let subtitle = meta.as_ref().map(|m| format!("{label} \u{2022} {}", listing::human_size(m.len()))).unwrap_or_else(|| label.clone());
     if archive::long_to_list(arc) {
-        let body = Body::Message("Open it to see what is in it: this one has to be unpacked for that".into());
+        let body = Body::Message("Open it to see what's inside. This type has to be extracted first".into());
         return PreviewData { title: title.to_string(), subtitle, details, body };
     }
     let body = match archive::list_until(arc, stop) {
         Ok(list) => {
             let files = list.iter().filter(|e| !e.is_dir).count();
             let total: u64 = list.iter().filter(|e| !e.is_dir).map(|e| e.size).sum();
-            details.push(("Contains".into(), format!("{files} files, {} unpacked", listing::human_size(total))));
+            details.push(("Contains".into(), format!("{files} files, {} extracted", listing::human_size(total))));
             let tops = archive::top_level_names(&list);
             let mut lines: Vec<String> = tops.iter().take(14).cloned().collect();
             if tops.len() > 14 {
@@ -465,7 +465,7 @@ pub fn summarize(paths: &[PathBuf]) -> PreviewData {
         subtitle: format!("{dirs} folders, {files} files"),
         details: vec![
             ("Total size".into(), listing::human_size(bytes)),
-            ("Folders not counted".into(), "sizes of folders are not added".into()),
+            ("Folders not counted".into(), "folder sizes aren't included".into()),
         ],
         body: Body::None,
     }
@@ -573,12 +573,12 @@ mod tests {
         let pdf = build(&d.join("a.pdf"), 64);
         match tool_exists("pdftoppm") {
             false => assert_eq!(pdf.body, Body::None),
-            true => assert_eq!(pdf.body, Body::Message("Could not render the first page".into())),
+            true => assert_eq!(pdf.body, Body::Message("Couldn't show the first page".into())),
         }
         let video = build(&d.join("a.mp4"), 64);
         match tool_exists("ffmpegthumbnailer") || tool_exists("ffmpeg") {
             false => assert_eq!(video.body, Body::None),
-            true => assert_eq!(video.body, Body::Message("Could not read a frame".into())),
+            true => assert_eq!(video.body, Body::Message("Couldn't get a frame from the video".into())),
         }
         assert!(!pdf.title.is_empty() && !video.title.is_empty());
     }

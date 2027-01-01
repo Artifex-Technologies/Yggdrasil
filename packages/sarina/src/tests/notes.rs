@@ -22,7 +22,7 @@ fn the_notes_show_only_when_the_host_has_them() {
     let mut app = offline(&ctx, &[proto::OP_MEMORY]);
     app.view = View::Memory;
     let got = names(&ctx, &mut app);
-    assert!(!got.contains("Map") && got.contains("Nothing is waiting for review."), "{got:?}");
+    assert!(!got.contains("Map") && got.contains("Nothing to review."), "{got:?}");
     assert!(app.model.take_outbox().is_empty(), "nothing is asked for that is not offered");
     let mut app = offline(&ctx, &[proto::OP_NOTES, proto::OP_NOTE]);
     assert!(names(&ctx, &mut app).contains("Memory"));
@@ -86,7 +86,7 @@ fn a_star_is_opened_with_a_click_and_the_keys_turn_the_tree() {
     run(&ctx, &mut app, vec![], Some(1.0e4), true);
     let out = run(&ctx, &mut app, vec![], Some(1.0e4 + 1.0), true);
     let map = labels(&out).into_iter().find(|l| l.starts_with("Map of ")).expect("the map says what it is");
-    assert_eq!(map, format!("Map of {} notes in 8 folders. The list shows the same.", app.model.vault.notes.len()));
+    assert_eq!(map, format!("Map of {} notes in 8 folders. The list shows the same notes.", app.model.vault.notes.len()));
     let (path, at) = app.notes.seen("Garden plan").unwrap();
     click(&ctx, &mut app, at, 1.0e4 + 2.0);
     assert_eq!(app.model.vault.open.as_ref().map(|o| o.path.as_str()), Some(path.as_str()));
@@ -236,7 +236,7 @@ fn change(ctx: &egui::Context, app: &mut App, path: &str, words: &str) {
     open(ctx, app, path);
     press(ctx, app, "Edit the note");
     let out = frame(ctx, app);
-    click(ctx, app, centre_of(&out, "Text of the note"), ctx.input(|i| i.time) + 1.0);
+    click(ctx, app, centre_of(&out, "Note text"), ctx.input(|i| i.time) + 1.0);
     frame_with(ctx, app, vec![egui::Event::Text(words.into())]);
     assert!(app.model.vault.unsaved(), "{:?}", app.model.vault.draft);
 }
@@ -288,7 +288,7 @@ fn a_note_is_changed_and_saved() {
     app.model.vault.draft.as_mut().unwrap().text = " ".into();
     press(&ctx, &mut app, "Save");
     until(&ctx, &mut app, "the refusal", |app| app.model.vault.draft.as_ref().unwrap().failed.is_some());
-    assert!(names(&ctx, &mut app).contains("Not saved: the note would be empty"));
+    assert!(names(&ctx, &mut app).contains("Couldn't save the note: the note would be empty"));
     press(&ctx, &mut app, "Cancel");
     press(&ctx, &mut app, "Discard changes");
     until(&ctx, &mut app, "the end of it", |app| app.model.vault.draft.is_none());
@@ -358,20 +358,20 @@ fn a_note_changed_by_sarina_meanwhile_is_asked_about() {
     s.change_note("Talks/Chess.md", Some("# Chess\n\nHers."));
     until(&ctx, &mut app, "her text", |app| app.model.vault.meanwhile());
     let got = names(&ctx, &mut app);
-    assert!(got.contains("The note was changed meanwhile, most likely by Sarina."), "{got:?}");
+    assert!(got.contains("This note was changed while you were editing it, most likely by Sarina."), "{got:?}");
     frame_with(&ctx, &mut app, ctrl_s());
     assert!(!app.model.vault.draft.as_ref().unwrap().saving, "Ctrl+S does not go over it");
-    let out = press(&ctx, &mut app, "Show the new text");
+    let out = press(&ctx, &mut app, "Show the new version");
     assert!(labels(&out).iter().any(|l| l.contains("Hers.")), "{:?}", labels(&out));
-    press(&ctx, &mut app, "Show my text");
-    press(&ctx, &mut app, "Save mine over it");
+    press(&ctx, &mut app, "Show my version");
+    press(&ctx, &mut app, "Replace with my version");
     until(&ctx, &mut app, "the note saved", |app| app.model.vault.draft.is_none());
     assert_eq!(app.model.vault.shown().unwrap().text, mine);
     // the other way round
     change(&ctx, &mut app, "Talks/Chess.md", "again");
     s.change_note("Talks/Chess.md", Some("# Chess\n\nHers."));
     until(&ctx, &mut app, "her text", |app| app.model.vault.meanwhile());
-    press(&ctx, &mut app, "Take the new text");
+    press(&ctx, &mut app, "Use the new version");
     press(&ctx, &mut app, "Discard changes");
     until(&ctx, &mut app, "the end of it", |app| app.model.vault.draft.is_none());
     assert_eq!(app.model.vault.shown().unwrap().text, "# Chess\n\nHers.");

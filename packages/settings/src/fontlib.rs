@@ -147,8 +147,8 @@ impl Verdict {
     pub fn words(&self) -> String {
         let mut w = self.reasons.clone();
         match self.clamav.as_str() {
-            "unavailable" => w.push("the virus scanner (ClamAV) is not available".into()),
-            "not-fully-scanned" => w.push("the virus scanner could not read all of it".into()),
+            "unavailable" => w.push("the virus scanner (ClamAV) isn't available".into()),
+            "not-fully-scanned" => w.push("the virus scanner couldn't read all of it".into()),
             c if c.starts_with("infected:") => w.push(format!("ClamAV found {}", &c["infected:".len()..])),
             _ => {}
         }
@@ -179,8 +179,8 @@ pub fn guard_ready(prog: &str) -> Result<(), GuardMissing> {
 
 /// `scan --json`'s answer: a verdict per path, in the order asked; Err when it is not that.
 pub fn parse_scan(text: &str, asked: &[PathBuf]) -> Result<Vec<Verdict>, String> {
-    let v: serde_json::Value = serde_json::from_str(text.trim()).map_err(|_| "the file guard's answer is not JSON".to_string())?;
-    let files = v["files"].as_array().ok_or("the file guard named no files")?;
+    let v: serde_json::Value = serde_json::from_str(text.trim()).map_err(|_| "the file guard's response couldn't be read".to_string())?;
+    let files = v["files"].as_array().ok_or("the file guard didn't list any files")?;
     asked
         .iter()
         .map(|p| {
@@ -188,7 +188,7 @@ pub fn parse_scan(text: &str, asked: &[PathBuf]) -> Result<Vec<Verdict>, String>
                 .iter()
                 .find(|f| f["path"].as_str() == Some(&*p.to_string_lossy()))
                 .and_then(Verdict::from_json)
-                .ok_or_else(|| format!("the file guard said nothing about {}", p.display()))
+                .ok_or_else(|| format!("the file guard didn't report on {}", p.display()))
         })
         .collect()
 }
@@ -203,7 +203,7 @@ pub fn scan(prog: &str, files: &[PathBuf]) -> Result<Vec<Verdict>, String> {
         .args(files)
         .stdin(Stdio::null())
         .output()
-        .map_err(|e| format!("the file guard did not start: {e}"))?;
+        .map_err(|e| format!("the file guard didn't start: {e}"))?;
     match out.status.code() {
         Some(0 | 1) => parse_scan(&String::from_utf8_lossy(&out.stdout), files),
         _ => Err(format!("the file guard failed: {}", String::from_utf8_lossy(&out.stderr).trim())),
@@ -223,7 +223,7 @@ pub struct Unpacked {
 
 /// `extract --json`'s answer. Every file it wrote must be inside `outdir`.
 pub fn parse_extract(text: &str, outdir: &Path) -> Result<Unpacked, String> {
-    let v: serde_json::Value = serde_json::from_str(text.trim()).map_err(|_| "the file guard's answer is not JSON".to_string())?;
+    let v: serde_json::Value = serde_json::from_str(text.trim()).map_err(|_| "the file guard's response couldn't be read".to_string())?;
     let mut u = Unpacked { refused: v["refused"].as_str().map(str::to_string), ..Default::default() };
     for f in v["files"].as_array().map(Vec::as_slice).unwrap_or(&[]) {
         let name = f["name"].as_str().unwrap_or("").to_string();
@@ -249,7 +249,7 @@ pub fn extract(prog: &str, archive: &Path, outdir: &Path) -> Result<Unpacked, St
         .arg(outdir)
         .stdin(Stdio::null())
         .output()
-        .map_err(|e| format!("the file guard did not start: {e}"))?;
+        .map_err(|e| format!("the file guard didn't start: {e}"))?;
     let said = parse_extract(&String::from_utf8_lossy(&out.stdout), outdir);
     match out.status.code() {
         Some(0 | 1) => said,
@@ -332,7 +332,7 @@ pub fn validate(path: &Path) -> Result<String, String> {
         "ttf" | "otf" | "ttc" => check_font(&bytes),
         "woff2" => {
             check_woff2_header(&bytes)?;
-            fc_scan_family(path).ok_or_else(|| "fontconfig cannot read it as a font".into())
+            fc_scan_family(path).ok_or_else(|| "fontconfig can't read it as a font".into())
         }
         _ => Err("not a font file (.ttf, .otf, .ttc, .woff2 or a .zip of them)".into()),
     }
@@ -426,9 +426,11 @@ fn copy_in(src: &Path, stage: &Path, n: usize) -> Result<PathBuf, String> {
 /// installed here. Without a guard that can check, nothing is taken at all.
 pub fn bring_in(prog: &str, sources: &[PathBuf], stage: &Path) -> Result<Vec<Incoming>, String> {
     guard_ready(prog).map_err(|m| match m {
-        GuardMissing::Absent => "Adding fonts needs Heimdall's file guard (heimdall-fileguard), which checks every file first.".to_string(),
+        GuardMissing::Absent => {
+            "To add fonts, you need Heimdall's file guard (heimdall-fileguard), which checks every file first.".to_string()
+        }
         GuardMissing::TooOld => {
-            "Adding fonts needs a newer Heimdall privacy package: its file guard cannot check fonts yet. Nothing was added.".to_string()
+            "To add fonts, you need a newer Heimdall privacy package. Its file guard can't check fonts yet. Nothing was added.".to_string()
         }
     })?;
     let mut out = vec![];
@@ -531,7 +533,7 @@ pub fn install(inc: &Incoming, dir: &Path) -> Result<PathBuf, String> {
             }
         }
     }
-    Err("too many fonts of that name".into())
+    Err("there are too many fonts with that name".into())
 }
 
 /// Removes a family you added: only files inside your fonts folder (none through a link), then fontconfig is told.
@@ -543,7 +545,7 @@ pub fn remove(f: &Family, dir: &Path) -> Result<(), String> {
     for file in &f.files {
         let real = std::fs::canonicalize(file).map_err(|e| e.to_string())?;
         if !real.starts_with(&dir) || std::fs::symlink_metadata(file).map(|m| !m.is_file()).unwrap_or(true) {
-            return Err(format!("{} is not one of your font files", file.display()));
+            return Err(format!("{} isn't one of your font files", file.display()));
         }
     }
     for file in &f.files {

@@ -12,7 +12,7 @@
 # selected (the language, the layout and fonts, the hidden network's security, the keyboard's arrangement and layout, the time
 # zone, the disk, the way to install, the partition, the browser, the optional part); and that a greyed-out Next (or Install)
 # says why in its description. The install under way (Installing, Done, a failure), the question when the window is closed
-# meanwhile and the second window's offer are walked the same way (YGG-307), without a step where there is none. On a disk that holds Windows "Install beside Windows" is a way to install, what it does its
+# meanwhile and the second window's offer are walked the same way (YGG-307), without a step where there is none. On a disk that holds Windows "Install alongside Windows" is a way to install, what it does its
 # description; with too little free space beside Windows (the `-full` pages) the note on making room in Windows first is on
 # the page. Then a reader's clicks: Firefox on the Browsers page becomes checked, and Erase the disk on the Disk page becomes
 # checked and lets Next go on, and Show it in the second window answers.
@@ -230,13 +230,13 @@ for p in welcome:1 appearance:2 network:3 network-hidden:3 error-network-passwor
             check "$page: its password field" has "$t" ' +password text "Password" actions=.*'
             check "$page: the security chosen, checked" has "$t" ' +radio button "WPA/WPA2/WPA3 Personal" \[checked\] actions=click'
             check "$page: the other security, not checked" has "$t" ' +radio button "None" actions=click'
-            check "$page: the real address, ticked" has "$t" " +check box \"Use this computer's real address .*\" \[checked\] actions=click"
+            check "$page: the real address, ticked" has "$t" " +check box \"Use your computer's real address .*\" \[checked\] actions=click"
             ;;
         error-network-password-refused)
             check "$page: the password field, still open, what is wrong with it its description" \
-                has "$t" ' +password text "Password for “Example-5G”" - The password was not accepted\. Nothing was saved; check it and try again\. actions=.*'
+                has "$t" ' +password text "Password for “Example-5G”" - The password wasn't accepted\. Nothing was saved\. Check it and try again\. actions=.*'
             check "$page: and on the page, under the field" \
-                has "$t" ' +label "The password was not accepted\. Nothing was saved; check it and try again\."'
+                has "$t" ' +label "The password wasn't accepted\. Nothing was saved\. Check it and try again\."'
             # a hidden network: its name is asked for once it was left empty, not as the form opens
             walk --press "Hidden network…" 2>> "$W/walk.log"
             walk_until "$W/hidden2.tree" ' +entry "Network name" .*'
@@ -244,13 +244,13 @@ for p in welcome:1 appearance:2 network:3 network-hidden:3 error-network-passwor
             ctl key Tab > /dev/null
             walk_until "$W/hidden2.tree" ' +entry "Network name" - .*'
             check "$page: its name left empty, what it needs its description" \
-                has "$W/hidden2.tree" " +entry \"Network name\" - Type the network's name actions=.*"
+                has "$W/hidden2.tree" " +entry \"Network name\" - Enter the network's name actions=.*"
             ;;
         error-network-password-short)
             check "$page: the password field, still open, why it cannot be one its description" \
-                has "$t" ' +password text "Password for “Example-5G”" - This password is too short: a Wi-Fi password has at least 8 characters\. actions=.*'
+                has "$t" ' +password text "Password for “Example-5G”" - This password is too short\. Wi-Fi passwords have at least 8 characters\. actions=.*'
             check "$page: and on the page, under the field" \
-                has "$t" ' +label "This password is too short: a Wi-Fi password has at least 8 characters\."'
+                has "$t" ' +label "This password is too short\. Wi-Fi passwords have at least 8 characters\."'
             ;;
         keyboard)
             check "$page: the arrangement chosen, checked" has "$t" ' +radio button "QWERTY" - Most keyboards \[checked\] actions=click'
@@ -282,13 +282,13 @@ for p in welcome:1 appearance:2 network:3 network-hidden:3 error-network-passwor
                 has "$t" ' +radio button "Sample NVMe 1TB, 932 GB" - /dev/nvme0n1 · NVMe · Windows \(NTFS 400 GB\), Recovery, EFI \[checked\] actions=click'
             check "$page: the other disk, not checked" has "$t" ' +radio button "Sample SSD 512GB, 477 GB" - /dev/sda · SATA · empty actions=click'
             check "$page: the ways to install, none chosen yet, beside Windows first, what it does its description" \
-                has "$t" ' +radio button "Install beside Windows" - .* goes into the 530 GB of free space after Windows; Windows and its files are kept actions=click'
+                has "$t" ' +radio button "Install alongside Windows" - .* uses the 530 GB of free space after Windows\. Windows and its files are kept actions=click'
             check "$page: and" has "$t" ' +radio button "Erase the disk" - .* actions=click'
             check "$page: and" has "$t" ' +radio button "Choose partitions" - .* actions=click'
             check "$page: the encryption password fields, named" has "$t" ' +password text "Encryption password" actions=.*'
-            check "$page: and" has "$t" ' +password text "Encryption password, the same again" actions=.*'
+            check "$page: and" has "$t" ' +password text "Confirm encryption password" actions=.*'
             check "$page: Next says why it waits" \
-                has "$t" ' +button "Next" - Choose how: beside Windows, erase the disk, or choose partitions \[disabled\] actions=click'
+                has "$t" ' +button "Next" - Choose how to install: alongside Windows, erase the disk, or choose partitions \[disabled\] actions=click'
             ;;
         disk-manual)
             check "$page: the disk chosen, checked" has "$t" ' +radio button "Sample NVMe 1TB, 932 GB" - .* \[checked\] actions=click'
@@ -296,7 +296,7 @@ for p in welcome:1 appearance:2 network:3 network-hidden:3 error-network-passwor
             check "$page: the partitions, a list" has "$t" ' +list box "Partitions"'
             check "$page: a partition, named, what is on it the description" \
                 has "$t" ' +list item "/dev/nvme0n1p3, 400 GB" - Windows \(NTFS\) actions=click'
-            check "$page: the partition chosen, selected" has "$t" ' +list item "New partition, [0-9]+ GB" - made when installing, as /, formatted \[selected\] actions=click'
+            check "$page: the partition chosen, selected" has "$t" ' +list item "New partition, [0-9]+ GB" - created during installation, as /, formatted \[selected\] actions=click'
             check "$page: the bar over the list, a picture with its pieces in words" \
                 has "$t" ' +image "The disk from start to end" - /dev/nvme0n1p1, .*; /dev/nvme0n1p3, Windows \(NTFS\), 400 GB; .*new partition, [0-9]+ GB.*'
             check "$page: its use, a combo box named after its label" has "$t" ' +combo box "Use as"( - .*)? actions=.*'
@@ -305,54 +305,54 @@ for p in welcome:1 appearance:2 network:3 network-hidden:3 error-network-passwor
         disk-erase)
             check "$page: the question, a dialog named after it" has "$t" ' +dialog "Erase Sample NVMe 1TB \(932 GB\) and start copying\?"'
             check "$page: the way to install chosen, checked" has "$t" ' +radio button "Erase the disk" - .* \[checked\] actions=click'
-            check "$page: no note on the battery" lacks "$t" ' +label "This computer is running on its battery\..*"'
+            check "$page: no note on the battery" lacks "$t" ' +label "Your computer is running on battery power\..*"'
             ;;
         disk-erase-battery)
             check "$page: the question, a dialog named after it" has "$t" ' +dialog "Erase Sample NVMe 1TB \(932 GB\) and start copying\?"'
-            check "$page: the note to plug in the charger, in it" has "$t" ' +label "This computer is running on its battery\. Plug in the charger .*"'
+            check "$page: the note to plug in the charger, in it" has "$t" ' +label "Your computer is running on battery power\. Plug in the charger .*"'
             check "$page: its button does not wait on it" has "$t" ' +button "Erase and start copying" actions=click'
             ;;
         disk-beside)
             check "$page: the way to install chosen, checked" \
-                has "$t" ' +radio button "Install beside Windows" - .* goes into the 530 GB of free space after Windows; Windows and its files are kept \[checked\] actions=click'
+                has "$t" ' +radio button "Install alongside Windows" - .* uses the 530 GB of free space after Windows\. Windows and its files are kept \[checked\] actions=click'
             check "$page: what it does and where the boot menu goes, said on the page" \
-                has "$t" " +label \".* goes into the 530 GB of free space after Windows; Windows and its files are kept\. Its boot menu goes onto Windows' EFI partition \(/dev/nvme0n1p1\) .*\""
+                has "$t" " +label \".* uses the 530 GB of free space after Windows\. Windows and its files are kept\. Its boot menu goes on Windows' EFI partition \(/dev/nvme0n1p1\) .*\""
             check "$page: no note on making room" lacks "$t" ' +label "Make room in Windows first\. .*"'
             check "$page: Next goes on" has "$t" ' +button "Next" actions=click'
             ;;
         disk-beside-full)
             check "$page: the way to install chosen, checked, why it cannot yet its description" \
-                has "$t" ' +radio button "Install beside Windows" - Needs [0-9]+ GB of free space; the largest on this disk is 5\.0 GB \[checked\] actions=click'
+                has "$t" ' +radio button "Install alongside Windows" - Needs [0-9]+ GB of free space in one piece\. The largest on this disk is 5\.0 GB \[checked\] actions=click'
             check "$page: how to make room in Windows first, on the page" \
-                has "$t" ' +label "Make room in Windows first\. .*Fast Startup.*powercfg /h off.*Disk Management, right-click C:, choose Shrink Volume and enter at least [0-9]+ MB\..*"'
+                has "$t" ' +label "Make room in Windows first\. .*Fast Startup.*powercfg /h off.*Disk Management, right-click C:, choose Shrink Volume, and enter at least [0-9]+ MB\..*"'
             check "$page: Next says why it waits" \
-                has "$t" ' +button "Next" - Installing beside Windows needs [0-9]+ GB of free space: make room in Windows first \[disabled\] actions=click'
+                has "$t" ' +button "Next" - Installing alongside Windows needs [0-9]+ GB of free space\. Make room in Windows first \[disabled\] actions=click'
             ;;
         disk-beside-shrink)
             check "$page: the way to install chosen, checked, Windows shrunk its description" \
-                has "$t" " +radio button \"Install beside Windows\" - Windows' C: shrinks from 925 GB to 600 GB, .* goes into the 325 GB made; Windows checks its disk at its next start \\[checked\\] actions=click"
+                has "$t" " +radio button \"Install alongside Windows\" - Windows' C: drive shrinks from 925 GB to 600 GB, .* uses the 325 GB this frees up, and Windows checks its disk the next time it starts \\[checked\\] actions=click"
             check "$page: the same in a field beside it" \
-                has "$t" " +spin button \"Space for [^\"]+\" - Windows' C: shrinks from 925 GB to 600 GB, .* value=325 range=30\\.\\.725( actions=.*)?"
+                has "$t" " +spin button \"Space for [^\"]+\" - Windows' C: drive shrinks from 925 GB to 600 GB, .* value=325 range=30\\.\\.725( actions=.*)?"
             check "$page: the room for the new system, a slider named, its value and range, what it does its description" \
-                has "$t" " +slider \"Space for [^\"]+\" - Windows' C: shrinks from 925 GB to 600 GB, .* goes into the 325 GB made; Windows checks its disk at its next start value=325 range=30\\.\\.725( actions=.*)?"
+                has "$t" " +slider \"Space for [^\"]+\" - Windows' C: drive shrinks from 925 GB to 600 GB, .* uses the 325 GB this frees up, and Windows checks its disk the next time it starts value=325 range=30\\.\\.725( actions=.*)?"
             check "$page: what is shrunk and why, said on the page" \
-                has "$t" " +label \"There is not enough free space beside Windows, so Windows' C: \\(/dev/nvme0n1p3, 925 GB, 180 GB of it used\\) is shrunk to make room\\..*\""
+                has "$t" " +label \"There isn't enough free space next to Windows, so Windows' C: drive \\(/dev/nvme0n1p3, 925 GB, 180 GB used\\) is shrunk to make room\\..*\""
             check "$page: no note on making room" lacks "$t" ' +label "Make room in Windows first\. .*"'
             check "$page: Next goes on" has "$t" ' +button "Next" actions=click'
             ;;
         disk-beside-shrink-ask)
-            check "$page: the question, a dialog named after it" has "$t" ' +dialog "Shrink Windows and install beside it on Sample NVMe 1TB \(932 GB\)\?"'
-            check "$page: what it does, in it" has "$t" " +label \"Windows' C: shrinks from 925 GB to 600 GB, .* goes into the 325 GB made; Windows checks its disk at its next start\\. Windows' partition is checked again and shrunk now .*\""
+            check "$page: the question, a dialog named after it" has "$t" ' +dialog "Shrink Windows and install alongside it on Sample NVMe 1TB \(932 GB\)\?"'
+            check "$page: what it does, in it" has "$t" " +label \"Windows' C: drive shrinks from 925 GB to 600 GB, .* uses the 325 GB this frees up, and Windows checks its disk the next time it starts\\. Windows' partition is checked again and shrunk now\\. .*\""
             check "$page: its button says Windows is shrunk" has "$t" ' +button "Shrink Windows and start copying" actions=click'
             ;;
         disk-beside-refused)
             check "$page: the way to install chosen, checked, why Windows cannot be shrunk its description" \
-                has "$t" " +radio button \"Install beside Windows\" - Needs [0-9]+ GB of free space; the largest on this disk is 5\.0 GB\\. Windows' C: cannot be shrunk now: Windows is hibernated or was shut down with Fast Startup on, .*powercfg /h off.* \\[checked\\] actions=click"
+                has "$t" " +radio button \"Install alongside Windows\" - Needs [0-9]+ GB of free space in one piece\. The largest on this disk is 5\.0 GB\\. Can't shrink Windows' C: drive right now: Windows is hibernated or was shut down with Fast Startup on, .*powercfg /h off.* \\[checked\\] actions=click"
             check "$page: the reason above how to make room in Windows, its Fast Startup steps once, on the page" \
-                has "$t" " +label \"Windows' C: cannot be shrunk now: Windows is hibernated .*powercfg /h off.*\\. Or make room in Windows yourself\\. .*After those steps, open Disk Management, right-click C:, choose Shrink Volume.*\""
+                has "$t" " +label \"Can't shrink Windows' C: drive right now: Windows is hibernated .*powercfg /h off.*\\. You can also make room in Windows yourself\\. .*After those steps, open Disk Management, right-click C:, choose Shrink Volume.*\""
             check "$page: no slider" lacks "$t" ' +slider .*'
             check "$page: Next says why it waits" \
-                has "$t" ' +button "Next" - Installing beside Windows needs [0-9]+ GB of free space: make room in Windows first \[disabled\] actions=click'
+                has "$t" ' +button "Next" - Installing alongside Windows needs [0-9]+ GB of free space\. Make room in Windows first \[disabled\] actions=click'
             ;;
         disk-manual-full)
             check "$page: the way to install chosen, checked" has "$t" ' +radio button "Choose partitions" - .* \[checked\] actions=click'
@@ -367,23 +367,23 @@ for p in welcome:1 appearance:2 network:3 network-hidden:3 error-network-passwor
             check "$page: the room made" has "$t" ' +list item "Free space, 325 GB" - .*'
             for w in slider 'spin button'; do
                 check "$page: its size, a $w named, what it does its description" \
-                    has "$t" " +$w \"Size of Windows\" - Windows' C: shrinks from 925 GB to 600 GB; Windows checks its disk at its next start value=600 range=200\\.\\.925( actions=.*)?"
+                    has "$t" " +$w \"Size of Windows\" - Windows' C: drive shrinks from 925 GB to 600 GB, and Windows checks its disk the next time it starts value=600 range=200\\.\\.925( actions=.*)?"
             done
-            check "$page: the way back" has "$t" ' +button "Leave Windows as large as it is" actions=click'
+            check "$page: the way back" has "$t" ' +button "Keep Windows at its current size" actions=click'
             ;;
         account)
-            for f in "Your name" "Account name" "Computer's name"; do
+            for f in "Your name" "Account name" "Computer name"; do
                 check "$page: the field $f, named after its label" has "$t" " +entry \"$f\" actions=.*"
             done
             check "$page: the password, named after its label" has "$t" ' +password text "Password" actions=.*'
-            check "$page: and again" has "$t" ' +password text "Password, the same again" actions=.*'
+            check "$page: and again" has "$t" ' +password text "Confirm password" actions=.*'
             ;;
         error-account-passwords-differ)
             check "$page: the second password, what is wrong with it its description" \
-                has "$t" ' +password text "Password, the same again" - The two passwords are not the same actions=.*'
-            check "$page: and on the page, under the field" has "$t" ' +label "The two passwords are not the same"'
+                has "$t" ' +password text "Confirm password" - The passwords don.t match actions=.*'
+            check "$page: and on the page, under the field" has "$t" ' +label "The passwords don.t match"'
             check "$page: the first one, nothing wrong with it" has "$t" ' +password text "Password" actions=.*'
-            check "$page: Next says why it waits" has "$t" ' +button "Next" - The two passwords are not the same \[disabled\] actions=click'
+            check "$page: Next says why it waits" has "$t" ' +button "Next" - The passwords don.t match \[disabled\] actions=click'
             ;;
         browsers)
             check "$page: the browser chosen, a check box, checked" has "$t" ' +check box "Vivaldi" - .* \[checked\] actions=click'
@@ -397,26 +397,26 @@ for p in welcome:1 appearance:2 network:3 network-hidden:3 error-network-passwor
             check "$page: no control without a name after it" unnamed "$W/browsers2.tree"
             ;;
         extras)
-            check "$page: the part chosen, a check box, checked" has "$t" ' +check box "Sarina" - Your local AI assistant\. Needs the internet: you are offline\. \[checked\] actions=click'
-            check "$page: one not chosen" has "$t" ' +check box "Heimdall" - Watches this computer for attacks\. Needs the internet: you are offline\. actions=click'
+            check "$page: the part chosen, a check box, checked" has "$t" ' +check box "Sarina" - Your local AI assistant\. Needs an internet connection\. You.re offline\. \[checked\] actions=click'
+            check "$page: one not chosen" has "$t" ' +check box "Heimdall" - Watches this computer for attacks\. Needs an internet connection\. You.re offline\. actions=click'
             ;;
         summary)
-            check "$page: the heading says which rows are set" has "$t" ' +label ".*the rows marked set were fixed then.*"'
+            check "$page: the heading says which rows are set" has "$t" ' +label ".*You can.t change the rows marked “set” anymore.*"'
             check "$page: no box to tick" lacks "$t" ' +check box "I understand'
             check "$page: Install does not wait" lacks "$t" ' +button "Install" .*\[disabled\]'
-            check "$page: no note on the battery" lacks "$t" ' +label "This computer is running on its battery\..*"'
+            check "$page: no note on the battery" lacks "$t" ' +label "Your computer is running on battery power\..*"'
             ;;
         summary-battery)
-            check "$page: the note to plug in the charger" has "$t" ' +label "This computer is running on its battery\. Plug in the charger .*"'
+            check "$page: the note to plug in the charger" has "$t" ' +label "Your computer is running on battery power\. Plug in the charger .*"'
             check "$page: Install does not wait on it" has "$t" ' +button "Install" actions=click'
             ;;
         summary-beside)
-            check "$page: the disk's row says beside Windows" has "$t" ' +label "Sample NVMe 1TB, 932 GB \(beside Windows, below\): /dev/nvme0n1 · NVMe · Windows .*"'
+            check "$page: the disk's row says beside Windows" has "$t" ' +label "Sample NVMe 1TB, 932 GB \(alongside Windows, below\): /dev/nvme0n1 · NVMe · Windows .*"'
             check "$page: what happens to the disk, first" \
-                has "$t" ' +label "•  .* goes into the 530 GB of free space after Windows; Windows and its files are kept"'
+                has "$t" ' +label "•  .* uses the 530 GB of free space after Windows\. Windows and its files are kept"'
             ;;
         summary-beside-shrink)
-            check "$page: Windows shrunk, first among the changes to the disk" has "$t" " +label \"•  Windows' C: shrinks from 925 GB to 600 GB, .* goes into the 325 GB made; Windows checks its disk at its next start\""
+            check "$page: Windows shrunk, first among the changes to the disk" has "$t" " +label \"•  Windows' C: drive shrinks from 925 GB to 600 GB, .* uses the 325 GB this frees up, and Windows checks its disk the next time it starts\""
             ;;
         summary-started)
             check "$page: what the install is doing, beside Install" has "$t" ' +label "Copying the system \(5 of 10\)"'
@@ -435,8 +435,8 @@ for p in welcome:1 appearance:2 network:3 network-hidden:3 error-network-passwor
             ;;
         failed)
             check "$page: that it stopped" has "$t" ' +label "The installation stopped"'
-            check "$page: why" has "$t" ' +label "copying the system failed: .*"( actions=.*)?'
-            check "$page: what became of the disk" has "$t" ' +label "The disk was already erased when this stopped: .*"'
+            check "$page: why" has "$t" ' +label "couldn.t copy the system: .*"( actions=.*)?'
+            check "$page: what became of the disk" has "$t" ' +label "The disk was already erased\. What was on it is gone.*"'
             check "$page: Save the log" has "$t" ' +button "Save the log"( - .*)? actions=click'
             check "$page: Back" has "$t" ' +button "Back" actions=click'
             ;;
@@ -452,9 +452,9 @@ for p in welcome:1 appearance:2 network:3 network-hidden:3 error-network-passwor
             check "$page: Close" has "$t" ' +button "Close" actions=click'
             # there is no first window here: a reader's click says so
             walk --press "Show it" 2>> "$W/walk.log"
-            walk_until "$W/already-running2.tree" ' +label "It could not be brought to the front: .*"'
+            walk_until "$W/already-running2.tree" ' +label "Couldn.t bring it to the front\. .*"'
             check "$page: a reader's click on Show it says it was not found" \
-                has "$W/already-running2.tree" ' +label "It could not be brought to the front: .*"'
+                has "$W/already-running2.tree" ' +label "Couldn.t bring it to the front\. .*"'
             ;;
     esac
     if [ "$page" = disk ]; then

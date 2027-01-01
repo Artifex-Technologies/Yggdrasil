@@ -97,7 +97,7 @@ fn why_nothing_is_fetched() {
     };
     let fetched = |f: &Fake| asked(f).iter().any(|a| a.starts_with("-Swdd"));
     let (why, f) = off(&|f| f.mirror.offline = true);
-    assert_eq!(why, "UPDATES OFF the package mirrors could not be reached");
+    assert_eq!(why, "UPDATES OFF couldn't reach the package servers");
     assert_eq!((asked(&f), f.slept_ms), (vec!["-Sy".to_string(); 3], 20_000), "tried again");
     // without a network that is known at once: the Install click would ask whether to wait for the tries
     let nm = "org.freedesktop.NetworkManager";
@@ -110,18 +110,18 @@ fn why_nothing_is_fetched() {
             f.mirror.offline = true;
             f.answers.push(state(answer));
         });
-        assert_eq!((why.as_str(), asked(&f).len(), f.slept_ms), ("UPDATES OFF the computer is offline", 0, 0), "{answer:?}");
+        assert_eq!((why.as_str(), asked(&f).len(), f.slept_ms), ("UPDATES OFF your computer is offline", 0, 0), "{answer:?}");
     }
     // one that is still connecting is tried
     let (why, _) = off(&|f| {
         f.mirror.offline = true;
         f.answers.push(state("u 40\n"));
     });
-    assert_eq!(why, "UPDATES OFF the package mirrors could not be reached");
+    assert_eq!(why, "UPDATES OFF couldn't reach the package servers");
     let (why, f) = off(&|f| f.answers.push((vec!["busctl".into()], "u 3\n".into())));
     assert_eq!((why.as_str(), asked(&f).len()), ("UPDATES OFF the connection is metered", 0));
     let (why, f) = off(&|f| f.mirror.avail = 2 * GB);
-    assert_eq!((why.as_str(), fetched(&f)), ("UPDATES OFF there is not enough room on the disk", false));
+    assert_eq!((why.as_str(), fetched(&f)), ("UPDATES OFF there isn't enough space on the disk", false));
     let (why, f) = off(&|f| f.euid = 1000);
     assert_eq!((why.as_str(), f.calls.len()), ("UPDATES OFF it needs root", 0));
 }
@@ -229,7 +229,7 @@ fn a_plan_that_asks_for_them_gets_them_on_a_metered_connection() {
 #[test]
 fn an_unattended_install_waits_for_the_updates_but_not_forever() {
     const HOUR: u64 = 3_600_000;
-    let late = "UPDATES OFF they were not ready after 30 minutes";
+    let late = "UPDATES OFF they weren't ready after 30 minutes";
     // when what happens: ready, or `--updates` ends without them
     for (after, ready, slept, installed) in
         [(0, true, 0, true), (300_000, true, 300_000, true), (300_000, false, 300_000, false), (HOUR, true, 1_800_000, false)]
@@ -274,7 +274,7 @@ fn a_plan_says_whether_an_unattended_install_gets_updates() {
     for (os_wants, value, started, line) in [
         (true, "false", false, Some(off("the plan leaves them out"))),
         (true, "true", true, None),
-        (false, "true", false, Some(off("this medium's installer does not fetch any"))),
+        (false, "true", false, Some(off("this installer doesn't download them"))),
         (false, "false", false, None),
     ] {
         let live = Live::new();
@@ -304,7 +304,7 @@ fn the_room_the_copy_will_take_counts_as_taken() {
     let mut f = live.fake();
     f.mirror.avail = 10 * GB;
     assert_eq!(updates(&live, &mut f, None), 3);
-    assert_eq!(f.out, ["UPDATES OFF there is not enough room on the disk"]);
+    assert_eq!(f.out, ["UPDATES OFF there isn't enough space on the disk"]);
     let mut f = live.fake();
     f.mirror.avail = 12 * GB;
     assert_eq!(updates(&live, &mut f, None), 0, "{:?}", f.out);
@@ -378,7 +378,7 @@ fn not_before_the_live_system_has_its_keyring() {
     wants_updates(&live);
     let mut f = live.fake();
     assert_eq!(live.run(&mut f, &[], &plan_with(&[])), 0);
-    assert!(f.out.contains(&"UPDATES OFF the live system's package keyring is not made yet".to_string()));
+    assert!(f.out.contains(&"UPDATES OFF the installer's package keyring isn't ready yet".to_string()));
     assert!(!beside(&f).iter().any(|e| e.starts_with("unshare")));
     let mut f = live.fake();
     f.mirror.avail = 100 * GB;
@@ -486,7 +486,7 @@ fn the_updates_are_one_transaction_without_a_network_after_what_was_not_chosen_i
     assert!(at("pacman -Rns --noconfirm vivaldi") < update && update < at("useradd"));
     let seen: Vec<Option<&str>> = f.seen.iter().map(|(_, s)| s.as_deref()).collect();
     assert_eq!(seen, [Some("the live keys and a new one"), Some("today's core list")]);
-    assert!(f.out.contains(&"INFO the updates are installed (19 packages)".to_string()), "{:?}", f.out);
+    assert!(f.out.contains(&"INFO updates installed (19 packages)".to_string()), "{:?}", f.out);
     assert_eq!((count(&f, "mkfs.btrfs"), f.program_calls("mkinitcpio").len()), (1, 2), "made once, in step 7");
     assert_eq!(live.read("var/lib/pacman/sync/core.db"), "today's core list", "the system is as new as its lists");
     assert!(!there(&live, FOLDER) && !std::path::Path::new(&live.dir.path("updates")).exists());
@@ -550,7 +550,7 @@ fn a_hook_that_failed_leaves_an_old_image_which_the_install_makes_again() {
             f.during.push((argv(&["mkinitcpio"]), |target| write(target, "boot/initramfs-linux.img", "a new image\n")));
         }
         assert_eq!(live.run(&mut f, &[], &plan_with(&[])), 0, "{:?}", f.out);
-        let again = said(&f, "INFO making the start-up files again: ");
+        let again = said(&f, "INFO creating the startup files again: ");
         assert_eq!(again.len(), 1, "{:?}", f.out);
         assert_eq!(count(&f, "mkinitcpio"), 4, "both presets, twice");
         assert_eq!((count(&f, "mkfs.btrfs"), said(&f, "WARN").len()), (1, 0), "{:?}", f.out);
@@ -568,8 +568,8 @@ fn an_image_from_before_the_update_is_noticed() {
     }));
     assert_eq!(live.run(&mut f, &[], &plan_with(&[])), 0, "{:?}", f.out);
     assert_eq!(
-        said(&f, "INFO making the start-up files again: "),
-        [&format!("INFO making the start-up files again: /{UKI} was not made after the update")]
+        said(&f, "INFO creating the startup files again: "),
+        [&format!("INFO creating the startup files again: /{UKI} wasn't created after the update")]
     );
 }
 
@@ -582,8 +582,8 @@ fn an_image_for_another_kernel_is_noticed() {
     }));
     assert_eq!(live.run(&mut f, &[], &plan_with(&[])), 0, "{:?}", f.out);
     assert_eq!(
-        said(&f, "INFO making the start-up files again: "),
-        [&format!("INFO making the start-up files again: /{UKI} is not for the kernel 7.0-1-example")]
+        said(&f, "INFO creating the startup files again: "),
+        [&format!("INFO creating the startup files again: /{UKI} isn't for the kernel 7.0-1-example")]
     );
     let (live, mut f) = ready(true);
     f.during.push((argv(&SU), |target| {
@@ -591,7 +591,7 @@ fn an_image_for_another_kernel_is_noticed() {
         std::fs::write(format!("{target}/{UKI}"), uki("7.0-1-example")).unwrap();
     }));
     assert_eq!(live.run(&mut f, &[], &plan_with(&[])), 0, "{:?}", f.out);
-    assert!(said(&f, "INFO making the start-up files again").is_empty());
+    assert!(said(&f, "INFO creating the startup files again").is_empty());
 }
 
 /// The headers of a UKI with the one section that names its kernel, padded as in a real file.
@@ -631,9 +631,9 @@ fn a_pacman_that_changed_nothing_leaves_the_system_as_it_is() {
     f.watch.push(("useradd".into(), "var/lib/pacman/sync/core.db".into()));
     assert_eq!(live.run(&mut f, &[], &plan_with(&[])), 0, "{:?}", f.out);
     assert_eq!((count(&f, "mkfs.btrfs"), count(&f, "unsquashfs"), count(&f, "mkinitcpio")), (1, 1, 2));
-    let warned = said(&f, "WARN the updates could not be installed: ");
+    let warned = said(&f, "WARN couldn't install the updates: ");
     assert!(
-        warned.len() == 1 && warned[0].ends_with("; the system is as on the install medium, update it after the first start"),
+        warned.len() == 1 && warned[0].ends_with(". The system is the version on the USB stick. Update it after the first start"),
         "{:?}",
         f.out
     );
@@ -653,7 +653,7 @@ fn a_removal_before_the_updates_is_not_their_first_change() {
     assert!(f.calls.iter().any(|(a, _)| a.ends_with(&removal)), "{:?}", f.calls);
     assert!(live.read("var/log/pacman.log").contains("transaction started"));
     assert_eq!((count(&f, "mkfs.btrfs"), count(&f, "unsquashfs")), (1, 1), "the system is not made again");
-    assert_eq!(said(&f, "WARN the updates could not be installed: ").len(), 1, "{:?}", f.out);
+    assert_eq!(said(&f, "WARN couldn't install the updates: ").len(), 1, "{:?}", f.out);
 }
 
 /// The second time is the first time's plan: the same partitions, the encryption still open, a kept EFI partition kept, nothing
@@ -725,11 +725,11 @@ fn a_pacman_that_broke_off_has_the_system_made_again_without_the_updates() {
         let at = |name: &str, from: usize| from + f.calls[from..].iter().position(|(a, _)| a.iter().any(|x| x == name)).unwrap();
         let update = at("unshare", f.calls.iter().position(|(a, _)| a[0] == "chroot" && a[4] == "unshare").unwrap());
         assert!(at("umount", update) < at("mkfs.btrfs", update), "{what}");
-        assert_eq!(said(&f, "WARN the updates could not be installed: ").len(), 1, "{what}");
+        assert_eq!(said(&f, "WARN couldn't install the updates: ").len(), 1, "{what}");
         assert!(!std::path::Path::new(&live.dir.path("keys")).exists(), "{what}");
         let key = std::path::Path::new(&f.target).join("etc/cryptsetup-keys.d/example-home.key");
         assert_eq!(key.exists(), plan.contains("/dev/vdy"), "the second system has the key too: {what}");
-        assert!(f.out.iter().any(|l| l.contains("the updates could not be installed; setting up the system without them")), "{what}");
+        assert!(f.out.iter().any(|l| l.contains("couldn't install the updates, so setting up the system without them")), "{what}");
     }
 }
 
@@ -742,7 +742,7 @@ fn start_up_files_that_stay_wrong_have_the_system_made_again() {
         write(target, "etc/mkinitcpio.d/linux.preset", "PRESETS=()\ndefault_uki=\"/boot/EFI/Linux/example-linux.efi\"\n");
     }));
     assert_eq!(live.run(&mut f, &[], &plan_with(&[])), 0, "{:?}", f.out);
-    assert_eq!((count(&f, "mkfs.btrfs"), said(&f, "WARN the updates could not be installed: ").len()), (2, 1), "{:?}", f.out);
+    assert_eq!((count(&f, "mkfs.btrfs"), said(&f, "WARN couldn't install the updates: ").len()), (2, 1), "{:?}", f.out);
 }
 
 #[test]
@@ -770,7 +770,7 @@ fn a_medium_that_is_gone_is_said_before_the_disk_is_formatted() {
     f.fail_saying.push((argv(&SU), "", "error: x\n"));
     assert_eq!(live.run(&mut f, &[], &plan_with(&[])), 1);
     assert_eq!(count(&f, "mkfs.btrfs"), 1);
-    assert!(f.out.iter().any(|l| l.contains("the install medium can no longer be read")), "{:?}", f.out);
+    assert!(f.out.iter().any(|l| l.contains("the USB stick can't be read anymore")), "{:?}", f.out);
 }
 
 // ------------------------------------------------ before the Install click: the updates go in while the person is at the pages
@@ -819,8 +819,8 @@ fn the_updates_go_in_before_the_click() {
         assert!(at(&f, "READY") < at(&f, "UPDATES INSTALLED") && at(&f, "UPDATES INSTALLED") < at(&f, "STEP 8"), "{:?}", f.out);
         // (the bar's beginning comes right before the step)
         assert!(f.out[at(&f, "READY")..at(&f, "STEP 8") - 1].iter().all(|l| !l.starts_with("PROGRESS")), "{:?}", f.out);
-        assert!(!f.out.iter().any(|l| l.starts_with("PROGRESS") && l.contains("installing the updates")), "{:?}", f.out);
-        assert!(f.out.iter().any(|l| l.starts_with("PROGRESS") && l.ends_with("removing what was not chosen")), "{:?}", f.out);
+        assert!(!f.out.iter().any(|l| l.starts_with("PROGRESS") && l.contains("installing updates")), "{:?}", f.out);
+        assert!(f.out.iter().any(|l| l.starts_with("PROGRESS") && l.ends_with("removing what you didn't choose")), "{:?}", f.out);
         assert_eq!(said(&f, "STEP 8").len(), 1);
         // what was not chosen goes after the click only
         let (update, removal) = (
@@ -867,7 +867,7 @@ fn what_is_chosen_later_goes_in_after_the_click() {
         let calls = updates_calls(&f);
         assert_eq!(calls.iter().map(|c| c.iter().any(|a| a == "firefox")).collect::<Vec<_>>(), [false, true], "{calls:?}");
         assert_eq!((said(&f, "UPDATES INSTALLED").len(), said(&f, "WARN").len()), (1, 0), "{:?}", f.out);
-        assert_eq!(said(&f, "UPDATES OFF they could not be installed: ").len(), usize::from(fails && changed), "{:?}", f.out);
+        assert_eq!(said(&f, "UPDATES OFF they couldn't be installed: ").len(), usize::from(fails && changed), "{:?}", f.out);
         assert_eq!(said(&f, "SAID what was chosen did not go in").len(), usize::from(fails && !changed), "{:?}", f.out);
         let alone = f.program_calls("pacman").iter().any(|(a, _)| a.contains(&"-S".to_string()) && a.contains(&"firefox".to_string()));
         assert_eq!(alone, fails);
@@ -900,12 +900,12 @@ fn a_browser_does_not_bring_updates_after_they_were_tried() {
         let brings = went_in && !metered;
         assert_eq!(f.program_calls("pacman").iter().any(|(a, _)| a[5] == "-Syu"), brings, "{went_in} {metered}");
         let why = if went_in {
-            "it may need newer updates, which are not installed (the connection is metered)"
+            "It may need newer updates, which aren't installed (the connection is metered)"
         } else {
-            "it may need the updates, which are not installed (they could not be installed)"
+            "It may need the updates, which aren't installed (they couldn't be installed)"
         };
         assert_eq!(
-            said(&f, "WARN could not install firefox: the download failed; ").iter().any(|l| l.contains(why)),
+            said(&f, "WARN couldn't install firefox: the download failed. ").iter().any(|l| l.contains(why)),
             !brings,
             "{:?}",
             f.out
@@ -959,7 +959,7 @@ fn a_click_or_a_closed_window_while_the_system_is_made_again() {
             let bar: Vec<f64> = said(&f, "PROGRESS 8 ").iter().map(|l| l.split(' ').nth(2).unwrap().parse().unwrap()).collect();
             assert!(bar[0] > 0.0 && bar.windows(2).all(|w| w[0] <= w[1]), "{bar:?}");
         } else {
-            assert!(f.out.last().unwrap().starts_with("ERROR stopped before the rest of the choices came"), "{:?}", f.out);
+            assert!(f.out.last().unwrap().starts_with("ERROR stopped before the installer got the rest of your choices"), "{:?}", f.out);
         }
     }
 }
@@ -975,7 +975,7 @@ fn closing_the_window_while_they_go_in_stops_the_install() {
     f.during.push((argv(&SU), started));
     f.prints.push((argv(&SU), vec![(60_000, "upgrading a...\n".into())]));
     assert_eq!(live.run_from(&mut f, Box::new(ours)), 1, "{:?}", f.out);
-    assert!(said(&f, "ERROR stopped before the rest of the choices came").len() == 1, "{:?}", f.out);
+    assert!(said(&f, "ERROR stopped before the installer got the rest of your choices").len() == 1, "{:?}", f.out);
     assert_eq!((count(&f, "mkfs.btrfs"), said(&f, "STEP 8").len(), said(&f, "UPDATES INSTALLED").len()), (1, 0, 0));
     assert!(f.out_at.last().unwrap() - f.out_at[at(&f, "READY")] < 2_000, "pacman was not waited for: {:?}", f.out_at);
     let events = beside(&f);
@@ -1016,7 +1016,7 @@ fn updates_that_fail_before_the_click() {
         }
         f.fail_saying.push((argv(&SU), "", "error: failed to commit transaction (invalid or corrupted package (PGP signature))\n"));
         assert_eq!(click_after(&live, &mut f, &plan_with(&FIREFOX), "UPDATES OFF"), 0, "{:?}", f.out);
-        assert_eq!(said(&f, "UPDATES OFF"), ["UPDATES OFF they could not be installed: the signature check failed"]);
+        assert_eq!(said(&f, "UPDATES OFF"), ["UPDATES OFF they couldn't be installed: the signature check failed"]);
         assert!(at(&f, "UPDATES OFF") < at(&f, "STEP 8") && said(&f, "WARN").is_empty(), "{:?}", f.out);
         assert_eq!(count(&f, "mkfs.btrfs"), if changed { 2 } else { 1 });
         assert_eq!((updates_calls(&f).len(), said(&f, "UPDATES INSTALLED").len()), (1, 0));

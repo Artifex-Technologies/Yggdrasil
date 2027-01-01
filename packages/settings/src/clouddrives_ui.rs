@@ -146,7 +146,7 @@ pub struct Panel {
     open: Option<String>,
 }
 
-const ADDED: &str = "added: it is in Minos under Cloud Storage";
+const ADDED: &str = "was added. You'll find it in Minos under Cloud Storage";
 
 /// The drives with their states, read on a thread. rclone's remotes are asked for when `cached` has none (the page opened, a
 /// change was made, a sign-in is awaited); in between the last answer is used, so the quick reads start no rclone.
@@ -198,11 +198,11 @@ fn places(home: &Path, to: &[PathBuf]) -> String {
     to.iter().map(|p| short(home, p)).collect::<Vec<_>>().join(" and ")
 }
 
-/// After "NAME is removed": the files that waited for `whom`, and where they are now.
+/// After "NAME was removed": the files that waited for `whom`, and where they are now.
 fn moved(home: &Path, left: Option<Left>, whom: &str) -> String {
     let Some(Left { files, to }) = left else { return String::new() };
     let (s, are) = if files == 1 { ("", "is") } else { ("s", "are") };
-    format!(". {files} file{s} that waited for {whom} {are} in {}", places(home, &to))
+    format!(". {files} file{s} that hadn't been uploaded to {whom} {are} in {}", places(home, &to))
 }
 
 impl Panel {
@@ -352,10 +352,9 @@ impl Panel {
                     ui,
                     pal,
                     true,
-                    "rclone is not installed",
+                    "rclone isn't installed",
                     Some(&format!(
-                        "Cloud drives are signed in to and mounted with rclone. Install it with your system's package manager; on \
-                         Arch-based systems: {}",
+                        "Cloud drives need rclone. Install it with your system's package manager. On Arch-based systems: {}",
                         cd::INSTALL_HINT
                     )),
                     |ui| {
@@ -369,7 +368,7 @@ impl Panel {
 
         let Some(drives) = self.drives.clone() else {
             ui.add_space(14.0);
-            ui.label(RichText::new("Reading your cloud drives...").color(pal.dim));
+            ui.label(RichText::new("Loading your cloud drives...").color(pal.dim));
             return;
         };
         // a drive's own page, from its row or its (i): what it is, its folder, its state, Mount / Unmount, At sign-in, Remove
@@ -387,11 +386,18 @@ impl Panel {
         let mut open = None;
         ui::group(ui, pal, Some("Cloud drives"), |ui| {
             if drives.is_empty() {
-                ui::row(ui, pal, true, "No cloud drives yet", Some("Add one below; it appears in Minos under Cloud Storage"), |_| {});
+                ui::row(
+                    ui,
+                    pal,
+                    true,
+                    "No cloud drives yet",
+                    Some("Add one below and it will appear in Minos under Cloud Storage"),
+                    |_| {},
+                );
             }
             for (i, s) in drives.iter().enumerate() {
                 let d = &s.drive;
-                let kind = d.provider().map(cd::provider_label).unwrap_or("Folder kept by a sync app");
+                let kind = d.provider().map(cd::provider_label).unwrap_or("Folder from a sync app");
                 let sub = format!("{kind} \u{b7} {}", short(&self.home, d.path()));
                 if ui::status_row(ui, pal, i == 0, d.label(), Some(&sub), s.state.label(), true) != ui::NetClick::None {
                     open = Some(d.name.clone());
@@ -405,8 +411,8 @@ impl Panel {
         ui::footnote(
             ui,
             pal,
-            "Mounted drives appear in Minos under Cloud Storage. A drive's (i) opens its settings: mounting it, mounting it at \
-             sign-in, and removing it from this computer.",
+            "Mounted drives appear in Minos under Cloud Storage. Select a drive's (i) to mount it, mount it at sign-in, or remove it from \
+             your computer.",
         );
 
         ui.add_space(10.0);
@@ -464,9 +470,9 @@ impl Panel {
             self.act(ctx, d, "Changing", false, move |d| {
                 cd::set_at_login(&SettingsSys, &cd::Paths::user(), &d, on).map(|()| {
                     if on {
-                        format!("{} is mounted whenever you sign in", d.label())
+                        format!("{} will be mounted when you sign in", d.label())
                     } else {
-                        format!("{} is no longer mounted at sign-in", d.label())
+                        format!("{} won't be mounted when you sign in", d.label())
                     }
                 })
             });
@@ -482,10 +488,10 @@ impl Panel {
         let rclone = self.rclone;
         let remote = matches!(d.kind, Kind::Remote { .. });
         let (mut mount, mut login) = (None, None);
-        let kind = d.provider().map(cd::provider_label).unwrap_or("Folder kept by a sync app");
+        let kind = d.provider().map(cd::provider_label).unwrap_or("Folder from a sync app");
         let folder = short(&self.home, d.path());
         ui::group(ui, pal, None, |ui| {
-            ui::row(ui, pal, true, "Kind", None, |ui| {
+            ui::row(ui, pal, true, "Type", None, |ui| {
                 ui.label(RichText::new(kind).color(pal.dim));
             });
             ui::row(ui, pal, false, "Folder", Some(&folder), |ui| {
@@ -494,7 +500,7 @@ impl Panel {
                 }
             });
             let why = s.why.as_deref().filter(|_| s.state != State::Mounted);
-            ui::row(ui, pal, false, "State", why, |ui| {
+            ui::row(ui, pal, false, "Status", why, |ui| {
                 let colour = match s.state {
                     State::Mounted | State::Ready => pal.green,
                     st if st.is_error() => pal.red,
@@ -513,13 +519,20 @@ impl Panel {
                     _ => ("Not mounted", "Mount"),
                 };
                 let up = matches!(s.state, State::Mounted | State::Starting);
-                ui::row(ui, pal, true, now, Some("Mounted, its files show in Minos; rclone fetches each one when it is opened"), |ui| {
-                    // (systemd has the start by now, so that stopping the unit ends it)
-                    if ui.add_enabled_ui(!busy || starting && up, |ui| ui::quiet(ui, pal, label)).inner.clicked() {
-                        mount = Some((d.clone(), !up));
-                    }
-                });
-                ui::row(ui, pal, false, "At sign-in", Some("Mount it whenever you sign in"), |ui| {
+                ui::row(
+                    ui,
+                    pal,
+                    true,
+                    now,
+                    Some("When it's mounted, its files appear in Minos. rclone downloads each one when you open it"),
+                    |ui| {
+                        // (systemd has the start by now, so that stopping the unit ends it)
+                        if ui.add_enabled_ui(!busy || starting && up, |ui| ui::quiet(ui, pal, label)).inner.clicked() {
+                            mount = Some((d.clone(), !up));
+                        }
+                    },
+                );
+                ui::row(ui, pal, false, "Mount at sign-in", None, |ui| {
                     let mut on = s.at_login;
                     if ui.add_enabled_ui(!busy, |ui| ui::switch(ui, pal, &mut on)).inner.changed() {
                         login = Some((d.clone(), on));
@@ -530,16 +543,16 @@ impl Panel {
         let mut remove = false;
         ui::group(ui, pal, None, |ui| {
             let what = if remote {
-                "Its sign-in and its mount go from this computer; your files in the cloud stay"
+                "This removes its sign-in and mount from your computer. Your files in the cloud stay"
             } else {
-                "It is no longer listed; the folder and its files stay"
+                "This removes it from the list. The folder and its files stay"
             };
-            ui::row(ui, pal, true, "Remove from this computer", Some(what), |ui| {
+            ui::row(ui, pal, true, "Remove from your computer", Some(what), |ui| {
                 remove = ui.add_enabled_ui(!busy, |ui| ui::quiet(ui, pal, "Remove")).inner.clicked();
             });
         });
         if remove {
-            let id = self.begin(&d.name, format!("Looking for files that are not in {} yet", d.label()), false);
+            let id = self.begin(&d.name, format!("Checking for files that aren't in {} yet", d.label()), false);
             let d = d.clone();
             self.thread(ui.ctx(), move || {
                 let left = cd::not_in(&SettingsSys, &d);
@@ -550,10 +563,10 @@ impl Panel {
             ui,
             pal,
             if remote {
-                "Mounted with rclone (rclone mount --vfs-cache-mode full) by a service of your own account, so it stays mounted \
-                 when Minos is closed."
+                "Mounted with rclone (rclone mount --vfs-cache-mode full) by a service in your account, so it stays mounted when you close \
+                 Minos."
             } else {
-                "The cloud's own desktop app keeps this folder; Minos lists it and nothing mounts it."
+                "The cloud's own desktop app syncs this folder. Minos only lists it, and it's never mounted."
             },
         );
         (mount, login)
@@ -583,7 +596,7 @@ impl Panel {
             // what to add, as a drop-down: the providers, an rclone remote set up before, or a sync app's folder
             let running = f.run.is_some() || f.looks.is_some();
             const EXISTING: &str = "An existing rclone remote";
-            const FOLDER: &str = "A folder a sync app keeps";
+            const FOLDER: &str = "A folder from a sync app";
             let current = match &f.choice {
                 Some(Choice::Provider(p)) => p.label,
                 Some(Choice::Existing(_)) => EXISTING,
@@ -610,14 +623,14 @@ impl Panel {
                         }
                         if rclone && !existing.is_empty() {
                             let on = matches!(f.choice, Some(Choice::Existing(_)));
-                            if ui.selectable_label(on, EXISTING).on_hover_text("A remote you set up with rclone before").clicked() {
+                            if ui.selectable_label(on, EXISTING).on_hover_text("A remote you already set up in rclone").clicked() {
                                 picked = existing.first().map(|r| Choice::Existing(r.name.clone()));
                             }
                         }
                         let on = f.choice == Some(Choice::Folder);
                         if ui
                             .selectable_label(on, FOLDER)
-                            .on_hover_text("The folder of a cloud's own desktop app (Proton Drive, Nextcloud...): listed, not mounted")
+                            .on_hover_text("The folder of a cloud's own desktop app (Proton Drive, Nextcloud...). It's listed, not mounted")
                             .clicked()
                         {
                             picked = Some(Choice::Folder);
@@ -650,7 +663,7 @@ impl Panel {
             }
             ui.add_space(8.0);
             let Some(choice) = f.choice.clone() else {
-                ui.label(RichText::new("Choose a provider: you sign in on its own page, through rclone.").color(pal.dim));
+                ui.label(RichText::new("Choose a provider. You'll sign in on its own page, through rclone.").color(pal.dim));
                 ui.add_space(8.0);
                 return;
             };
@@ -695,19 +708,21 @@ impl Panel {
                 ui.label(RichText::new(p.about).color(pal.dim));
                 if p.sign_in == SignIn::Terminal {
                     ui.label(
-                        RichText::new("A terminal opens with rclone's questions; answer them there. This page waits until it is done.")
-                            .color(pal.dim),
+                        RichText::new(
+                            "A terminal will open with rclone's questions. Answer them there. This page waits until you're finished.",
+                        )
+                        .color(pal.dim),
                     );
                 }
             }
             if proton && proton_there {
-                ui.label(RichText::new("Proton Drive is added already (it is in the list above).").color(pal.amber));
+                ui.label(RichText::new("Proton Drive has already been added. It's in the list above.").color(pal.amber));
             }
             ui.add_space(6.0);
             let folder = expand(&home, &f.folder);
             ui.horizontal(|ui| {
                 let label = match &choice {
-                    _ if f.looks.is_some() => "Looking at the folder...",
+                    _ if f.looks.is_some() => "Checking the folder...",
                     Choice::Provider(_) if running => "Signing in...",
                     Choice::Provider(_) => "Sign in",
                     _ => "Add",
@@ -720,9 +735,9 @@ impl Panel {
                     match &choice {
                         Choice::Folder => {
                             if name.is_empty() || name.chars().any(char::is_control) || taken.contains(&name) {
-                                f.error = "Give it a name that is not used yet".into();
+                                f.error = "Enter a name that isn't in use yet".into();
                             } else if !cd::valid_path(&folder) {
-                                f.error = "Give the folder as a full path (~/ for your home folder)".into();
+                                f.error = "Enter the folder's full path (~/ is your home folder)".into();
                             } else {
                                 add_now = Some(Drive { name, kind: Kind::Folder { path: folder.clone() } });
                             }
@@ -730,20 +745,20 @@ impl Panel {
                         Choice::Existing(r) => {
                             let provider = existing.iter().find(|x| x.name == *r).map(|x| x.provider.clone()).unwrap_or_default();
                             if !cd::valid_new_name(r) {
-                                f.error = "This remote's name has characters a mount cannot use (only letters, digits, - and _, and no - \
-                                           at the end); rename it in rclone first"
+                                f.error = "This remote can't be mounted because of its name. It can only have letters, numbers, -, and _, and no - at the end. Rename it in rclone first"
                                     .into();
                             } else if !cd::valid_path(&folder) {
-                                f.error = "Give the folder as a full path (~/ for your home folder)".into();
+                                f.error = "Enter the folder's full path (~/ is your home folder)".into();
                             } else {
                                 remote = Some((drive(r, provider), None));
                             }
                         }
                         Choice::Provider(p) => {
                             if !proton && (!cd::valid_new_name(&name) || taken.iter().any(|t| t.eq_ignore_ascii_case(&name))) {
-                                f.error = "Give it a name that is not used yet: letters, digits, - and _, and no - at the end".into();
+                                f.error =
+                                    "Enter a name that isn't in use yet, with only letters, numbers, -, and _, and no - at the end".into();
                             } else if !cd::valid_path(&folder) {
-                                f.error = "Give the folder as a full path (~/ for your home folder)".into();
+                                f.error = "Enter the folder's full path (~/ is your home folder)".into();
                             } else {
                                 remote = Some((drive(&name, p.kind.into()), Some(p)));
                             }
@@ -764,7 +779,7 @@ impl Panel {
                 let lines = run.lines.lock().map(|l| l.clone()).unwrap_or_default();
                 if run.provider.sign_in == SignIn::Browser || !lines.is_empty() {
                     ui.add_space(6.0);
-                    ui.label(RichText::new("What rclone says").color(pal.dim));
+                    ui.label(RichText::new("Output from rclone").color(pal.dim));
                     egui::Frame::new().fill(pal.bg).corner_radius(egui::CornerRadius::same(8)).inner_margin(egui::Margin::same(8)).show(
                         ui,
                         |ui| {
@@ -815,7 +830,7 @@ impl Panel {
         self.act(ctx, d, "Adding", false, move |d| {
             let label = d.label().to_string();
             let left = cd::add(&SettingsSys, &cd::Paths::user(), d)?;
-            Ok(format!("{label} {then}{}", moved(&home, left, "an earlier drive of that name")))
+            Ok(format!("{label} {then}{}", moved(&home, left, "an earlier drive with that name")))
         });
     }
 
@@ -859,13 +874,13 @@ impl Panel {
                 let installed = |n: &str| cd::Real.find(n).is_some();
                 match cd::in_terminal(&argv, std::env::var("TERMINAL").ok().as_deref(), &installed) {
                     Some(cmd) => Command::new(&cmd[0]).args(&cmd[1..]).stdin(Stdio::null()).spawn(),
-                    None => Err(std::io::Error::other("no terminal program is installed")),
+                    None => Err(std::io::Error::other("no terminal app is installed")),
                 }
             }
         };
         match child {
             Ok(child) => f.run = Some(SignInRun { child, name, provider: p, mount, lines, started: Instant::now() }),
-            Err(e) => f.error = format!("Could not start the sign-in: {e}"),
+            Err(e) => f.error = format!("Couldn't start the sign-in: {e}"),
         }
     }
 
@@ -882,7 +897,7 @@ impl Panel {
         };
         if !finished {
             if run.provider.sign_in == SignIn::Terminal && run.started.elapsed() > Duration::from_secs(30 * 60) {
-                f.error = "Stopped waiting for the sign-in in the terminal".into();
+                f.error = "The sign-in in the terminal took too long".into();
                 f.run = None;
             }
             return;
@@ -893,19 +908,19 @@ impl Panel {
         };
         let (name, provider, mount) = (run.name.clone(), run.provider, run.mount.clone());
         if !ok {
-            f.error = "The sign-in did not finish (see what rclone says above)".into();
+            f.error = "The sign-in didn't finish. See the output from rclone above".into();
             f.run = None;
             return;
         }
         f.run = None;
         self.add = None;
         if provider.kind == cd::PROTON_TYPE {
-            self.status.insert(cd::PROTON_REMOTE.into(), Ok("Proton Drive is added: Mount it to see its files".into()));
+            self.status.insert(cd::PROTON_REMOTE.into(), Ok("Proton Drive was added. Mount it to see its files".into()));
             self.loading = false;
             self.refresh(ctx, true);
         } else {
             let d = Drive { name, kind: Kind::Remote { provider: provider.kind.into(), mount } };
-            self.add_drive(ctx, d, "is added: Mount it to see its files");
+            self.add_drive(ctx, d, "was added. Mount it to see its files");
         }
     }
 
@@ -916,18 +931,20 @@ impl Panel {
         let escaped = ui::dialog(format!("Remove {}?", d.label())).width(420.0).show(ctx, |ui| {
             let what = match d.kind {
                 Kind::Remote { .. } => format!(
-                    "{} is unmounted and its rclone sign-in and mount service are removed from this computer. Your files in \
-                         the cloud are not touched; add it again to see them.",
+                    "{} will be unmounted, and its rclone sign-in and mount service will be removed from your computer. Your files in the \
+                     cloud won't be changed. To see them again, add the drive again.",
                     d.label()
                 ),
-                Kind::Folder { .. } => format!("{} leaves the list. The folder and its files stay where they are.", d.label()),
+                Kind::Folder { .. } => {
+                    format!("{} will be removed from the list. The folder and its files stay where they are.", d.label())
+                }
             };
             ui.add(egui::Label::new(what).wrap());
             if let Some(Left { files, to }) = left.filter(|l| l.files > 0) {
-                let (s, are, they) = if files == 1 { ("", "is", "It is") } else { ("s", "are", "They are") };
+                let (s, are, they) = if files == 1 { ("", "isn't", "It") } else { ("s", "aren't", "They") };
                 let to = places(&self.home, &to);
                 ui.add_space(6.0);
-                ui.add(egui::Label::new(format!("{files} file{s} {are} not in {} yet. {they} moved to {to}.", d.label())).wrap());
+                ui.add(egui::Label::new(format!("{files} file{s} {are} in {} yet. {they} will be moved to {to}.", d.label())).wrap());
             }
             answer = smallwin::answers(ui, pal, [smallwin::quiet("Cancel", false), smallwin::dangerous("Remove", true)]);
         });
@@ -938,7 +955,7 @@ impl Panel {
             let home = self.home.clone();
             self.act(ctx, d, "Removing", false, move |d| {
                 let left = cd::remove(&SettingsSys, &cd::Paths::user(), &d)?;
-                Ok(format!("{} is removed{}", d.label(), moved(&home, left, "it")))
+                Ok(format!("{} was removed{}", d.label(), moved(&home, left, "it")))
             });
         }
     }
@@ -1097,9 +1114,9 @@ mod tests {
             words(|ui, pal| _ = p.drive_page(ui, pal, &shown()))
         };
         let with = draw(true);
-        assert!(with.iter().any(|t| t == "Mounting") && with.iter().any(|t| t == "At sign-in"), "{with:?}");
+        assert!(with.iter().any(|t| t == "Mounting") && with.iter().any(|t| t == "Mount at sign-in"), "{with:?}");
         let without = draw(false);
-        assert!(!without.iter().any(|t| t == "Mounting" || t == "Mount" || t == "At sign-in"), "{without:?}");
+        assert!(!without.iter().any(|t| t == "Mounting" || t == "Mount" || t == "Mount at sign-in"), "{without:?}");
         assert!(without.iter().any(|t| t == "Remove"), "the drive's own page is there: {without:?}");
     }
 
@@ -1193,7 +1210,7 @@ mod tests {
             let child = Command::new("true").spawn().unwrap();
             let run = SignInRun { child, name: "work".into(), provider, mount, lines: Default::default(), started: Instant::now() };
             p.add = Some(AddForm { run: Some(run), ..form(Choice::Provider(provider), "work", home) });
-            click(&mut p, &ctx, "work is added: Mount it to see its files");
+            click(&mut p, &ctx, "work was added. Mount it to see its files");
             assert_eq!(cd::load(&cd::Paths::user()).iter().map(|d| d.name.as_str()).collect::<Vec<_>>(), ["work"]);
             assert!(p.add.is_none() && p.busy.contains_key("OneDrive"));
         });
@@ -1223,10 +1240,10 @@ mod tests {
             let at = headless::at(&frame(vec![]), "Add");
             headless::click(at).into_iter().for_each(|e| _ = frame(e));
             let said = frame(vec![]);
-            assert!(said.iter().any(|(t, _)| t == "Looking at the folder..."), "{said:?}");
+            assert!(said.iter().any(|(t, _)| t == "Checking the folder..."), "{said:?}");
             go.send(()).unwrap();
             assert!(share.join().unwrap(), "the window waited for it");
-            wait_for(&mut frame, "That is a file.");
+            wait_for(&mut frame, "That's a file.");
         });
     }
 
@@ -1266,11 +1283,11 @@ mod tests {
         let asks = |left| asks_on("GoogleDrive", left);
         let (one, two) = ("/home/me/Cloud/GoogleDrive (not uploaded)", "/data/GoogleDrive (not uploaded)");
         let said = asks(left(3, &[one, two]));
-        let line = "3 files are not in GoogleDrive yet. They are moved to ~/Cloud/GoogleDrive (not uploaded) and /data/GoogleDrive (not uploaded).";
+        let line = "3 files aren't in GoogleDrive yet. They will be moved to ~/Cloud/GoogleDrive (not uploaded) and /data/GoogleDrive (not uploaded).";
         assert!(said.iter().any(|t| t == line), "{said:?}");
         let said = asks(left(1, &[one]));
         assert!(
-            said.iter().any(|t| t == "1 file is not in GoogleDrive yet. It is moved to ~/Cloud/GoogleDrive (not uploaded)."),
+            said.iter().any(|t| t == "1 file isn't in GoogleDrive yet. It will be moved to ~/Cloud/GoogleDrive (not uploaded)."),
             "{said:?}"
         );
         for none in [None, left(0, &[])] {
@@ -1279,8 +1296,11 @@ mod tests {
         }
         assert!(!asks_on("OneDrive", None).iter().any(|t| t == "Remove GoogleDrive?"), "its page was left meanwhile");
         let home = Path::new("/home/me");
-        assert_eq!(moved(home, left(3, &[one]), "it"), ". 3 files that waited for it are in ~/Cloud/GoogleDrive (not uploaded)");
-        assert_eq!(moved(home, left(1, &[one]), "it"), ". 1 file that waited for it is in ~/Cloud/GoogleDrive (not uploaded)");
+        assert_eq!(
+            moved(home, left(3, &[one]), "it"),
+            ". 3 files that hadn't been uploaded to it are in ~/Cloud/GoogleDrive (not uploaded)"
+        );
+        assert_eq!(moved(home, left(1, &[one]), "it"), ". 1 file that hadn't been uploaded to it is in ~/Cloud/GoogleDrive (not uploaded)");
         assert_eq!(moved(home, None, "it"), "");
     }
 
@@ -1299,7 +1319,7 @@ mod tests {
         let mut frame = |events| headless::frame(&ctx, events, |ui| p.show(ui, &pal, &ctx));
         let add = headless::at(&frame(vec![]), "Add");
         headless::click(add).into_iter().for_each(|e| _ = frame(e));
-        wait_for(&mut frame, "That folder has something in it.");
+        wait_for(&mut frame, "That folder isn't empty.");
         let _ = std::fs::remove_dir_all(&folder);
         assert_eq!(p.busy.len(), 1, "nothing is done");
     }

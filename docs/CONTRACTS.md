@@ -320,7 +320,7 @@ file: then the picture is a photo that is named after its file. The wallpaper it
     title = Himeji
     place = Himeji, Hyogo Prefecture
     figure = Osakabe, the lady of the castle
-    about = The great white keep of Himeji Castle above its moat, with the cherry trees in blossom.
+    about = The great white keep of Himeji Castle above its moat, with the cherry trees in bloom.
     maker = Artifex Technologies
     license = MPL-2.0
     source = https://en.wikipedia.org/wiki/Himeji_Castle

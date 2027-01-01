@@ -135,13 +135,16 @@ impl AccountProblem {
     /// What the install program says (after `ERROR`); the window shows it too.
     pub fn message(self) -> &'static str {
         match self {
-            AccountProblem::Login => "the account name must start with a small letter and use only small letters, digits, - and _",
+            AccountProblem::Login => {
+                "the account name must start with a lowercase letter and can only use lowercase letters, numbers, \
+                                      - and _"
+            }
             AccountProblem::Taken => "that account name is taken by the system",
             AccountProblem::NoPassword => "the account needs a password",
             // chpasswd reads "login:password" lines: after a line break the rest would be another account's line (root's, say)
-            AccountProblem::PasswordLineBreak => "the account's password may not contain a line break",
-            AccountProblem::FullName => "the full name may not contain : or a line break",
-            AccountProblem::Hostname => "the computer's name may use letters, digits and - (not at the start or end)",
+            AccountProblem::PasswordLineBreak => "the account's password can't contain a line break",
+            AccountProblem::FullName => "the full name can't contain : or a line break",
+            AccountProblem::Hostname => "the computer name can only use letters, numbers, and - (not at the start or end)",
         }
     }
 }
@@ -224,12 +227,12 @@ pub fn check_plan(p: &Py, os: &Os, ask: &mut Ask) -> Option<String> {
         let uses = p.at("use").as_list().unwrap_or(&[]).iter();
         if let Some(mount) = uses.filter_map(|u| u.at("mount").as_str()).find(|m| os.on_root.iter().any(|r| r == m)) {
             return Some(format!(
-                "{mount} cannot have a partition of its own: {}'s snapshots and its package database count on it being part of /",
+                "{mount} can't have its own partition, because {}'s snapshots and package database need it to be part of /",
                 os.name
             ));
         }
     } else if *p.at("more_disks") != Py::None {
-        return Some("the whole disk is erased on one disk only: choose partitions by hand to use more than one".into());
+        return Some("only one disk can be erased completely. To use more than one, choose partitions yourself".into());
     }
     // a two-part plan's first part (`"stage": "disk"`) comes before the account's page: its account and name come later
     if p.at("stage").as_str() != Some("disk") {
@@ -243,7 +246,7 @@ pub fn check_plan(p: &Py, os: &Os, ask: &mut Ask) -> Option<String> {
                 // typed at start-up (in GRUB, or at the start-up image's prompt on systemd-boot), where Enter ends it: one with a
                 // line break could never be typed
                 if secret.contains(['\r', '\n', '\0']) {
-                    return Some("the encryption password may not contain a line break".into());
+                    return Some("the encryption password can't contain a line break".into());
                 }
             }
             _ => return Some("the encryption password needs at least 8 characters".into()),
@@ -351,7 +354,7 @@ fn check_changes<'a>(p: &'a Py, loader: Loader, ids: &mut Vec<&'a str>, boot_ids
                 return Some("the partition to shrink is not described properly".into());
             }
             if p.at("new_table").truthy() {
-                return Some("a partition cannot be shrunk on a new partition table".into());
+                return Some("a partition can't be shrunk on a new partition table".into());
             }
         }
         _ => return Some("the partition to shrink is not described properly".into()),
@@ -416,20 +419,20 @@ pub fn check_manual(p: &Py, loader: Loader) -> Option<String> {
         let (m, fmt) = (u.at("mount"), u.at("format"));
         let part = get(u, "part", &empty).py_str();
         let Some(formats) = m.as_str().and_then(formats_of) else {
-            return Some(format!("{} cannot be chosen as a mount point", m.py_str()));
+            return Some(format!("{} can't be used as a mount point", m.py_str()));
         };
         if m.as_str() == Some(BOOT_ROLE) && loader == Loader::Grub {
-            return Some("/boot cannot have a partition of its own: this system starts from /boot inside /".into());
+            return Some("/boot can't have its own partition, because this system starts from /boot inside /".into());
         }
         if *fmt != Py::None && !fmt.as_str().is_some_and(|f| formats.contains(&f)) {
-            return Some(format!("{} cannot be formatted as {}", m.py_str(), fmt.py_str()));
+            return Some(format!("{} can't be formatted as {}", m.py_str(), fmt.py_str()));
         }
         if *u.at("password") != Py::None {
             if *fmt != Py::None || part.starts_with("new:") {
-                return Some(format!("a password is typed for {part}, which is not kept as it is"));
+                return Some(format!("a password was entered for {part}, which isn't being kept as it is"));
             }
             if !m.as_str().is_some_and(|m| KEPT_ENCRYPTED.contains(&m)) {
-                return Some(format!("an encrypted partition cannot be kept as {}", m.py_str()));
+                return Some(format!("an encrypted partition can't be kept as {}", m.py_str()));
             }
             if !kept_password(u).is_some_and(|typed| !typed.is_empty() && !typed.contains(['\r', '\n', '\0'])) {
                 return Some(format!("the password of the encrypted partition {part} is missing, or it has a line break"));
@@ -437,10 +440,10 @@ pub fn check_manual(p: &Py, loader: Loader) -> Option<String> {
         }
         if let Some(id) = part.strip_prefix("new:") {
             if !ids.contains(&id) {
-                return Some(format!("{part} is not one of the new partitions"));
+                return Some(format!("{part} isn't one of the new partitions"));
             }
             if *fmt == Py::None {
-                return Some("a new partition has to be formatted".into());
+                return Some("a new partition must be formatted".into());
             }
             if boot_ids.contains(&id) != (m.as_str() == Some(BOOT_ROLE)) {
                 return Some(boot_kind.into());
@@ -464,7 +467,7 @@ pub fn check_manual(p: &Py, loader: Loader) -> Option<String> {
         return Some("a mount point is chosen twice".into());
     }
     if uses.iter().find(|u| u.at("mount").as_str() == Some("/")).is_some_and(|u| *u.at("format") == Py::None) {
-        return Some("the partition for / has to be formatted (the system is copied onto an empty one)".into());
+        return Some("the partition for / must be formatted (the system is copied to an empty one)".into());
     }
     let boot = uses.iter().find(|u| u.at("mount").as_str() == Some(BOOT_ROLE));
     // one made and not used would be a second partition of XBOOTLDR's type, which systemd-boot could take for the boot partition
@@ -473,11 +476,11 @@ pub fn check_manual(p: &Py, loader: Loader) -> Option<String> {
         return Some(boot_kind.into());
     }
     if boot.is_some_and(|u| *u.at("format") == Py::None) {
-        return Some("the boot partition (/boot) has to be formatted (it holds only the start-up files, made new)".into());
+        return Some("the boot partition (/boot) must be formatted (it only contains the startup files, which are created new)".into());
     }
     let esp_kept = uses.iter().any(|u| u.at("mount").as_str() == Some(ESP_ROLE) && *u.at("format") == Py::None);
     if loader == Loader::SystemdBoot && esp_kept && boot.is_none() {
-        return Some("an EFI partition kept as it is needs a boot partition (/boot) beside it for the start-up files".into());
+        return Some("if you keep the EFI partition as it is, you also need a boot partition (/boot) for the startup files".into());
     }
     let mut parts: Vec<&str> = uses.iter().map(|u| u.at("part").as_str().unwrap_or("")).collect();
     parts.sort();
@@ -567,12 +570,12 @@ mod tests {
         assert_eq!(manual(&[("/dev/vda1", "/boot/efi", r#""vfat""#), root], &new[..1], sd), None, "the EFI partition holds /boot");
         assert_eq!(
             manual(&[kept_esp, root], &new[..1], sd).as_deref(),
-            Some("an EFI partition kept as it is needs a boot partition (/boot) beside it for the start-up files")
+            Some("if you keep the EFI partition as it is, you also need a boot partition (/boot) for the startup files")
         );
         assert_eq!(manual(&[kept_esp, root], &new[..1], grub), None, "GRUB beside a kept EFI partition, as before");
         assert_eq!(
             manual(&[kept_esp, root, ("/dev/vda4", "/boot", r#""vfat""#)], &new[..1], grub).as_deref(),
-            Some("/boot cannot have a partition of its own: this system starts from /boot inside /")
+            Some("/boot can't have its own partition, because this system starts from /boot inside /")
         );
         assert_eq!(
             manual(&[kept_esp, root, boot, ("/dev/vda4", "/boot", r#""vfat""#)], &new, sd).as_deref(),
@@ -580,11 +583,11 @@ mod tests {
         );
         assert_eq!(
             manual(&[kept_esp, root, ("new:b", "/boot", r#""ext4""#)], &new, sd).as_deref(),
-            Some("/boot cannot be formatted as ext4")
+            Some("/boot can't be formatted as ext4")
         );
         assert_eq!(
             manual(&[kept_esp, root, ("/dev/vda4", "/boot", "null")], &new[..1], sd).as_deref(),
-            Some("the boot partition (/boot) has to be formatted (it holds only the start-up files, made new)")
+            Some("the boot partition (/boot) must be formatted (it only contains the startup files, which are created new)")
         );
         assert_eq!(manual(&[kept_esp, root, ("/dev/vda4", "/boot", r#""vfat""#)], &new[..1], sd), None, "an existing one, formatted");
         assert_eq!(

@@ -246,7 +246,7 @@ fn upower_history(span_secs: u32) -> Result<Vec<Sample>, String> {
         v.sort_by_key(|s| s.time);
         return Ok(v);
     }
-    Err("UPower lists no battery".into())
+    Err("UPower doesn't list a battery".into())
 }
 
 /// Reads the page's data (on a background thread).
@@ -307,7 +307,7 @@ impl App {
     pub(crate) fn page_battery(&mut self, ui: &mut egui::Ui, pal: &Palette, ctx: &egui::Context) {
         let Some(info) = self.data.battery.clone() else { return loading(ui) };
         let Some(b) = info.battery.clone() else {
-            ui::group(ui, pal, None, |ui| ui::row(ui, pal, true, "The battery could not be read", None, |_| {}));
+            ui::group(ui, pal, None, |ui| ui::row(ui, pal, true, "Couldn't read the battery", None, |_| {}));
             return;
         };
         // the charge: big, the bar under it, and when it was last charged
@@ -352,7 +352,7 @@ impl App {
             ui.add_space(10.0);
         });
         if let Some(l) = b.limit.filter(|l| *l < 100) {
-            ui::footnote(ui, pal, &format!("Charging stops at {l}% (the line on the bar): the charge limit below."));
+            ui::footnote(ui, pal, &format!("Charging stops at {l}% (the line on the bar). You can change the charge limit below."));
         }
 
         // the last days: what was used on battery each day
@@ -360,7 +360,7 @@ impl App {
         ui::group(ui, pal, Some(&format!("Last {DAYS} days")), |ui| {
             ui.add_space(8.0);
             if info.history.is_empty() {
-                let why = info.note.clone().unwrap_or_else(|| "No history yet: UPower records it as the battery is used.".into());
+                let why = info.note.clone().unwrap_or_else(|| "No history yet. UPower records it as you use the battery.".into());
                 ui.label(RichText::new(why).size(12.5).color(pal.dim));
             } else {
                 chart(ui, pal, &days);
@@ -372,7 +372,7 @@ impl App {
             ui,
             pal,
             &format!(
-                "How much of the battery was used each day while unplugged; {} on battery in all. UPower keeps this history.",
+                "How much of the battery you used each day while unplugged, with {} on battery in total. UPower keeps this history.",
                 hours(total)
             ),
         );
@@ -393,7 +393,7 @@ impl App {
             entries.push(("System and background".into(), None, rest, true));
         }
         let pct = shares(&entries.iter().map(|e| e.2).collect::<Vec<_>>());
-        ui::group(ui, pal, Some("App & System activity"), |ui| {
+        ui::group(ui, pal, Some("App and system activity"), |ui| {
             if entries.is_empty() {
                 ui::row(ui, pal, true, "Nothing measured yet", None, |_| {});
             }
@@ -435,18 +435,18 @@ impl App {
         ui::footnote(
             ui,
             pal,
-            "Each app's share of the processor time used in this session (the processor uses the most power), from the apps open \
-             now; apps already closed are not counted. Read when this page opens.",
+            "Each app's share of the processor time used in this session (the processor uses the most power). Only apps that are open now \
+             are counted. Measured when you open this page.",
         );
 
         // health and the charge limit (moved here from Power)
         let mut new_limit: Option<i64> = None;
-        ui::group(ui, pal, Some("Battery Health"), |ui| {
+        ui::group(ui, pal, Some("Battery health"), |ui| {
             let mut first = true;
             if let Some(h) = b.health {
                 let note = match b.cycles {
-                    Some(c) => format!("Of its capacity when new, after {c} charge cycles"),
-                    None => "Of its capacity when new".to_string(),
+                    Some(c) => format!("Compared with when it was new, after {c} charge cycles"),
+                    None => "Compared with when it was new".to_string(),
                 };
                 ui::row(ui, pal, true, "Maximum capacity", Some(&note), |ui| {
                     ui.label(RichText::new(format!("{h}%")).size(15.0));
@@ -462,7 +462,7 @@ impl App {
                         pal,
                         first,
                         "Charge limit",
-                        Some("Stop charging here: 80% is best for the battery's life when the laptop is mostly plugged in"),
+                        Some("Stops charging at this level. 80% is best for the battery's lifespan if your laptop is mostly plugged in"),
                         |ui| {
                             if let Some(i) = ui::segmented(ui, pal, &["60%", "80%", "90%", "100%"], sel) {
                                 new_limit = Some(LIMITS[i]);
@@ -470,13 +470,13 @@ impl App {
                         },
                     );
                 }
-                None if first => ui::row(ui, pal, true, "No health readings", Some("This battery does not report them"), |_| {}),
+                None if first => ui::row(ui, pal, true, "No health readings", Some("This battery doesn't report them"), |_| {}),
                 None => {}
             }
         });
         let mut power = false;
         ui::group(ui, pal, None, |ui| {
-            power = ui::nav_row(ui, pal, true, "Power mode", Some("Power saver, Balanced or Performance: on the Power page"), |_| {});
+            power = ui::nav_row(ui, pal, true, "Power mode", Some("Power saver, Balanced, or Performance, on the Power page"), |_| {});
         });
         if let Some(l) = new_limit {
             let arg = l.to_string();

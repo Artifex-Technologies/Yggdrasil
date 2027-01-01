@@ -83,9 +83,9 @@ impl App {
     pub(crate) fn keep_in_drawer(&mut self, ctx: &egui::Context, paths: Vec<PathBuf>) {
         let new: Vec<PathBuf> = paths.into_iter().filter(|p| !self.drawer.has(p)).collect();
         if new.is_empty() {
-            return self.status = "In the drawer already".into();
+            return self.status = "Already in the drawer".into();
         }
-        self.status = format!("{} put in the drawer", fileops::items_word(new.len()));
+        self.status = format!("{} added to the drawer", fileops::items_word(new.len()));
         // a picture for a folder and one for a file: until the drive has said, as the lists have it
         let shown = |p: &Path| self.panes.iter().flat_map(|q| &q.tabs).flat_map(|t| t.shown()).any(|e| e.is_dir && e.path == p);
         let items: Vec<Item> = new.into_iter().map(|path| Item { is_dir: shown(&path), path, gone: false }).collect();
@@ -125,7 +125,7 @@ impl App {
         let there = self.drawer.items.iter().filter(|i| !i.gone);
         let paths: Vec<PathBuf> = there.map(|i| i.path.clone()).filter(|p| may(p)).collect();
         if paths.is_empty() {
-            return self.status = format!("There is nothing in the drawer to {} here", if mv { "move" } else { "copy" });
+            return self.status = format!("There's nothing in the drawer to {} here", if mv { "move" } else { "copy" });
         }
         if mv {
             self.drawer.out.extend(paths.iter().cloned());
@@ -143,7 +143,7 @@ impl App {
         let frame = egui::Frame::new().fill(pal.sidebar).inner_margin(egui::Margin::symmetric(8, 0));
         let shown = egui::Panel::bottom("drawer").exact_size(HEIGHT).frame(frame).show(ui, |ui| {
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if ui.button("Empty").on_hover_text("Take all of them out of the drawer; the files stay as they are").clicked() {
+                if ui.button("Empty").on_hover_text("Removes everything from the drawer. Your files aren't affected").clicked() {
                     actions.push(Action::EmptyDrawer);
                 }
                 for (word, mv) in [("Copy here", false), ("Move here", true)] {
@@ -154,7 +154,7 @@ impl App {
                 ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                     let n = self.drawer.items.len();
                     let all = ui.add(egui::Label::new(RichText::new(format!("Drawer ({n})")).strong()).sense(Sense::click_and_drag()));
-                    let all = all.on_hover_text("Drag to take all of them");
+                    let all = all.on_hover_text("Drag to take everything");
                     if all.drag_started() {
                         self.take_out(ui.ctx(), self.drawer.items.iter().filter(|i| !i.gone).map(|i| i.path.clone()).collect());
                     }
@@ -199,9 +199,9 @@ impl App {
         let icon = if item.is_dir { Icon::Folder } else { Icon::File };
         icons::paint(&p, Rect::from_center_size(left + vec2(15.0, 0.0), vec2(16.0, 16.0)), icon, if gone { pal.dim } else { pal.folder });
         p.galley(egui::pos2(left.x + 27.0, left.y - galley.size().y / 2.0), galley, color);
-        let said = if gone { format!("{name}, not there any more") } else { name.clone() };
+        let said = if gone { format!("{name}, no longer there") } else { name.clone() };
         r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, !gone, &said));
-        let r = r.on_hover_text(if gone { format!("Not there any more: {}", path.display()) } else { path.display().to_string() });
+        let r = r.on_hover_text(if gone { format!("No longer there: {}", path.display()) } else { path.display().to_string() });
         if r.drag_started() && !gone {
             self.take_out(ui.ctx(), vec![path.clone()]);
         }
@@ -212,8 +212,8 @@ impl App {
             }
         }
         let x = Rect::from_center_size(rect.right_center() - vec2(12.0, 0.0), vec2(CLOSE, CLOSE));
-        let close = ui.interact(x, r.id.with("close"), Sense::click()).on_hover_text("Take it out of the drawer");
-        close.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("Take {name} out of the drawer")));
+        let close = ui.interact(x, r.id.with("close"), Sense::click()).on_hover_text("Remove from drawer");
+        close.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("Remove {name} from the drawer")));
         if close.hovered() {
             p.circle_filled(x.center(), 8.0, pal.hover);
         }
@@ -238,7 +238,7 @@ impl App {
                 let line = egui::Stroke::new(1.0, pal.accent);
                 p.rect(rect, CornerRadius::same(10), pal.field.to_opaque(), line, egui::StrokeKind::Inside);
                 let font = egui::TextStyle::Body.resolve(ui.style());
-                p.text(rect.center(), Align2::CENTER_CENTER, "Let go here to put it in the drawer", font, pal.text);
+                p.text(rect.center(), Align2::CENTER_CENTER, "Drop here to add to the drawer", font, pal.text);
             });
         springs::here(ctx, Spot { rect: shown.response.rect, dest: PathBuf::new(), opens: Opens::Drawer });
     }

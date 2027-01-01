@@ -159,7 +159,7 @@ fn key(path: &Path) -> io::Result<String> {
     });
     real.into_os_string()
         .into_string()
-        .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "a file name that is not UTF-8 cannot be tagged on this disk"))
+        .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "a file with a name that isn't UTF-8 can't be tagged on this disk"))
 }
 
 /// The entries of the fallback store for `k` and everything under it (a folder's files), with what follows `k` in each.
@@ -262,7 +262,7 @@ impl Tags {
     /// its own spelling, and (`register`) a new name added to the known tags.
     fn write(&self, h: &mut store::Held, path: &Path, tags: Vec<String>, register: bool) -> io::Result<Where> {
         if !path.exists() {
-            return Err(io::Error::new(io::ErrorKind::NotFound, format!("{} is not there", path.display())));
+            return Err(io::Error::new(io::ErrorKind::NotFound, format!("{} can't be found", path.display())));
         }
         let reg = Registry { tags: std::mem::take(&mut h.tags) };
         let tags: Vec<String> = tags.into_iter().map(|n| reg.find(&n).map(|t| t.name.clone()).unwrap_or(n)).collect();

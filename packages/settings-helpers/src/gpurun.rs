@@ -422,7 +422,7 @@ fn dispatch(argv: &[String], raw: &[OsString]) -> Result<i32, py::Crash> {
             a2.extend(raw[start..].iter().cloned());
             let env: Vec<(OsString, OsString)> = std::env::vars_os().collect();
             let e = execvpe("env", &a2, &env, false)?;
-            eprintln!("yggdrasil-gpu-run: cannot start gamescope: {e}");
+            eprintln!("yggdrasil-gpu-run: couldn't start gamescope: {e}");
             return Ok(127);
         }
     }
@@ -441,7 +441,7 @@ fn dispatch(argv: &[String], raw: &[OsString]) -> Result<i32, py::Crash> {
         }
     }
     let e = execvpe(&argv[1], &raw[1..], &env, true)?;
-    eprintln!("yggdrasil-gpu-run: cannot start {}: {e}", argv[1]);
+    eprintln!("yggdrasil-gpu-run: couldn't start {}: {e}", argv[1]);
     Ok(127)
 }
 

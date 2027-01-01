@@ -21,7 +21,7 @@ pub const OPENMETEO_URL: &str = "https://api.open-meteo.com/v1/forecast";
 /// timedatectl's command line: never one starting with "-") that the system's tz database lists (`known`, see [`in_tzdata`]);
 /// never "Factory", "posixrules", "localtime" or the "right/" and "posix/" copies, whatever a server names.
 pub fn parse_zone(text: &str, known: impl Fn(&str) -> bool) -> Result<String, String> {
-    let v: serde_json::Value = serde_json::from_str(text).map_err(|_| "Open-Meteo gave an answer that is not JSON".to_string())?;
+    let v: serde_json::Value = serde_json::from_str(text).map_err(|_| "Open-Meteo's answer couldn't be read".to_string())?;
     let z = v["timezone"].as_str().unwrap_or_default();
     let area_location = z.len() <= 64
         && z.starts_with(|c: char| c.is_ascii_uppercase())
@@ -35,9 +35,9 @@ pub fn parse_zone(text: &str, known: impl Fn(&str) -> bool) -> Result<String, St
     if area_location && known(z) {
         Ok(z.to_string())
     } else if z.is_empty() {
-        Err("Open-Meteo did not say which time zone that is".into())
+        Err("Open-Meteo didn't say which time zone that is".into())
     } else {
-        Err(format!("Open-Meteo named a time zone this computer does not know: {z}"))
+        Err(format!("Open-Meteo returned a time zone your computer doesn't know: {z}"))
     }
 }
 
@@ -84,11 +84,8 @@ pub fn zone_url(place: Place) -> String {
 pub fn locate_zone() -> Result<String, Error> {
     let place = geolocate::locate(&ua())?;
     let failed = |e: String| Error::Failed(e);
-    let mut resp = agent()
-        .get(&zone_url(place))
-        .header("User-Agent", &ua())
-        .call()
-        .map_err(|e| failed(format!("Open-Meteo could not be reached: {e}")))?;
+    let mut resp =
+        agent().get(&zone_url(place)).header("User-Agent", &ua()).call().map_err(|e| failed(format!("Couldn't reach Open-Meteo: {e}")))?;
     let text = resp.body_mut().read_to_string().map_err(|e| failed(e.to_string()))?;
     parse_zone(&text, known_zone).map_err(failed)
 }

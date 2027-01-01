@@ -17,6 +17,6 @@ Target = usr/bin/yggdrasil-logout
 Target = usr/bin/yggdrasil-safe
 
 [Action]
-Description = Keeping the desktop that works, for Safe Mode...
+Description = Saving the working desktop for Safe Mode...
 When = PreTransaction
 Exec = /usr/bin/yggdrasil-safe keep --if-proven

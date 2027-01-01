@@ -526,7 +526,7 @@ pub fn bt_pair(mac: &str) -> Result<(), String> {
         }
     };
     ask(&["call", "org.bluez", &path, "org.bluez.Device1", "Pair"])
-        .map_err(|e| if e.contains("AlreadyExists") { String::new() } else { format!("Pairing did not work: {e}") })
+        .map_err(|e| if e.contains("AlreadyExists") { String::new() } else { format!("Couldn't pair: {e}") })
         .or_else(|e| if e.is_empty() { Ok(()) } else { Err(e) })?;
     ask(&["set-property", "org.bluez", &path, "org.bluez.Device1", "Trusted", "b", "true"])?;
     match ask(&["call", "org.bluez", &path, "org.bluez.Device1", "Connect"]) {
@@ -534,7 +534,7 @@ pub fn bt_pair(mac: &str) -> Result<(), String> {
         // a device with nothing BlueZ connects by itself (only a serial port, such as an OBD adapter): it is paired, and an app
         // opens its port when it needs it; before, this read as a failed pairing (an OBDLink MX+, 2026-11-13)
         Err(e) if connects_only_through_an_app(&e) => Ok(()),
-        Err(e) => Err(format!("Paired, but it did not connect yet: {e}")),
+        Err(e) => Err(format!("Paired, but couldn't connect yet: {e}")),
     }
 }
 
@@ -863,7 +863,7 @@ pub fn reload() -> Result<(), String> {
     if crate::fixture::get().is_some() {
         return Err("A made-up system (a fixture): nothing is changed.".into());
     }
-    desk().ok_or("No compositor answered")?.reload()
+    desk().ok_or("The desktop isn't responding")?.reload()
 }
 
 /// The compositor's `screens all` lines as screens.
@@ -976,7 +976,7 @@ pub fn set_screens(change: impl FnOnce(&mut Vec<Output>) -> Result<(), String>) 
     if crate::fixture::get().is_some() {
         return Err("A made-up system (a fixture): nothing is changed.".into());
     }
-    let mut outs = current_outputs().ok_or("The compositor did not answer")?;
+    let mut outs = current_outputs().ok_or("The desktop isn't responding")?;
     change(&mut outs)?;
     let path = monitors_path();
     let before = std::fs::read_to_string(&path).ok();
@@ -1339,16 +1339,16 @@ impl GpuUnlock {
     /// The "Tensor-rate unlock" row's text under its title, and its button (the label, and the helper's command it runs or
     /// "confirm" for the arming dialog).
     pub fn row(&self) -> (String, Option<(&'static str, &'static str)>) {
-        let since = self.since.as_deref().and_then(|t| t.get(11..16)).unwrap_or("this start");
+        let since = self.since.as_deref().and_then(|t| t.get(11..16)).unwrap_or("startup");
         match self.state.as_str() {
             "supported" => match &self.blocker {
-                None => ("This card matches tested ones, but the unlock has not been run on this computer. Experimental.".into(), Some(("Add to the boot menu…", "confirm"))),
+                None => ("This card matches ones that were tested, but the unlock hasn't been run on your computer. Experimental.".into(), Some(("Add to the boot menu…", "confirm"))),
                 Some(b) => (format!("This card matches a tested one. Not available yet: {b}."), None),
             },
-            "secure-boot" => ("Needs Secure Boot off: the unlock module is not signed.".into(), None),
-            "systemd-boot" => ("This card matches a tested one, but the unlock's one-try start is not there yet on a computer that starts through systemd-boot: it is made for GRUB's boot menu.".into(), None),
+            "secure-boot" => ("Secure Boot has to be off because the unlock module isn't signed.".into(), None),
+            "systemd-boot" => ("This card matches a tested one, but the unlock's one-try start isn't available yet on computers that start with systemd-boot. It's made for GRUB's boot menu.".into(), None),
             "armed" => match &self.blocker {
-                None => ("At the next restart, pick \"Labyrinth Linux, graphics card unlock (one try)\" in the boot menu; any other choice starts normally. If the screen stays black for more than a minute, hold the power button and start again: the computer starts normally and the unlock switches itself off.".into(), Some(("Cancel", "disarm"))),
+                None => ("The next time you restart, choose \"Labyrinth Linux, graphics card unlock (one try)\" in the boot menu. Any other choice starts normally. If the screen stays black for more than a minute, hold the power button and turn your computer on again. It starts normally, and the unlock turns itself off.".into(), Some(("Cancel", "disarm"))),
                 // on systemd-boot: the helper's reason (an arming an earlier version of the helper made there, or this start
                 // as the attempt), as there is no boot menu entry to pick
                 Some(_) => (format!("{}.", self.reason.trim_end_matches('.')), Some(("Cancel", "disarm"))),
@@ -1360,7 +1360,7 @@ impl GpuUnlock {
                 // a failed attempt on systemd-boot: no other try can be armed there
                 Some(_) => (
                     format!(
-                        "{}. Another try is not there yet on a computer that starts through systemd-boot: the one-try start is made for GRUB's boot menu.",
+                        "{}. Another try isn't available yet on computers that start with systemd-boot. The one-try start is made for GRUB's boot menu.",
                         self.reason.trim_end_matches('.')
                     ),
                     None,
@@ -1595,7 +1595,7 @@ pub fn read_idle() -> Idle {
             for e in rd.flatten() {
                 let t = std::fs::read_to_string(e.path()).unwrap_or_default();
                 if t.lines().any(|l| l.trim().starts_with("AllowSuspend=no") || l.trim().starts_with("AllowHibernation=no")) {
-                    i.sleep_note = format!("Switched off by {}", e.path().display());
+                    i.sleep_note = format!("Turned off by {}", e.path().display());
                 }
             }
         }
@@ -2592,7 +2592,7 @@ fn copy_tree(src: &std::path::Path, dst: &std::path::Path) -> std::io::Result<()
 /// It goes into ~/.local/share/icons, so nothing needs root. Returns the names of the packs installed.
 pub fn install_icon_pack(src: &str) -> Result<Vec<String>, String> {
     let src = src.trim();
-    let dest_root = user_icons_dir().ok_or("no home folder")?;
+    let dest_root = user_icons_dir().ok_or("Couldn't find your home folder")?;
     let tmp = std::env::temp_dir().join(format!("yggdrasil-icons-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&tmp);
     std::fs::create_dir_all(&tmp).map_err(|e| e.to_string())?;
@@ -2609,7 +2609,7 @@ pub fn install_icon_pack(src: &str) -> Result<Vec<String>, String> {
             std::path::PathBuf::from(src)
         };
         if !local.exists() {
-            return Err("That path does not exist.".into());
+            return Err("Couldn't find that file or folder.".into());
         }
         let unpacked = tmp.join("unpacked");
         std::fs::create_dir_all(&unpacked).map_err(|e| e.to_string())?;
@@ -2621,7 +2621,7 @@ pub fn install_icon_pack(src: &str) -> Result<Vec<String>, String> {
         } else {
             // bsdtar reads zip and every tar flavour, and refuses paths that climb out of the folder
             act("bsdtar", &["-xf", &local.to_string_lossy(), "-C", &unpacked.to_string_lossy()])
-                .map_err(|e| format!("Could not open it as an archive: {e}"))?;
+                .map_err(|e| format!("Couldn't open it as an archive: {e}"))?;
         }
         // packs are the folders with an index.theme: at the top, or one level down (an archive of several packs)
         let mut found: Vec<std::path::PathBuf> = vec![];
@@ -2645,7 +2645,7 @@ pub fn install_icon_pack(src: &str) -> Result<Vec<String>, String> {
         for pack in found {
             let name = pack.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
             if !safe_name(&name) {
-                return Err(format!("The folder name {name:?} is not usable as an icon pack name."));
+                return Err(format!("The folder name {name:?} can't be used for an icon pack."));
             }
             let target = dest_root.join(&name);
             if target.exists() {
@@ -2666,10 +2666,10 @@ pub fn remove_icon_pack(id: &str) -> Result<(), String> {
     if !safe_name(id) {
         return Err("not an icon pack name".into());
     }
-    let dir = user_icons_dir().ok_or("no home folder")?.join(id);
-    let meta = std::fs::symlink_metadata(&dir).map_err(|_| "That pack is not in your own icons folder.".to_string())?;
+    let dir = user_icons_dir().ok_or("Couldn't find your home folder")?.join(id);
+    let meta = std::fs::symlink_metadata(&dir).map_err(|_| "That pack isn't in your own icons folder.".to_string())?;
     if !meta.is_dir() {
-        return Err("That pack is not in your own icons folder.".into());
+        return Err("That pack isn't in your own icons folder.".into());
     }
     std::fs::remove_dir_all(&dir).map_err(|e| e.to_string())
 }
@@ -2714,14 +2714,14 @@ mod limit_tests {
         let (sub, button) = state("systemd-boot").row();
         assert_eq!(
             sub,
-            "This card matches a tested one, but the unlock's one-try start is not there yet on a computer that starts through systemd-boot: it is made for GRUB's boot menu."
+            "This card matches a tested one, but the unlock's one-try start isn't available yet on computers that start with systemd-boot. It's made for GRUB's boot menu."
         );
         assert_eq!(button, None);
         assert_eq!(state("supported").row().1, Some(("Add to the boot menu…", "confirm")));
         assert_eq!(state("failed").row(), ("r".into(), Some(("Allow another try…", "reenable"))));
         assert_eq!(
             state("armed").row(),
-            ("At the next restart, pick \"Labyrinth Linux, graphics card unlock (one try)\" in the boot menu; any other choice starts normally. If the screen stays black for more than a minute, hold the power button and start again: the computer starts normally and the unlock switches itself off.".into(), Some(("Cancel", "disarm")))
+            ("The next time you restart, choose \"Labyrinth Linux, graphics card unlock (one try)\" in the boot menu. Any other choice starts normally. If the screen stays black for more than a minute, hold the power button and turn your computer on again. It starts normally, and the unlock turns itself off.".into(), Some(("Cancel", "disarm")))
         );
         assert_eq!(state("unlocked").row().0, "Unlocked since 09:12. r. A restart or sleep locks it again.");
         // a state recorded before, on systemd-boot (the helper's arm_blocker says arming is refused there): an arming shows the
@@ -2730,24 +2730,24 @@ mod limit_tests {
         let on_sd = |s: &str, reason: &str| GpuUnlock {
             state: s.into(),
             reason: reason.into(),
-            blocker: Some("This computer starts through systemd-boot …".into()),
+            blocker: Some("Your computer starts with systemd-boot …".into()),
             ..Default::default()
         };
-        let earlier = "Armed earlier, but this computer starts through systemd-boot: its boot menu has no one-try entry to pick; cancelling ends the arming and its power hold";
+        let earlier = "Armed earlier, but your computer starts with systemd-boot, and its boot menu has no one-try entry to choose. Canceling ends the arming and its temporary power limit";
         assert_eq!(on_sd("armed", earlier).row(), (format!("{earlier}."), Some(("Cancel", "disarm"))));
         assert_eq!(
-            on_sd("armed", "This start is the attempt; it is checked once the desktop is up").row().0,
-            "This start is the attempt; it is checked once the desktop is up."
+            on_sd("armed", "This start is the attempt. It's checked once the desktop has started").row().0,
+            "This start is the attempt. It's checked once the desktop has started."
         );
         let after =
-            "Another try is not there yet on a computer that starts through systemd-boot: the one-try start is made for GRUB's boot menu.";
+            "Another try isn't available yet on computers that start with systemd-boot. The one-try start is made for GRUB's boot menu.";
         assert_eq!(
             on_sd("failed", "Wrong results: 3 of 4096 outputs differ").row(),
             (format!("Wrong results: 3 of 4096 outputs differ. {after}"), None)
         );
         assert_eq!(
-            on_sd("failed", "The last attempt (x) did not reach the desktop. The unlock is off.").row().0,
-            format!("The last attempt (x) did not reach the desktop. The unlock is off. {after}")
+            on_sd("failed", "The last attempt (x) didn't reach the desktop. The unlock is off.").row().0,
+            format!("The last attempt (x) didn't reach the desktop. The unlock is off. {after}")
         );
         assert_eq!(on_sd("unlocked", "r").row().1, None);
         let u = state("unlocked");

@@ -68,8 +68,13 @@ impl Model {
             Model::DualSense | Model::DualSenseEdge => "Hold Create and the PS button until the light around the touchpad flashes.",
             Model::Xbox => "Turn it on, then hold the pairing button on top until the Xbox button flashes quickly.",
             Model::SwitchPro => "Hold the small sync button on top until the player lights run back and forth.",
-            Model::XboxCompatible => "Put it in Xbox mode (on 8BitDo: hold Start + X), then hold its pair button for 3 seconds until the LED blinks fast.",
-            Model::EightBitDo => "On most 8BitDo controllers, choose a mode first: hold Start + X for Xbox mode (recommended; best with Xbox controller support from Agora), Start + Y for Switch mode. Then hold the pair button for 3 seconds until the LED blinks fast.",
+            Model::XboxCompatible => {
+                "Put it in Xbox mode (on 8BitDo: hold Start + X), then hold the pair button for 3 seconds until the LED blinks quickly."
+            }
+            Model::EightBitDo => {
+                "On most 8BitDo controllers, choose a mode first: hold Start + X for Xbox mode (recommended, and best with Xbox controller \
+                 support from Agora) or Start + Y for Switch mode. Then hold the pair button for 3 seconds until the LED blinks quickly."
+            }
             Model::Other => "Put the controller in pairing mode (see its manual).",
         }
     }
@@ -371,7 +376,7 @@ pub fn set_lightbar(pad: &Pad, rgb: [u8; 3]) -> Result<(), String> {
         }
         return Ok(());
     }
-    Err("this controller has no light bar the system can set".into())
+    Err("This controller has no light bar that the system can change.".into())
 }
 
 /// Which of five player lights are on for player `n` (0 = none), as the PS5 shows them.
@@ -390,7 +395,7 @@ pub fn player_pattern(n: u8) -> [bool; 5] {
 /// Shows player `n` (0-5) on the player lights.
 pub fn set_player(pad: &Pad, n: u8) -> Result<(), String> {
     if pad.leds.players.is_empty() {
-        return Err("this controller has no player lights the system can set".into());
+        return Err("This controller has no player lights that the system can change.".into());
     }
     let pattern = player_pattern(n.min(5));
     for (i, led) in pad.leds.players.iter().enumerate() {
@@ -432,9 +437,9 @@ fn valid_mac(mac: &str) -> bool {
 /// Disconnects a Bluetooth controller (it turns itself off).
 pub fn disconnect(mac: &str) -> Result<(), String> {
     if !valid_mac(mac) {
-        return Err("not a Bluetooth address".into());
+        return Err("That isn't a valid Bluetooth address.".into());
     }
-    bluetoothctl(&["disconnect", mac]).map(|_| ()).ok_or_else(|| "bluetoothctl could not disconnect it".into())
+    bluetoothctl(&["disconnect", mac]).map(|_| ()).ok_or_else(|| "Couldn't disconnect the controller.".into())
 }
 
 // ---------------------------------------------------------------- settings

@@ -45,10 +45,10 @@ pub(crate) const NO_SECRETS: u32 = 7;
 const SUPPLICANT_DISCONNECT: u32 = 8;
 
 /// What `join` says when the network refused the password (the installer shows it at the password's field).
-pub const REFUSED: &str = "The password was not accepted.";
+pub const REFUSED: &str = "The password wasn't accepted.";
 /// What it says of a password of a length no WPA or WPA2 network has (not sent; the installer keeps it at its field). Bytes count,
 /// not characters: a number is only named for a password in which they are the same.
-pub const TOO_SHORT: &str = "This password is too short: a Wi-Fi password has at least 8 characters.";
+pub const TOO_SHORT: &str = "This password is too short. Wi-Fi passwords have at least 8 characters.";
 const TOO_FEW_BYTES: &str = "This password is too short for a Wi-Fi network.";
 const TOO_LONG: &str = "This password is too long for a Wi-Fi network.";
 
@@ -91,7 +91,7 @@ impl Request {
 
 /// Joins through NetworkManager on the system bus, and waits (up to 90 s) until it is connected.
 pub fn join(r: &Request) -> Result<(), String> {
-    let bus = Connection::system().map_err(|e| format!("NetworkManager could not be reached: {e}"))?;
+    let bus = Connection::system().map_err(|e| format!("Couldn't reach NetworkManager: {e}"))?;
     join_on(&bus, r, Duration::from_secs(90), Duration::from_millis(250))
 }
 
@@ -247,11 +247,11 @@ pub fn join_on(bus: &Connection, r: &Request, limit: Duration, every: Duration) 
         let _: Result<(), _> = p.call("Delete", &());
     }
     Err(if timed_out {
-        format!("“{ssid}” did not answer in time.")
+        format!("“{ssid}” didn't respond in time.")
     } else if !r.password.is_empty() && matches!(reason, Some(NO_SECRETS | SUPPLICANT_DISCONNECT)) {
         REFUSED.to_string()
     } else {
-        format!("Could not connect to “{ssid}”.")
+        format!("Couldn't connect to “{ssid}”.")
     })
 }
 
@@ -315,7 +315,7 @@ mod tests {
         assert!(!conn.contains_key("802-11-wireless-security"), "an open hidden network: no password");
         // a refused hidden network is not kept either
         let w = world(vec![1, DEACTIVATED], NO_SECRETS, WPA2);
-        assert_eq!(join_on(&w.bus, &hidden(true), Duration::from_secs(10), FAST), Err("The password was not accepted.".into()));
+        assert_eq!(join_on(&w.bus, &hidden(true), Duration::from_secs(10), FAST), Err("The password wasn't accepted.".into()));
         assert!(*w.deleted.lock().unwrap());
     }
 
@@ -335,7 +335,7 @@ mod tests {
     #[test]
     fn an_open_network_that_hangs_up_refused_no_password() {
         let w = world(vec![1, DEACTIVATED], SUPPLICANT_DISCONNECT, Offer::default());
-        assert_eq!(join_on(&w.bus, &Request::new("Home", ""), Duration::from_secs(10), FAST), Err("Could not connect to “Home”.".into()));
+        assert_eq!(join_on(&w.bus, &Request::new("Home", ""), Duration::from_secs(10), FAST), Err("Couldn't connect to “Home”.".into()));
         assert!(*w.deleted.lock().unwrap());
     }
 
@@ -344,14 +344,14 @@ mod tests {
         let w = world(vec![1, DEACTIVATED], NO_SECRETS, WPA2);
         assert_eq!(
             join_on(&w.bus, &Request::new("Home", "hunter23"), Duration::from_secs(10), FAST),
-            Err("The password was not accepted.".into())
+            Err("The password wasn't accepted.".into())
         );
         assert!(*w.deleted.lock().unwrap());
         assert_eq!(*w.boxes.lock().unwrap(), 0, "nobody is asked for another one: the page with the field says it");
         let w = world(vec![1], 0, WPA2);
         assert_eq!(
             join_on(&w.bus, &Request::new("Home", "hunter22"), Duration::from_millis(20), FAST),
-            Err("“Home” did not answer in time.".into())
+            Err("“Home” didn't respond in time.".into())
         );
         assert!(*w.deleted.lock().unwrap());
     }
@@ -372,7 +372,7 @@ mod tests {
                     true => Ok(()),
                     // (é is two bytes: four of them are enough, and 32 are too long)
                     false if pw.len() < 8 && pw.is_ascii() => {
-                        Err("This password is too short: a Wi-Fi password has at least 8 characters.".to_string())
+                        Err("This password is too short. Wi-Fi passwords have at least 8 characters.".to_string())
                     }
                     false if pw.len() < 8 => Err("This password is too short for a Wi-Fi network.".to_string()),
                     false => Err("This password is too long for a Wi-Fi network.".to_string()),
@@ -389,7 +389,7 @@ mod tests {
         assert!(!is_length(REFUSED));
         // no password given: that is NetworkManager's to ask for
         let w = world(vec![1, DEACTIVATED], NO_SECRETS, WPA2);
-        assert_eq!(join_on(&w.bus, &Request::new("Home", ""), Duration::from_secs(10), FAST), Err("Could not connect to “Home”.".into()));
+        assert_eq!(join_on(&w.bus, &Request::new("Home", ""), Duration::from_secs(10), FAST), Err("Couldn't connect to “Home”.".into()));
         assert_eq!((w.asked.lock().unwrap().len(), *w.boxes.lock().unwrap()), (1, 1));
     }
 

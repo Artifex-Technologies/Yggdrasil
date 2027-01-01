@@ -139,7 +139,7 @@ impl Act {
 pub fn guard_rows(ui: &mut egui::Ui, pal: &Palette, off: Option<&str>, trying: bool, edited: bool, kept: bool, busy: bool) -> Option<Act> {
     let mut act = None;
     if let Some(why) = off {
-        ui::row(ui, pal, false, "Switched off", Some(&format!("{why}. Your values are kept.")), |ui| {
+        ui::row(ui, pal, false, "Turned off", Some(&format!("{why}. Your values are saved.")), |ui| {
             if ui.add_enabled(!busy, egui::Button::new("Turn back on")).clicked() {
                 act = Some(Act::Reenable);
             }
@@ -147,14 +147,24 @@ pub fn guard_rows(ui: &mut egui::Ui, pal: &Palette, off: Option<&str>, trying: b
         });
     }
     if trying {
-        ui::row(ui, pal, false, "Trying, for this session", Some("If it holds up in a game or a stress test, Keep makes it start with the computer. If the computer freezes, the next start uses your previous values."), |ui| {
-            if ui.add_enabled(!busy, egui::Button::new("Undo")).clicked() {
-                act = Some(Act::Undo);
-            }
-            if ui.add_enabled(!busy, egui::Button::new("Keep")).clicked() {
-                act = Some(Act::Keep);
-            }
-        });
+        ui::row(
+            ui,
+            pal,
+            false,
+            "Trying for this session",
+            Some(
+                "If your computer stays stable in a game or a stress test, choose Keep to apply these values at every start. If your \
+                 computer freezes, the next start uses your previous values.",
+            ),
+            |ui| {
+                if ui.add_enabled(!busy, egui::Button::new("Undo")).clicked() {
+                    act = Some(Act::Undo);
+                }
+                if ui.add_enabled(!busy, egui::Button::new("Keep")).clicked() {
+                    act = Some(Act::Keep);
+                }
+            },
+        );
     }
     ui.add_space(4.0);
     ui::line(ui, |ui| {
@@ -164,7 +174,7 @@ pub fn guard_rows(ui: &mut egui::Ui, pal: &Palette, off: Option<&str>, trying: b
         if ui.add_enabled((kept || trying) && !busy, egui::Button::new("Defaults")).clicked() {
             act = Some(Act::Defaults);
         }
-        let hint = if edited { "Try applies it now, for this session" } else { "Move a slider, then Try" };
+        let hint = if edited { "Try applies the values now, for this session" } else { "Move a slider, then choose Try" };
         ui::words(ui, RichText::new(hint).size(11.5).color(pal.dim));
     });
     ui.add_space(6.0);

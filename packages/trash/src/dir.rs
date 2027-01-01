@@ -144,7 +144,7 @@ impl Seen {
         if made(now) == made(then) && (id_tells && now.id == then.id || content(&self) == content(was)) {
             return Ok(self.meta);
         }
-        Err(io::Error::other("it is another one by now, so it stays"))
+        Err(io::Error::other("it's now a different item, so it was kept"))
     }
 }
 
@@ -158,7 +158,7 @@ fn c(name: &OsStr) -> io::Result<CString> {
 }
 
 fn text(s: &OsStr) -> io::Result<CString> {
-    CString::new(s.as_bytes()).map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "a name with a NUL in it"))
+    CString::new(s.as_bytes()).map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "a name with a NUL character in it"))
 }
 
 fn done(r: libc::c_int) -> io::Result<()> {
@@ -182,18 +182,18 @@ pub fn no_such_step(e: &io::Error) -> bool {
 /// Why a step failed, in words for the person.
 pub fn why(e: &io::Error) -> String {
     match e.raw_os_error() {
-        Some(libc::ELOOP) => "it is a link to somewhere else".into(),
+        Some(libc::ELOOP) => "it's a link to somewhere else".into(),
         Some(libc::EXDEV) => "another drive is mounted there".into(),
-        Some(libc::ENOTDIR) => "it is not a folder".into(),
-        Some(libc::EISDIR) => "it is a folder, not a file".into(),
+        Some(libc::ENOTDIR) => "it isn't a folder".into(),
+        Some(libc::EISDIR) => "it's a folder, not a file".into(),
         Some(libc::EACCES | libc::EPERM) => "permission denied".into(),
-        Some(libc::EBUSY) => "it is in use".into(),
-        Some(libc::EROFS) => "the drive can only be read".into(),
-        Some(libc::ENOENT) => "it is not there any more".into(),
-        Some(libc::ENOTEMPTY) => "something new was put in it meanwhile".into(),
+        Some(libc::EBUSY) => "it's in use".into(),
+        Some(libc::EROFS) => "the drive is read-only".into(),
+        Some(libc::ENOENT) => "it's no longer there".into(),
+        Some(libc::ENOTEMPTY) => "something new was added to it in the meantime".into(),
         Some(libc::ENOSPC | libc::EDQUOT) => "the drive is full".into(),
         Some(libc::ENAMETOOLONG) => "its name is too long".into(),
-        Some(libc::ENOTSUP | libc::ENOSYS | libc::ENOLCK) => "the drive cannot do that".into(),
+        Some(libc::ENOTSUP | libc::ENOSYS | libc::ENOLCK) => "the drive doesn't support that".into(),
         _ => e.to_string(),
     }
 }
@@ -278,7 +278,7 @@ impl Dir {
             return Err(io::Error::other(format!("owned by {}, not by you", owner_name(m.uid()))));
         }
         if m.mode() & 0o022 != 0 && (m.uid(), m.mode()) != (top.uid(), top.mode()) {
-            return Err(io::Error::other("others may change what is in it"));
+            return Err(io::Error::other("other users can change what's in it"));
         }
         Ok(self)
     }
@@ -374,7 +374,7 @@ impl Dir {
         // not blocking: a pipe of that name would wait for a writer
         let f = self.file(name, libc::O_RDONLY | libc::O_NONBLOCK)?;
         if !f.metadata()?.is_file() {
-            return Err(io::Error::new(io::ErrorKind::InvalidInput, "not a plain file"));
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, "not a regular file"));
         }
         Ok(f)
     }
@@ -471,7 +471,7 @@ impl Dir {
         if owner != uid() {
             return Err(io::Error::new(
                 io::ErrorKind::PermissionDenied,
-                format!("owned by {}, not by you, so it cannot be changed", owner_name(owner)),
+                format!("owned by {}, not by you, so it can't be changed", owner_name(owner)),
             ));
         }
         std::fs::set_permissions(self.me(), std::fs::Permissions::from_mode(m.permissions().mode() & 0o7777 | 0o700))
@@ -604,7 +604,7 @@ impl<'a> Sweep<'a> {
             // from here on it is the folder that is held open, whatever gets its name; and it can take long
             drop(turn);
             if depth == DEPTH {
-                return Err(io::Error::other("its folders are nested too deep"));
+                return Err(io::Error::other("its folders are nested too deeply"));
             }
             let before = self.stays;
             self.at.push(name);

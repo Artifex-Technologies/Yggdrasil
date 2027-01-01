@@ -51,10 +51,10 @@ impl After {
                 ui.label(RichText::new(&note.title).strong());
                 ui.label(&note.text);
                 if !may_restart {
-                    ui.label("An ordinary update does not repair this.");
+                    ui.label("A regular update won't fix this.");
                 }
                 if note.command.is_empty() {
-                    ui.label("Do not restart yet, and ask for help.");
+                    ui.label("Don't restart yet. Ask for help first.");
                     return;
                 }
                 ui.add_space(4.0);
@@ -117,7 +117,7 @@ pub mod tests {
     use super::*;
     use yggdrasil_conf::hold::Note;
 
-    const NO_UPDATE: &str = "An ordinary update does not repair this.";
+    const NO_UPDATE: &str = "A regular update won't fix this.";
 
     /// Made-up things left to do, which no look at this computer replaces.
     pub fn after(note: Option<(&str, bool)>, restart: bool) -> After {
@@ -199,13 +199,13 @@ pub mod tests {
     fn unfinished_files_that_the_computer_starts_without_offer_both() {
         let shown = words(&after(Some(("run0 made-up repair", true)), true));
         assert!(shown.iter().any(|t| t == "run0 made-up repair") && shown.iter().any(|t| t == "Restart"), "{shown:?}");
-        assert!(shown.iter().any(|t| t.ends_with("do that first, then restart.")) && !shown.iter().any(|t| t == NO_UPDATE), "{shown:?}");
+        assert!(shown.iter().any(|t| t.ends_with("Do that first, then restart.")) && !shown.iter().any(|t| t == NO_UPDATE), "{shown:?}");
     }
 
     #[test]
     fn a_note_without_a_command_offers_none() {
         let shown = words(&after(Some(("", false)), false));
-        assert_eq!(shown, ["Made-up title", "What happened.", NO_UPDATE, "Do not restart yet, and ask for help."]);
+        assert_eq!(shown, ["Made-up title", "What happened.", NO_UPDATE, "Don't restart yet. Ask for help first."]);
     }
 
     /// What is on the page is read again once it is two seconds old, not with every frame.

@@ -37,7 +37,7 @@ pub const OPTIONAL_GROUPS: &[(&str, &str)] = &[
     ("docker", "Run Docker containers (this is administrator-level access)"),
     ("wireshark", "Capture network traffic (Wireshark)"),
     ("uucp", "Use serial ports (Arduino, 3D printers, modems)"),
-    ("gamemode", "Ask for the games performance mode"),
+    ("gamemode", "Use performance mode for games"),
 ];
 const NOLOGIN: &str = "/usr/bin/nologin";
 
@@ -295,7 +295,7 @@ fn ranges_in(env: &Env) -> Result<[String; 2], String> {
     let text = |path: &String| match fs::read(path) {
         Ok(bytes) => Ok(String::from_utf8_lossy(&bytes).into_owned()),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(String::new()),
-        Err(e) => Err(format!("{path}, which says what numbers containers have, cannot be read ({e})")),
+        Err(e) => Err(format!("{path}, which lists the ID ranges for containers, couldn't be read ({e})")),
     };
     let [uids, gids] = &env.ranges;
     Ok([text(uids)?, text(gids)?])
@@ -312,7 +312,7 @@ fn ever(env: &Env, passwd: &str) -> Result<(Ever, [String; 2]), String> {
 
 /// `ever` by the accounts of this moment.
 fn known(env: &Env) -> Result<Ever, String> {
-    let passwd = fs::read(&env.passwd).map_err(|e| format!("{} cannot be read ({e})", env.passwd))?;
+    let passwd = fs::read(&env.passwd).map_err(|e| format!("{} couldn't be read ({e})", env.passwd))?;
     Ok(ever(env, &String::from_utf8_lossy(&passwd))?.0)
 }
 
@@ -323,7 +323,7 @@ fn write(env: &Env, known: &Result<Ever, String>) -> Result<(), String> {
 /// It stops nothing: an account has to be deleted on a full disk, too. Settings shows it after its own "was removed".
 fn say_unwritten(written: Result<(), String>) {
     if let Err(e) = written {
-        eprintln!("The account's number could not be written down as used, so a later account may get it: {e}");
+        eprintln!("Couldn't record the account's user ID as used, so a later account may get it: {e}");
     }
 }
 
@@ -333,7 +333,8 @@ fn cmd_add(env: &Env, argv: &[String]) -> R<i32> {
     }
     if argv.is_empty() || !valid_name(env, &argv[0])? {
         return fail(
-            "the user name must be 1 to 31 lowercase letters, digits, - or _, starting with a letter, and not a system or reserved name",
+            "the user name must be 1 to 31 lowercase letters, numbers, hyphens, or underscores, start with a letter, and not be a system or \
+             reserved name",
             2,
         );
     }
@@ -346,7 +347,7 @@ fn cmd_add(env: &Env, argv: &[String]) -> R<i32> {
     let full = clean_full_name(&full);
     if find(&accounts_in(env)?, name).is_some() || !pycompat::strip(&py::run(&["getent", "passwd", name.as_str()], None)?.stdout).is_empty()
     {
-        return fail(&format!("an account called {name} already exists"), 1);
+        return fail(&format!("an account named {name} already exists"), 1);
     }
     let pw = read_password()?;
     if pw.chars().count() < 8 {
@@ -362,20 +363,22 @@ fn cmd_add(env: &Env, argv: &[String]) -> R<i32> {
     let (passwd, group) = (py::read_text(&env.passwd)?.unwrap_or_default(), py::read_text(&env.group)?.unwrap_or_default());
     let (ever, ranges) = match ever(env, &passwd) {
         Ok(known) => known,
-        Err(e) => return fail(&format!("could not create the account: {e}"), 1),
+        Err(e) => return fail(&format!("couldn't create the account: {e}"), 1),
     };
     let before = account_number::before(homes, name, &passwd, &group);
     let number = match &before {
         Ok(Some(Before::Own(number))) => match account_number::shared(homes, name, *number) {
             Ok(None) => Ok(*number),
             Ok(Some(other)) => Err(format!(
-                "{}/{name} is there already and belongs to number {number}, as {other:?} does, which {name} would get too: take another name, or move one of them first",
+                "{}/{name} already exists and belongs to user ID {number}, as {other:?} does, which {name} would get too. Choose another \
+                 name, or move one of the folders first",
                 env.homes
             )),
             Err(e) => Err(e),
         },
         Ok(Some(Before::Other(number))) => Err(format!(
-            "{}/{name} is there already and belongs to number {number}, which {name} cannot have: take another name, or move that folder first",
+            "{}/{name} already exists and belongs to user ID {number}, which {name} can't have. Choose another name, or move that folder \
+             first",
             env.homes
         )),
         Ok(_) => account_number::next(homes, &passwd, &group, &ever),
@@ -383,7 +386,7 @@ fn cmd_add(env: &Env, argv: &[String]) -> R<i32> {
     };
     let number = match number {
         Ok(number) => number,
-        Err(e) => return fail(&format!("could not create the account: {e}"), 1),
+        Err(e) => return fail(&format!("couldn't create the account: {e}"), 1),
     };
     let mut cmd: Vec<String> =
         vec!["useradd".into(), "-m".into(), "-u".into(), number.to_string(), "-s".into(), "/bin/bash".into(), "-c".into(), comment];
@@ -396,7 +399,7 @@ fn cmd_add(env: &Env, argv: &[String]) -> R<i32> {
     cmd.push(name.clone());
     let r = py::run(&cmd, None)?;
     if r.code != 0 {
-        return fail(&format!("could not create the account: {}", err_or(&r, "useradd failed")), 1);
+        return fail(&format!("couldn't create the account: {}", err_or(&r, "useradd failed")), 1);
     }
     let r = py::run(&["chpasswd"], Some(&format!("{name}:{pw}\n")))?;
     if r.code != 0 {
@@ -405,7 +408,7 @@ fn cmd_add(env: &Env, argv: &[String]) -> R<i32> {
             Ok(None) => py::run(&["userdel", "-r", name.as_str()], None)?,
             _ => py::run(&["userdel", name.as_str()], None)?,
         };
-        return fail(&format!("could not set the password (the account was not kept): {}", err_or(&r, "chpasswd failed")), 1);
+        return fail(&format!("couldn't set the password, so the account wasn't kept: {}", err_or(&r, "chpasswd failed")), 1);
     }
     say_unwritten(write(env, &known(env)));
     println!("created {name}");
@@ -440,18 +443,18 @@ fn cmd_admin(env: &Env, argv: &[String]) -> R<i32> {
     let (name, on) = (&argv[0], argv[1] == "on");
     let accts = accounts_in(env)?;
     let target = find(&accts, name).cloned();
-    let Some(target) = target else { return fail("no such account to change", 1) };
+    let Some(target) = target else { return fail("there's no such account to change", 1) };
     if protected(env, name)? {
-        return fail("no such account to change", 1);
+        return fail("there's no such account to change", 1);
     }
     if !on {
         let admins = admins_of(env, &accts, false)?;
         let cu = caller_uid()?;
         if Some(name.as_str()) == accts.iter().find(|a| Some(a.uid) == cu).map(|a| a.login.as_str()) {
-            return fail("you cannot remove your own administrator rights", 1);
+            return fail("you can't remove your own administrator rights", 1);
         }
         if target.admin && admins <= 1 {
-            return fail("this is the last administrator; make another one first", 1);
+            return fail("this is the last administrator. Make another account an administrator first", 1);
         }
     }
     let r = py::run(&["gpasswd", if on { "-a" } else { "-d" }, name.as_str(), "wheel"], None)?;
@@ -480,16 +483,16 @@ fn cmd_remove(env: &Env, argv: &[String]) -> R<i32> {
         return fail("no such account (only accounts from uid 1000 up can be removed)", 1);
     };
     if protected(env, name)? {
-        return fail(&format!("{name} is kept by the operating system: Settings does not change it"), 1);
+        return fail(&format!("{name} is reserved by the operating system, so Settings can't change it"), 1);
     }
     if Some(target.uid) == caller_uid()? {
-        return fail("you cannot remove the account you are using", 1);
+        return fail("you can't remove the account you're using", 1);
     }
     if target.admin && admins_of(env, &accts, false)? <= 1 {
         return fail("this is the last administrator", 1);
     }
     if logged_in(name)? {
-        return fail(&format!("{name} is logged in: log them out first"), 1);
+        return fail(&format!("{name} is signed in. Log them out first"), 1);
     }
     let known = known(env);
     let written = write(env, &known);
@@ -534,7 +537,7 @@ fn cmd_password(env: &Env, argv: &[String]) -> R<i32> {
     }
     let Some(target) = changeable(env, &argv[0])? else { return Err(Crash("TypeError: 'NoneType' object is not subscriptable".into())) };
     if Some(target.uid) == caller_uid()? {
-        return fail("change your own password with the password form (it keeps your keyring in step)", 1);
+        return fail("change your own password in the password form, which also updates your keyring", 1);
     }
     let pw = read_password()?;
     if pw.chars().count() < 8 {
@@ -556,17 +559,17 @@ fn cmd_login(env: &Env, argv: &[String]) -> R<i32> {
         return fail("usage: login NAME on|off", 2);
     }
     let (name, on) = (&argv[0], argv[1] == "on");
-    let Some(target) = changeable(env, name)? else { return fail("no such account to change", 1) };
+    let Some(target) = changeable(env, name)? else { return fail("there's no such account to change", 1) };
     if !on {
         if Some(target.uid) == caller_uid()? {
-            return fail("you cannot stop your own account from signing in", 1);
+            return fail("you can't turn off sign-in for your own account", 1);
         }
         let accts = accounts_in(env)?;
         if target.admin && admins_of(env, &accts, true)? <= 1 {
             return fail("this is the last administrator who can sign in", 1);
         }
         if logged_in(name)? {
-            return fail(&format!("{name} is logged in: log them out first"), 1);
+            return fail(&format!("{name} is signed in. Log them out first"), 1);
         }
     }
     let r = py::run(&["usermod", "-s", if on { "/bin/bash" } else { NOLOGIN }, if on { "-U" } else { "-L" }, name.as_str()], None)?;
@@ -585,7 +588,7 @@ fn cmd_sudo(env: &Env, argv: &[String]) -> R<i32> {
         return fail("usage: sudo NAME password|nopassword", 2);
     }
     let (name, ask) = (&argv[0], argv[1] == "password");
-    let Some(target) = changeable(env, name)? else { return fail("no such account to change", 1) };
+    let Some(target) = changeable(env, name)? else { return fail("there's no such account to change", 1) };
     let path = nopasswd_file(env, name);
     if ask {
         unlink_if_there(&path)?;
@@ -593,7 +596,7 @@ fn cmd_sudo(env: &Env, argv: &[String]) -> R<i32> {
         return Ok(0);
     }
     if !target.admin {
-        return fail(&format!("{name} is not an administrator: there is no sudo to change"), 1);
+        return fail(&format!("{name} isn't an administrator, so there's no sudo setting to change"), 1);
     }
     let tmp = format!("{path}.new");
     let rule = format!("# Written by Settings > Users: sudo does not ask {name} for the password.\n{name} ALL=(ALL:ALL) NOPASSWD: ALL\n");
@@ -608,7 +611,7 @@ fn cmd_sudo(env: &Env, argv: &[String]) -> R<i32> {
             } else {
                 pycompat::strip(&r.stderr).to_string()
             };
-            return fail(&format!("the rule did not pass sudo's check: {why}"), 1);
+            return fail(&format!("the rule didn't pass sudo's check: {why}"), 1);
         }
     }
     fs::rename(&tmp, &path).map_err(|e| Crash(py::oserror(&e, Some(&tmp))))?;
@@ -625,10 +628,10 @@ fn cmd_group(env: &Env, argv: &[String]) -> R<i32> {
     }
     let (name, group, on) = (&argv[0], &argv[1], argv[2] == "on");
     if !optional_groups(env)?.iter().any(|(g, _)| g == group) {
-        return fail(&format!("{group} is not one of the groups Settings changes"), 2);
+        return fail(&format!("Settings can't change the group {group}"), 2);
     }
     if changeable(env, name)?.is_none() {
-        return fail("no such account to change", 1);
+        return fail("there's no such account to change", 1);
     }
     let r = py::run(&["gpasswd", if on { "-a" } else { "-d" }, name.as_str(), group.as_str()], None)?;
     if r.code != 0 && !(!on && r.stderr.contains("not a member")) {

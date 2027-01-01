@@ -88,27 +88,27 @@ pub enum Refusal {
     Unreadable(String),
 }
 
-const FAST_STARTUP_OFF: &str = "in Windows, turn off Fast Startup (Control Panel > Power Options > Choose what the power buttons do) \
-                                and hibernation (powercfg /h off, as administrator), shut Windows down, then start from this USB \
+const FAST_STARTUP_OFF: &str = "In Windows, turn off Fast Startup (Control Panel > Power Options > Choose what the power buttons do) \
+                                and hibernation (powercfg /h off, as an administrator), shut down Windows, then start from this USB \
                                 stick again";
 
 impl Refusal {
     /// The reason, as the window shows it after "Windows' partition cannot be shrunk now: ".
     pub fn words(&self) -> String {
         match self {
-            Refusal::Dirty => "Windows has marked it to be checked: start Windows, let it check its disk, shut it down, then start \
-                               from this USB stick again"
+            Refusal::Dirty => "Windows has marked it to be checked. Start Windows, let it check its disk, shut it down, then start from \
+                               this USB stick again"
                 .into(),
             Refusal::Hibernated => {
-                format!("Windows is hibernated or was shut down with Fast Startup on, so its disk is still in use: {FAST_STARTUP_OFF}")
+                format!("Windows is hibernated or was shut down with Fast Startup on, so its disk is still in use. {FAST_STARTUP_OFF}")
             }
-            Refusal::FastStart => format!("Windows kept its disk open for a fast start (Fast Startup): {FAST_STARTUP_OFF}"),
+            Refusal::FastStart => format!("Windows kept its disk open for a fast start (Fast Startup). {FAST_STARTUP_OFF}"),
             Refusal::Unclean => {
-                "Windows was not shut down properly: start Windows, shut it down, then start from this USB stick again".into()
+                "Windows wasn't shut down properly. Start Windows, shut it down, then start from this USB stick again".into()
             }
-            Refusal::Mounted => "it is in use (mounted) on this computer".into(),
-            Refusal::Ntfsresize(w) => format!("ntfsresize cannot shrink it ({w})"),
-            Refusal::Unreadable(w) => format!("it could not be checked ({w})"),
+            Refusal::Mounted => "it's in use (mounted)".into(),
+            Refusal::Ntfsresize(w) => format!("ntfsresize can't shrink it ({w})"),
+            Refusal::Unreadable(w) => format!("it couldn't be checked ({w})"),
         }
     }
 }
@@ -541,7 +541,7 @@ impl Ctx<'_> {
         let dry = self.sys.run(&argv(&["ntfsresize", "--no-action", "--no-progress-bar", "--size", &bytes, dev]), Some(""))?;
         if dry.code != 0 {
             return crate::install::stop(format!(
-                "Windows' partition {dev} cannot be shrunk; nothing on the disk was changed. ntfsresize's dry run said: {}",
+                "can't shrink Windows' partition {dev}. Nothing on the disk was changed. ntfsresize's dry run said: {}",
                 said(&dry)
             ));
         }
@@ -556,7 +556,7 @@ impl Ctx<'_> {
         let real = self.sys.run(&argv(&["ntfsresize", "--no-progress-bar", "--size", &bytes, dev]), Some("y\n"))?;
         if real.code != 0 {
             return crate::install::stop(format!(
-                "Windows' partition {dev} could not be shrunk; the partition table was not changed. ntfsresize said: {}",
+                "couldn't shrink Windows' partition {dev}. The partition table wasn't changed. ntfsresize said: {}",
                 said(&real)
             ));
         }
@@ -567,11 +567,11 @@ impl Ctx<'_> {
         )?;
         if r.code != 0 {
             return crate::install::stop(format!(
-                "Windows' file system on {dev} was shrunk, but its partition could not be (sfdisk said: {}); Windows still starts",
+                "Windows' file system on {dev} was shrunk, but its partition couldn't be (sfdisk said: {}). Windows still starts",
                 said(&r)
             ));
         }
-        self.say("INFO", &format!("Windows' partition {dev} is {} MB now; Windows checks its disk at its next start", size / MIB))
+        self.say("INFO", &format!("Windows' partition {dev} is now {} MB. Windows checks its disk the next time it starts", size / MIB))
     }
 }
 
@@ -858,6 +858,6 @@ You either need to delete unused files or see the -i option.
         assert!(Refusal::Hibernated.words().contains("powercfg /h off"));
         assert!(Refusal::FastStart.words().contains("Fast Startup"));
         assert!(Refusal::Dirty.words().contains("check its disk"));
-        assert_eq!(Refusal::Unreadable("x".into()).words(), "it could not be checked (x)");
+        assert_eq!(Refusal::Unreadable("x".into()).words(), "it couldn't be checked (x)");
     }
 }

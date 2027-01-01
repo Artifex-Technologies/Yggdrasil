@@ -722,7 +722,7 @@ fn main() {
     }
     if app.screens.iter().all(|s| s.img.is_none()) {
         eprintln!("yggdrasil-colorpicker: could not capture the screen (is grim installed?)");
-        let _ = Command::new("notify-send").args(["-a", "Color Picker", "Color Picker", "The screen could not be captured"]).status();
+        let _ = Command::new("notify-send").args(["-a", "Color Picker", "Color Picker", "Couldn't capture the screen"]).status();
         std::process::exit(1);
     }
     for i in 0..app.screens.len() {
@@ -770,7 +770,7 @@ fn main() {
             let text = ruler::text(size);
             let _ = Command::new("wl-copy").arg("--").arg(&text).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn();
             let mut n = Command::new("notify-send");
-            n.args(["-a", "Screen Ruler", "-t", "4000", text.as_str(), "Copied (Win + Ctrl + Shift + M measures again)"]);
+            n.args(["-a", "Screen Ruler", "-t", "4000", text.as_str(), "Copied. Press Win + Ctrl + Shift + M to measure again"]);
             let _ = n.stdin(Stdio::null()).spawn();
             if args.iter().any(|a| a == "--print") {
                 println!("{text}");
@@ -794,7 +794,7 @@ fn main() {
     if let Some(p) = swatch(c) {
         n.arg("-i").arg(p);
     }
-    let _ = n.args([text.as_str(), "Copied (Super+Shift+C picks another)"]).stdin(Stdio::null()).spawn();
+    let _ = n.args([text.as_str(), "Copied. Press Win + Shift + C to choose another"]).stdin(Stdio::null()).spawn();
     if args.iter().any(|a| a == "--print") {
         println!("{text}");
     }

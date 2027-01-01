@@ -276,7 +276,7 @@ impl<'a> Desk<'a> {
     fn question(&self) -> Option<(String, Vec<Part>)> {
         let name = |n: &Node| n.label().or(n.value().filter(|_| n.role() == Role::Label)).unwrap_or("").to_string();
         let node = |id: &NodeId| self.tree.nodes.iter().find(|(n, _)| n == id).map(|(_, n)| n);
-        let asks = |n: &Node| n.role() == Role::Window && ["This disk cannot be opened", "Open this disk?"].contains(&name(n).as_str());
+        let asks = |n: &Node| n.role() == Role::Window && ["This disk can't be opened", "Open this disk?"].contains(&name(n).as_str());
         let window = self.tree.nodes.iter().map(|(_, n)| n).find(|n| asks(n))?;
         let (mut todo, mut parts): (Vec<NodeId>, _) = (window.children().iter().rev().copied().collect(), vec![]);
         while let Some(id) = todo.pop() {
@@ -321,8 +321,8 @@ fn a_disk_nobody_can_tell_about_is_opened_only_when_the_person_says_so() {
         let mut w = Desk::beside_a_second_system(d, NOT_KNOWN);
         let ask = |w: &mut Desk| {
             w.click("HOME (sdc1)", 2);
-            w.until("the window asks", |w| w.says("Minos could not find out whether a hibernated system has this disk open"));
-            assert!(w.says("files can be lost"), "what happens if one does");
+            w.until("the window asks", |w| w.says("Minos couldn't tell if a hibernated system is using this disk"));
+            assert!(w.says("files could be lost"), "what happens if one does");
             assert!(w.says("Reason: a hibernated system in /dev/sdc3, which is encrypted and not open, may have it open"));
             assert_eq!(w.buttons(), ["[Cancel]", "Open anyway"]);
         };
@@ -382,8 +382,8 @@ fn a_drive_that_was_plugged_in_is_opened_by_itself_where_it_may_be() {
         w.until("the others are open", |_| ["sdb1", "sdb5", "sdb6"].iter().all(|p| d.join("media").join(p).exists()));
         assert!(!d.join("media/sdb4").exists(), "that one has not answered");
         std::fs::write(d.join("go"), "").unwrap();
-        w.until("the window says what stays closed", |w| w.says("ROOT (sdb2) cannot be opened: a hibernated system has it open"));
-        assert!(w.says("DATA (sdb3) was not opened by itself; a click opens it"));
+        w.until("the window says what stays closed", |w| w.says("Can't open ROOT (sdb2): a hibernated system is using it"));
+        assert!(w.says("DATA (sdb3) wasn't opened automatically. Click it to open it"));
         assert_eq!(w.buttons(), [""; 0], "nothing is asked");
         let mut calls = w.calls();
         calls.sort();
@@ -407,7 +407,7 @@ fn a_disk_for_an_administrator_opens_at_a_click() {
         answer(d, "sdb1", "echo other");
         std::fs::write(d.join("inner"), "").unwrap();
         let mut w = Desk::new(d);
-        w.until("the window says that it stays closed", |w| w.says("PHOTOS (sdb1) was not opened by itself; a click opens it"));
+        w.until("the window says that it stays closed", |w| w.says("PHOTOS (sdb1) wasn't opened automatically. Click it to open it"));
         w.click("PHOTOS", 1);
         w.until("it is open", |w| w.dir() == d.join("media/sdb1"));
         assert_eq!(w.calls(), [asked(d, "sdb1"), mounted_quietly("sdb1"), asked(d, "sdb1"), mounted("sdb1")]);
@@ -420,7 +420,7 @@ fn a_click_on_a_drive_that_was_not_opened_by_itself_asks() {
         plug(d, "sdb", &["PHOTOS"]);
         answer(d, "sdb1", "exit 127");
         let mut w = Desk::new(d);
-        w.until("the window says that it stays closed", |w| w.says("PHOTOS (sdb1) was not opened by itself; a click opens it"));
+        w.until("the window says that it stays closed", |w| w.says("PHOTOS (sdb1) wasn't opened automatically. Click it to open it"));
         w.click("PHOTOS", 1);
         w.until("the window asks", |w| w.says("Reason: the check ended with exit code 127"));
         assert_eq!(w.calls(), [asked(d, "sdb1"), asked(d, "sdb1")]);
@@ -437,7 +437,7 @@ fn a_click_on_a_drive_that_was_not_opened_by_itself_asks() {
         let refusal =
             archive::Refusal { kind: "scan".into(), limit: None, value: 0, max: 0, allowable: false, why: "x".into(), listed: None };
         w.app.refusals.push(spec, refusal);
-        w.until("it asks", |w| w.says("Not unpacked: big.zip"));
+        w.until("it asks", |w| w.says("Not extracted: big.zip"));
         w.press(egui::Key::Escape);
         assert!(w.app.refusals.current().is_none());
         // and with the drive's own menu
@@ -460,7 +460,7 @@ fn a_drive_that_is_still_being_opened_is_not_ejected() {
             w.app.bar = Default::default();
             act(w);
             w.draw(vec![]);
-            assert!(w.says("Still busy: Opening PHOTOS"), "{:?}", w.words);
+            assert!(w.says("Still in progress: Opening PHOTOS"), "{:?}", w.words);
         };
         let eject = |w: &mut Desk| w.app.apply(&w.ctx, vec![Action::Eject("sdb".into())]);
         busy(&mut w, &eject);
@@ -483,7 +483,7 @@ fn a_drive_that_is_still_being_opened_is_not_ejected() {
         list(&mut w, &there);
         w.until("it is asked about again", |w| w.calls().len() == 2);
         std::fs::write(d.join("go"), "").unwrap();
-        w.until("the first look is over", |w| w.says("PHOTOS (sdb1) could not be opened: the drive was taken out"));
+        w.until("the first look is over", |w| w.says("Couldn't open PHOTOS (sdb1): the drive was removed"));
         busy(&mut w, &eject);
         assert_eq!(w.calls(), [asked(d, "sdb1"), asked(d, "sdb1")]);
 
@@ -491,7 +491,7 @@ fn a_drive_that_is_still_being_opened_is_not_ejected() {
         w.until("it is open", |w| w.says("PHOTOS is ready"));
         assert!(d.join("media/sdb1").exists());
         eject(&mut w);
-        w.until("it can be taken out", |w| w.says("PHOTOS can be removed safely"));
+        w.until("it can be taken out", |w| w.says("It's safe to remove PHOTOS"));
         assert!(!d.join("media/sdb1").exists());
         assert_eq!(w.calls()[2], mounted_quietly("sdb1"), "opened once, before that");
         assert!(w.calls()[3..].iter().all(|c| !c.contains(" mount ")));
@@ -559,7 +559,7 @@ fn a_window_started_for_a_disk_opens_it_as_a_click_does() {
         app.show_disk("sdb1".into());
         assert_eq!(app.panes[0].tabs[app.panes[0].active].dir(), d.join("media/sdb1"), "it is mounted already");
         let mut w = Desk::started(d, Some("sdd1"));
-        w.until("the window says why", |w| w.says("Could not open sdd1: it is not there any more"));
+        w.until("the window says why", |w| w.says("Couldn't open sdd1: it's no longer there"));
         assert_eq!(w.calls(), calls);
     });
 }
@@ -570,17 +570,17 @@ fn the_window_goes_on_while_a_disk_is_looked_at() {
     apart("the_window_goes_on_while_a_disk_is_looked_at", |d| {
         let mut w = Desk::beside_a_second_system(d, &format!("{WAITS}; echo none"));
         w.click("HOME (sdc1)", 2);
-        w.until("the window says what it does", |w| w.says("Checking whether a hibernated system has HOME (sdc1) open..."));
+        w.until("the window says what it does", |w| w.says("Checking if a hibernated system is using HOME (sdc1)..."));
         let t = Instant::now();
         w.go(d.join("home/Documents"));
         w.until("the folder is listed", |w| w.says("letter.txt"));
         assert!(t.elapsed() < Duration::from_secs(3), "the window waited");
         std::thread::sleep(Duration::from_secs(9).saturating_sub(t.elapsed()));
         w.draw(vec![]);
-        assert!(w.says("Checking whether a hibernated system has HOME (sdc1) open..."), "it still does that");
+        assert!(w.says("Checking if a hibernated system is using HOME (sdc1)..."), "it still does that");
         std::fs::write(d.join("go"), "").unwrap();
         w.until("it is open", |w| w.dir() == d.join("media/sdc1"));
-        assert!(!w.says("Checking whether"));
+        assert!(!w.says("Checking if"));
     });
 }
 
@@ -622,7 +622,7 @@ fn enter_deletes_nothing_for_good() {
         assert!(w.app.trash_ask.is_none() && w.app.dev_busy.is_none() && file.exists());
         ask(&mut w);
         w.press(egui::Key::Tab);
-        assert!(has(&w, "Delete for good") && file.exists());
+        assert!(has(&w, "Delete permanently") && file.exists());
         w.press(egui::Key::Enter);
         w.until("it is gone", |_| !file.exists());
     });
@@ -634,7 +634,7 @@ fn a_drive_that_came_in_the_place_of_another_is_not_opened() {
     apart("a_drive_that_came_in_the_place_of_another_is_not_opened", |d| {
         let mut w = Desk::beside_a_second_system(d, "echo 8 > devices/sdc/diskseq; echo other");
         w.click("HOME (sdc1)", 2);
-        w.until("the window says why", |w| w.says("Could not open HOME (sdc1): the drive was taken out"));
+        w.until("the window says why", |w| w.says("Couldn't open HOME (sdc1): the drive was removed"));
         // and while the question is open
         answer(d, "sdc1", NOT_KNOWN);
         w.click("HOME (sdc1)", 2);
@@ -643,11 +643,11 @@ fn a_drive_that_came_in_the_place_of_another_is_not_opened() {
         w.app.status = "asked".into();
         w.read();
         w.click("Open anyway", 1);
-        w.until("the window says why", |w| w.says("Could not open HOME (sdc1): the drive was taken out"));
+        w.until("the window says why", |w| w.says("Couldn't open HOME (sdc1): the drive was removed"));
         // one that is not there at all is not asked about
         std::fs::remove_dir_all(d.join("devices")).unwrap();
         w.click("HOME (sdc1)", 2);
-        w.until("the window says why", |w| w.says("Could not open HOME (sdc1): it is not there any more"));
+        w.until("the window says why", |w| w.says("Couldn't open HOME (sdc1): it's no longer there"));
         assert_eq!(w.calls(), [asked(d, "sdc1"), asked(d, "sdc1")]);
     });
 }
@@ -689,8 +689,8 @@ fn the_question_fits_a_small_window_and_can_be_read_out() {
     apart("the_question_fits_a_small_window_and_can_be_read_out", |d| {
         let mut w = Desk::beside_a_second_system(d, IN_USE);
         for (does, title, words, buttons) in [
-            (IN_USE, "This disk cannot be opened", "Start that system and shut it down", vec!["Close"]),
-            (NOT_KNOWN, "Open this disk?", "files can be lost", vec!["Cancel", "Open anyway"]),
+            (IN_USE, "This disk can't be opened", "Start that system and shut it down", vec!["Close"]),
+            (NOT_KNOWN, "Open this disk?", "files could be lost", vec!["Cancel", "Open anyway"]),
         ] {
             answer(d, "sdc1", does);
             w.size = vec2(1200.0, 760.0);
@@ -759,7 +759,7 @@ fn a_question_does_not_become_one_about_another_disk() {
         // while a job runs a click starts nothing, and the question stays
         w.app.dev_busy = Some("Ejecting".into());
         w.click("HOME (sdc1)", 2);
-        assert!(about(&w, "DATA (sdc2)") && w.says("Still busy: Ejecting"));
+        assert!(about(&w, "DATA (sdc2)") && w.says("Still in progress: Ejecting"));
         w.app.dev_busy = None;
         w.read();
         w.click("Open anyway", 1);
@@ -776,9 +776,9 @@ fn what_holds_no_files_is_not_asked_about() {
         let mut w = Desk::new(d);
         w.go(places::disk_path("sdc"));
         w.until("its partitions are listed", |w| w.says("SPARE (sdc2)"));
-        for (name, why) in [("POOL (sdc1)", "it is only a part of a larger disk"), ("SPARE (sdc2)", "there is no file system on it")] {
+        for (name, why) in [("POOL (sdc1)", "it's only part of a larger disk"), ("SPARE (sdc2)", "it has no file system")] {
             w.click(name, 2);
-            assert!(w.says(&format!("{name} cannot be opened: {why}")), "{:?}", w.words);
+            assert!(w.says(&format!("Can't open {name}: {why}")), "{:?}", w.words);
         }
         assert!(w.app.dev_busy.is_none() && w.buttons().is_empty());
         assert_eq!(w.calls(), [""; 0]);
@@ -822,7 +822,7 @@ fn an_encrypted_drive_is_opened_with_its_password_and_locked_by_eject() {
         assert!(w.asks_password() && w.calls().is_empty());
         w.write("wrong");
         w.press(egui::Key::Enter);
-        w.until("it says that this was wrong", |w| w.says("That password does not open it."));
+        w.until("it says that this was wrong", |w| w.says("That password didn't work."));
         assert!(!d.join("open-sdb1").exists());
         // the field is empty again and has the keyboard
         w.write(SECRET);
@@ -835,7 +835,7 @@ fn an_encrypted_drive_is_opened_with_its_password_and_locked_by_eject() {
         assert!(d.join("open-sdb1").exists(), "it stays unlocked");
 
         w.app.apply(&w.ctx, vec![Action::Eject("sdb".into())]);
-        w.until("it can be taken out", |w| w.says("can be removed safely"));
+        w.until("it can be taken out", |w| w.says("It's safe to remove"));
         let ends = ["udisksctl unmount --no-user-interaction -b /dev/dm-7", LOCK, "udisksctl power-off --no-user-interaction -b /dev/sdb"];
         assert_eq!(w.calls()[4..], ends);
         w.until("it is locked", |w| w.says("locked, click to open"));
@@ -871,17 +871,17 @@ fn a_drive_in_use_says_by_whom() {
         }
         assert_eq!(at, ["Eject again", "End sleep", "Close", "Eject again", "End sleep", "Close"]);
         w.click("End", 1);
-        assert!(named(&w, "End for good: sleep") && w.says("What is not saved in it is lost") && plays.try_wait().unwrap().is_none());
-        w.click("Keep it", 1);
+        assert!(named(&w, "End anyway: sleep") && w.says("Unsaved changes will be lost") && plays.try_wait().unwrap().is_none());
+        w.click("Cancel", 1);
         assert!(w.says("Has song.mp3 open"));
         w.click("End", 1);
-        w.click("End it", 1);
-        w.until("nobody has it", |w| w.says("None of your programs uses it any more."));
+        w.click("End anyway", 1);
+        w.until("nobody has it", |w| w.says("None of your apps are using it anymore."));
         plays.wait().unwrap();
         std::fs::remove_file(d.join("busy")).unwrap();
         std::fs::remove_file(d.join("media/sdb1/song.mp3")).unwrap();
         w.click("Eject again", 1);
-        w.until("it can be taken out", |w| w.says("can be removed safely"));
+        w.until("it can be taken out", |w| w.says("It's safe to remove"));
         assert!(!w.says("Still in use"));
     });
 }
@@ -944,7 +944,7 @@ fn the_list_of_a_busy_drive_goes_with_the_drive() {
         assert!(!w.app.finder_may_open(&w.ctx));
         // pulled out, and another one has its name by now
         std::fs::write(d.join("devices/sdb/diskseq"), "8\n").unwrap();
-        w.until("it is gone", |w| !w.says("Still in use") && w.says("DATA was taken out"));
+        w.until("it is gone", |w| !w.says("Still in use") && w.says("DATA was removed"));
         assert!(!w.calls().iter().any(|c| c.contains("power-off")));
     });
 }
@@ -1111,10 +1111,10 @@ fn what_is_not_in_a_cloud_drive_yet_is_said_under_its_row() {
         w.until("a file waits for it", |w| w.says("1 file not in work yet"));
         assert!(!w.says("not in mail yet"), "nothing waits for that one");
         w.click("1 file not in work yet", 1);
-        w.until("it is listed", |w| w.says("Not in work yet") && w.says("a.txt") && w.says("Waits for the drive"));
+        w.until("it is listed", |w| w.says("Not in work yet") && w.says("a.txt") && w.says("Waiting for the drive"));
         w.click("Open folder", 1);
         assert_eq!(w.dir(), work);
-        assert!(!w.says("Waits for the drive"), "the list is closed then");
+        assert!(!w.says("Waiting for the drive"), "the list is closed then");
         assert!(w.calls().is_empty(), "no program is asked: {:?}", w.calls());
 
         // the next start sets it aside, and then the cloud refuses another one
@@ -1129,9 +1129,9 @@ fn what_is_not_in_a_cloud_drive_yet_is_said_under_its_row() {
             }
         });
         cloud_is_on(d, "work", &work);
-        w.until("two files wait", |w| w.says("2 files wait, 1 failed"));
-        w.click("2 files wait, 1 failed", 1);
-        w.until("both are listed", |w| w.says("b.txt") && w.says("Waits for its turn") && w.says("Retry"));
+        w.until("two files wait", |w| w.says("2 files waiting, 1 failed"));
+        w.click("2 files waiting, 1 failed", 1);
+        w.until("both are listed", |w| w.says("b.txt") && w.says("Waiting for its turn") && w.says("Retry"));
         w.click("Open folder", 1);
         assert_eq!(w.dir(), aside.join("saved 2026-12-23 09.00.00"));
         assert_eq!(w.calls(), ["rclone about work: --json --ask-password=false"], "as for any drive that is on");
@@ -1244,7 +1244,7 @@ fn a_cloud_drive_that_stays_off_says_why() {
         rest_on(&mut w, "work");
         w.until("its row says why", |w| w.says("Google Drive: ~/Cloud/work is not empty."));
         w.click("work", 1);
-        w.until("so does Mount", |w| w.says("could not mount work: ~/Cloud/work is not empty."));
+        w.until("so does Mount", |w| w.says("Couldn't mount work: ~/Cloud/work is not empty."));
         // the person emptied the folder and mounted it by hand
         cloud_is_on(d, "work", &work);
         // right after a click no tooltip shows

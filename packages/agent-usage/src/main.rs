@@ -164,7 +164,7 @@ fn even_pace(resets: i64, now: i64) -> f64 {
 fn record(payload: &Value, now: i64, note: &str) -> Value {
     let ws = windows(payload);
     let Some(week) = ws.iter().find(|w| w.title.starts_with("Weekly")) else {
-        return json!({"text": "Claude ?", "state": "warn", "lines": [], "help": if note.is_empty() { "Anthropic's answer had no weekly limit." } else { note }});
+        return json!({"text": "Claude ?", "state": "warn", "lines": [], "help": if note.is_empty() { "Anthropic didn't report a weekly limit." } else { note }});
     };
     let pace = week.resets.map(|r| even_pace(r, now));
     let ahead = pace.is_some_and(|p| week.percent >= 10.0 && week.percent > p + 2.0);
@@ -186,7 +186,7 @@ fn record(payload: &Value, now: i64, note: &str) -> Value {
             json!({"title": w.title, "value": format!("{:.0}%", w.percent), "percent": w.percent, "note": n, "alert": alert || w.percent >= 90.0})
         })
         .collect();
-    let mut help = String::from("From Claude Code's own sign-in, asked of Anthropic only (as Claude Code does), at most every 4 minutes.");
+    let mut help = String::from("Uses Claude Code's own sign-in and asks only Anthropic, as Claude Code does, at most every 4 minutes.");
     if !note.is_empty() {
         help = format!("{note} {help}");
     }
@@ -222,7 +222,7 @@ fn collect() -> Value {
     let token = login["accessToken"].as_str().unwrap_or("");
     if token.is_empty() {
         // no Claude Code sign-in on this account: nothing to show (the pill stays away)
-        return json!({"text": "", "state": "off", "help": "Claude Code is not signed in on this account."});
+        return json!({"text": "", "state": "off", "help": "Claude Code isn't signed in on this account."});
     }
     let t = now();
     let cache_file = cache_path();
@@ -240,24 +240,24 @@ fn collect() -> Value {
         }
     };
     if expires < t {
-        return stale("Claude Code's sign-in has expired; Claude Code renews it the next time it runs.");
+        return stale("Claude Code's sign-in has expired. It renews the next time you run Claude Code.");
     }
     match ask(token) {
         Some((200, body)) => {
             let payload: Value = serde_json::from_str(&body).unwrap_or(Value::Null);
             if !payload.is_object() {
-                return stale("Anthropic's answer could not be read.");
+                return stale("Couldn't read Anthropic's answer.");
             }
             let _ = std::fs::create_dir_all(cache_file.parent().unwrap());
             let _ = std::fs::write(&cache_file, json!({"fetched_at": t, "payload": payload}).to_string());
             record(&payload, t, "")
         }
-        Some((429, _)) => stale("Anthropic is limiting how often usage is asked right now."),
+        Some((429, _)) => stale("Anthropic is limiting how often usage can be checked right now."),
         Some((401 | 403, _)) => {
-            stale("Anthropic refused Claude Code's sign-in; start Claude Code (or claude auth login) to sign in again.")
+            stale("Anthropic didn't accept Claude Code's sign-in. To sign in again, start Claude Code or run claude auth login.")
         }
-        Some((code, _)) => stale(&format!("Anthropic's usage address answered {code}.")),
-        None => stale("Anthropic could not be reached."),
+        Some((code, _)) => stale(&format!("Couldn't check your usage. Anthropic answered with error {code}.")),
+        None => stale("Couldn't reach Anthropic."),
     }
 }
 

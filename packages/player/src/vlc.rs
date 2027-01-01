@@ -366,12 +366,12 @@ impl Player {
         unsafe {
             let inst = libvlc_new(argv.len() as c_int, argv.as_ptr());
             if inst.is_null() {
-                return Err("VLC could not start (is libvlc installed?)".into());
+                return Err("VLC couldn't start (is libvlc installed?)".into());
             }
             let m = media(inst);
             if m.is_null() {
                 libvlc_release(inst);
-                return Err("VLC could not open it".into());
+                return Err("VLC couldn't open it".into());
             }
             if let Some(a) = &caudio {
                 libvlc_media_slaves_add(m, 1, 4, a.as_ptr());
@@ -385,7 +385,7 @@ impl Player {
             if mp.is_null() {
                 libvlc_media_release(m);
                 libvlc_release(inst);
-                return Err("VLC could not make a player".into());
+                return Err("VLC couldn't create a player".into());
             }
             let pics = Box::into_raw(Box::new(Pictures {
                 back: vec![],

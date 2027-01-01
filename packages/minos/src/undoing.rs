@@ -50,7 +50,7 @@ impl App {
             Ok(step) => step,
             Err(no) => return self.status = no.said(side),
         };
-        let what = format!("{}: {}", if side == Side::Undo { "Undoing" } else { "Doing again" }, step.what);
+        let what = format!("{}: {}", if side == Side::Undo { "Undoing" } else { "Redoing" }, step.what);
         let c = ctx.clone();
         match step.way.clone() {
             // a new name only: it needs no line among the transfers
@@ -94,7 +94,7 @@ impl App {
             Err(e) if e.kind() == AlreadyExists => {
                 self.transfers.push_back(ctx, ways, Going { step, side, made: vec![], back: vec![], failed: vec![] })
             }
-            Err(e) if e.kind() == NotFound => self.stepped(&step, side, None, &["it is not there any more".into()], true),
+            Err(e) if e.kind() == NotFound => self.stepped(&step, side, None, &["it's no longer there".into()], true),
             Err(e) => self.stepped(&step, side, None, &[e.to_string()], false),
         }
     }
@@ -105,7 +105,7 @@ impl App {
         if !items.is_empty() {
             self.stepped(&step, side, Some(Way::Restore(items)), &t.failed, false);
         } else if t.failed.is_empty() && t.refused.is_empty() {
-            self.stepped(&step, side, None, &["it is not there any more".into()], true);
+            self.stepped(&step, side, None, &["it's no longer there".into()], true);
         } else {
             self.stepped(&step, side, None, &t.failed, false);
         }
@@ -164,7 +164,7 @@ impl App {
             ctx,
             |ui| {
                 if self.steps.is_empty() {
-                    ui.label("Nothing was moved, renamed, copied or deleted since you signed in.");
+                    ui.label("Nothing has been moved, renamed, copied, or deleted since you signed in.");
                 }
                 for (i, s) in self.steps.iter().enumerate().rev() {
                     ui.horizontal(|ui| {
@@ -177,7 +177,7 @@ impl App {
                             };
                             match (&s.way, button) {
                                 (Way::Never(why), _) => {
-                                    ui.label(RichText::new("cannot be undone").weak()).on_hover_text(why);
+                                    ui.label(RichText::new("can't be undone").weak()).on_hover_text(why);
                                 }
                                 (_, Some((word, keys, side))) => {
                                     if ui.button(word).on_hover_text(keys).clicked() {
@@ -187,7 +187,7 @@ impl App {
                                 _ => {}
                             }
                             if button.is_some()
-                                && ui.button("Forget").on_hover_text("Take it off this list; the files stay as they are").clicked()
+                                && ui.button("Forget").on_hover_text("Removes it from this list. Your files aren't affected").clicked()
                             {
                                 actions.push(Action::Forget(s.id));
                             }

@@ -22,7 +22,7 @@ const MAX_LINE: usize = 200;
 const MOST: usize = 500;
 /// How many the card shows at a time.
 pub const PAGE: usize = 5;
-/// "In 10 minutes", on the pop-up.
+/// "Snooze 10 min", on the pop-up.
 const AGAIN: i64 = 600;
 /// Told of this much late or more, it says when it was for.
 const LATE: i64 = 90;
@@ -59,10 +59,10 @@ impl Not {
     pub fn words(self) -> &'static str {
         match self {
             Not::Empty => "",
-            Not::NoTime => "Add when: 6pm, tomorrow 15:00, in 20 minutes, Friday",
-            Not::NoText => "Add what it is about",
+            Not::NoTime => "Add a time: 6pm, tomorrow 15:00, in 20 minutes, Friday",
+            Not::NoText => "Add what it's about",
             Not::Past => "That time has passed",
-            Not::Full => "There are too many reminders: remove some first",
+            Not::Full => "You have too many reminders. Remove some first",
         }
     }
 }
@@ -541,7 +541,7 @@ impl Reminders {
         self.put(Reminder { id, text, at });
     }
 
-    /// The same once more, a little later ("In 10 minutes" on the pop-up).
+    /// The same once more, a little later ("Snooze 10 min" on the pop-up).
     pub fn again(&mut self, text: String, now: i64) {
         self.add(text, now + AGAIN);
     }
@@ -696,7 +696,7 @@ fn write(file: &Path, all: &[Reminder]) -> std::io::Result<()> {
 /// The notification of `r`. It stays until it is answered: a question with two buttons, as `updated`'s about the restart.
 pub fn notice(r: &Reminder, now: i64, h24: bool) -> Notif {
     let was = said(r.at, now, h24).replacen("Today, ", "", 1).replacen("Yesterday", "yesterday", 1);
-    let body = if now - r.at >= LATE { format!("This was for {was}.") } else { String::new() };
+    let body = if now - r.at >= LATE { format!("This was set for {was}.") } else { String::new() };
     let (id, asks) = notify::own_question();
     Notif {
         id,
@@ -707,7 +707,7 @@ pub fn notice(r: &Reminder, now: i64, h24: bool) -> Notif {
         body,
         urgency: 1,
         time: now.max(0) as u64,
-        actions: vec![("done".into(), "Done".into()), ("again".into(), "In 10 minutes".into())],
+        actions: vec![("done".into(), "Done".into()), ("again".into(), "Snooze 10 min".into())],
         link: LINK.into(),
         image: String::new(),
         sound: String::new(),
@@ -722,7 +722,7 @@ pub fn is_one(n: &Notif) -> bool {
     n.link == LINK
 }
 
-/// Whether button `i` of one is "In 10 minutes".
+/// Whether button `i` of one is "Snooze 10 min".
 pub fn is_again(i: usize) -> bool {
     i == 1
 }
@@ -752,11 +752,11 @@ pub fn height(r: &Reminders) -> f32 {
 /// What stands under the field, and whether it is a warning.
 pub fn words(r: &Reminders, now: i64, h24: bool) -> (String, bool) {
     if r.unsaved {
-        return ("These could not be saved and are gone after a restart".into(), true);
+        return ("Couldn't save these. They'll be lost after a restart".into(), true);
     }
     match r.understood(now, h24) {
         Ok((text, at)) => (format!("{}: {text}", said(at, now, h24)), false),
-        Err(Not::Empty) if r.all.is_empty() => ("Such as \"call mom 6pm\" or \"tomorrow 15:00 dentist\"".into(), false),
+        Err(Not::Empty) if r.all.is_empty() => ("Like \"call mom 6pm\" or \"tomorrow 15:00 dentist\"".into(), false),
         Err(not) => (not.words().into(), false),
     }
 }
@@ -1048,12 +1048,12 @@ mod tests {
         let mut r = Reminders::load(file.clone());
         let due = r.due(next_day);
         assert_eq!(due.iter().map(|x| x.text.as_str()).collect::<Vec<_>>(), ["b", "c"]);
-        assert_eq!(notice(&due[0], next_day, true).body, "This was for yesterday, 15:00.");
-        assert_eq!(notice(&due[0], due[0].at + 600, true).body, "This was for 15:00.");
+        assert_eq!(notice(&due[0], next_day, true).body, "This was set for yesterday, 15:00.");
+        assert_eq!(notice(&due[0], due[0].at + 600, true).body, "This was set for 15:00.");
         r.told();
         let mut r = Reminders::load(file);
         assert!(r.due(next_day).is_empty() && r.next().is_none());
-        // "In 10 minutes"
+        // "Snooze 10 min"
         r.again("b".into(), next_day);
         assert_eq!(r.next(), Some(next_day + 600));
         std::fs::remove_dir_all(&dir).unwrap();

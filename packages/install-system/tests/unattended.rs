@@ -29,7 +29,7 @@ fn the_plan_from_its_drive_installs_as_the_window_would() {
     assert_eq!(live.unattended(&mut f), 0, "{:?}", f.out);
     let out = plain(&f.out);
     assert_eq!(out[0], format!("INFO an unattended install for a virtual-machine test, its plan from {}", live.dir.path("dev/vdx")));
-    assert_eq!(out[1], "STEP 1 10 Checking the computer");
+    assert_eq!(out[1], "STEP 1 10 Checking your computer");
     assert_eq!(out.last().unwrap(), "DONE");
     assert_eq!(f.calls[0].0, ["systemd-detect-virt", "--vm"]);
     // the same install as from the window: the plan's disk, its account, its timing record
@@ -110,7 +110,7 @@ fn refused_unless_everything_says_a_virtual_machine_test() {
 fn the_plan_is_checked_as_the_windows_is() {
     let (live, mut f) = vm(&plan_with(&[("hostname", "\"-x\"")]));
     assert_eq!(live.unattended(&mut f), 2);
-    assert_eq!(f.out.last().unwrap(), "ERROR the computer's name may use letters, digits and - (not at the start or end)");
+    assert_eq!(f.out.last().unwrap(), "ERROR the computer name can only use letters, numbers, and - (not at the start or end)");
     assert!(f.calls.iter().all(|(a, _)| a[0] == "systemd-detect-virt"));
 }
 

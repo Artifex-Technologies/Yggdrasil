@@ -462,7 +462,7 @@ fn tiles(m: &Model) -> Vec<Tile> {
     if let Some(on) = q.saver {
         v.push(Tile {
             icon: "power-profile-power-saver-symbolic",
-            label: "Energy saver".into(),
+            label: "Power saver".into(),
             on,
             act: FAct::Quick(QAct::Saver),
             more: None,
@@ -475,7 +475,7 @@ fn tiles(m: &Model) -> Vec<Tile> {
         act: FAct::Quick(QAct::Calm),
         more: None,
     });
-    v.push(Tile { icon: "night-light-symbolic", label: "Night light".into(), on: snap.night, act: FAct::Night, more: None });
+    v.push(Tile { icon: "night-light-symbolic", label: "Night Light".into(), on: snap.night, act: FAct::Night, more: None });
     v.push(Tile { icon: "weather-clear-night-symbolic", label: "Dark mode".into(), on: m.dark, act: FAct::Dark, more: None });
     v
 }
@@ -1007,7 +1007,7 @@ pub fn reader_words(a: &FAct, m: &Model) -> Option<(String, String)> {
     Some(match a {
         FAct::Wifi => radio("Wi-Fi", &snap.wifi, "connected to")?,
         FAct::Bt => radio("Bluetooth", &snap.bt, "connected to")?,
-        FAct::Night => (format!("Night light, {}", on(snap.night)), String::new()),
+        FAct::Night => (format!("Night Light, {}", on(snap.night)), String::new()),
         FAct::Dark => (format!("Dark mode, {}", on(m.dark)), String::new()),
         FAct::TaskManager => ("Open Task Manager".into(), "Closes Fylgja".into()),
         FAct::Mute => {
@@ -1037,7 +1037,7 @@ pub fn reader_words(a: &FAct, m: &Model) -> Option<(String, String)> {
         }
         FAct::Sink(name) => {
             let desc = snap.sinks.iter().find(|(n, _)| n == name).map(|(_, d)| d.clone())?;
-            (desc, "Makes it the sound output".into())
+            (desc, "Plays sound through it".into())
         }
         FAct::Quick(qa) => match qa {
             QAct::Page(Page::Main) => ("Back".into(), String::new()),
@@ -1047,10 +1047,10 @@ pub fn reader_words(a: &FAct, m: &Model) -> Option<(String, String)> {
             QAct::Tiles(k) => (format!("Tiles, page {} of {}", k + 1, tile_pages(m)), String::new()),
             QAct::Airplane => (format!("Airplane mode, {}", on(q.airplane?)), String::new()),
             QAct::Accessibility => ("Accessibility".into(), "Opens Settings".into()),
-            QAct::Saver => (format!("Energy saver, {}", on(q.saver?)), String::new()),
+            QAct::Saver => (format!("Power saver, {}", on(q.saver?)), String::new()),
             QAct::Calm => {
                 let calm = m.conf.calm;
-                let why = if calm == yggdrasil_conf::Calm::Saver { "Came on with the power saver" } else { "" };
+                let why = if calm == yggdrasil_conf::Calm::Saver { "Turned on by Power saver" } else { "" };
                 (format!("Calm mode, {}", on(calm != yggdrasil_conf::Calm::Off)), why.into())
             }
             QAct::Settings => ("Settings".into(), "Opens Settings".into()),
@@ -1061,8 +1061,8 @@ pub fn reader_words(a: &FAct, m: &Model) -> Option<(String, String)> {
             QAct::Network(ssid) => {
                 let n = q.networks.iter().find(|n| &n.ssid == ssid)?;
                 let how = if n.secure { "secured" } else { "open" };
-                let known = if n.known { ", joined before" } else { "" };
-                (format!("{ssid}, {how}{known}, signal {}%", n.signal), "Joins it".into())
+                let known = if n.known { ", saved" } else { "" };
+                (format!("{ssid}, {how}{known}, signal {}%", n.signal), "Connects to it".into())
             }
             QAct::Device(mac) => {
                 let d = q.devices.iter().find(|d| &d.mac == mac)?;
@@ -1192,14 +1192,14 @@ mod tests {
     fn the_tiles_are_what_the_computer_has() {
         let mut m = model();
         let labels = |m: &Model| tiles(m).into_iter().map(|t| t.label).collect::<Vec<_>>();
-        assert_eq!(labels(&m), ["Accessibility", "Calm mode", "Night light", "Dark mode"]);
+        assert_eq!(labels(&m), ["Accessibility", "Calm mode", "Night Light", "Dark mode"]);
         m.fylgja.snap.wifi = Some((true, "Home".into()));
         m.fylgja.snap.bt = Some((false, String::new()));
         m.fylgja.quick.airplane = Some(false);
         m.fylgja.quick.saver = Some(true);
         assert_eq!(
             labels(&m),
-            ["Home", "Bluetooth", "Airplane mode", "Accessibility", "Energy saver", "Calm mode", "Night light", "Dark mode"]
+            ["Home", "Bluetooth", "Airplane mode", "Accessibility", "Power saver", "Calm mode", "Night Light", "Dark mode"]
         );
         assert_eq!(tiles(&m).len().div_ceil(PER_PAGE), 2, "the seventh and eighth on a second page");
         let t = tiles(&m);

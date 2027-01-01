@@ -136,7 +136,7 @@ pub fn parse_wg(text: &str) -> Result<WgConf, String> {
             ("interface", "address") => {
                 for a in list(v) {
                     let (ip, prefix) = a.split_once('/').unwrap_or((&a, if a.contains(':') { "128" } else { "32" }));
-                    c.addresses.push((ip.to_string(), prefix.parse().map_err(|_| format!("Address {a} does not read"))?));
+                    c.addresses.push((ip.to_string(), prefix.parse().map_err(|_| format!("The address {a} isn't valid"))?));
                 }
             }
             ("interface", "dns") => c.dns.extend(list(v)),
@@ -234,7 +234,7 @@ pub fn add_wireguard(name: &str, conf_text: &str) -> Result<(), String> {
     if crate::fixture::get().is_some() {
         return Err("A made-up system (a fixture): nothing is changed.".into());
     }
-    let bus = zbus::blocking::Connection::system().map_err(|e| format!("NetworkManager could not be reached: {e}"))?;
+    let bus = zbus::blocking::Connection::system().map_err(|e| format!("Couldn't connect to NetworkManager: {e}"))?;
     let settings = zbus::blocking::Proxy::new(
         &bus,
         "org.freedesktop.NetworkManager",
@@ -245,7 +245,7 @@ pub fn add_wireguard(name: &str, conf_text: &str) -> Result<(), String> {
     settings
         .call::<_, _, zbus::zvariant::OwnedObjectPath>("AddConnection", &(wg_settings(name, &c),))
         .map(|_| ())
-        .map_err(|e| format!("NetworkManager did not take it: {e}"))
+        .map_err(|e| format!("NetworkManager didn't accept the configuration: {e}"))
 }
 
 /// A change to run off the window's thread (adding the configuration).
@@ -297,14 +297,14 @@ impl App {
         let mut toggle: Option<(String, bool)> = None;
         ui::group(ui, pal, Some("Configurations"), |ui| {
             if st.vpns.is_empty() {
-                ui::row(ui, pal, true, "No VPN configurations", Some("Add one below, or install one from your VPN's provider"), |_| {});
+                ui::row(ui, pal, true, "No VPN configurations", Some("Add one below, or install one from your VPN provider"), |_| {});
             }
             for (i, v) in st.vpns.iter().enumerate() {
                 let status = match v.state.as_str() {
                     "activated" => "Connected",
                     "activating" => "Connecting…",
                     "deactivating" => "Disconnecting…",
-                    _ => "Not Connected",
+                    _ => "Not connected",
                 };
                 let kind = if v.wireguard { "WireGuard" } else { "VPN" };
                 ui::row(ui, pal, i == 0, &v.name, Some(&format!("{kind} · {status}")), |ui| {
@@ -316,7 +316,7 @@ impl App {
             }
         });
         ui::group(ui, pal, None, |ui| {
-            if ui::nav_row(ui, pal, true, "Add VPN Configuration…", None, |_| {}) {
+            if ui::nav_row(ui, pal, true, "Add VPN configuration…", None, |_| {}) {
                 self.vpn_add = true;
                 self.vpn_form.clear();
                 self.vpn_form.kind = 0;
@@ -325,7 +325,8 @@ impl App {
         ui::footnote(
             ui,
             pal,
-            "Connections are NetworkManager's; a password a VPN needs is asked when it connects and kept by NetworkManager.",
+            "NetworkManager manages these connections. If a VPN needs a password, you're asked when it connects, and NetworkManager saves \
+             it.",
         );
         let mut ts_toggle: Option<bool> = None;
         if let Some(t) = &st.tailscale {
@@ -333,10 +334,10 @@ impl App {
                 let status = match t.state.as_str() {
                     "Running" if t.tailnet.is_empty() => "Connected".to_string(),
                     "Running" => format!("Connected to {}", t.tailnet),
-                    "NeedsLogin" => "Signed out: sign in with `tailscale login` first".into(),
+                    "NeedsLogin" => "Signed out. Sign in with `tailscale login` first".into(),
                     "Starting" => "Connecting…".into(),
-                    "" => "Its service is not running".into(),
-                    _ => "Not Connected".into(),
+                    "" => "The Tailscale service isn't running".into(),
+                    _ => "Not connected".into(),
                 };
                 ui::row(ui, pal, true, "Tailscale", Some(&status), |ui| {
                     let mut on = t.state == "Running" || t.state == "Starting";
@@ -347,11 +348,7 @@ impl App {
                     });
                 });
             });
-            ui::footnote(
-                ui,
-                pal,
-                "Connects and disconnects with `tailscale up` and `tailscale down`; nothing else of Tailscale's is changed.",
-            );
+            ui::footnote(ui, pal, "This switch runs `tailscale up` and `tailscale down`. No other Tailscale settings are changed.");
         }
         if let Some((uuid, on)) = toggle {
             self.change(ctx, move || sys::act("nmcli", &["connection", if on { "up" } else { "down" }, "uuid", &uuid]));
@@ -384,7 +381,7 @@ impl App {
                     ui::row(ui, pal, true, "Name", None, |ui| {
                         ui::field(ui, pal, &mut f.name, "Office", 220.0, false);
                     });
-                    ui::row(ui, pal, false, "From a file", Some("A .conf from your VPN's provider"), |ui| {
+                    ui::row(ui, pal, false, "From a file", Some("A .conf file from your VPN provider"), |ui| {
                         ui::field(ui, pal, &mut f.file, "/home/…/wg0.conf", 220.0, false);
                     });
                     ui.add_space(6.0);
@@ -409,7 +406,11 @@ impl App {
                         });
                     ui.add_space(6.0);
                 });
-                ui::footnote(ui, pal, "Its private key goes straight to NetworkManager, which keeps it; Settings writes it nowhere.");
+                ui::footnote(
+                    ui,
+                    pal,
+                    "The private key goes straight to NetworkManager, which stores it. Settings doesn't save it anywhere.",
+                );
                 if ui::action(ui, pal, "Add").clicked() {
                     let text = if f.file.trim().is_empty() {
                         Ok(f.text.clone())
@@ -429,14 +430,15 @@ impl App {
             }
             1 => {
                 ui::group(ui, pal, Some("OpenVPN"), |ui| {
-                    ui::row(ui, pal, true, "Configuration file", Some("The .ovpn file from your VPN's provider"), |ui| {
+                    ui::row(ui, pal, true, "Configuration file", Some("The .ovpn file from your VPN provider"), |ui| {
                         ui::field(ui, pal, &mut f.file, "/home/…/office.ovpn", 240.0, false);
                     });
                 });
                 ui::footnote(
                     ui,
                     pal,
-                    "NetworkManager imports the file into its own store; the password, if any, is asked when it connects.",
+                    "NetworkManager imports the file into its own storage. If there's a password, you're asked for it when the VPN \
+                     connects.",
                 );
                 if ui::action(ui, pal, "Import").clicked() {
                     let file = f.file.trim().to_string();
@@ -459,13 +461,18 @@ impl App {
                         ui::field(ui, pal, &mut f.user, "", 220.0, false);
                     });
                 });
-                ui::footnote(ui, pal, "Signs in with a user name and password (EAP). The password is asked when it first connects and kept by NetworkManager.");
+                ui::footnote(
+                    ui,
+                    pal,
+                    "Signs in with a user name and password (EAP). You're asked for the password the first time it connects, and \
+                     NetworkManager saves it.",
+                );
                 if ui::action(ui, pal, "Add").clicked() {
                     let (name, server, user) = (f.name.trim().to_string(), f.server.trim().to_string(), f.user.trim().to_string());
                     // vpn.data is "key=value, key=value": a comma or = in them would add settings of their own
                     let odd = |t: &str| t.contains([',', '=']);
                     add = Some(if name.is_empty() || server.is_empty() || user.is_empty() || odd(&server) || odd(&user) {
-                        Err("A name, the server and a user name are needed (without commas or =).".into())
+                        Err("Enter a name, a server, and a user name (without commas or =).".into())
                     } else {
                         Ok(Box::new(move || {
                             let data = format!("address={server}, method=eap, user={user}, virtual=yes, encap=no, ipcomp=no");

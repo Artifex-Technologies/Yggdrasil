@@ -52,10 +52,10 @@ impl Entry {
     pub fn hint(self) -> &'static str {
         match self {
             Entry::ScrubSounds => {
-                "Save a copy beside it without the sounds that can place or date it (aircraft overhead, mains hum) and without its hidden information"
+                "Saves a copy next to it without sounds that can reveal where or when it was recorded (aircraft, power line hum) and without its hidden info"
             }
             Entry::RemoveHidden => {
-                "Save a copy beside it without its hidden information: where it was made, the device, the author, comments and dates"
+                "Saves a copy next to it without its hidden info: where it was made, the device, the author, comments, and dates"
             }
         }
     }
@@ -315,7 +315,7 @@ impl Running {
                 .stderr(Stdio::piped()),
         )
         .map(|child| Running { child })
-        .map_err(|e| format!("could not start {SCRUB_TOOL}: {e}"))
+        .map_err(|e| format!("couldn't start {SCRUB_TOOL}: {e}"))
     }
 
     /// The process id, for Stop.
@@ -346,7 +346,7 @@ impl Running {
         let stderr = err_reader.and_then(|h| h.join().ok()).unwrap_or_default();
         match (status.success(), wrote) {
             (true, Some(p)) => Ok(p),
-            (true, None) => Err("heimdall-scrub did not say it wrote the copy".into()),
+            (true, None) => Err("heimdall-scrub didn't confirm that it saved the copy".into()),
             (false, _) => Err(failure(&stderr, status.code())),
         }
     }
@@ -416,7 +416,7 @@ impl Stripping {
     fn start_with(tool: &Path, input: &Path, output: &Path) -> Result<Stripping, String> {
         spawn(Command::new(tool).arg("--json").arg(input).arg(output).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()))
             .map(|child| Stripping { child })
-            .map_err(|e| format!("could not start {STRIP_TOOL}: {e}"))
+            .map_err(|e| format!("couldn't start {STRIP_TOOL}: {e}"))
     }
 
     /// The process id, for Stop.
@@ -442,7 +442,7 @@ impl Stripping {
         if !status.success() {
             return Err(failure_of(STRIP_TOOL, &stderr, status.code()));
         }
-        parse_strip(&out).ok_or_else(|| "heimdall-strip did not say what it did".into())
+        parse_strip(&out).ok_or_else(|| "heimdall-strip didn't say what it did".into())
     }
 }
 

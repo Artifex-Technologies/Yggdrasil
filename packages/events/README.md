@@ -39,7 +39,7 @@ how often it came. A click, or Enter, opens its entries.
   the progress of a build. It is in System and Application as before.
 - **New** came first after the last update began: the last transaction in pacman's log that was completed and changed the version
   of a package. It is said only when that was in these 30 days and the journal goes back further.
-- **Mark as solved** takes a problem off the list (the switch "Solved ones too" shows it). When it happens again it is back at the
+- **Mark as solved** takes a problem off the list (the switch "Show solved" shows it). When it happens again it is back at the
   top as **Came back**.
 - Everything stays on this computer. The journal is read when the page is opened or refreshed, and what was read is let go when
   another log is opened. A mark is a fingerprint and a time in `~/.local/state/yggdrasil/events-solved`: no text of the journal is

@@ -36,9 +36,9 @@ const STATE: &str = "/run/heimdall-wifi-guard/state.json";
 /// Where the package puts the units (an administrator's own copy would be in /etc).
 const UNIT_DIRS: [&str; 2] = ["/usr/lib/systemd/system", "/etc/systemd/system"];
 
-pub const DISC_TITLE: &str = "Let this laptop be discovered on this network";
-pub const DISC_ABOUT: &str = "Others on this network can find it for casting, printers, KDE Connect and Syncthing. Every other \
-     protection stays on";
+pub const DISC_TITLE: &str = "Let others on this network find your computer";
+pub const DISC_ABOUT: &str = "Others on this network can find it for casting, printers, KDE Connect, and Syncthing. All other protections \
+                              stay on";
 
 /// A network's trust level in Heimdall.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -60,9 +60,9 @@ impl Level {
     /// The grey line under it: what the level means here.
     pub fn about(self) -> &'static str {
         match self {
-            Level::Untrusted => "Every protection on, with a notice when you join",
-            Level::Trusted => "No notices; every protection stays on (sudo heimdall-wifi-guard trust)",
-            Level::Home => "Your home network: the device list and discovery are on (sudo heimdall-wifi-guard trust --home)",
+            Level::Untrusted => "All protections are on, and you get a notice when you join",
+            Level::Trusted => "No notices. All protections stay on (sudo heimdall-wifi-guard trust)",
+            Level::Home => "Your home network. The device list and discovery are on (sudo heimdall-wifi-guard trust --home)",
         }
     }
 
@@ -95,7 +95,7 @@ pub enum Missing {
 impl Missing {
     pub fn note(self) -> &'static str {
         match self {
-            Missing::Newer => "Needs a newer Heimdall (one with the per-network discoverable choice).",
+            Missing::Newer => "Update Heimdall to use this. Your version can't set discovery per network.",
         }
     }
 }
@@ -137,10 +137,10 @@ impl NetKind {
     /// The grey line under the choice: what Heimdall makes of it.
     pub fn about(self) -> &'static str {
         match self {
-            NetKind::HomeRouter => "Heimdall knows the router by its hardware address",
-            NetKind::Mesh => "Several access points of one mesh are expected",
+            NetKind::HomeRouter => "Heimdall recognizes the router by its hardware address",
+            NetKind::Mesh => "Several access points from one mesh are expected",
             NetKind::PhoneHotspot => "A new router address after the hotspot restarts is expected",
-            NetKind::Travel | NetKind::Other => "Heimdall judges the router as it does a home router's",
+            NetKind::Travel | NetKind::Other => "Heimdall checks the router as it does a home router",
         }
     }
 
@@ -277,7 +277,7 @@ pub fn set_kind(uuid: &str, kind: NetKind) -> Result<(), String> {
 /// The guard as root through pkexec, for the profile UUID (checked first: the guard takes only a profile id there).
 fn as_root(uuid: &str, args: &[&str]) -> Result<(), String> {
     if unit_name(uuid, true).is_none() {
-        return Err("This network's profile id is not one Heimdall accepts.".into());
+        return Err("Heimdall doesn't accept this network's profile ID.".into());
     }
     let guard = format!("/usr/bin/{GUARD}");
     let mut all = vec![guard.as_str()];
@@ -285,7 +285,7 @@ fn as_root(uuid: &str, args: &[&str]) -> Result<(), String> {
     crate::sys::act("pkexec", &all).map_err(|e| {
         // pkexec's own answers when the password box was closed or the password was wrong
         if e.is_empty() || e.contains("Not authorized") || e.contains("dismissed") {
-            "Not changed: the administrator's password was not given.".to_string()
+            "Nothing was changed. This needs an administrator.".to_string()
         } else {
             e
         }
@@ -310,13 +310,13 @@ pub struct Wired {
 }
 
 pub const WIRED_HOME_TITLE: &str = "This is my home network";
-pub const WIRED_HOME_ABOUT: &str = "The device list may look around here. Heimdall knows its router by its hardware address: \
-     plugged in elsewhere, it is untrusted again";
-pub const WIRED_UNTRUSTED_ABOUT: &str = "Untrusted: a hardware address of its own and no computer name sent";
+pub const WIRED_HOME_ABOUT: &str = "The device list can scan this network. Heimdall recognizes the router by its hardware address. If you \
+                                    plug in elsewhere, the network is untrusted again";
+pub const WIRED_UNTRUSTED_ABOUT: &str = "Untrusted: it gets a separate hardware address, and your computer's name isn't sent";
 pub const WIRED_REAL_TITLE: &str = "Keep my real hardware address";
-pub const WIRED_REAL_ABOUT: &str = "The router reserves an address for this computer";
-pub const WIRED_NEEDS_LINK: &str = "Connect to it first: Heimdall makes the network connected now home.";
-pub const WIRED_NEWER: &str = "Needs a newer Heimdall (one with wired home networks).";
+pub const WIRED_REAL_ABOUT: &str = "Use this if the router reserves an address for your computer";
+pub const WIRED_NEEDS_LINK: &str = "Connect to it first. Heimdall can only make the current network your home network.";
+pub const WIRED_NEWER: &str = "Update Heimdall to use this. Your version doesn't support wired home networks.";
 
 /// A wired network's state from the guard's `status`, for the profile named NAME (`connected`: it is the wired network up now).
 /// The list line `  NAME: home (wired)...` says home; for the connected one the `wired now: NAME, LEVEL; a hardware address of
@@ -375,7 +375,7 @@ pub fn set_wired(uuid: &str, home: bool, real: bool) -> Result<(), String> {
 pub fn check_wired(w: &Wired, home: bool) -> Result<(), String> {
     match w.state {
         Ok(s) if s.home == home => Ok(()),
-        Ok(_) => Err("Heimdall did not change it.".into()),
+        Ok(_) => Err("Heimdall didn't change it.".into()),
         Err(Missing::Newer) => Err(WIRED_NEWER.into()),
     }
 }
@@ -384,7 +384,7 @@ pub fn check_wired(w: &Wired, home: bool) -> Result<(), String> {
 pub fn check_kind(t: &Trust, want: NetKind) -> Result<(), String> {
     match t.kind {
         KindState::Set(k) if k == want => Ok(()),
-        KindState::Set(_) => Err("Heimdall did not change it.".into()),
+        KindState::Set(_) => Err("Heimdall didn't change it.".into()),
         KindState::NotTrusted => Err(format!("{KIND_NOT_TRUSTED}.")),
         KindState::Missing(m) => Err(m.note().into()),
     }
@@ -399,7 +399,7 @@ pub fn set(uuid: &str, on: bool) -> Result<(), String> {
     if crate::fixture::get().is_some() {
         return Err("A made-up system (a fixture): nothing is changed.".into());
     }
-    let unit = unit_name(uuid, on).ok_or("This network's profile id is not one Heimdall accepts.")?;
+    let unit = unit_name(uuid, on).ok_or("Heimdall doesn't accept this network's profile ID.")?;
     let e = |e: zbus::Error| e.to_string();
     let conn = Connection::system().map_err(e)?;
     let systemd =
@@ -407,7 +407,7 @@ pub fn set(uuid: &str, on: bool) -> Result<(), String> {
     let job: OwnedObjectPath =
         match systemd.call_with_flags("StartUnit", MethodFlags::AllowInteractiveAuth.into(), &(unit.as_str(), "replace")) {
             Ok(Some(j)) => j,
-            Ok(None) => return Err("systemd gave no answer.".into()),
+            Ok(None) => return Err("systemd isn't responding.".into()),
             Err(zbus::Error::MethodError(name, msg, _)) => return Err(start_error(name.as_str(), msg.as_deref().unwrap_or_default())),
             Err(err) => return Err(err.to_string()),
         };
@@ -430,7 +430,7 @@ pub fn set(uuid: &str, on: bool) -> Result<(), String> {
 fn start_error(name: &str, msg: &str) -> String {
     match name {
         "org.freedesktop.DBus.Error.AccessDenied" | "org.freedesktop.DBus.Error.InteractiveAuthorizationRequired" => {
-            "Not changed: the administrator's password was not given.".into()
+            "Nothing was changed. This needs an administrator.".into()
         }
         "org.freedesktop.systemd1.NoSuchUnit" => Missing::Newer.note().into(),
         _ if msg.is_empty() => name.to_string(),
@@ -446,7 +446,7 @@ pub fn check(t: &Trust, on: bool) -> Result<(), String> {
         Ok(Disc::Home) => Ok(()),
         Err(m) => Err(m.note().into()),
         Ok(_) => Err(format!(
-            "Heimdall did not change it. journalctl -u {} says why.",
+            "Heimdall didn't change it. To see why, run journalctl -u {}.",
             unit_name(&t.uuid, on).unwrap_or_else(|| "heimdall-wifi-discoverable-*".into())
         )),
     }
@@ -527,7 +527,7 @@ mod tests {
         assert_eq!(check_kind(&t(KindState::Set(NetKind::Mesh)), NetKind::Mesh), Ok(()));
         assert!(check_kind(&t(KindState::Set(NetKind::HomeRouter)), NetKind::Mesh).is_err());
         assert_eq!(check_kind(&t(KindState::NotTrusted), NetKind::Mesh), Err("Trust this network first.".into()));
-        assert_eq!(set_kind("../x", NetKind::Mesh), Err("This network's profile id is not one Heimdall accepts.".into()));
+        assert_eq!(set_kind("../x", NetKind::Mesh), Err("Heimdall doesn't accept this network's profile ID.".into()));
     }
 
     // heimdall-wifi-guard status, as it prints a wired home network (Heimdall packaging/net/heimdall-wifi-guard, cmd_status)
@@ -559,10 +559,10 @@ mod tests {
         let st = |home| Ok(WiredState { home, own_address: None });
         assert_eq!(check_wired(&w(st(true)), true), Ok(()));
         assert_eq!(check_wired(&w(st(false)), false), Ok(()));
-        assert_eq!(check_wired(&w(st(false)), true), Err("Heimdall did not change it.".into()));
+        assert_eq!(check_wired(&w(st(false)), true), Err("Heimdall didn't change it.".into()));
         assert_eq!(check_wired(&w(Err(Missing::Newer)), true), Err(WIRED_NEWER.into()));
-        assert_eq!(set_wired("--home", true, true), Err("This network's profile id is not one Heimdall accepts.".into()));
-        assert_eq!(set_wired("x; rm", false, false), Err("This network's profile id is not one Heimdall accepts.".into()));
+        assert_eq!(set_wired("--home", true, true), Err("Heimdall doesn't accept this network's profile ID.".into()));
+        assert_eq!(set_wired("x; rm", false, false), Err("Heimdall doesn't accept this network's profile ID.".into()));
     }
 
     #[test]
@@ -572,6 +572,6 @@ mod tests {
         assert_eq!(check(&t(Ok(Disc::Off)), false), Ok(()));
         assert!(check(&t(Ok(Disc::Off)), true).unwrap_err().contains("journalctl -u heimdall-wifi-discoverable-on@"));
         assert_eq!(check(&t(Err(Missing::Newer)), true), Err(Missing::Newer.note().into()));
-        assert_eq!(start_error("org.freedesktop.DBus.Error.AccessDenied", "x"), "Not changed: the administrator's password was not given.");
+        assert_eq!(start_error("org.freedesktop.DBus.Error.AccessDenied", "x"), "Nothing was changed. This needs an administrator.");
     }
 }

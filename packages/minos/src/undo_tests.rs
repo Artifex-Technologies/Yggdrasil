@@ -178,7 +178,7 @@ impl Window {
         self.until(what, |w| w.app.journal.steps().last().is_some_and(|s| s.what == what && Some(s.id) != said));
         let after = self.files();
         assert_ne!(after, before, "{what}: nothing was done");
-        for (redo, word, files) in [(false, "Undone", &before), (true, "Done again", &after), (false, "Undone", &before)] {
+        for (redo, word, files) in [(false, "Undone", &before), (true, "Redone", &after), (false, "Undone", &before)] {
             if redo {
                 self.redo()
             } else {
@@ -200,7 +200,7 @@ fn each_kind_goes_back_and_forth_with_the_keys() {
         w.file("Documents/trip/in.txt", "in");
         w.file("Other/trip/mine.txt", "mine");
         w.undo();
-        w.until("there is nothing yet", |w| w.tells("There is nothing to be undone"));
+        w.until("there is nothing yet", |w| w.tells("There's nothing to undo"));
 
         w.there_and_back("2 items moved to Other", |w| w.act(vec![Action::Move(vec![a.clone(), b.clone()], other.clone())]));
         // into the folder of that name which is there
@@ -218,7 +218,7 @@ fn each_kind_goes_back_and_forth_with_the_keys() {
             w.press(egui::Key::Enter, Default::default());
         });
         w.there_and_back("2 items deleted", |w| w.act(vec![Action::Trash(vec![a.clone(), docs.join("trip")])]));
-        w.there_and_back("New folder made", |w| {
+        w.there_and_back("New folder created", |w| {
             w.tap(egui::Key::N, egui::Modifiers::COMMAND | egui::Modifiers::CTRL | egui::Modifiers::SHIFT);
             w.until("its name is open", |w| w.app.rename.is_some() && w.app.rename_unseen == 0);
             w.press(egui::Key::Escape, Default::default());
@@ -250,7 +250,7 @@ fn a_taken_place_is_asked_about_and_nothing_is_lost() {
         w.undo();
         w.until("it asks", |w| w.says("File already exists"));
         w.click("Skip");
-        w.until("nothing came of it", |w| w.tells("Not undone: a.txt moved to Other; 1 item skipped"));
+        w.until("nothing came of it", |w| w.tells("Couldn't undo: a.txt moved to Other; 1 item skipped"));
         assert_eq!(w.files(), both);
         w.undo();
         w.until("it asks again", |w| w.says("File already exists"));
@@ -272,14 +272,14 @@ fn a_taken_place_is_asked_about_and_nothing_is_lost() {
         let trash = w.home.join(".local/share/Trash");
         assert_eq!(std::fs::read_dir(trash.join("info")).unwrap().count(), 0, "its record is gone with it");
         w.redo();
-        w.until("it is in the trash again", |w| w.tells("Done again: b.txt deleted"));
+        w.until("it is in the trash again", |w| w.tells("Redone: b.txt deleted"));
         assert_eq!(w.files()["Documents/b.txt"], "another b", "not the other one");
         assert!(!w.files().contains_key("Documents/b (2).txt"));
 
         // what is not there any more is off the list
         std::fs::remove_dir_all(&trash).unwrap();
         w.undo();
-        w.until("it says so", |w| w.tells("Not undone: b.txt deleted; b (2).txt is not in the trash any more"));
+        w.until("it says so", |w| w.tells("Couldn't undo: b.txt deleted; b (2).txt is no longer in the trash"));
         assert!(!w.app.journal.steps().iter().any(|s| s.what == "b.txt deleted"));
     });
 }
@@ -292,7 +292,7 @@ fn another_window_takes_it_back_and_the_list_shows_what_was_done() {
         let (a, b) = (one.file("Documents/a.txt", "a"), one.file("Documents/b.txt", "b"));
         let other = one.home.join("Other");
         two.act(vec![Action::RecentChanges]);
-        two.until("the list is empty", |w| w.says("Nothing was moved, renamed, copied or deleted since you signed in."));
+        two.until("the list is empty", |w| w.says("Nothing has been moved, renamed, copied, or deleted since you signed in."));
         one.act(vec![Action::Move(vec![a.clone()], other.clone())]);
         one.until("it is moved", |w| w.app.journal.steps().len() == 1);
         two.until("the other window has it", |w| w.says("a.txt moved to Other") && w.says("Undo"));
@@ -306,15 +306,15 @@ fn another_window_takes_it_back_and_the_list_shows_what_was_done() {
         one.until("it is deleted", |w| w.app.journal.steps().last().is_some_and(|s| s.what == "b.txt deleted"));
         one.act(vec![Action::Go(0, bin.clone())]);
         one.act(vec![Action::DeleteForGood(vec![bin.join("b.txt")])]);
-        one.until("it asks", |w| w.says("for good?"));
-        one.click("Delete for good");
-        two.until("it cannot be taken back", |w| w.says("1 item deleted for good") && w.says("cannot be undone"));
+        one.until("it asks", |w| w.says("permanently?"));
+        one.click("Delete permanently");
+        two.until("it cannot be taken back", |w| w.says("1 item permanently deleted") && w.says("can't be undone"));
         assert!(!two.tells("a.txt moved to Other"), "that cannot be done again any more");
         one.undo();
-        one.until("nor with the keys", |w| w.tells("1 item deleted for good: it cannot be undone, it was deleted for good"));
-        two.until("forgotten", |w| !w.says("1 item deleted for good") && w.says("b.txt deleted"));
+        one.until("nor with the keys", |w| w.tells("1 item permanently deleted: can't be undone because no copy was kept"));
+        two.until("forgotten", |w| !w.says("1 item permanently deleted") && w.says("b.txt deleted"));
         two.click("Forget");
-        two.until("the list is empty again", |w| w.says("Nothing was moved, renamed"));
+        two.until("the list is empty again", |w| w.says("Nothing has been moved, renamed"));
     });
 }
 
@@ -393,11 +393,11 @@ fn several_are_renamed_by_one_rule_and_back() {
 
         // the keyboard is in Find at once, and a name that is there already keeps the button shut
         w.press(egui::Key::F2, Default::default());
-        w.until("it is open", |w| w.says("Rename 4 items") && w.says("All names stay as they are"));
+        w.until("it is open", |w| w.says("Rename 4 items") && w.says("No names will change"));
         typed(&mut w, "img_1");
         w.press(egui::Key::Tab, Default::default());
         typed(&mut w, "IMG_2");
-        w.until("two would have it", |w| w.says("2 names cannot be used") && w.says("more than one would have this name"));
+        w.until("two would have it", |w| w.says("2 names can't be used") && w.says("more than one item would have this name"));
         w.click("Rename");
         assert!(w.app.renames.is_some() && w.files().contains_key("Documents/IMG_1.JPG"));
         // Delete is for the text, and with nothing chosen for nothing
@@ -412,7 +412,7 @@ fn several_are_renamed_by_one_rule_and_back() {
 
         w.there_and_back("4 items renamed", |w| {
             w.press(egui::Key::F2, Default::default());
-            w.until("it is open", |w| w.says("All names stay as they are"));
+            w.until("it is open", |w| w.says("No names will change"));
             typed(w, "img_");
             w.press(egui::Key::Tab, Default::default());
             typed(w, "Crete ");
@@ -428,10 +428,10 @@ fn several_are_renamed_by_one_rule_and_back() {
 
         // one name was taken meanwhile: the others go back
         w.redo();
-        w.until("again", |w| w.tells("Done again: 4 items renamed"));
+        w.until("again", |w| w.tells("Redone: 4 items renamed"));
         w.file("Documents/notes.txt", "another");
         w.undo();
-        w.until("all but one", |w| w.tells("Undone: 4 items renamed; something else is called notes.txt by now"));
+        w.until("all but one", |w| w.tells("Undone: 4 items renamed; something else is now called notes.txt"));
         assert_eq!((w.files()["Documents/notes.txt"].as_str(), w.files()["Documents/notes 4.txt"].as_str()), ("another", "notes.txt"));
         assert_eq!(w.files().len(), 5);
     });

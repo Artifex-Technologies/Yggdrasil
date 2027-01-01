@@ -469,7 +469,7 @@ fn the_modifiers_that_are_held_are_said_on_every_screen() {
     comp.must("key shift");
     comp.must("key ctrl");
     comp.must("key ctrl");
-    assert_eq!(comp.must("held"), ["Shift", "Ctrl stays"]);
+    assert_eq!(comp.must("held"), ["Shift", "Ctrl stays on"]);
     let with = shots();
     corner(&without[0], &with[0], 1.0);
     corner(&without[1], &with[1], 1.25);
@@ -479,7 +479,7 @@ fn the_modifiers_that_are_held_are_said_on_every_screen() {
     }
     // the next key takes the Shift along, the third press the Ctrl
     comp.must("key a");
-    assert_eq!(comp.must("held"), ["Ctrl stays"]);
+    assert_eq!(comp.must("held"), ["Ctrl stays on"]);
     comp.must("key ctrl");
     assert!(comp.must("held").is_empty());
     let after = shots();

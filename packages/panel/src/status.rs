@@ -46,7 +46,7 @@ impl Net {
         match self {
             Net::Off => "no network".into(),
             Net::Wired => "wired network".into(),
-            Net::Phone => "phone's network".into(),
+            Net::Phone => "phone tethering".into(),
             Net::Wifi(sig) => format!("Wi-Fi, signal {sig}%"),
         }
     }
@@ -583,7 +583,7 @@ pub fn ask_portal_sign_in() {
                 "--action=open=Sign in",
                 "--wait",
                 "Sign in to this Wi-Fi network",
-                "It asks you to sign in or accept its terms before it lets you online.",
+                "Sign in or accept the network's terms to get online.",
             ])
             .stdin(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())

@@ -1,7 +1,7 @@
 title = Yakushima
 place = Yakushima, Kagoshima Prefecture
 figure = Kodama, the spirit of an old tree
-about = The hollow stump of a great cedar that was felled some 400 years ago, with a small shrine and a spring inside. The lanterns, the steps and the little spirit with its light are imagined.
+about = The hollow stump of a great cedar that was felled some 400 years ago, with a small shrine and a spring inside. The lanterns, the steps, and the little spirit with its light are imagined.
 maker = Artifex Technologies
 license = MPL-2.0
 source = https://www.mlit.go.jp/tagengo-db/en/R5-00534.html

@@ -24,7 +24,7 @@ pub fn group(ui: &mut egui::Ui, pal: &Palette) {
             pal,
             true,
             "Window zones",
-            Some("Hold Super and drag a window to the notch at the top of the screen, or press Super+Shift+Z, and pick where it goes"),
+            Some("Hold Super and drag a window to the notch at the top of the screen, or press Super+Shift+Z, then choose where it goes"),
             |ui| {
                 ui::switch(ui, pal, &mut c.enabled);
             },

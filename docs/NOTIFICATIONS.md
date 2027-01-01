@@ -96,7 +96,7 @@ to cut it to one line, and nobody could read it to the end.
   open row may have come under the pointer there, and a click on it would open its app. A row that opens above a question moves that
   question, so its half second (next section) starts again.
 - **Opened again**, a list starts from its top, or at a question that waits.
-- **Screen readers** get the whole text in any case, and find the caret as a button of its notification: "Whole text, hidden", or
+- **Screen readers** get the whole text in any case, and find the caret as a button of its notification: "Full text, hidden", or
   "shown" while its row is open.
 - **How much is kept**: up to 1,000 characters of a title and of a text (400 before). An answer about a crash has up to 900, and
   several of the system's warnings say only at their end what to do.
@@ -368,8 +368,8 @@ update left to do"), and **Show in Agora** on the first two opens it.
   the headless compositor (`what_an_update_left_to_do_is_said` in `packages/compositor/tests/apps.rs`).
 
 ## Critical alerts from before the sign-in
-A critical alert raised while this account was not signed in pops up at the next sign-in (YGG-536): one as itself, with "raised
-earlier" in its title; several as one, "3 critical alerts, raised earlier", which opens Settings > Security > Heimdall. Warnings and
+A critical alert raised while this account was not signed in pops up at the next sign-in (YGG-536): one as itself, with "from
+earlier" in its title; several as one, "3 critical alerts from earlier", which opens Settings > Security > Heimdall. Warnings and
 the rest stay in Heimdall's list there, as before.
 - **Once.** The panel keeps which critical alerts this account knows in `~/.local/state/yggdrasil/security-alerts.json` (hashes, no
   words of theirs). A restart of the panel or the compositor, or the next sign-in, does not announce them again. An alert is

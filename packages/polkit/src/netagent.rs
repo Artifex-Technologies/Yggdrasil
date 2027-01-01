@@ -66,7 +66,7 @@ pub fn plan(c: &Settings, setting: &str, hints: &[String], flags: u32) -> Option
     let again = flags & REQUEST_NEW != 0;
     let summary = |what: &str| {
         if again {
-            format!("The password for “{name}” was not accepted. Enter it again to connect.")
+            format!("The password for “{name}” wasn't accepted. Enter it again to connect.")
         } else {
             format!("Enter the {what} for “{name}”.")
         }

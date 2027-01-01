@@ -68,13 +68,13 @@ impl App {
             }
             Page::Vpn => {
                 if self.vpn_add {
-                    l.push("Add VPN Configuration".into());
+                    l.push("Add VPN configuration".into());
                 }
             }
             Page::SoftwareUpdate => match self.upd_sub {
                 crate::sysupdate::Sub::Main => {}
-                crate::sysupdate::Sub::Available => l.push("Available Updates".into()),
-                crate::sysupdate::Sub::History => l.push("Update History".into()),
+                crate::sysupdate::Sub::Available => l.push("Available updates".into()),
+                crate::sysupdate::Sub::History => l.push("Update history".into()),
                 crate::sysupdate::Sub::Firmware => l.push("Firmware".into()),
             },
             Page::Storage => {

@@ -118,7 +118,7 @@ fn a_list_can_name_packages_only() {
         r#""painter""#,
     ] {
         let said = read(&with(bad)).expect_err(bad);
-        assert!(said.contains("does not use it"), "{bad}: {said}");
+        assert!(said.contains("Couldn't open the list"), "{bad}: {said}");
     }
     let long = "x".repeat(5000);
     let said = read(&with(&format!(r#"{{"from": "aur", "packages": ["{long}"]}}"#))).unwrap_err();
@@ -131,7 +131,7 @@ fn what_is_no_list_is_refused() {
     for bad in ["", "[]", "{}", "not json", r#"{"apps": []}"#, r#"{"agora_list": "1"}"#, r#"{"agora_list": 1, "apps": {}}"#] {
         assert!(read(bad).is_err(), "{bad}");
     }
-    assert!(read(r#"{"agora_list": 2}"#).unwrap_err().contains("newer Agora"));
+    assert!(read(r#"{"agora_list": 2}"#).unwrap_err().contains("newer version of Agora"));
     let many = vec![r#"{"from": "aur", "packages": ["a"]}"#; MOST_ITEMS + 1].join(",");
     assert!(read(&with(&many)).unwrap_err().contains("too long"));
     // a thing named twice counts once, also when both parts have it; a day that is none is dropped

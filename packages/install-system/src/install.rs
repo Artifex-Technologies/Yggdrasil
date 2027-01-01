@@ -23,13 +23,13 @@ use yggdrasil_conf::needs::Need;
 /// partition, while the images build (without its firmware boot entry); step 9 writes GRUB's menu and then that entry (on
 /// systemd-boot an encrypted disk's install key slot is removed at its end).
 pub const STEPS: [&str; 10] = [
-    "Checking the computer",
+    "Checking your computer",
     "Preparing the disk",
     "Encrypting",
     "Formatting",
     "Copying the system",
     "Setting up the system",
-    "Making the start-up image",
+    "Creating the startup image",
     "Setting up your account and apps",
     "Installing the boot menu",
     "Finishing",
@@ -235,7 +235,8 @@ pub struct Ctx<'a> {
 pub type Rest<'r> = dyn FnMut(&mut Ctx, &mut dyn FnMut(&mut Ctx) -> R<bool>) -> R<Py> + 'r;
 
 /// Why an install stops whose window was closed while it waited for the Install click.
-pub(crate) const CLOSED: &str = "stopped before the rest of the choices came (the disk was prepared and the system copied)";
+pub(crate) const CLOSED: &str = "stopped before the installer got the rest of your choices (the disk was prepared and the system was \
+                                 copied)";
 
 /// The install's log inside the new system: the lines the program said, up to the timing record.
 pub const LOG_FILE: &str = "/var/log/installer.log";
@@ -700,7 +701,7 @@ impl<'a> Ctx<'a> {
     fn step(&mut self, n: usize) -> R<()> {
         if (2..=7).contains(&n) && is_set(&self.hung_up) {
             return stop(format!(
-                "stopped before step {n} ({}): the installer was closed before the rest of the choices came",
+                "stopped before step {n} ({}) because the installer was closed before it got the rest of your choices",
                 STEPS[n - 1].to_lowercase()
             ));
         }
@@ -775,7 +776,7 @@ impl<'a> Ctx<'a> {
         let path = self.t(timing::FILE);
         let written = py::makedirs(&py::dirname(&path)).and_then(|()| write_text(&path, &format!("{record}\n")));
         if written.is_err() {
-            self.say("WARN", &format!("the install's timing could not be written to {}", timing::FILE))?;
+            self.say("WARN", &format!("couldn't save the installation times to {}", timing::FILE))?;
         }
         self.say("TIMING", &record)
     }
@@ -790,7 +791,7 @@ impl<'a> Ctx<'a> {
         let written =
             py::makedirs(&py::dirname(&path)).and_then(|()| write_bytes(&path, text.as_bytes())).and_then(|()| py::chmod(&path, 0o644));
         if written.is_err() {
-            self.say("WARN", &format!("the install's log could not be written to {LOG_FILE}"))?;
+            self.say("WARN", &format!("couldn't save the installation log to {LOG_FILE}"))?;
         }
         Ok(())
     }
@@ -906,7 +907,7 @@ impl<'a> Ctx<'a> {
         for n in nodes {
             while !self.sys.node_ready(n) {
                 if self.timing.now() >= until {
-                    return stop(format!("the partition {n} did not appear (its device was not made in 10 seconds)"));
+                    return stop(format!("partition {n} didn't show up (its device wasn't created within 10 seconds)"));
                 }
                 self.sys.sleep_ms(50);
             }
@@ -1006,7 +1007,8 @@ impl<'a> Ctx<'a> {
             Some(e) => self.say(
                 "WARN",
                 &format!(
-                    "the package lists the install copied in could not all be removed from the new system ({}): update it once (sudo pacman -Syu) before installing anything",
+                    "couldn't remove all of the package lists that were copied to the new system ({}). Update it once (sudo pacman \
+                     -Syu) before you install anything",
                     why(&e)
                 ),
             ),
@@ -1017,8 +1019,13 @@ impl<'a> Ctx<'a> {
 
     /// Why this computer cannot be installed onto at all: it started in legacy (BIOS/CSM) mode. Needs no root.
     pub(crate) fn uefi_problem(&self) -> Option<String> {
-        (!py::isdir(&self.host.efi))
-            .then(|| format!("this computer started without UEFI; {} installs on UEFI computers only (turn off Legacy/CSM)", self.os.name))
+        (!py::isdir(&self.host.efi)).then(|| {
+            format!(
+                "your computer started without UEFI, and {} can only be installed on UEFI computers. Turn off Legacy/CSM \
+                              in the firmware settings",
+                self.os.name
+            )
+        })
     }
 
     /// Step 1's checks, which change nothing on a disk (`close_left_open` closes what an earlier try left open): UEFI, the image, the
@@ -1034,14 +1041,18 @@ impl<'a> Ctx<'a> {
         // what the new system's settings make of it, `images_open_the_disk`)
         if self.os.boot_loader == Loader::SystemdBoot && p.at("encrypt").truthy() && !self.medium_builds_with_systemd()? {
             return stop(
-                "encryption with systemd-boot needs start-up images built with systemd, and the medium's /etc/mkinitcpio.conf has no systemd hook: install without encrypting the disk",
+                "encryption with systemd-boot needs startup images built with systemd, but this installer's /etc/mkinitcpio.conf \
+                 doesn't have the systemd hook. Install without encrypting the disk",
             );
         }
         if !py::isfile(&self.os.sfs) {
             match ram_copy(&self.os.sfs, &self.host.copytoram).filter(|r| py::isfile(r)) {
                 Some(copy) => self.os.sfs = copy,
                 None => {
-                    return stop(format!("the system to copy was not found ({}); start the installer from the {name} USB", self.os.sfs))
+                    return stop(format!(
+                        "couldn't find the system to copy ({}). Start the installer from the {name} USB stick",
+                        self.os.sfs
+                    ))
                 }
             }
         }
@@ -1053,7 +1064,10 @@ impl<'a> Ctx<'a> {
         let mut chosen: Vec<Disk> = vec![];
         for path in crate::plan::disk_paths(p) {
             let Some(d) = found.iter().find(|d| d.path.as_str() == Some(path)) else {
-                return stop(format!("{path} cannot be installed onto (not there, not a disk, read-only, or the {name} USB itself)"));
+                return stop(format!(
+                    "can't install on {path} (it's missing, isn't a disk, is read-only, or is the {name} USB stick \
+                                     itself)"
+                ));
             };
             chosen.push(d.clone());
         }
@@ -1061,7 +1075,8 @@ impl<'a> Ctx<'a> {
         for (changes, d) in on_disks(p).zip(&chosen) {
             if changes.at("seen").as_str().is_some_and(|seen| seen != d.seen) {
                 return stop(format!(
-                    "{} is not as it was when it was chosen: it is another disk, or what is on it has changed. Nothing was changed; look at the disks again",
+                    "{} isn't the same as when you chose it. It's a different disk, or what's on it has changed. Nothing was changed. \
+                     Check the disks again",
                     d.path.py_str()
                 ));
             }
@@ -1069,12 +1084,12 @@ impl<'a> Ctx<'a> {
         self.gpt = chosen.iter().filter(|d| d.table.as_str() == Some("gpt")).map(|d| d.path.py_str()).collect();
         self.close_left_open(p)?;
         if !chosen[0].big_enough {
-            return stop(format!("{disk} is too small: {name} needs at least {} GB", floor_div(self.os.min_bytes, GIB)?));
+            return stop(format!("{disk} is too small. {name} needs at least {} GB", floor_div(self.os.min_bytes, GIB)?));
         }
         if p.at("mode").as_str() == Some("erase") {
             let mounted = self.capture(&["lsblk", "-nr", "-o", "MOUNTPOINTS", &disk], true)?;
             if !pycompat::split(&mounted).is_empty() {
-                return stop(format!("something on {disk} is in use (mounted); close it first"));
+                return stop(format!("something on {disk} is in use (mounted). Close it first"));
             }
             if self.sys.held(&disk) {
                 return stop(in_use(&disk));
@@ -1140,7 +1155,8 @@ impl<'a> Ctx<'a> {
                 self.say("INFO", &format!("closed {name}, an encrypted partition that was still open"))?;
             } else if needed.contains(&Some(name.clone())) {
                 return stop(format!(
-                    "an encrypted partition is open and in use as {name}, a name that the new system needs; nothing was changed. Close what uses it, or restart the computer, and install again"
+                    "an encrypted partition is open and in use as {name}, a name the new system needs. Nothing was changed. Close \
+                     whatever is using it, or restart your computer, then install again"
                 ));
             }
         }
@@ -1157,7 +1173,7 @@ impl<'a> Ctx<'a> {
             let part = disks.iter_mut().flat_map(|d| d.partitions.iter_mut().rev()).find(|q| q.path.as_str() == Some(dev));
             let Some(part) = part.filter(|q| !q.mounted) else { continue };
             if part.fstype.as_str() != Some("crypto_LUKS") {
-                return stop(format!("{dev} is not encrypted, and a password was typed for it: look at the disks again"));
+                return stop(format!("{dev} isn't encrypted, but a password was entered for it. Check the disks again"));
             }
             if self.sys.held(dev) {
                 return stop(in_use(dev));
@@ -1165,12 +1181,14 @@ impl<'a> Ctx<'a> {
             let slots = self.key_slots(dev)?;
             if slots.as_ref().is_some_and(crate::key_slots::Header::unfinished) {
                 return stop(format!(
-                    "{dev} is being encrypted anew, and that is not finished. Nothing has been changed. Finish it first (cryptsetup reencrypt --resume-only {dev}), and remove none of its keys before that; then install again"
+                    "{dev} is still being re-encrypted. Nothing has been changed. Finish that first (cryptsetup reencrypt --resume-only \
+                     {dev}), and don't remove any of its keys until then. Then install again"
                 ));
             }
             if p.at("encrypt").truthy() && !self.has_room(dev, slots)? {
                 return stop(format!(
-                    "{dev} has no room for another key: remove a key or a token that is not needed (cryptsetup luksKillSlot, cryptsetup token remove) to keep it as {role}"
+                    "{dev} doesn't have room for another key. To keep it as {role}, remove a key or token you don't need (cryptsetup \
+                     luksKillSlot, cryptsetup token remove)"
                 ));
             }
             let Some(name) = crypt_names(&self.os.id, &self.os.mapper, [(role, true)].into_iter()).remove(0) else { continue };
@@ -1180,8 +1198,8 @@ impl<'a> Ctx<'a> {
             let inside = pycompat::strip(&inside?).to_string();
             // (no advice to format it: it opened, so somebody's files are in there)
             if crate::disks::kept_problem(dev, &inside, role).is_some() {
-                let what = if inside.is_empty() { "no file system that is known here" } else { &inside };
-                return stop(format!("{dev} opens, but what is inside cannot be used as {role} ({what}): choose another partition"));
+                let what = if inside.is_empty() { "no known file system" } else { &inside };
+                return stop(format!("{dev} was unlocked, but what's inside can't be used as {role} ({what}). Choose another partition"));
             }
             part.fstype = s(&inside);
         }
@@ -1195,8 +1213,8 @@ impl<'a> Ctx<'a> {
         let r = self.run(&strings(&argv), Some(password), false)?;
         match r.code {
             0 => Ok(()),
-            WRONG_PASSWORD => stop(format!("the password typed for {dev} ({role}) does not open it")),
-            _ => stop(format!("{dev} ({role}) could not be opened: {}", tail_chars(pycompat::strip(&r.stderr), 400))),
+            WRONG_PASSWORD => stop(format!("the password you entered for {dev} ({role}) doesn't unlock it")),
+            _ => stop(format!("couldn't unlock {dev} ({role}): {}", tail_chars(pycompat::strip(&r.stderr), 400))),
         }
     }
 
@@ -1212,7 +1230,7 @@ impl<'a> Ctx<'a> {
     fn mark_slot(&mut self, dev: &str, slot: &str) -> R<()> {
         let slots = self.key_slots(dev)?;
         let Some(salt) = slots.as_ref().and_then(|slots| slots.salt(slot)) else {
-            return stop(format!("the key made for {dev} cannot be found in its header"));
+            return stop(format!("couldn't find the key created for {dev} in its header"));
         };
         self.run(&strings(&["cryptsetup", "token", "import", dev]), Some(&crate::key_slots::mark(slot, salt)), true)?;
         Ok(())
@@ -1254,7 +1272,7 @@ impl<'a> Ctx<'a> {
                 slot = free;
             }
         }
-        self.say("INFO", &format!("{role} ({dev}) is kept as it is: it was encrypted before"))?;
+        self.say("INFO", &format!("{role} ({dev}) is kept as it is. It was already encrypted"))?;
         Ok(Kept { role: role.into(), dev: dev.into(), name: name.into(), password: password.into(), slot })
     }
 
@@ -1284,7 +1302,7 @@ impl<'a> Ctx<'a> {
                     }
                     let kill = strings(&["cryptsetup", "luksKillSlot", "--batch-mode", "--key-file", "-", &k.dev, slot]);
                     if self.run(&kill, Some(&k.password), false)?.code != 0 {
-                        self.say("WARN", &format!("the key that an earlier system had for {} ({}) could not be removed", k.role, k.dev))?;
+                        self.say("WARN", &format!("couldn't remove an earlier system's key for {} ({})", k.role, k.dev))?;
                         left += 1;
                         continue;
                     }
@@ -1293,9 +1311,9 @@ impl<'a> Ctx<'a> {
                 self.run(&strings(&["cryptsetup", "token", "remove", "--token-id", &old.token, &k.dev]), None, false)?;
             }
             let said = match (gone, left) {
-                (0, 0) => "none of its keys is an earlier system's for certain, so none was removed",
-                (_, 0) => "the key that an earlier system had for it was removed",
-                _ => "a key that an earlier system had for it may still open it",
+                (0, 0) => "none of its keys definitely belongs to an earlier system, so none were removed",
+                (_, 0) => "an earlier system's key for it was removed",
+                _ => "an earlier system's key may still unlock it",
             };
             self.say("INFO", &format!("{} ({}): {said}", k.role, k.dev))?;
         }
@@ -1321,7 +1339,9 @@ impl<'a> Ctx<'a> {
             }
             if self.run(&strings(&["timeout", FAT_LOOK, "fsck.fat", "-n", dev]), None, false)?.code == TIMED_OUT {
                 return stop(format!(
-                    "the check of the file system on {dev} did not come to its end within a minute, so it is probably damaged. Nothing has been changed. Repair it from the system that uses it, choose another partition, or have this one formatted (what starts from it no longer does then)"
+                    "checking the file system on {dev} didn't finish within a minute, so it's probably damaged. Nothing has been \
+                     changed. Repair it from the system that uses it, choose another partition, or format this one (anything that \
+                     starts from it won't start anymore)"
                 ));
             }
         }
@@ -1451,7 +1471,7 @@ impl<'a> Ctx<'a> {
         let Some(dev) = changes.at("shrink").at("part").as_str() else { return Ok(None) };
         let size = changes.at("shrink").at("size").whole().unwrap_or(0);
         let Ok(n) = number_of(dev).parse::<u32>() else {
-            return stop(format!("{dev} has no partition number"));
+            return stop(format!("{dev} doesn't have a partition number"));
         };
         let table = self.sfdisk_table(disk)?;
         let ss = to_int(get(&table, "sectorsize")?.unwrap_or(&Py::Int(Int::new(512))))?.value;
@@ -1509,7 +1529,7 @@ impl<'a> Ctx<'a> {
                 }
             }
             let Some(node) = node.filter(Py::truthy) else {
-                return stop("the new partition could not be found after making it");
+                return stop("couldn't find the new partition after creating it");
             };
             if let Some(n) = node.as_str() {
                 self.wait_for(&[n.to_string()])?;
@@ -1543,7 +1563,7 @@ impl<'a> Ctx<'a> {
             };
             if (index(u, "format")?.truthy() || typed) && !partname.starts_with("new:") {
                 let Some(disk) = disk_of(&partname, paths) else {
-                    return stop(format!("{partname} has no partition number"));
+                    return stop(format!("{partname} doesn't have a partition number"));
                 };
                 let argv = strings(&["sfdisk", "--part-type", disk, number_of(&partname), kind]);
                 let done = self.run(&argv, None, kind != "uefi");
@@ -1562,9 +1582,9 @@ impl<'a> Ctx<'a> {
         // hard disk) keeps it; that is said, and the install goes on.
         let r = self.run(&strings(&["blkdiscard", "-f", dev]), None, false)?;
         if r.code == 0 {
-            self.say("INFO", &format!("the old contents of {dev} discarded before encrypting"))?;
+            self.say("INFO", &format!("the old contents of {dev} were discarded before encrypting"))?;
         } else {
-            self.say("INFO", &format!("the drive does not discard: the old contents of {dev} stay under the encryption"))?;
+            self.say("INFO", &format!("the drive doesn't support discarding, so the old contents of {dev} stay under the encryption"))?;
         }
         // LUKS2, two key slots, the key file's first. Slot 0 opens with a random key file: 32768 random bits, so PBKDF2 at its
         // minimum of 1000 rounds (made in 0.05 s, opened at once). No guessing cost helps a key nobody can guess. Slot 1 is the
@@ -1742,7 +1762,10 @@ impl<'a> Ctx<'a> {
         } else {
             self.sys.stream(&argv, look, &mut |line| {
                 if is_set(&hung_up) {
-                    return stop("stopped while copying the system: the installer was closed before the rest of the choices came");
+                    return stop(
+                        "stopped while copying the system because the installer was closed before it got the rest of your \
+                                 choices",
+                    );
                 }
                 let line = pycompat::strip(line.unwrap_or(""));
                 if pycompat::isdigit(line) {
@@ -1759,8 +1782,8 @@ impl<'a> Ctx<'a> {
         if code != 0 {
             let details = tail_chars(pycompat::strip(&err), 400);
             return stop(match self.stick_may_be_damaged() {
-                Some(why) => format!("copying the system failed: {why} unsquashfs said: {details}"),
-                None => format!("copying the system failed: {details}"),
+                Some(why) => format!("couldn't copy the system: {why} unsquashfs said: {details}"),
+                None => format!("couldn't copy the system: {details}"),
             });
         }
         Ok(())
@@ -1777,16 +1800,16 @@ impl<'a> Ctx<'a> {
         let unchecked = match verdict.trim() {
             "good" => return None,
             v if v.starts_with("skipped") && v.contains("memory") => {
-                " It could not be checked before the install: that needs as much free memory as the image and 2 GB more, which \
-                 this computer does not have."
+                " It couldn't be checked before installation, because that needs 2 GB more free memory than the size of the image, and \
+                 your computer doesn't have that."
             }
             _ => "",
         };
         let name = &self.os.name;
         Some(format!(
-            "the USB stick may be damaged, or the {name} image on it written incompletely.{unchecked} Write the {name} ISO to the \
-             stick again (another stick if this one is old), check the ISO file against its published checksum before writing \
-             it (sha256sum or sha512sum), and start the install again."
+            "the USB stick may be damaged, or the {name} image on it may be incomplete.{unchecked} Check the ISO file against its \
+             published checksum (sha256sum or sha512sum), write the {name} ISO to the stick again (use another stick if this one is \
+             old), and start installing again."
         ))
     }
 
@@ -1848,7 +1871,7 @@ impl<'a> Ctx<'a> {
             }
             _ => self.say(
                 "WARN",
-                "this system names no clean-up program for the live medium's settings (\"cleanup\" in its installer integration)",
+                "this system doesn't have a cleanup program for the installer's own settings (\"cleanup\" in its installer integration)",
             )?,
         }
         // a new machine id at first start (the medium's must not be shared)
@@ -1951,21 +1974,48 @@ impl<'a> Ctx<'a> {
         let ranges = [self.plain_text("/etc/subuid")?, self.plain_text("/etc/subgid")?];
         ever.add_accounts(&self.plain_text("/etc/passwd")?, [&ranges[0], &ranges[1]]);
         if let Err(e) = ever.write(&homes) {
-            self.say("WARN", &format!("the account numbers that were given could not be written down in /home: {}", why(&e)))?;
+            self.say("WARN", &format!("couldn't save the assigned account numbers in /home: {}", why(&e)))?;
         }
         match before {
-            Some(Before::Other(number)) => self.say("WARN", &format!("/home/{login} was there already and belongs to account number {number}, which the new account cannot have. To give it to the new one, as root: chown -R {login}: /home/{login}"))?,
-            Some(Before::Link) => self.say("WARN", &format!("/home/{login} was there already and is a link, which stays as it is. The folder that it leads to may be missing, or belong to another account. To give it to the new one, as root: chown -RH {login}: /home/{login}"))?,
+            Some(Before::Other(number)) => self.say(
+                "WARN",
+                &format!(
+                    "/home/{login} already existed and belongs to account number \
+                                                                      {number}, which the new account can't have. To give it to the new \
+                                                                      account, run as root: chown -R {login}: /home/{login}"
+                ),
+            )?,
+            Some(Before::Link) => self.say(
+                "WARN",
+                &format!(
+                    "/home/{login} already existed and is a link, so it stays as it is. The \
+                                                             folder it points to may be missing or belong to another account. To give \
+                                                             it to the new account, run as root: chown -RH {login}: /home/{login}"
+                ),
+            )?,
             Some(Before::Own(number)) => {
                 if let Some(other) = account_number::shared(&homes, &login, number).map_err(Fail::Stop)? {
                     let name = other.file_name().unwrap_or_default();
-                    self.say("WARN", &format!("/home has more that belongs to account number {number}, as /home/{login} does, and so to {login} now: {name:?}. If it is another person's, give it to an account of theirs, as root: chown -R NAME: /home/FOLDER"))?;
+                    self.say(
+                        "WARN",
+                        &format!(
+                            "/home has more that belongs to account number {number}, like /home/{login}, so it now \
+                                               belongs to {login}: {name:?}. If it's someone else's, give it to their account. Run as \
+                                               root: chown -R NAME: /home/FOLDER"
+                        ),
+                    )?;
                 }
             }
             None => {}
         }
         if strangers {
-            self.say("WARN", &format!("/home has folders of accounts from before, which do not belong to {login}. To give one to {login}, as root: chown -R {login}: /home/NAME"))?;
+            self.say(
+                "WARN",
+                &format!(
+                    "/home has folders from earlier accounts that don't belong to {login}. To give one to {login}, \
+                                       run as root: chown -R {login}: /home/NAME"
+                ),
+            )?;
         }
         let password = u.at("password").as_str().unwrap_or("");
         self.inside(&strings(&["chpasswd"]), Some(&format!("{login}:{password}\n")), true)?;
@@ -1979,7 +2029,7 @@ impl<'a> Ctx<'a> {
         self.carry_networks(&login)?;
         // the login screen: greetd with Yggdrasil's greeter; never leave the system without one
         if !py::exists(&self.t("/usr/lib/systemd/system/greetd.service")) {
-            return stop("the system has no login screen (greetd is missing)");
+            return stop("the system doesn't have a login screen (greetd is missing)");
         }
         self.inside(&strings(&["systemctl", "enable", "-f", "greetd.service"]), None, true)?;
         Ok(())
@@ -1989,9 +2039,9 @@ impl<'a> Ctx<'a> {
     fn plain_text(&self, path: &str) -> R<String> {
         match read_plain(std::path::Path::new(&self.t(path))) {
             Ok(Some(bytes)) => Ok(String::from_utf8_lossy(&bytes).into_owned()),
-            Ok(None) => stop(format!("{path} in the new system is not a plain file")),
+            Ok(None) => stop(format!("{path} in the new system isn't a regular file")),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(String::new()),
-            Err(e) => stop(format!("{path} in the new system cannot be read ({})", why(&e))),
+            Err(e) => stop(format!("couldn't read {path} in the new system ({})", why(&e))),
         }
     }
 
@@ -2011,12 +2061,16 @@ impl<'a> Ctx<'a> {
         let passwd =
             if linked(self, "/etc/passwd") { None } else { read_plain(std::path::Path::new(&self.t("/etc/passwd"))).ok().flatten() };
         let Some(home) = passwd.and_then(|text| passwd_home(&String::from_utf8_lossy(&text), login)) else {
-            return self.say("WARN", "the new account has no home in the new system's /etc/passwd: the desktop layout was left as it is");
+            return self.say(
+                "WARN",
+                "the new account doesn't have a home folder in the new system's /etc/passwd, so the desktop layout \
+                                     wasn't changed",
+            );
         };
         let config = format!("{home}/.config");
         let dir = format!("{config}/yggdrasil");
         if linked(self, &dir) {
-            return self.say("WARN", "the new account's settings folder is a link: the desktop layout was left as it is");
+            return self.say("WARN", "the new account's settings folder is a link, so the desktop layout wasn't changed");
         }
         py::makedirs(&self.t(&dir))?;
         let conf = PanelConf { layout: DesktopLayout::Windows, ..PanelConf::default() };
@@ -2038,7 +2092,7 @@ impl<'a> Ctx<'a> {
         }
         let mut names: Vec<std::ffi::OsString> = match std::fs::read_dir(&live) {
             Ok(rd) => rd.flatten().map(|e| e.file_name()).filter(|n| n.as_bytes().ends_with(b".nmconnection")).collect(),
-            Err(e) => return self.say("WARN", &format!("the live session's saved networks could not be read ({})", why(&e))),
+            Err(e) => return self.say("WARN", &format!("couldn't read the networks saved in the installer ({})", why(&e))),
         };
         names.sort_by(|a, b| a.as_bytes().cmp(b.as_bytes()));
         let mut got = vec![];
@@ -2047,21 +2101,21 @@ impl<'a> Ctx<'a> {
             match read_plain(&std::path::Path::new(&live).join(&n)) {
                 Ok(Some(data)) => got.push((n, network_for(&data, login))),
                 Ok(None) => left += 1,
-                Err(e) => self.say("WARN", &format!("a saved network could not be read ({})", why(&e)))?,
+                Err(e) => self.say("WARN", &format!("couldn't read a saved network ({})", why(&e)))?,
             }
         }
         if left > 0 {
-            self.say("WARN", &format!("left behind {left} of the live session's saved networks that are not plain files"))?;
+            self.say("WARN", &format!("{left} of the networks saved in the installer weren't copied because they aren't regular files"))?;
         }
         if got.is_empty() {
             return Ok(());
         }
         let dir = self.t(NM_CONNECTIONS);
         if py::islink(&dir) {
-            return self.say("WARN", "the new system's folder for saved networks is a link: none were carried over");
+            return self.say("WARN", "the new system's folder for saved networks is a link, so none were copied");
         }
         if let Err(e) = private_dir(&dir) {
-            return self.say("WARN", &format!("the new system's folder for saved networks could not be made ({})", why(&e)));
+            return self.say("WARN", &format!("couldn't create the new system's folder for saved networks ({})", why(&e)));
         }
         let mut copied = 0;
         for (n, data) in got {
@@ -2070,12 +2124,12 @@ impl<'a> Ctx<'a> {
                 Ok(()) => copied += 1,
                 Err(e) => {
                     let _ = std::fs::remove_file(&dst);
-                    self.say("WARN", &format!("a saved network could not be written ({})", why(&e)))?;
+                    self.say("WARN", &format!("couldn't save a network to the new system ({})", why(&e)))?;
                 }
             }
         }
         if copied > 0 {
-            self.say("INFO", &format!("the live session's saved networks carried over: {copied}"))?;
+            self.say("INFO", &format!("networks copied to the new system: {copied}"))?;
         }
         Ok(())
     }
@@ -2157,7 +2211,7 @@ impl<'a> Ctx<'a> {
 
     /// The person's one sentence about it: what is known, and that the install left it for later.
     fn not_installed(&mut self, what: &str, why: failure::Why, program: &str) -> R<()> {
-        self.say("WARN", &format!("could not install {what}: {}; you can try again from Agora", why.sentence(program)))
+        self.say("WARN", &format!("couldn't install {what}: {}. You can try again from Agora", why.sentence(program)))
     }
 
     /// The browsers of the medium that were not chosen, out of the new system.
@@ -2165,10 +2219,10 @@ impl<'a> Ctx<'a> {
         let installed = self.installed_of(&plan.remove, true)?;
         let have: Vec<String> = plan.remove.iter().filter(|x| installed.contains(*x)).cloned().collect();
         if !have.is_empty() {
-            self.say("INFO", &format!("removing the browsers not chosen: {}", have.join(", ")))?;
+            self.say("INFO", &format!("removing browsers you didn't choose: {}", have.join(", ")))?;
             let kept = self.remove_packages(&have)?;
             if !kept.is_empty() {
-                self.say("INFO", &format!("kept, as other programs need them: {}", kept.join(", ")))?;
+                self.say("INFO", &format!("kept, because other apps need them: {}", kept.join(", ")))?;
             }
         }
         Ok(())
@@ -2224,8 +2278,8 @@ impl<'a> Ctx<'a> {
                             me.say(
                                 "WARN",
                                 &format!(
-                                    "could not install {named}: {failed}; it may need {newer} updates, which are not installed ({why}): \
-                                     get it from Agora after the first update"
+                                    "couldn't install {named}: {failed}. It may need {newer} updates, which aren't installed ({why}). \
+                                     Get it from Agora after the first update"
                                 ),
                             )?;
                         } else {
@@ -2297,14 +2351,14 @@ impl<'a> Ctx<'a> {
         }
         let default = default.filter(|d| !d.is_empty());
         if chosen.is_empty() {
-            self.say("INFO", "no browser chosen: Agora has them all")?;
+            self.say("INFO", "no browser selected. You can get one from Agora")?;
         } else if let Some(d) = &default {
             self.say("INFO", &format!("default browser: {d}"))?;
             let mf = self.t("/etc/xdg/mimeapps.list");
             let text = if py::exists(&mf) { read_text(&mf)? } else { String::new() };
             write_text(&mf, &catalog::mimeapps_with_browser(&text, d))?;
         } else {
-            self.say("WARN", "none of the chosen browsers could be installed; Agora can install one later")?;
+            self.say("WARN", "couldn't install any of the browsers you chose. You can get one from Agora later")?;
         }
         let dock = self.t("/etc/yggdrasil/dock");
         if py::exists(&dock) {
@@ -2348,7 +2402,9 @@ impl<'a> Ctx<'a> {
         }
         match (&self.os.first_login_file.clone(), plan.queue.is_empty()) {
             (_, true) => {}
-            (None, false) => self.say("INFO", &format!("not on the installer, to install from Agora: {}", names_of(&plan.queue)))?,
+            (None, false) => {
+                self.say("INFO", &format!("not included with the installer, available in Agora: {}", names_of(&plan.queue)))?
+            }
             (Some(file), false) => {
                 let f = self.t(file);
                 py::makedirs(&py::dirname(&f))?;
@@ -2358,7 +2414,10 @@ impl<'a> Ctx<'a> {
                 self.inside(&strings(&["chown", &login, file]), None, false)?;
                 self.say(
                     "INFO",
-                    &format!("not on the installer, installed at the first login (needs the internet): {}", names_of(&plan.queue)),
+                    &format!(
+                        "not included with the installer, installed when you first sign in (needs an internet connection): {}",
+                        names_of(&plan.queue)
+                    ),
                 )?;
             }
         }
@@ -2376,16 +2435,16 @@ impl<'a> Ctx<'a> {
             let part = parts.iter().find(|e| id.as_str() == Some(&catalog::id(e)));
             let missing = match part.map(catalog::needs) {
                 None => None,
-                Some(None) => Some("something this installer does not know"),
+                Some(None) => Some("something this installer doesn't recognize"),
                 Some(Some(needs)) => needs.into_iter().find_map(|need| match need {
-                    Need::SecureBoot => (!secure_boot).then_some("Secure Boot, which this install does not set up"),
+                    Need::SecureBoot => (!secure_boot).then_some("Secure Boot, which isn't being set up"),
                     Need::Encryption => (!encrypted).then_some("an encrypted disk"),
                 }),
             };
             match (part, missing) {
                 (Some(part), Some(missing)) => {
                     let name = part.at("name").as_str().or(id.as_str()).unwrap_or_default();
-                    self.say("WARN", &format!("{name} was not installed: it needs {missing}"))?;
+                    self.say("WARN", &format!("{name} wasn't installed. It needs {missing}"))?;
                 }
                 _ => kept.push(id),
             }
@@ -2409,10 +2468,10 @@ impl<'a> Ctx<'a> {
         let base = catalog::base_packages(self.os.base_packages_file.as_deref());
         let plan = catalog::extras_plan(&catalog, &chosen, &comps, &installed, &base);
         if !plan.remove.is_empty() {
-            self.say("INFO", &format!("removing what was not chosen: {}", plan.remove.join(", ")))?;
+            self.say("INFO", &format!("removing what you didn't choose: {}", plan.remove.join(", ")))?;
             let kept = self.remove_packages(&plan.remove)?;
             if !kept.is_empty() {
-                self.say("INFO", &format!("kept, as other programs need them: {}", kept.join(", ")))?;
+                self.say("INFO", &format!("kept, because other apps need them: {}", kept.join(", ")))?;
             }
         }
         Ok(Some((comps, plan)))
@@ -2506,11 +2565,11 @@ impl<'a> Ctx<'a> {
         if r.code != 0 {
             let said = if r.stderr.is_empty() { &r.stdout } else { &r.stderr };
             return stop(format!(
-                "the install's own key could not be removed from the encrypted disk {luks}: {}",
+                "couldn't remove the installer's own key from the encrypted disk {luks}: {}",
                 tail_chars(pycompat::strip(said), 400)
             ));
         }
-        self.say("INFO", "the install's own key removed from the encrypted disk: only the password opens it")
+        self.say("INFO", "the installer's own key was removed from the encrypted disk. Only the password unlocks it")
     }
 
     /// The live system's copies of the key files go once the install key's slot is removed (systemd-boot), and when the install ends or
@@ -2692,17 +2751,20 @@ fi
         match here.decide(self.os.boot_loader, &others, encrypted) {
             Decision::SetUp => {
                 let how = match self.os.boot_loader {
-                    Loader::Grub => "GRUB built for it, the boot files signed",
-                    Loader::SystemdBoot => "systemd-boot, its unified kernel images and the other boot files signed",
+                    Loader::Grub => "GRUB built for it, and signed boot files",
+                    Loader::SystemdBoot => "signed systemd-boot, unified kernel images, and other boot files",
                 };
                 self.say(
                     "INFO",
-                    &format!("Secure Boot will be set up: its own keys and Microsoft's, {how}, and the keys enrolled when the new system first starts"),
+                    &format!(
+                        "Secure Boot will be set up with its own keys and Microsoft's, {how}. The keys are enrolled when the new \
+                              system first starts"
+                    ),
                 )?;
                 Ok(true)
             }
-            Decision::Not(why) => self.say("INFO", &format!("Secure Boot is not set up: {why}")).map(|()| false),
-            Decision::Refused(why) => self.say("WARN", &format!("Secure Boot is not set up: {why}")).map(|()| false),
+            Decision::Not(why) => self.say("INFO", &format!("Secure Boot isn't set up: {why}")).map(|()| false),
+            Decision::Refused(why) => self.say("WARN", &format!("Secure Boot isn't set up: {why}")).map(|()| false),
         }
     }
 
@@ -2718,7 +2780,7 @@ fi
         let done = |o: &R<Output>| matches!(o, Ok(o) if o.code == 0);
         let r = self.inside(&strings(&["sbctl", "create-keys"]), None, false);
         if !done(&r) {
-            return self.secure_boot_failed(&secure_boot::with_said("sbctl could not make the keys", &r));
+            return self.secure_boot_failed(&secure_boot::with_said("sbctl couldn't create the keys", &r));
         }
         let signings = match self.os.boot_loader {
             Loader::Grub => self.grub_files(fallback)?.iter().map(|f| strings(&["sbctl", "sign", "-s", f])).collect(),
@@ -2728,7 +2790,7 @@ fi
             let r = self.inside(argv, None, false);
             if !done(&r) {
                 let file = argv.last().map_or("", String::as_str);
-                return self.secure_boot_failed(&secure_boot::with_said(&format!("sbctl could not sign {file}"), &r));
+                return self.secure_boot_failed(&secure_boot::with_said(&format!("sbctl couldn't sign {file}"), &r));
             }
         }
         if self.os.boot_loader == Loader::SystemdBoot {
@@ -2736,7 +2798,7 @@ fi
             let copied =
                 self.signed_program(fallback && py::exists(&self.t(&format!("{}/{}", self.layout.esp, crate::systemd_boot::FALLBACK))));
             if let Err(Fail::Stop(m) | Fail::Crash(m)) = copied {
-                return self.secure_boot_failed(&format!("the signed systemd-boot could not be put on the EFI partition: {m}"));
+                return self.secure_boot_failed(&format!("couldn't copy the signed systemd-boot to the EFI partition: {m}"));
             }
         }
         self.signed_with().map(|()| true)
@@ -2763,13 +2825,13 @@ fi
         };
         let why = match wanted {
             // whatever Secure Boot is, the new system would not start: as in step 7, that is no warning
-            Err(why) => return stop(format!("the new system cannot start after its last checks: {why}")),
+            Err(why) => return stop(format!("the new system can't start after its last checks: {why}")),
             Ok(wanted) => {
                 // only what the JSON says counts: sbctl exits 0 for unsigned files
                 let r = self.inside(&secure_boot::verify_argv(self.layout.esp, &wanted), None, false);
                 let missing = match &r {
                     Ok(o) => secure_boot::unsigned(&o.stdout, &wanted),
-                    Err(_) => Err("sbctl verify could not be run".to_string()),
+                    Err(_) => Err("couldn't run sbctl verify".to_string()),
                 };
                 match missing {
                     Ok(m) if m.is_empty() => return Ok(Some(wanted.len())),
@@ -2786,7 +2848,7 @@ fi
     fn secure_boot_failed(&mut self, why: &str) -> R<bool> {
         self.say(
             "WARN",
-            &format!("Secure Boot is not set up: {why}; the system starts as before, with Secure Boot left off in the firmware"),
+            &format!("Secure Boot isn't set up: {why}. The system starts as before, with Secure Boot left off in the firmware"),
         )
         .map(|()| false)
     }
@@ -2799,7 +2861,7 @@ fi
         let (from, to) = (self.t(SBCTL_CERTIFICATE), self.t(SIGNED_WITH));
         let written = (|| -> R<()> {
             let pem = py::read_text(&from)?;
-            certificate(&pem).ok_or_else(|| Fail::Stop(format!("{SBCTL_CERTIFICATE} holds no certificate")))?;
+            certificate(&pem).ok_or_else(|| Fail::Stop(format!("{SBCTL_CERTIFICATE} doesn't contain a certificate")))?;
             if let Some(dir) = std::path::Path::new(&to).parent().map(|d| d.to_string_lossy()) {
                 py::makedirs(&dir)?;
                 py::chmod(&dir, 0o755)?;
@@ -2810,7 +2872,7 @@ fi
         match written {
             Ok(()) => Ok(()),
             Err(Fail::Stop(m) | Fail::Crash(m)) => {
-                self.say("WARN", &format!("The certificate the boot files are signed with could not be left for Settings: {m}"))
+                self.say("WARN", &format!("couldn't save the certificate the boot files are signed with for Settings: {m}"))
             }
         }
     }
@@ -2832,12 +2894,12 @@ fi
         // a marker that could not be written is like a unit that could not be enabled: nothing armed, one WARN, the install is done
         if let Err(Fail::Stop(m) | Fail::Crash(m)) = written {
             let _ = std::fs::remove_file(&marker);
-            return self.secure_boot_failed(&format!("the marker could not be written: {m}")).map(|_| ());
+            return self.secure_boot_failed(&format!("couldn't write the marker: {m}")).map(|_| ());
         }
         let r = self.inside(&strings(&["systemctl", "enable", secure_boot::UNIT]), None, false);
         if !matches!(&r, Ok(o) if o.code == 0) {
             let _ = std::fs::remove_file(&marker);
-            let why = secure_boot::with_said(&format!("{} could not be enabled", secure_boot::UNIT), &r);
+            let why = secure_boot::with_said(&format!("couldn't turn on {}", secure_boot::UNIT), &r);
             return self.secure_boot_failed(&why).map(|_| ());
         }
         self.say(
@@ -2876,11 +2938,11 @@ fi
                 && names_partition(&line, &ours)
         });
         if named {
-            return self.say("INFO", &format!("the firmware already has a boot entry for {file}: left as it is"));
+            return self.say("INFO", &format!("the firmware already has a boot entry for {file}, so it's kept as it is"));
         }
         let number = number_of(esp);
         if number.is_empty() {
-            return stop(format!("the EFI partition {esp} has no partition number in its name"));
+            return stop(format!("the EFI partition {esp} doesn't have a partition number in its name"));
         }
         self.inside(&strings(&["efibootmgr", "-q", "-c", "-d", disk, "-p", number, "-w", "-L", &id, "-l", &file]), None, true)?;
         Ok(())
@@ -2898,15 +2960,16 @@ fi
         }
         let uuid = pycompat::strip(&self.capture(&["blkid", "-s", "UUID", "-o", "value", esp], false)?).to_string();
         let Some(script) = grub_script(&uuid) else {
-            return self.say("WARN", &format!("Windows is not in the boot menu: the EFI partition {esp} has no usable UUID"));
+            return self
+                .say("WARN", &format!("Windows isn't in the boot menu, because the EFI partition {esp} doesn't have a usable UUID"));
         };
         let path = self.t(GRUB_SCRIPT);
         let written =
             py::makedirs(&py::dirname(&path)).and_then(|()| write_bytes(&path, script.as_bytes())).and_then(|()| py::chmod(&path, 0o755));
         if written.is_err() {
-            return self.say("WARN", &format!("Windows is not in the boot menu: {GRUB_SCRIPT} could not be written"));
+            return self.say("WARN", &format!("Windows isn't in the boot menu, because {GRUB_SCRIPT} couldn't be written"));
         }
-        self.say("INFO", &format!("Windows' boot manager is on the EFI partition {esp}: Windows is in the boot menu"))
+        self.say("INFO", &format!("Windows' boot manager is on the EFI partition {esp}, so Windows is in the boot menu"))
     }
 
     /// The boot menu, once GRUB and the start-up images are in place.
@@ -2921,7 +2984,7 @@ fi
                 self.say(
                     "WARN",
                     &format!(
-                        "the {name} menu theme could not be installed; the plain menu is used: {}",
+                        "couldn't install the {name} menu theme, so the plain menu is used: {}",
                         tail_chars(pycompat::strip(said), 200)
                     ),
                 )?;
@@ -2951,7 +3014,7 @@ fi
         }
         let left_open = |names: &[String]| {
             (!names.is_empty())
-                .then(|| format!("the new system's encryption ({}) stays open until the computer restarts", names.join(", ")))
+                .then(|| format!("the new system's encrypted disk ({}) stays unlocked until your computer restarts", names.join(", ")))
         };
         let opened: Vec<String> = self.opened.iter().map(|(name, _)| name.clone()).collect();
         if self.bound && self.run(&strings(&["mount", "--make-rslave", &target]), None, false)?.code != 0 {
@@ -3058,8 +3121,8 @@ fi
         let formatted: Vec<&str> = work.uses.iter().filter(|u| u.2.is_some()).filter_map(|u| u.0.as_str()).collect();
         if !off || mounts.code != 0 || mounted.any(|m| formatted.contains(&m)) {
             return stop(
-                "the updates broke off, and the unfinished system is still in use, so it cannot be set up again without them: \
-                 restart the computer from the install medium and install again",
+                "the updates stopped partway, and the unfinished system is still in use, so it can't be set up again without them. \
+                 Restart your computer from the USB stick and install again",
             );
         }
         self.bound = false;
@@ -3076,16 +3139,16 @@ fi
         // system's sandboxed services get a copy of the live system's mounts whenever they start, and a copy of the new
         // system's would keep it mounted, and its encryption open, after the cleanup unmounted it here.
         if let Err(e) = self.sys.own_mounts() {
-            return stop(format!("the install could not get a mount namespace of its own: {e}"));
+            return stop(format!("couldn't create a separate mount namespace for the installation: {e}"));
         }
         self.step(2)?;
         let disk = p.at("disk").as_str().unwrap_or("").to_string();
         let (mut plan, root_part): (Vec<Use>, Py) = if p.at("mode").as_str() == Some("erase") {
-            self.say("INFO", &format!("installing onto {disk}; everything on it is erased"))?;
+            self.say("INFO", &format!("installing on {disk}. Everything on it is erased"))?;
             let (esp, root_part) = self.partition(&disk)?;
             (vec![(s(&esp), ESP_ROLE.into(), Some("vfat".into())), (s(&root_part), "/".into(), Some("btrfs".into()))], s(&root_part))
         } else {
-            self.say("INFO", &format!("installing onto the partitions chosen on {}", crate::plan::disk_paths(p).join(" and ")))?;
+            self.say("INFO", &format!("installing on the partitions you chose on {}", crate::plan::disk_paths(p).join(" and ")))?;
             let made = self.manual_partition(p)?;
             let mut plan = vec![];
             for u in iterate(index(p, "use")?)? {
@@ -3117,7 +3180,7 @@ fi
                 let dev = arg(&u.0)?;
                 let Some(name) = name else {
                     if encrypted && u.2.is_none() && u.1 != ESP_ROLE && u.1 != BOOT_ROLE {
-                        self.say("INFO", &format!("{} ({dev}) is kept as it is and not encrypted", u.1))?;
+                        self.say("INFO", &format!("{} ({dev}) is kept as it is and isn't encrypted", u.1))?;
                     }
                     continue;
                 };
@@ -3150,10 +3213,10 @@ fi
         self.install_updates(p, &work, secure_boot)?;
         self.stretch(ACCOUNT_DONE, "setting up your account")?;
         self.timed("account", |me| me.set_up_account(p))?;
-        self.stretch(OTHERS_REMOVED, "setting up the browsers")?;
+        self.stretch(OTHERS_REMOVED, "setting up browsers")?;
         self.use_prefetched()?;
         self.timed("browsers", |me| me.set_up_browsers(p))?;
-        self.stretch(1.0, "setting up the optional parts")?;
+        self.stretch(1.0, "setting up optional features")?;
         self.timed("optional parts", |me| me.set_up_extras(p))?;
         // the install's own pacman is done: the package lists it copied go before the OS's last checks, whose snapshot of the
         // new system (Labyrinth's fresh-install snapshot) would keep them
@@ -3180,7 +3243,10 @@ fi
                 if crate::beside::windows_boot_manager(std::path::Path::new(&self.t(self.layout.esp))) {
                     self.say(
                         "INFO",
-                        &format!("Windows' boot manager is on the EFI partition {esp}: Windows is in the boot menu (hold the space bar while the computer starts)"),
+                        &format!(
+                            "Windows' boot manager is on the EFI partition {esp}, so Windows is in the boot menu (hold the space \
+                                  bar while your computer starts)"
+                        ),
                     )?;
                 }
             }
@@ -3254,7 +3320,10 @@ fn checked(argv: &[String], r: Output) -> R<Output> {
 
 /// Why a disk or a partition that something holds stops the install.
 fn in_use(dev: &str) -> String {
-    format!("{dev} is in use (something on it is open: an encrypted partition, an LVM or a RAID, say); nothing was changed. Close it, or restart the computer, and install again")
+    format!(
+        "{dev} is in use (something on it is open, such as an encrypted partition, an LVM, or a RAID). Nothing was changed. Close \
+             it, or restart your computer, then install again"
+    )
 }
 
 /// What nothing may hold open when a manual plan's changes begin: each of its `disks` whose table is written anew or gets partitions, and
@@ -3316,11 +3385,11 @@ fn changed<'a>(changes: &'a Py, d: &'a Disk, uses: &[Py], on: &str, loader: Load
     // (a further disk that is only used as it is needs no table)
     let changes_nothing = !on.is_empty() && deleted.is_empty() && creates.is_empty();
     if !new_table && !d.table.truthy() && !changes_nothing {
-        return Ok(Err(format!("the disk{} has no partition table: start with a new one", on.replace(" on", ""))));
+        return Ok(Err(format!("the disk{} doesn't have a partition table. Create a new one", on.replace(" on", ""))));
     }
     for n in &deleted {
         match by_num(n.value).filter(|_| n.value.abs() < crate::pyjson::CLAMP) {
-            None => return Ok(Err(format!("there is no partition {} to delete{on}", n.text))),
+            None => return Ok(Err(format!("there's no partition {} to delete{on}", n.text))),
             Some(q) if q.mounted => return Ok(Err(format!("{} is in use (mounted)", q.path.py_str()))),
             Some(_) => {}
         }
@@ -3331,7 +3400,7 @@ fn changed<'a>(changes: &'a Py, d: &'a Disk, uses: &[Py], on: &str, loader: Load
     };
     let starts = |u: &Py| [Some(ESP_ROLE), Some(BOOT_ROLE)].contains(&u.at("mount").as_str());
     let boot = uses.iter().any(|u| starts(u) && u.at("part").as_str().is_some_and(here));
-    let cannot = |why: String| Ok(Err(format!("{} cannot be changed so: {why}", d.path.py_str())));
+    let cannot = |why: String| Ok(Err(format!("can't make these changes to {}: {why}", d.path.py_str())));
     if !new_table {
         let changes_it = !deleted.is_empty() || !creates.is_empty() || changes.at("shrink") != &Py::None;
         if let Some(why) = crate::disks::table_problem(d.table.as_str().unwrap_or(""), changes_it, boot) {
@@ -3340,7 +3409,8 @@ fn changed<'a>(changes: &'a Py, d: &'a Disk, uses: &[Py], on: &str, loader: Load
         let first = d.first_usable.filter(|first| creates.iter().any(|c| c.at("start").whole().unwrap_or(0) < *first));
         if let Some(first) = first {
             return cannot(format!(
-                "its partition table keeps the first {} MB free, where a new partition would begin: use the partition that is there now instead of deleting it, or start with a new table",
+                "its partition table keeps the first {} MB free, where a new partition would start. Use the partition that's there now \
+                 instead of deleting it, or create a new partition table",
                 (first + MIB - 1) / MIB
             ));
         }
@@ -3376,7 +3446,7 @@ fn changed<'a>(changes: &'a Py, d: &'a Disk, uses: &[Py], on: &str, loader: Load
         let inside_gap = gaps.iter().any(|g| g.0 <= start && start + size <= g.0 + g.1);
         let overlaps = taken.iter().any(|t| start < t.0 + t.1 && t.0 < start + size);
         if !inside_gap || overlaps || start.rem_euclid(MIB) != 0 {
-            return Ok(Err(format!("a new partition does not fit in the free space{on}")));
+            return Ok(Err(format!("a new partition doesn't fit in the free space{on}")));
         }
         taken.push((start, size));
     }
@@ -3413,7 +3483,7 @@ pub fn manual_fits(p: &Py, disks: &[Disk], loader: Loader) -> R<Option<String>> 
         } else {
             let Some((i, q)) = after.iter().enumerate().find_map(|(i, c)| Some((i, c.kept(&partname)?))) else {
                 let on: Vec<String> = after.iter().map(|c| c.disk.path.py_str()).collect();
-                return Ok(Some(format!("{partname} is not a partition on {} (or it is being deleted)", on.join(" or "))));
+                return Ok(Some(format!("{partname} isn't a partition on {} (or it's being deleted)", on.join(" or "))));
             };
             if q.mounted {
                 return Ok(Some(format!("{partname} is in use (mounted)")));
@@ -3423,7 +3493,10 @@ pub fn manual_fits(p: &Py, disks: &[Disk], loader: Loader) -> R<Option<String>> 
             }
             let keep = *index(u, "format")? == Py::None;
             if keep && mount == ESP_ROLE && q.fstype.as_str() != Some("vfat") {
-                return Ok(Some(format!("{partname} has no FAT file system to use as the EFI partition as it is: format it")));
+                return Ok(Some(format!(
+                    "{partname} doesn't have a FAT file system, so it can't be used as the EFI partition as it is. \
+                                        Format it"
+                )));
             }
             let kept = || crate::disks::kept_problem(&partname, q.fstype.as_str().unwrap_or(""), &mount);
             if let Some(problem) = (keep && mount != ESP_ROLE).then(kept).flatten() {
@@ -3464,7 +3537,7 @@ pub fn manual_fits(p: &Py, disks: &[Disk], loader: Loader) -> R<Option<String>> 
     }
     if boot_on.is_some() && boot_on != esp_on {
         return Ok(Some(
-            "the boot partition (/boot) has to be on the same disk as the EFI partition: systemd-boot looks for it only there".into(),
+            "the boot partition (/boot) must be on the same disk as the EFI partition, because systemd-boot only looks for it there".into(),
         ));
     }
     Ok(None)
@@ -3475,32 +3548,32 @@ pub fn manual_fits(p: &Py, disks: &[Disk], loader: Loader) -> R<Option<String>> 
 /// than Windows' smallest (ntfs.rs), with nothing the root side found against shrinking it now.
 fn shrink_problem(partname: &str, size: i128, q: Option<&crate::disks::Part>, d: &Disk, uses: &[Py]) -> Option<String> {
     let Some(q) = q else {
-        return Some(format!("{partname} is not a partition on {} (or it is being deleted)", d.path.py_str()));
+        return Some(format!("{partname} isn't a partition on {} (or it's being deleted)", d.path.py_str()));
     };
     if q.fstype.as_str() != Some("ntfs") {
-        return Some(format!("{partname} is not an NTFS partition: only Windows' NTFS partition can be shrunk"));
+        return Some(format!("{partname} isn't an NTFS partition. Only Windows' NTFS partition can be shrunk"));
     }
     if q.mounted {
         return Some(format!("{partname} is in use (mounted)"));
     }
     if uses.iter().any(|u| u.at("part").as_str() == Some(partname)) {
-        return Some(format!("{partname} is shrunk, and cannot be used for the new system as well"));
+        return Some(format!("{partname} is being shrunk, so it can't also be used for the new system"));
     }
     if size <= 0 || size >= q.size.value {
-        return Some(format!("{partname} is not made smaller by the size given"));
+        return Some(format!("the new size doesn't make {partname} smaller"));
     }
     if (q.start.value + size) % MIB != 0 {
-        return Some(format!("{partname} shrunk to {size} bytes would not end on a MiB boundary"));
+        return Some(format!("{partname} shrunk to {size} bytes wouldn't end on a MiB boundary"));
     }
     let Some(n) = &q.ntfs else {
         return Some(format!("Windows' partition {partname} was not checked before shrinking it"));
     };
     if let Some(why) = &n.refused {
-        return Some(format!("Windows' partition {partname} cannot be shrunk now: {why}"));
+        return Some(format!("can't shrink Windows' partition {partname} right now: {why}"));
     }
     if size < n.smallest() {
         return Some(format!(
-            "Windows' partition {partname} cannot be shrunk below {} MB: Windows uses {} MB of it and keeps {} GB or a tenth of it free",
+            "Windows' partition {partname} can't be shrunk below {} MB. Windows uses {} MB of it, and {} GB or 10% of it stays free",
             n.smallest() / MIB,
             n.used / MIB,
             crate::ntfs::KEEP_FREE / GIB
@@ -3725,32 +3798,33 @@ mod tests {
         assert!(manual_fits(&plan(None, windows_at + 150 * GIB, ""), &[fine()], Loader::Grub).unwrap().is_some());
         assert_eq!(refused(&shrunk, &read(None)), "Windows' partition /dev/vda3 was not checked before shrinking it");
         let hibernated = read(Some(crate::ntfs::Ntfs::refused(crate::ntfs::Refusal::Hibernated)));
-        assert!(refused(&shrunk, &hibernated)
-            .starts_with("Windows' partition /dev/vda3 cannot be shrunk now: Windows is hibernated or was shut down with Fast Startup on"));
+        assert!(refused(&shrunk, &hibernated).starts_with(
+            "can't shrink Windows' partition /dev/vda3 right now: Windows is hibernated or was shut down with Fast Startup \
+                          on"
+        ));
         // 60 GB used: 80 GB at least (60 + 20; a tenth free decides from 180 GB used on)
         assert_eq!(
             refused(&to("/dev/vda3", 70 * GIB), &fine()),
-            "Windows' partition /dev/vda3 cannot be shrunk below 81920 MB: Windows uses 61440 MB of it and keeps 20 GB or a tenth of \
-             it free"
+            "Windows' partition /dev/vda3 can't be shrunk below 81920 MB. Windows uses 61440 MB of it, and 20 GB or 10% of it stays free"
         );
         assert_eq!(manual_fits(&to("/dev/vda3", 80 * GIB), &[fine()], Loader::Grub).unwrap(), None);
         assert_eq!(
             refused(&to("/dev/vda1", 50 * MIB), &fine()),
-            "/dev/vda1 is not an NTFS partition: only Windows' NTFS partition can be shrunk"
+            "/dev/vda1 isn't an NTFS partition. Only Windows' NTFS partition can be shrunk"
         );
-        assert_eq!(refused(&to("/dev/vda3", 200 * GIB), &fine()), "/dev/vda3 is not made smaller by the size given");
+        assert_eq!(refused(&to("/dev/vda3", 200 * GIB), &fine()), "the new size doesn't make /dev/vda3 smaller");
         assert_eq!(
             refused(&plan(Some(("/dev/vda3", 150 * GIB + 512)), windows_at + 151 * GIB, ""), &fine()),
-            format!("/dev/vda3 shrunk to {} bytes would not end on a MiB boundary", 150 * GIB + 512)
+            format!("/dev/vda3 shrunk to {} bytes wouldn't end on a MiB boundary", 150 * GIB + 512)
         );
-        assert_eq!(refused(&to("/dev/vda9", 150 * GIB), &fine()), "/dev/vda9 is not a partition on /dev/vda (or it is being deleted)");
+        assert_eq!(refused(&to("/dev/vda9", 150 * GIB), &fine()), "/dev/vda9 isn't a partition on /dev/vda (or it's being deleted)");
         let mut mounted = fine();
         mounted.partitions[2].mounted = true;
         assert_eq!(refused(&shrunk, &mounted), "/dev/vda3 is in use (mounted)");
         // shrunk, and used for the new system as well
         let twice =
             plan(Some(("/dev/vda3", 150 * GIB)), windows_at + 150 * GIB, r#"{"part": "/dev/vda3", "mount": "/home", "format": null},"#);
-        assert_eq!(refused(&twice, &fine()), "/dev/vda3 is shrunk, and cannot be used for the new system as well");
+        assert_eq!(refused(&twice, &fine()), "/dev/vda3 is being shrunk, so it can't also be used for the new system");
     }
 
     /// YGG-267: Windows' own 100 MB EFI partition is used as it is when its file system has room for GRUB and for Windows'
@@ -3771,8 +3845,8 @@ mod tests {
         assert_eq!(
             manual_fits(&kept, &[beside_windows(100, Some(full))], Loader::Grub).unwrap().as_deref(),
             Some(
-                "the EFI partition /dev/vda1 has 17 MB free; installing beside what is on it needs 18 MB free (2 MB for the boot \
-                 menu, and 16 MB left for the system already there to update its own start-up files)"
+                "the EFI partition /dev/vda1 has 17 MB free, but installing next to what's on it needs 18 MB free (2 MB for the boot \
+                 menu, and 16 MB so the system already there can update its own startup files)"
             )
         );
         // its free space unknown: a small one is not used blind, one of the old minimum's size is
@@ -3782,7 +3856,7 @@ mod tests {
         let formatted = beside_windows_plan(100, r#""vfat""#);
         assert_eq!(
             manual_fits(&formatted, &[beside_windows(100, Some(usual))], Loader::Grub).unwrap().as_deref(),
-            Some("an EFI partition formatted for the install needs at least 260 MB")
+            Some("an EFI partition that's formatted needs at least 260 MB")
         );
         assert_eq!(manual_fits(&beside_windows_plan(300, r#""vfat""#), &[beside_windows(300, Some(0))], Loader::Grub).unwrap(), None);
     }
@@ -3834,7 +3908,7 @@ mod tests {
         assert_eq!(manual_fits(&esp(crate::esp::BOOT_MIN), std::slice::from_ref(&d), Loader::SystemdBoot).unwrap(), None);
         assert_eq!(
             manual_fits(&esp(crate::esp::BOOT_MIN - 1), std::slice::from_ref(&d), Loader::SystemdBoot).unwrap().as_deref(),
-            Some("an EFI partition that also holds /boot needs at least 1 GB")
+            Some("an EFI partition that also contains /boot needs at least 1 GB")
         );
         assert_eq!(
             manual_fits(&esp(crate::esp::BOOT_MIN - 1), std::slice::from_ref(&d), Loader::Grub).unwrap(),

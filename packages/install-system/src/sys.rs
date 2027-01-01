@@ -526,8 +526,8 @@ mod tests {
         let gone = std::sync::atomic::AtomicBool::new(false);
         let mut fallback = vec![];
         let mut open = vec![];
-        say_line(&mut open, "STEP 1 10 0 Checking the computer", &gone, &mut |l| fallback.push(l.to_string()));
-        assert_eq!(open, b"STEP 1 10 0 Checking the computer\n");
+        say_line(&mut open, "STEP 1 10 0 Checking your computer", &gone, &mut |l| fallback.push(l.to_string()));
+        assert_eq!(open, b"STEP 1 10 0 Checking your computer\n");
         assert!(fallback.is_empty());
         let mut closed = Closed(0);
         for line in ["INFO copied 40%", "ERROR stopped", "INFO unmounted"] {

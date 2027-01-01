@@ -795,8 +795,8 @@ fn critical_alerts_from_before_the_sign_in_pop_up_once() {
     let t = toast(&comp).unwrap();
     // the pointer on the card holds it
     comp.must(&format!("pointer {} {}", t.at.0 + 100, t.at.1 + t.size.1 - 29));
-    comp.wait(10, "one notification", |_| kept().matches("raised earlier").count() == 1);
-    assert!(kept().contains("2 critical alerts, raised earlier"), "{}", kept());
+    comp.wait(10, "one notification", |_| kept().matches("from earlier").count() == 1);
+    assert!(kept().contains("2 critical alerts from earlier"), "{}", kept());
     std::thread::sleep(Duration::from_millis(500));
     keep_shot(&comp.screenshot("HEADLESS-1"), "alerts-from-before-several");
     comp.must("click");
@@ -836,7 +836,7 @@ fn critical_alerts_from_before_the_sign_in_pop_up_once() {
     monitor.raise("critical", "remote-access", "made-up is a remote-access tool the owner has not approved");
     let mut p = sign_in();
     wait_for(&comp, &mut p, 10, "the pop-up of one", |c| toast(c).is_some());
-    comp.wait(10, "its words", |_| kept().contains("Critical · remote-access · raised earlier"));
+    comp.wait(10, "its words", |_| kept().contains("Critical · remote-access · from earlier"));
     std::thread::sleep(Duration::from_millis(500));
     keep_shot(&comp.screenshot("HEADLESS-1"), "alerts-from-before-one");
     assert!(p.running(), "the panel is still running: {}", p.log());
@@ -2877,11 +2877,11 @@ fn a_reminder_is_told_of_once_and_typed_in_the_notch() {
     let mut p = App::start(&comp, &panel, Some(&bus), &env);
     wait_for(&comp, &mut p, 60, "the bar", up);
     wait_for(&comp, &mut p, 10, "the one from before", |_| kept("made-up milk") == 1);
-    assert_eq!(kept("This was for "), 1, "it says when it was for");
+    assert_eq!(kept("This was set for "), 1, "it says when it was for");
     wait_for(&comp, &mut p, 10, "its pop-up", |c| toast(c).is_some());
     wait_for(&comp, &mut p, 30, "the one whose time comes", |_| kept("made-up tea") == 1);
     assert!((started + 12..started + 17).contains(&now()), "{} s after the start", now() - started);
-    assert_eq!(kept("This was for "), 1, "on time");
+    assert_eq!(kept("This was set for "), 1, "on time");
     std::thread::sleep(Duration::from_millis(500));
     keep_shot(&comp.screenshot("HEADLESS-1"), "reminders-told");
     wait_for(&comp, &mut p, 5, "both out of the file", |_| std::fs::read_to_string(&file).unwrap() == "[]");
@@ -7972,7 +7972,7 @@ fn a_line_of_a_card_opens_its_rows() {
         crowd(dir);
         let rows: Vec<String> = (0..12).map(|h| format!(r#"{{"title": "{h}:00", "value": "{h} mm", "percent": {h}}}"#)).collect();
         let rain = format!(r#"{{"title": "Rain", "value": "0 to 11 mm/h", "note": "66 mm in all", "more": [{}]}}"#, rows.join(","));
-        let text = format!(r#"{{"text": "Rain", "state": "alert", "lines": [{rain}, {{"title": "Place", "value": "Here"}}]}}"#);
+        let text = format!(r#"{{"text": "Rain", "state": "alert", "lines": [{rain}, {{"title": "Location", "value": "Here"}}]}}"#);
         std::fs::write(dir.join("home/.local/state/yggdrasil/weather.json"), text).unwrap();
         std::fs::write(dir.join("home/.local/state/yggdrasil/screen-sharing.json"), r#"{"state": "off"}"#).unwrap();
     });

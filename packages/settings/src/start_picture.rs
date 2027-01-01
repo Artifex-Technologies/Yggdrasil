@@ -78,15 +78,15 @@ impl StartPicture {
         let line = match (&self.problem, &self.shown) {
             (Some(why), _) => why.as_str(),
             (None, Some(_)) => "Your own picture",
-            (None, None) => "The system's logo. You can use a picture of your own: PNG, JPEG, WebP or SVG",
+            (None, None) => "The system's logo. You can use your own picture (PNG, JPEG, WebP, or SVG)",
         };
         let (mut choose, mut reset) = (false, false);
         ui::row(ui, pal, true, "Start button picture", Some(line), |ui| {
             ui.add_enabled_ui(!self.busy, |ui| {
                 choose = ui::quiet(ui, pal, "Choose…").clicked();
                 if let Some((_, picture)) = &self.shown {
-                    reset = ui::quiet(ui, pal, "Reset").on_hover_text("The system's logo again").clicked();
-                    ui.add(egui::Image::new(picture).fit_to_exact_size(vec2(22.0, 22.0)).alt_text("The picture in use"));
+                    reset = ui::quiet(ui, pal, "Reset").on_hover_text("Go back to the system's logo").clicked();
+                    ui.add(egui::Image::new(picture).fit_to_exact_size(vec2(22.0, 22.0)).alt_text("Current picture"));
                 }
             });
         });
@@ -115,11 +115,11 @@ fn set(helper: &str, args: &[&Path]) -> Result<(), String> {
     if crate::fixture::get().is_some() {
         return Err(MADE_UP.into());
     }
-    let out = Command::new(helper).args(args).stdin(Stdio::null()).output().map_err(|e| format!("The picture was not changed: {e}"))?;
+    let out = Command::new(helper).args(args).stdin(Stdio::null()).output().map_err(|e| format!("Couldn't change the picture: {e}"))?;
     match out.status.code() {
         Some(0) => Ok(()),
         Some(1) => Err(String::from_utf8_lossy(&out.stderr).trim().to_string()),
-        _ => Err("This picture cannot be read. Try another one.".into()),
+        _ => Err("Couldn't open this picture. Try another one.".into()),
     }
 }
 
@@ -178,8 +178,8 @@ mod tests {
         let file = Path::new("/a picture");
         for (script, words) in [
             ("echo 'This file is too large: 32 MB at most.' >&2; exit 1", "too large"),
-            ("kill -ABRT $$", "cannot be read"),
-            ("exit 2", "cannot be read"),
+            ("kill -ABRT $$", "Couldn't open this picture"),
+            ("exit 2", "Couldn't open this picture"),
         ] {
             let ctx = egui::Context::default();
             let (mut r, dir) = rig("bad", script);

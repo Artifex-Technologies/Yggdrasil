@@ -69,9 +69,9 @@ fn bar(pads: &[Pad], s: &Settings) -> Value {
                 // xpad (USB, Xbox mode) never reports a battery: say so rather than suggest something is wrong
                 None if p.driver == "xpad" && p.connection == gamepads::Connection::Usb => {
                     l["value"] = json!("No battery");
-                    l["note"] = json!(format!("No battery over USB in Xbox mode · {}", p.name));
+                    l["note"] = json!(format!("No battery level over USB in Xbox mode · {}", p.name));
                 }
-                None => l["value"] = json!("No battery reported"),
+                None => l["value"] = json!("No battery level"),
             }
             l
         })
@@ -283,7 +283,7 @@ mod tests {
         assert_eq!(card[2]["section"], "Light bar");
         assert_eq!(card[3]["buttons"][0]["accent"], true, "the colour in use is marked");
         assert_eq!(card.last().unwrap()["buttons"][0]["id"], "settings");
-        assert_eq!(v["lines"][1]["value"], "No battery reported");
+        assert_eq!(v["lines"][1]["value"], "No battery level");
     }
 
     #[test]
@@ -312,6 +312,6 @@ mod tests {
         assert_eq!((v["text"].as_str(), v["state"].as_str()), (Some(""), Some("ok")), "icon only: nothing to report");
         assert_eq!(v["lines"][0]["title"], "Xbox-compatible controller (third-party, e.g. 8BitDo)");
         assert_eq!(v["lines"][0]["value"], "No battery");
-        assert_eq!(v["lines"][0]["note"], "No battery over USB in Xbox mode · Microsoft X-Box 360 pad");
+        assert_eq!(v["lines"][0]["note"], "No battery level over USB in Xbox mode · Microsoft X-Box 360 pad");
     }
 }

@@ -24,8 +24,8 @@ pub const POLICY: &str = "/usr/share/polkit-1/actions/org.yggdrasil.gametime.net
 
 pub const TITLE: &str = "Untrusted networks";
 pub const SWITCH_TITLE: &str = "Updates wait without a VPN";
-pub const ABOUT: &str = "On any Wi-Fi network you have not trusted, updates in the background wait for a VPN or a better network, \
-     for a day at most. What you start yourself never waits";
+pub const ABOUT: &str = "On any Wi-Fi network you haven't trusted, background updates wait for a VPN or a better network, for a day at \
+                         most. Updates you start yourself never wait";
 
 fn read(path: &str) -> Option<String> {
     match crate::fixture::get() {

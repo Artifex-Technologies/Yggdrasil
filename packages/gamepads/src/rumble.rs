@@ -38,14 +38,14 @@ const EVIOCRMFF: u64 = iow(0x81, std::mem::size_of::<libc::c_int>() as u64);
 
 /// Rumbles the controller for `ms` milliseconds (both motors, strong).
 pub fn rumble(pad: &Pad, ms: u16) -> Result<(), String> {
-    let path = pad.event.as_ref().ok_or("the controller has no event device")?;
+    let path = pad.event.as_ref().ok_or("This controller has no event device.")?;
     let mut f = std::fs::OpenOptions::new().read(true).write(true).open(path).map_err(|e| format!("{}: {e}", path.display()))?;
     let mut effect = FfEffect { kind: FF_RUMBLE, id: -1, direction: 0, trigger: [0, 0], replay: [ms.min(5000), 0], union: [0; 4] };
     // ff_rumble_effect { strong_magnitude: u16, weak_magnitude: u16 } at the start of the union
     effect.union[0] = 0xc000u64 | (0xc000u64 << 16);
     let fd = f.as_raw_fd();
     if unsafe { libc::ioctl(fd, EVIOCSFF as _, &mut effect as *mut FfEffect) } < 0 {
-        return Err(format!("this controller does not rumble here ({})", std::io::Error::last_os_error()));
+        return Err(format!("This controller doesn't support vibration here ({})", std::io::Error::last_os_error()));
     }
     let play = InputEvent { time: libc::timeval { tv_sec: 0, tv_usec: 0 }, kind: EV_FF, code: effect.id as u16, value: 1 };
     let bytes = unsafe { std::slice::from_raw_parts(&play as *const InputEvent as *const u8, std::mem::size_of::<InputEvent>()) };

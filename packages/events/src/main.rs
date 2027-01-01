@@ -247,7 +247,7 @@ impl App {
                     self.status = match r {
                         Ok(Some(p)) => format!("Exported to {}", p.display()),
                         Ok(None) => String::new(),
-                        Err(e) => format!("Not exported: {e}"),
+                        Err(e) => format!("Couldn't export: {e}"),
                     };
                 }
             }
@@ -283,7 +283,7 @@ impl App {
                 Ok(f) => self.follow = Some(f),
                 Err(e) => {
                     self.live = false;
-                    self.error = Some(format!("Live tail could not start journalctl: {e}"));
+                    self.error = Some(format!("Couldn't start live updates: {e}"));
                 }
             }
         }
@@ -323,7 +323,7 @@ impl App {
     fn export(&mut self, format: Format, ctx: &egui::Context) {
         let entries: Vec<Entry> = self.shown.iter().filter_map(|&i| self.rows.get(i)).map(|r| r.e.clone()).collect();
         if entries.is_empty() {
-            self.status = "Nothing to export: no entry is shown.".into();
+            self.status = "Nothing to export. No entries are shown.".into();
             return;
         }
         self.exporting = true;
@@ -558,7 +558,7 @@ impl App {
                         }
                     })
                     .response
-                    .accessible_name("Which start of the computer");
+                    .accessible_name("Boot");
             }
             if choices {
                 egui::ComboBox::from_id_salt("since")
@@ -573,11 +573,11 @@ impl App {
                         }
                     })
                     .response
-                    .accessible_name("Since when");
+                    .accessible_name("Time range");
             }
             let find = ui.add(
                 egui::TextEdit::singleline(&mut self.find)
-                    .hint_text("Find (Enter: in the whole log)")
+                    .hint_text("Find (Enter to search all)")
                     .desired_width(220.0)
                     .margin(vec2(8.0, 4.0)),
             );
@@ -600,7 +600,7 @@ impl App {
             if choices {
                 ui.add_enabled_ui(live_ok, |ui| {
                     widgets::switch(ui, pal, &mut self.live)
-                        .on_hover_text("New entries appear at the top as they are written")
+                        .on_hover_text("Show new entries at the top as they come in")
                         .accessible_name("Live");
                     ui.label("Live");
                 });
@@ -608,7 +608,7 @@ impl App {
                     self.live = false;
                 }
             }
-            if ui.button("Refresh").on_hover_text("Read the log again (F5)").clicked() {
+            if ui.button("Refresh").on_hover_text("Reload the log (F5)").clicked() {
                 reload = true;
             }
             ui.add_enabled_ui(!self.exporting, |ui| {
@@ -621,7 +621,7 @@ impl App {
                     }
                 })
                 .response
-                .on_hover_text("Save the entries shown to a file");
+                .on_hover_text("Save the entries shown here to a file");
             });
             let count = if self.shown.len() == self.rows.len() {
                 format!("{} entries", self.rows.len())
@@ -666,18 +666,18 @@ impl App {
         let p = ui.painter();
         p.line_segment([rect.left_bottom(), rect.right_bottom()], Stroke::new(1.0, pal.border));
         let mut x = rect.left() + 8.0;
-        for (i, name) in ["Level", "Date and Time", "Source", "Message"].iter().enumerate() {
+        for (i, name) in ["Level", "Date and time", "Source", "Message"].iter().enumerate() {
             p.text(egui::pos2(x, rect.center().y), Align2::LEFT_CENTER, *name, FontId::proportional(12.5), pal.dim);
             x += cols.get(i).copied().unwrap_or(0.0);
         }
         if self.shown.is_empty() {
             ui.add_space(24.0);
             let what = if self.loading {
-                "Reading..."
+                "Loading..."
             } else if self.rows.is_empty() {
                 "No entries."
             } else {
-                "No entry matches the filters."
+                "No entries match your filters."
             };
             ui.vertical_centered(|ui| ui.label(RichText::new(what).color(pal.dim)));
             return;
@@ -745,7 +745,7 @@ impl App {
                 if ui.button("Close").clicked() {
                     self.selected = None;
                 }
-                if ui.button("Copy").on_hover_text("Copy the entry with every field").clicked() {
+                if ui.button("Copy").on_hover_text("Copy the entry with all its fields").clicked() {
                     ui.ctx().copy_text(details_text(e, &self.tz));
                     self.status = "Copied the entry.".into();
                 }
@@ -765,7 +765,7 @@ impl App {
                         ui.end_row();
                     }
                 };
-                row("Date and Time", entry::time_full(e.time_us, &self.tz));
+                row("Date and time", entry::time_full(e.time_us, &self.tz));
                 row("Level", format!("{} (priority {})", e.level.name(), e.field("PRIORITY").unwrap_or("none")));
                 row("Source", e.source.clone());
                 row("Unit", e.unit().unwrap_or("").to_string());

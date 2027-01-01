@@ -187,7 +187,7 @@ fn pick_file() -> Option<PathBuf> {
         "/org/freedesktop/portal/desktop",
         Some("org.freedesktop.portal.FileChooser"),
         "OpenFile",
-        &("", "Open a video or music", opts),
+        &("", "Open a video or song", opts),
     )
     .ok()?;
     let msg = answers.next()?;
@@ -436,7 +436,7 @@ impl App {
         n.song = if n.tex.is_none() { n.vlc.song() } else { None };
         n.hold_as_it_is();
         if n.vlc.state() == vlc::State::Error {
-            self.error = Some(format!("Could not play {}", n.title));
+            self.error = Some(format!("Couldn't play {}", n.title));
         }
     }
 
@@ -662,7 +662,7 @@ impl eframe::App for App {
             if is_playable(&p) {
                 self.open(p, &ctx);
             } else {
-                self.error = Some(format!("{} is not a video or a sound file", p.display()));
+                self.error = Some(format!("{} isn't a video or audio file", p.display()));
             }
         }
         let pointer = ctx.input(|i| i.pointer.latest_pos());
@@ -709,7 +709,7 @@ impl eframe::App for App {
                 let mut c = ui.new_child(egui::UiBuilder::new().max_rect(card).layout(egui::Layout::top_down(egui::Align::Center)));
                 c.add_space(8.0);
                 c.label(RichText::new(NAME).size(26.0).strong().color(pal.text));
-                c.label(RichText::new("Open a video or music, or drop a file on this window").color(pal.dim));
+                c.label(RichText::new("Open a video or song, or drop a file here").color(pal.dim));
                 c.add_space(14.0);
                 let open = c.add(
                     egui::Button::new(RichText::new("Open a file…").size(15.0).color(pal.on_accent()))
@@ -776,10 +776,10 @@ impl eframe::App for App {
                     {
                         actions.push(Box::new(|a, _| a.toggle_pause()));
                     }
-                    if icon_button(c, &pal, Icon::Back, 34.0, "10 seconds back (Left)").clicked() {
+                    if icon_button(c, &pal, Icon::Back, 34.0, "Back 10 seconds (Left)").clicked() {
                         actions.push(Box::new(|a, _| a.step(-STEP_MS)));
                     }
-                    if icon_button(c, &pal, Icon::Forward, 34.0, "10 seconds on (Right)").clicked() {
+                    if icon_button(c, &pal, Icon::Forward, 34.0, "Forward 10 seconds (Right)").clicked() {
                         actions.push(Box::new(|a, _| a.step(STEP_MS)));
                     }
                     let shown = self.scrub.map(|f| (f as f64 * len as f64) as i64).unwrap_or(t);

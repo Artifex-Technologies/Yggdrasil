@@ -86,7 +86,7 @@ fn nothing_is_replaced_and_a_reason_is_said() {
     std::fs::write(&bad, "no picture").unwrap();
     assert!(save(&there, &from).unwrap_err().contains("exists"));
     assert_eq!(std::fs::read(&there).unwrap(), b"mine");
-    assert_eq!(save(&d.0.join("new.tiff"), &from).unwrap_err(), "only .jpg and .png can be written");
-    assert_eq!(save(&d.0.join("new.png"), &bad).unwrap_err(), "this kind of picture is not known here");
+    assert_eq!(save(&d.0.join("new.tiff"), &from).unwrap_err(), "only .jpg and .png can be saved");
+    assert_eq!(save(&d.0.join("new.png"), &bad).unwrap_err(), "this picture format isn't supported");
     assert_eq!(std::fs::read_dir(&d.0).unwrap().count(), 3);
 }

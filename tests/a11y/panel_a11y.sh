@@ -326,8 +326,8 @@ bus call org.yggdrasil.Panel /Panel org.yggdrasil.Panel ShowFylgja u 0 > /dev/nu
 controls() { under 'panel "Fylgja, Controls"' "$1"; }
 check "Fylgja's Controls: a tile with its state" tree_until controls 'button "Wi-Fi, on, connected to Example Home" - Turns Wi-Fi off actions=click'
 check "the volume" controls 'slider "Volume, 64%"'
-walk --press "Night Light's temperature"
-temperature() { grep -qE "^      slider \"Night Light's temperature, [0-9]+ kelvin\"" "$W/tree"; }
+walk --press "Night Light temperature"
+temperature() { grep -qE "^      slider \"Night Light temperature, [0-9]+ kelvin\"" "$W/tree"; }
 check "a reader's click opens what is behind an arrow" tree_until temperature
 echo "What a screen reader finds of Fylgja's Controls:"
 sed -n '/^    panel "Fylgja, Controls"/,/^    [^ p]/p' "$W/tree"
@@ -390,23 +390,23 @@ check "and the notification still there" grep -q '^      list item "A11y test: t
 long="The update was cut short, and this computer may not start again before it is repaired: do not switch it off until then"
 bus call org.freedesktop.Notifications /org/freedesktop/Notifications org.freedesktop.Notifications Notify 'susssasa{sv}i' \
     "Long test" 0 "" "Warning" "$long" 0 2 urgency y 0 suppress-sound b true 0 > /dev/null
-caret() { kept "button \"Whole text, $1\" - Long test: Warning actions=click"; }
+caret() { kept "button \"Full text, $1\" - Long test: Warning actions=click"; }
 no_caret() { ! caret hidden && ! caret shown; }
 whole_text() { grep -qxF "      list item \"Long test: Warning\" - $long" "$W/tree"; }
 check "the whole of a long text" tree_until whole_text
 check "no caret while no list is open" no_caret
 bus call org.yggdrasil.Panel /Panel org.yggdrasil.Panel ShowFylgja u 3 > /dev/null
 check "its caret in the open list" tree_until caret hidden
-walk --press "Whole text, hidden" "Kept notifications"
+walk --press "Full text, hidden" "Kept notifications"
 check "a reader's click there opens its row out" tree_until caret shown
 for _ in $(seq 50); do [ "$(ctl focus | cut -f1,2)" = "$start_menu" ] && break; sleep 0.1; done
 ctl key Down > /dev/null
 for _ in $(seq 50); do
     reader=$(walk --focused 2> /dev/null)
-    [ "$reader" = 'button "Whole text, shown"' ] && break
+    [ "$reader" = 'button "Full text, shown"' ] && break
     sleep 0.1
 done
-check "the reader's focus on the caret the keyboard is on (${reader:-nothing})" [ "$reader" = 'button "Whole text, shown"' ]
+check "the reader's focus on the caret the keyboard is on (${reader:-nothing})" [ "$reader" = 'button "Full text, shown"' ]
 ctl key Return > /dev/null
 check "Enter closes the row" tree_until caret hidden
 check "with the whole text still there for the reader" whole_text
@@ -427,7 +427,7 @@ printf 'kind = bar-item\nname = First\nfile = %s\nopen = %s\n' "$W/first.json" "
 for n in 2 3; do printf 'kind = bar-item\nname = Number %s\ntext = %s\n' "$n" "as much text as an add-on may have here" > "$W/addons/crowd-$n.conf"; done
 bar() { under 'tool bar "Top bar"' "$1"; }
 behind="4 more items, 1 needs attention"
-arrow="toggle button \"$behind\" - What the bar has no room for"
+arrow="toggle button \"$behind\" - Items that don't fit on the bar"
 open_list() { walk --states 2> /dev/null | grep -qxF "      $arrow [pressed] actions=click"; }
 closed_list() { walk --states 2> /dev/null | grep -qxF "      $arrow actions=click"; }
 until_true() { for _ in $(seq 25); do "$@" && return; sleep 0.2; done; return 1; }
@@ -519,8 +519,8 @@ for _ in $(seq 50); do
     sleep 0.1
 done
 check "a reader's click on the arrow opens the Wi-Fi page, with a way back" quick 'button "Back" actions=click'
-check "a network in reach, with its state" quick 'button "Library Guest, open, signal 64%" - Joins it actions=click'
-check "one joined before" quick 'button "Cafe Corner, secured, joined before, signal 52%" - Joins it actions=click'
+check "a network in reach, with its state" quick 'button "Library Guest, open, signal 64%" - Connects to it actions=click'
+check "one joined before" quick 'button "Cafe Corner, secured, saved, signal 52%" - Connects to it actions=click'
 check "the network in use, read only" quick 'list item "Example Home, secured, connected, signal 86%"'
 check "the page's switch" quick 'button "Wi-Fi, on, connected to Example Home" - Turns Wi-Fi off actions=click'
 walk --press "Back"
@@ -533,17 +533,17 @@ ctl key Escape > /dev/null
 
 # the countdown before a restart (YGG-652), as Agora asks for it: told with the way to stop it, the focus where Enter goes
 restart() { bus call org.yggdrasil.Panel /Panel org.yggdrasil.Panel Restart > /dev/null; }
-told() { grep -qE '^      label "The computer restarts in 30 seconds. Press Escape to cancel, or Enter to restart now."' "$W/tree"; }
+told() { grep -qE '^      label "Your computer will restart in 30 seconds. Press Escape to cancel, or Enter to restart now."' "$W/tree"; }
 no_countdown() { ! grep -qF 'Restart?' "$W/tree"; }
 restart
 check "the countdown before a restart says the time left and how to stop it" tree_until told
-check "as a question over everything" grep -qxF '    alert "Restart?" - Open programs are asked to close first, so they can save.' "$W/tree"
+check "as a question over everything" grep -qxF '    alert "Restart?" - Your apps will be asked to close first so you can save your work.' "$W/tree"
 sed -n '/"Restart?"/,$p' "$W/tree"
 check "its Cancel" grep -qxF '      button "Cancel" actions=click' "$W/tree"
 check "its button that goes ahead" grep -qxF '      button "Restart now" actions=click' "$W/tree"
 until_true on_row 'button "Restart now"'
 check "the reader's focus where Enter goes (${reader:-nothing})" [ "$reader" = 'button "Restart now"' ]
-told_again() { grep -qE '^      label "The computer restarts in less than 20 seconds' "$W/tree"; }
+told_again() { grep -qE '^      label "Your computer will restart in less than 20 seconds' "$W/tree"; }
 for _ in $(seq 60); do walk > "$W/tree" 2> /dev/null && told_again && break; sleep 0.2; done
 check "the time left is told again as it gets short" told_again
 ctl key Escape > /dev/null

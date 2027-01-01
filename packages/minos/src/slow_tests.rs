@@ -479,10 +479,10 @@ fn with_a_slow_drive(d: &Path) {
             w.draw(vec![]);
             assert!(w.tab().pending.is_some(), "the drive is not slow");
         },
-        |w| w.lists(&all) && w.says("1 file waits, 1 failed") && w.says("2 folders, 3 files"),
+        |w| w.lists(&all) && w.says("1 file waiting, 1 failed") && w.says("2 folders, 3 files"),
     );
     // each way to the list of them, which the drive's rclone has to be asked for
-    for from in ["1 file waits, 1 failed", "1 upload failed"] {
+    for from in ["1 file waiting, 1 failed", "1 upload failed"] {
         let at = w.words.iter().find(|(t, _)| t.contains(from)).map(|(_, r)| r.left_center() + vec2(4.0, 0.0));
         w.step(
             from,
@@ -490,7 +490,7 @@ fn with_a_slow_drive(d: &Path) {
                 w.click(at.unwrap(), Primary);
                 assert!(w.says("Not in Proton Drive yet"), "nothing opens");
             },
-            |w| w.says("rclone does not say why any more") && w.says("Retry"),
+            |w| w.says("rclone no longer says why") && w.says("Retry"),
         );
         w.step("the list closed", |w| w.draw(vec![key(egui::Key::Escape)]), |w| !w.says("Not in Proton Drive yet"));
     }
@@ -548,7 +548,7 @@ fn with_a_slow_drive(d: &Path) {
     w.step("its menu closed", |w| w.draw(vec![key(egui::Key::Escape)]), |w| !w.says("Extract here"));
     w.step("Enter on the archive", |w| w.act(vec![Action::KeyOpen(0)]), |w| w.lists(&["inside.txt"]));
     w.step("a file in it chosen", |w| w.click(w.row(&in_it), Primary), |w| w.says("File in archive"));
-    w.step("a file in it opened", |w| w.act(vec![Action::OpenFile(in_it.clone())]), |w| w.says("Could not open inside.txt"));
+    w.step("a file in it opened", |w| w.act(vec![Action::OpenFile(in_it.clone())]), |w| w.says("Couldn't open inside.txt"));
     w.step("Refresh in it", |w| w.act(vec![Action::Reload]), |w| w.lists(&["inside.txt"]));
     w.step(
         "a file in it copied and pasted",
@@ -577,7 +577,7 @@ fn with_a_slow_drive(d: &Path) {
     w.step(
         "the copy done again",
         |w| w.act(step(Side::Redo)),
-        |w| w.says("Done again: one.txt copied to photos") && w.lists(&["a.png", "one.txt"]),
+        |w| w.says("Redone: one.txt copied to photos") && w.lists(&["a.png", "one.txt"]),
     );
     w.step("Back again", |w| w.act(vec![Action::Back(0)]), |w| w.lists(&all));
     let less = ["letters", "photos", "one.txt", "two.txt"];
@@ -586,7 +586,7 @@ fn with_a_slow_drive(d: &Path) {
         // (dropped on another drive it would be copied)
         let mv = [Action::Cut(vec![start.clone()]), Action::Go(0, to), Action::Paste(0), Action::Back(0)];
         w.step(&what, |w| w.act(mv.into()), |w| w.says("Done: moved 1") && w.lists(&less));
-        for (side, word, files) in [(Side::Undo, "Undone", &all[..]), (Side::Redo, "Done again", &less), (Side::Undo, "Undone", &all)] {
+        for (side, word, files) in [(Side::Undo, "Undone", &all[..]), (Side::Redo, "Redone", &less), (Side::Undo, "Undone", &all)] {
             let line = format!("{word}: {what}");
             w.step(&line, |w| w.act(step(side)), |w| w.says(&line) && w.lists(files));
         }
@@ -601,7 +601,7 @@ fn with_a_slow_drive(d: &Path) {
         },
         |w| w.says("File already exists"),
     );
-    w.step("what it asks", |w| w.draw(vec![]), |w| w.says("Already there:  12 B, ") && w.says("Coming in:  6 B, "));
+    w.step("what it asks", |w| w.draw(vec![]), |w| w.says("Existing file:  12 B, ") && w.says("New file:  6 B, "));
     let skip = w.words.iter().find(|(t, _)| t == "Skip").unwrap().1.center();
     w.step("the answer", |w| w.click(skip, Primary), |w| w.says("Done: skipped 1") && w.lists(&all));
     w.step("Retry sync", |w| w.act(vec![Action::RetrySync(one.clone())]), |w| w.says("Uploading one.txt"));
@@ -617,7 +617,7 @@ fn with_a_slow_drive(d: &Path) {
     );
     w.app.proton_form = None;
     w.step("Download", |w| w.act(vec![Action::Download(vec![two.clone()])]), |w| w.says("Downloaded"));
-    w.step("Compress", |w| w.act(vec![Action::Compress(vec![one.clone()], Format::Zip)]), |w| w.says("Compress failed"));
+    w.step("Compress", |w| w.act(vec![Action::Compress(vec![one.clone()], Format::Zip)]), |w| w.says("Couldn't create the archive"));
     w.step(
         "Remove hidden info",
         |w| w.act(vec![Action::Privacy(privacy::Entry::RemoveHidden, one.clone())]),
@@ -630,7 +630,7 @@ fn with_a_slow_drive(d: &Path) {
     );
     w.app.strips.clear();
     w.app.scrubs.clear();
-    w.step("Run in terminal", |w| w.act(vec![Action::RunInTerminal(start.clone())]), |w| w.says("Could not run"));
+    w.step("Run in terminal", |w| w.act(vec![Action::RunInTerminal(start.clone())]), |w| w.says("Couldn't run"));
     w.step("New folder", |w| w.act(vec![Action::NewFolder(0)]), |w| w.app.rename.is_some() && w.app.rename_unseen == 0);
     w.step(
         "its name",
@@ -642,7 +642,7 @@ fn with_a_slow_drive(d: &Path) {
     );
     let has = |w: &Window, name: &str| w.tab().pending.is_none() && w.tab().entries.iter().any(|e| e.name == name);
     w.step("the name undone", |w| w.act(step(Side::Undo)), |w| w.says("Undone: New folder renamed to trips") && has(w, "New folder"));
-    w.step("the name done again", |w| w.act(step(Side::Redo)), |w| w.says("Done again: New folder renamed to trips") && has(w, "trips"));
+    w.step("the name done again", |w| w.act(step(Side::Redo)), |w| w.says("Redone: New folder renamed to trips") && has(w, "trips"));
     w.step("New file", |w| w.act(vec![Action::NewFile(0)]), |w| w.app.rename.is_some() && w.app.rename_unseen == 0);
     let new = w.app.rename.as_ref().unwrap().path.clone();
     w.step("its name kept", |w| w.draw(vec![key(egui::Key::Escape)]), |w| w.app.rename.is_none());
@@ -655,7 +655,7 @@ fn with_a_slow_drive(d: &Path) {
         |w| w.says("Moved 2 items to the Trash") && w.lists(&all),
     );
     w.step("deleting undone", |w| w.act(step(Side::Undo)), |w| w.says("Undone: 2 items deleted") && has(w, "trips") && has(w, "New file"));
-    w.step("deleted again", |w| w.act(step(Side::Redo)), |w| w.says("Done again: 2 items deleted") && w.lists(&all));
+    w.step("deleted again", |w| w.act(step(Side::Redo)), |w| w.says("Redone: 2 items deleted") && w.lists(&all));
     w.step("the list of changes", |w| w.act(vec![Action::RecentChanges]), |w| w.says("one.txt copied to photos") && w.says("Undo"));
     w.app.recent = false;
     let bin = yggdrasil_trash::drive_roots(&at)[1].join("files");
@@ -669,10 +669,10 @@ fn with_a_slow_drive(d: &Path) {
     );
     w.step("the drive's own trash", |w| w.act(vec![Action::Go(0, bin.clone())]), |w| w.lists(&["trips", "New file"]));
     w.step("Restore", |w| w.act(vec![Action::Restore(vec![deleted[1].clone()])]), |w| w.says("Restored 1 item") && w.lists(&["New file"]));
-    w.step("Delete in it", |w| w.act(vec![Action::Trash(vec![deleted[0].clone()])]), |w| w.says("Delete \"New file\" for good?"));
+    w.step("Delete in it", |w| w.act(vec![Action::Trash(vec![deleted[0].clone()])]), |w| w.says("Delete \"New file\" permanently?"));
     // its title has the same words
-    let ok = w.words.iter().rfind(|(t, _)| t == "Delete for good").map(|(_, r)| r.center());
-    w.step("the answer to it", |w| w.click(ok.unwrap(), Primary), |w| w.says("Deleted 1 item for good") && w.lists(&[]));
+    let ok = w.words.iter().rfind(|(t, _)| t == "Delete permanently").map(|(_, r)| r.center());
+    w.step("the answer to it", |w| w.click(ok.unwrap(), Primary), |w| w.says("Permanently deleted 1 item") && w.lists(&[]));
     w.step("back in the drive", |w| w.act(vec![Action::Go(0, at.clone())]), |w| w.says("trips"));
     std::thread::scope(|s| s.spawn(|| std::fs::remove_dir(at.join("trips"))).join()).unwrap().unwrap();
     w.step("back in the drive as it was", |w| w.act(vec![Action::Reload]), |w| w.lists(&all));
@@ -772,6 +772,6 @@ fn with_a_slow_drive(d: &Path) {
     w.drive.mounted(false);
     w.step("the drive went away", |_| {}, |w| w.says("(click to connect)") && w.says(" files not in Proton Drive yet") && marked(w) == 0);
     w.drive.mounted(true);
-    w.step("it came back", |_| {}, |w| !w.says("(click to connect)") && w.says("1 file waits, 1 failed") && marked(w) > 0);
+    w.step("it came back", |_| {}, |w| !w.says("(click to connect)") && w.says("1 file waiting, 1 failed") && marked(w) > 0);
     assert!(w.faults.is_empty(), "{}", w.faults.join("\n"));
 }

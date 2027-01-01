@@ -67,7 +67,7 @@ pub fn build(codes: Result<Vec<Entry>, String>, q: &str, t: u64) -> Value {
             if entries.is_empty() {
                 card.push(json!({"text": "No accounts in Proton Authenticator yet.", "dim": true}));
             } else if shown.is_empty() {
-                card.push(json!({"text": "No account matches.", "dim": true}));
+                card.push(json!({"text": "No matching accounts.", "dim": true}));
             } else {
                 let rows: Vec<Value> = shown
                     .iter()
@@ -82,17 +82,17 @@ pub fn build(codes: Result<Vec<Entry>, String>, q: &str, t: u64) -> Value {
                     .collect();
                 card.push(json!({"list": rows}));
                 if shown.len() > SHOWN {
-                    card.push(json!({"text": format!("{} more: type to narrow", shown.len() - SHOWN), "dim": true}));
+                    card.push(json!({"text": format!("{} more. Type to narrow the list.", shown.len() - SHOWN), "dim": true}));
                 }
             }
             // the codes roll over together: read again at the next rollover while the card is open
             let next = entries.iter().map(|e| e.remaining.max(1)).min().unwrap_or(30);
             json!({"text": "", "state": "ok", "card": card, "refresh_at": t + next,
-                   "help": format!("A click copies the code; the clipboard clears in {CLEAR_AFTER} s.")})
+                   "help": format!("Click a code to copy it. The clipboard is cleared after {CLEAR_AFTER} seconds.")})
         }
         Err(code) => {
             let why = if code == "HELPER_MISSING" {
-                "The helper (pa-helper) is not installed; reinstall the plugin from Agora."
+                "The helper (pa-helper) isn't installed. Reinstall the plugin from Agora."
             } else {
                 explain(&code)
             };
@@ -201,7 +201,7 @@ mod tests {
         assert_eq!(v["card"][0]["field"]["value"], "proton");
         assert_eq!(v["card"][1]["list"].as_array().unwrap().len(), 1);
         let none = build(parse_codes(&ANSWER.replace('\n', "")), "gitlab", 1000);
-        assert_eq!(none["card"][1]["text"], "No account matches.");
+        assert_eq!(none["card"][1]["text"], "No matching accounts.");
     }
 
     #[test]

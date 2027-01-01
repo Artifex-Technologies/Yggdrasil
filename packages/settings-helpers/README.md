@@ -63,7 +63,7 @@ An unexpected failure stops a helper with exit code 1 and one line on standard e
   `global.`: a name first set inside one of those functions is the call's own and goes when it returns, its sprites off the
   screen with it. A system whose picture was set before keeps the old script until the picture is set again: `set picture`
   with no file (Settings' "Apply again") keeps the picture.png there and writes this version's script and theme file around
-  it; with no picture set before it says "the picture was not found", as a missing file does.
+  it; with no picture set before it says "couldn't find the picture", as a missing file does.
 - Text a tool prints that is not UTF-8 (lspci, vulkaninfo, loginctl, and gpuunlock's programs) is read with the bad bytes
   replaced.
 - `gpuunlock`:

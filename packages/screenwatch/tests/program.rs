@@ -135,16 +135,19 @@ fn a_frozen_screen_is_written_down_told_and_comes_back() {
     w.note("HDMI-A-1\t40.0\n");
     w.until("the restart", |w| w.calls().contains("org.yggdrasil.Panel Restart"));
     assert!(w.record().contains("screen = HDMI-A-1\nwindow = notes.txt\n"), "{}", w.record());
-    assert!(w.calls().contains("A screen stands still The screen HDMI-A-1 stands still: the graphics driver"), "{}", w.calls());
+    assert!(w.calls().contains("A screen is frozen The screen HDMI-A-1 is frozen because the graphics driver"), "{}", w.calls());
     let status = w.status();
-    assert!(status.contains("HDMI-A-1: its last frame has not come for ") && status.contains("DP-1: no fault known"), "{status}");
-    assert!(status.contains("seen so until") && status.contains("Open at") && status.contains("systemctl reboot"), "{status}");
+    assert!(status.contains("HDMI-A-1: no new frame for ") && status.contains("DP-1: no known problems"), "{status}");
+    assert!(status.contains("last seen frozen at") && status.contains("Open at") && status.contains("systemctl reboot"), "{status}");
     assert!(status.contains("`yggdrasil-compositor ctl power HDMI-A-1 off`"), "{status}");
 
     std::fs::remove_file(w.dir.join("yggdrasil-compositor-stuck")).unwrap();
     w.until("its end", |w| w.record().contains("end = back"));
     let status = w.status();
-    assert!(status.contains("HDMI-A-1: no fault known") && status.contains("it came back.") && !status.contains("systemctl"), "{status}");
+    assert!(
+        status.contains("HDMI-A-1: no known problems") && status.contains("it recovered.") && !status.contains("systemctl"),
+        "{status}"
+    );
     // nothing but questions went to the compositor
     let heard = w.heard.lock().unwrap().clone();
     assert!(heard.iter().all(|c| ["main", "locker", "clients", "outputs"].contains(&c.as_str())), "{heard:?}");
@@ -158,7 +161,7 @@ fn a_notice_nobody_answered_goes_when_the_screen_is_back() {
     std::fs::write(w.dir.join("waits"), "").unwrap();
     w.watch();
     w.note("HDMI-A-1\t40.0\n");
-    w.until("the notice", |w| w.calls().contains("A screen stands still"));
+    w.until("the notice", |w| w.calls().contains("A screen is frozen"));
     std::fs::remove_file(w.dir.join("yggdrasil-compositor-stuck")).unwrap();
     w.until("its end", |w| w.calls().contains("taken back"));
     assert!(!w.calls().contains("Restart\n") && w.record().contains("end = back"), "{}\n{}", w.calls(), w.record());
@@ -180,7 +183,7 @@ fn the_next_sign_in_tells_of_a_freeze_and_of_nothing_else() {
     std::fs::write(w.dir.join("state/yggdrasil/screenwatch"), before).unwrap();
     w.watch();
     w.until("the notice", |w| w.record().contains("told = true"));
-    assert!(w.calls().contains("the screen DP-1 stood still") && w.calls().contains("Safe Mode"), "{}", w.calls());
+    assert!(w.calls().contains("The screen DP-1 froze on ") && w.calls().contains("Safe Mode"), "{}", w.calls());
     w.journal();
     w.watch();
     std::thread::sleep(Duration::from_millis(1500));
@@ -192,16 +195,16 @@ fn a_copy_is_set_up_again_with_the_screen_it_shows() {
     let w = World::new("copy");
     w.note("HDMI-A-2\t40.0\n");
     let status = w.status();
-    assert!(status.contains("HDMI-A-2: its last frame") && status.contains("`yggdrasil-compositor ctl power DP-1 off`"), "{status}");
+    assert!(status.contains("HDMI-A-2: no new frame") && status.contains("`yggdrasil-compositor ctl power DP-1 off`"), "{status}");
 }
 
 #[test]
 fn status_without_a_desktop_or_an_answer() {
     let w = World::new("none");
     std::fs::remove_file(w.dir.join("yggdrasil-compositor-wayland-9.ctl")).unwrap();
-    assert_eq!(w.status(), "No desktop runs here.\n");
+    assert_eq!(w.status(), "No desktop is running.\n");
     let quiet = UnixListener::bind(w.dir.join("yggdrasil-compositor-wayland-9.ctl")).unwrap();
-    assert_eq!(w.status(), "The desktop does not answer: what its screens do is not known.\n");
+    assert_eq!(w.status(), "The desktop isn't responding, so the state of its screens isn't known.\n");
     drop(quiet);
     assert_eq!(w.program(&["end"]).stderr(Stdio::null()).status().unwrap().code(), Some(2));
 }

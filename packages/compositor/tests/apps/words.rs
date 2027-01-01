@@ -149,7 +149,7 @@ fn escape_reads_nothing_and_without_tesseract_agora_is_offered() {
     std::fs::write(d.dir.join("answer"), "get\n").unwrap();
     let mut app = d.start(&[]);
     assert_eq!(app.wait_exit(20), Some(1), "{}", app.log());
-    assert!(d.words("said").contains("|get=Show in Agora|Text recognition is not installed|"), "{}", d.words("said"));
+    assert!(d.words("said").contains("|get=Show in Agora|Text recognition isn't installed|"), "{}", d.words("said"));
     d.comp.wait(10, "Agora", |_| d.file("shown").is_some());
     assert_eq!(d.words("shown"), "detail:text-recognition\n");
     assert_eq!((d.file("picture"), d.file("copied")), (None, None));

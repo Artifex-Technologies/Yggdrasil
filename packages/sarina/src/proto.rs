@@ -53,15 +53,17 @@ pub fn socket_path() -> Result<PathBuf, String> {
 pub fn socket_from(runtime: Option<std::ffi::OsString>, uid: u32) -> Result<PathBuf, String> {
     use std::os::unix::fs::MetadataExt;
     let Some(dir) = runtime.map(PathBuf::from).filter(|d| !d.as_os_str().is_empty()) else {
-        return Err("XDG_RUNTIME_DIR is not set, so there is no place to find Sarina".into());
+        return Err("XDG_RUNTIME_DIR isn't set, so Sarina can't be found".into());
     };
     if !dir.is_absolute() {
-        return Err("XDG_RUNTIME_DIR is not an absolute path; Sarina is not looked for there".into());
+        return Err("XDG_RUNTIME_DIR isn't an absolute path, so this window won't look for Sarina there".into());
     }
     match std::fs::metadata(&dir) {
         Ok(m) if m.is_dir() && m.uid() == uid => Ok(socket_in(&dir)),
-        Ok(_) => Err("the runtime folder (XDG_RUNTIME_DIR) does not belong to this account; Sarina is not looked for there".into()),
-        Err(_) => Err("the runtime folder (XDG_RUNTIME_DIR) is not there".into()),
+        Ok(_) => {
+            Err("The runtime folder (XDG_RUNTIME_DIR) doesn't belong to your account, so this window won't look for Sarina there".into())
+        }
+        Err(_) => Err("The runtime folder (XDG_RUNTIME_DIR) doesn't exist".into()),
     }
 }
 
@@ -316,7 +318,7 @@ pub fn parse_line(line: &str) -> Incoming {
         return Incoming::Other;
     }
     if let Some(why) = v.get("closing") {
-        return Incoming::Closing(why.as_str().unwrap_or("the host closed the connection").to_owned());
+        return Incoming::Closing(why.as_str().unwrap_or("Sarina closed the connection").to_owned());
     }
     if v.get("hello").is_some() {
         let ops = v
@@ -952,11 +954,11 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let me = std::fs::metadata(&dir).unwrap().uid();
         assert_eq!(socket_from(Some(dir.clone().into()), me), Ok(dir.join("labyrinth-sarina/app.sock")));
-        assert!(socket_from(None, me).unwrap_err().contains("not set"));
-        assert!(socket_from(Some("".into()), me).unwrap_err().contains("not set"));
+        assert!(socket_from(None, me).unwrap_err().contains("isn't set"));
+        assert!(socket_from(Some("".into()), me).unwrap_err().contains("isn't set"));
         assert!(socket_from(Some("run/user/1000".into()), me).unwrap_err().contains("absolute"));
-        assert!(socket_from(Some(dir.clone().into()), me + 1).unwrap_err().contains("does not belong"));
-        assert!(socket_from(Some(dir.join("gone").into()), me).unwrap_err().contains("not there"));
+        assert!(socket_from(Some(dir.clone().into()), me + 1).unwrap_err().contains("doesn't belong"));
+        assert!(socket_from(Some(dir.join("gone").into()), me).unwrap_err().contains("doesn't exist"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

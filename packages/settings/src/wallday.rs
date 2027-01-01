@@ -115,7 +115,7 @@ fn sun_on(now: &Moment, tz: &TimeZone, from: Source, clock_24h: bool) -> String 
     let clock = |t: i64| at(t, tz).strftime(if clock_24h { "%H:%M" } else { "%-I:%M %p" }).to_string();
     let line = sun_line(sun.rise.map(clock), sun.set.map(clock), up, from);
     if elsewhere(now.place.longitude(), now.hours) && (sun.rise.is_some() || sun.set.is_some()) {
-        format!("{line} The times are by this computer's clock.")
+        format!("{line} Times use your computer's clock.")
     } else {
         line
     }
@@ -150,7 +150,7 @@ fn sun_line(rise: Option<String>, set: Option<String>, up: bool, from: Source) -
             let city = zone.rsplit('/').next().unwrap_or("").replace('_', " ");
             format!("{sun} in {city}, the main city of your time zone. {EXACT}")
         }
-        Source::Clock => format!("{sun}, judging by your time zone. {EXACT}"),
+        Source::Clock => format!("{sun}, based on your time zone. {EXACT}"),
     }
 }
 
@@ -268,7 +268,7 @@ mod tests {
         assert!(sun_line(t("7:21"), t("16:52"), true, Source::Zone("America/Argentina/Rio_Gallegos".into())).contains(" in Rio Gallegos,"));
         assert_eq!(
             sun_line(t("06:10"), t("18:20"), false, Source::Clock),
-            "Sunrise 06:10, sunset 18:20, judging by your time zone. Choose a city in Weather for exact times."
+            "Sunrise 06:10, sunset 18:20, based on your time zone. Choose a city in Weather for exact times."
         );
         assert_eq!(
             sun_line(t("06:10"), t("18:20"), true, Source::Chosen(" ".into())),

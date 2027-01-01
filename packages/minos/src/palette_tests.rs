@@ -70,7 +70,7 @@ fn an_action_is_found_and_done() {
         // Escape closes it and leaves the rest
         w.tap(Key::P, CTRL_SHIFT);
         write(&mut w, "no such thing");
-        assert!(w.tells("Nothing is called that"));
+        assert!(w.tells("No matching actions"));
         w.tap(Key::Enter, Default::default());
         w.tap(Key::Escape, Default::default());
         assert!(w.app.finder.is_none());

@@ -2,7 +2,7 @@
 Type=Application
 Name=Calculator
 GenericName=Calculator
-Comment=Standard with history, scientific when widened
+Comment=Do basic math with a history, or widen the window for a scientific calculator
 Exec=yggdrasil-calculator
 Icon=accessories-calculator
 Terminal=false

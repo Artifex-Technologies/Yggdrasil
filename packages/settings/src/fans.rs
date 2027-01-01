@@ -258,13 +258,13 @@ impl Panel {
                     .stdout(Stdio::null())
                     .stderr(Stdio::piped())
                     .spawn()
-                    .map_err(|_| "pkexec is not available".to_string())?;
+                    .map_err(|_| "pkexec isn't available".to_string())?;
                 child.stdin.take().ok_or("no stdin")?.write_all(body.as_bytes()).map_err(|e| e.to_string())?;
                 let out = child.wait_with_output().map_err(|e| e.to_string())?;
                 match out.status.code() {
                     Some(0) => Ok(()),
-                    Some(126) | Some(127) => Err("Not changed: the password was not given.".to_string()),
-                    _ => Err(format!("Not changed: {}", String::from_utf8_lossy(&out.stderr).trim())),
+                    Some(126) | Some(127) => Err("Nothing was changed. This needs an administrator.".to_string()),
+                    _ => Err(format!("Couldn't save the changes: {}", String::from_utf8_lossy(&out.stderr).trim())),
                 }
             })();
             let _ = tx.send(Msg::Done(r));
@@ -310,7 +310,7 @@ impl Panel {
                     ui,
                     pal,
                     true,
-                    "Case fan control is not installed",
+                    "Case fan control isn't installed",
                     Some("It comes with Yggdrasil's Settings package (yggdrasil-casefan)"),
                     |_| {},
                 );
@@ -318,19 +318,29 @@ impl Panel {
             return;
         }
         let Some(st) = self.state.clone() else {
-            ui::group(ui, pal, None, |ui| ui::row(ui, pal, true, "Reading the fans…", None, |_| {}));
+            ui::group(ui, pal, None, |ui| ui::row(ui, pal, true, "Loading fans…", None, |_| {}));
             return;
         };
         let Some(connected) = st.connected.clone() else {
             ui::group(ui, pal, None, |ui| {
-                ui::row(ui, pal, true, "No fan controller found", Some("Case fans are controlled through a Corsair Commander Pro. Fans on the motherboard follow its own settings, in the firmware setup"), |_| {});
+                ui::row(
+                    ui,
+                    pal,
+                    true,
+                    "No fan controller found",
+                    Some(
+                        "Controlling case fans needs a Corsair Commander Pro. Fans connected to the motherboard follow the settings in its \
+                         firmware setup",
+                    ),
+                    |_| {},
+                );
             });
             return;
         };
         if !self.status.is_empty() {
             ui.colored_label(pal.red, &self.status);
         }
-        let deg = |t: Option<i64>| t.map(|t| format!("{t} °C")).unwrap_or_else(|| "not read".into());
+        let deg = |t: Option<i64>| t.map(|t| format!("{t} °C")).unwrap_or_else(|| "unknown".into());
         ui::group(ui, pal, Some("Now"), |ui| {
             ui::row(ui, pal, true, "Processor", None, |ui| {
                 ui.label(deg(st.cpu));
@@ -339,9 +349,9 @@ impl Panel {
                 ui.label(deg(st.gpu));
             });
             let sub = if st.running {
-                "Following the temperatures".to_string()
+                "Adjusting to temperatures".to_string()
             } else {
-                "Stopped: the fans stay at the last speed they were given. Apply starts it again".to_string()
+                "Stopped. The fans stay at their last speed. Select Apply to start it again".to_string()
             };
             ui::row(ui, pal, false, "Fan control", Some(&sub), |ui| {
                 ui.label(if st.running { "On" } else { "Off" });
@@ -351,8 +361,8 @@ impl Panel {
                     ui,
                     pal,
                     false,
-                    "A sensor cannot be read",
-                    Some(&format!("{e}. Every port runs at full speed until it can.")),
+                    "Couldn't read a sensor",
+                    Some(&format!("{e}. Every port runs at full speed until it can be read.")),
                     |_| {},
                 );
             }
@@ -380,7 +390,7 @@ impl Panel {
                     pal,
                     true,
                     |ui| {
-                        let hint = if p.role == "pump" { "Name it, e.g. Graphics card pump" } else { "Name it, e.g. Top exhaust" };
+                        let hint = if p.role == "pump" { "Name, such as Graphics card pump" } else { "Name, such as Top exhaust" };
                         let mut name = p.name.clone();
                         // wide enough for a long name, leaving the speed its room
                         let width = (ui.available_width() - 40.0).clamp(180.0, 420.0);
@@ -394,7 +404,7 @@ impl Panel {
                         ui.label(speed);
                     },
                 );
-                ui::row(ui, pal, false, "Kind", Some("A pump keeps one speed; a fan follows the temperatures"), |ui| {
+                ui::row(ui, pal, false, "Type", Some("A pump runs at one speed. A fan adjusts to temperatures"), |ui| {
                     let sel = (p.role != "pump") as usize;
                     if let Some(i) = ui::segmented(ui, pal, &["Pump", "Fan"], sel) {
                         if i != sel {
@@ -410,7 +420,7 @@ impl Panel {
                         pal,
                         false,
                         "Pump speed",
-                        Some(&format!("Always the same; never below {PUMP_MIN} %, so the liquid keeps moving")),
+                        Some(&format!("Always the same speed, and never below {PUMP_MIN} %, so the liquid keeps moving")),
                         |ui| {
                             let r = ui::slider_range(ui, pal, &mut v, PUMP_MIN as f32..=100.0, " %");
                             if (r.drag_stopped() || (r.changed() && !r.dragged())) && v as i64 != p.fixed {
@@ -431,13 +441,13 @@ impl Panel {
                     self.edit.iter().filter(|(_, x)| x.follow.as_deref() == Some(n.as_str())).map(|(k, _)| format!("Port {k}")).collect();
                 if !choices.is_empty() || p.follow.is_some() {
                     let sub = match &p.follow {
-                        Some(_) => "Same speed in percent: each fan at its own share of its top speed".to_string(),
-                        None => "Run on another fan's curves, so one setting drives both".to_string(),
+                        Some(_) => "Runs at the same percentage, each fan relative to its own top speed".to_string(),
+                        None => "Use another fan's curves, so one setting controls both".to_string(),
                     };
-                    let shown = p.follow.as_deref().map(name_of).unwrap_or_else(|| "Nobody: its own curves".into());
+                    let shown = p.follow.as_deref().map(name_of).unwrap_or_else(|| "None (own curves)".into());
                     ui::row(ui, pal, false, "Follows", Some(&sub), |ui| {
                         egui::ComboBox::from_id_salt(format!("follow-{n}")).selected_text(shown).show_ui(ui, |ui| {
-                            if ui.selectable_label(p.follow.is_none(), "Nobody: its own curves").clicked() && p.follow.is_some() {
+                            if ui.selectable_label(p.follow.is_none(), "None (own curves)").clicked() && p.follow.is_some() {
                                 p.follow = None;
                                 changed = true;
                             }
@@ -457,7 +467,8 @@ impl Panel {
                     if blind && low {
                         ui.label(
                             RichText::new(format!(
-                                "{}'s curves go below {BLIND_MIN} %: this fan reports no speed, so it could stop without anyone seeing.",
+                                "{}'s curves go below {BLIND_MIN} %. This fan doesn't report its speed, so it could stop without you \
+                                 noticing.",
                                 name_of(&l)
                             ))
                             .size(11.5)
@@ -468,9 +479,9 @@ impl Panel {
                 }
                 let sel = profile_of(&p, min).unwrap_or(3);
                 let sub = match sel {
-                    0 => "Slow until the parts are warm; fine for desktop work and films",
-                    1 => "Quiet when idle, firm under load",
-                    2 => "Faster sooner: cooler parts, more noise",
+                    0 => "Slow until the parts are warm. Good for everyday work and movies",
+                    1 => "Quiet when idle, faster under load",
+                    2 => "Speeds up sooner for cooler parts, but makes more noise",
                     _ => "Your own curves",
                 };
                 ui::row(ui, pal, false, "Profile", Some(sub), |ui| {
@@ -488,10 +499,10 @@ impl Panel {
                 });
                 let is_open = self.open.as_deref() == Some(n.as_str());
                 let curves_sub = if followers.is_empty() {
-                    "It runs at whichever curve asks for more: it follows the part working hardest".to_string()
+                    "Uses whichever curve asks for more speed, so it follows the part that's working hardest".to_string()
                 } else {
                     format!(
-                        "It runs at whichever curve asks for more. {} also run{} on these",
+                        "Uses whichever curve asks for more speed. {} also use{} these curves",
                         followers.join(" and "),
                         if followers.len() == 1 { "s" } else { "" }
                     )
@@ -515,13 +526,20 @@ impl Panel {
                     });
                     ui.add_space(4.0);
                     let (temp, hot) = if self.which_gpu { (st.gpu, st.hot_gpu) } else { (st.cpu, st.hot_cpu) };
-                    let label = if blind { "no speed signal: kept at 35 % or more" } else { "below the fans' lowest speed" };
+                    let label = if blind { "no speed signal, kept at 35 % or more" } else { "below the fans' lowest speed" };
                     let marks = Marks { min, min_label: label, hot, now: temp.zip(c.pct).map(|(t, s)| (t as f32, s as f32)) };
                     let pts = if self.which_gpu { &mut p.gpu } else { &mut p.cpu };
                     if curve::editor(ui, pal, pts, &mut self.drag, &marks) {
                         changed = true;
                     }
-                    ui.label(RichText::new("Drag a point. The speed follows temperatures averaged over half a minute and glides, so it does not jump with every short load.").size(11.5).color(pal.dim));
+                    ui.label(
+                        RichText::new(
+                            "Drag a point to change the curve. Fans follow the average temperature over half a minute and change speed \
+                             gradually, so short loads don't make them jump.",
+                        )
+                        .size(11.5)
+                        .color(pal.dim),
+                    );
                     ui.add_space(6.0);
                 }
             });
@@ -537,9 +555,9 @@ impl Panel {
         if !free.is_empty() {
             ui::group(ui, pal, Some("Other connected ports"), |ui| {
                 for (i, (n, c)) in free.iter().enumerate() {
-                    let sub = format!("{}, {} RPM. Left alone: it keeps the speed it has", c.label, c.rpm);
+                    let sub = format!("{}, {} RPM. Not controlled, so it keeps its current speed", c.label, c.rpm);
                     ui::row(ui, pal, i == 0, &format!("Port {n}"), Some(&sub), |ui| {
-                        if ui::quiet(ui, pal, "Control it as a fan").clicked() {
+                        if ui::quiet(ui, pal, "Control as a fan").clicked() {
                             let min = if c.rpm == 0 { BLIND_MIN } else { FAN_MIN };
                             let pr = &profiles()[1];
                             self.edit.insert(
@@ -575,7 +593,8 @@ impl Panel {
         });
         ui.label(
             RichText::new(format!(
-                "At {} °C on the processor or {} °C on the graphics card every port runs at full speed. If a temperature cannot be read or the fan control fails, everything runs at full speed. Applying asks for your password.",
+                "If the processor reaches {} °C or the graphics card reaches {} °C, every port runs at full speed. The same happens if a \
+                 temperature can't be read or fan control fails. You'll be asked for your password when you apply changes.",
                 st.hot_cpu, st.hot_gpu
             ))
             .size(11.5)

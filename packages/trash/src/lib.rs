@@ -75,7 +75,7 @@ pub fn drive_roots(top: &Path) -> [PathBuf; 2] {
 fn drive_trash(top: &Dir, way: &Path) -> io::Result<Dir> {
     if let Some(shared) = way.parent().filter(|p| !p.as_os_str().is_empty()) {
         if !top.open(shared)?.sticky()? {
-            return Err(io::Error::other(format!("the {} folder it is in has no sticky bit", shared.display())));
+            return Err(io::Error::other(format!("the {} folder it's in has no sticky bit", shared.display())));
         }
     }
     top.open(way)?.mine(top)
@@ -113,7 +113,7 @@ impl Bin {
             Ok(d) => Some(d),
             Err(e) if e.kind() == io::ErrorKind::NotFound => None,
             Err(e) => {
-                refused.push(format!("The trash's \"{name}\" folder is left alone: {}", dir::why(&e)));
+                refused.push(format!("The trash's \"{name}\" folder was left alone: {}", dir::why(&e)));
                 None
             }
         };
@@ -170,9 +170,9 @@ impl Bin {
             Ok(()) if record.metadata()?.nlink() == 0 => Err(io::ErrorKind::NotFound.into()),
             Ok(()) => Ok(Claim(record)),
             Err(TryLockError::WouldBlock) if alone => {
-                busy("it is being restored, moved or deleted just now, in this window or another, so nothing was done with it")
+                busy("it's being restored, moved, or deleted right now, in this window or another, so nothing was done with it")
             }
-            Err(TryLockError::WouldBlock) => busy("it is being restored just now, in this window or another, so it stays"),
+            Err(TryLockError::WouldBlock) => busy("it's being restored right now, in this window or another, so it was kept"),
             Err(TryLockError::Error(e)) => Err(e),
         }
     }

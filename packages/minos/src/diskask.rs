@@ -52,10 +52,10 @@ impl DiskAsk {
         self.pause(ctx);
         let (title, words, why, no) = match &self.doubt {
             Doubt::InUse(why) => (
-                "This disk cannot be opened",
+                "This disk can't be opened",
                 [
-                    "A hibernated system has this disk open. Opening it here would damage that system.",
-                    "Start that system and shut it down. Then you can open the disk here.",
+                    "A hibernated system is using this disk. Opening it here would damage that system.",
+                    "Start that system and shut it down, and then you can open the disk here.",
                 ],
                 why,
                 "Close",
@@ -63,8 +63,8 @@ impl DiskAsk {
             Doubt::Unknown(why) => (
                 "Open this disk?",
                 [
-                    "Minos could not find out whether a hibernated system has this disk open.",
-                    "If one does, opening the disk here damages that system, and files can be lost.",
+                    "Minos couldn't tell if a hibernated system is using this disk.",
+                    "If one is, opening the disk here will damage that system, and files could be lost.",
                 ],
                 why,
                 "Cancel",

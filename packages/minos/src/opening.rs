@@ -22,10 +22,7 @@ const OPEN_LIMIT: u64 = 256 << 20;
 
 fn not_too_large(size: u64, x: &ExtractSpec) -> Result<(), String> {
     if size > OPEN_LIMIT && !x.allow_large {
-        return Err(format!(
-            "it unpacks to {}, too large to open from inside the archive (Extract checks it and unpacks it)",
-            human_size(size)
-        ));
+        return Err(format!("it's {} when extracted, too large to open from inside the archive. Extract it instead", human_size(size)));
     }
     Ok(())
 }
@@ -36,7 +33,7 @@ pub(crate) fn unpack(guard: Option<&Path>, x: &ExtractSpec, prog: &Progress) -> 
     prog.scanning.store(true, Relaxed);
     let list = archive::listing(&x.archive, true, prog)?;
     let file = list.entries.iter().find(|e| !e.is_dir && x.inner == [e.path.as_str()]);
-    let size = file.ok_or_else(|| format!("{} is not in the archive", x.inner.join(", ")))?.size;
+    let size = file.ok_or_else(|| format!("{} isn't in the archive", x.inner.join(", ")))?.size;
     // of a .gz it is the last four bytes, whatever they are: the guard counts what really comes out, 7-Zip alone would not stop
     if guard.is_none() || list.kind != "gzip" || !list.stream() {
         not_too_large(size, x)?;
@@ -80,7 +77,7 @@ fn seal(file: &Path, dir: &Path, x: &ExtractSpec) -> Result<(), String> {
     let m = fs::symlink_metadata(file).map_err(|e| fileops::reason(&e))?;
     // a link could lead to a file of the person's own, which is not to be touched
     if !m.is_file() || m.nlink() != 1 {
-        return Err("it is a link to another file".into());
+        return Err("it's a link to another file".into());
     }
     // a header can lie about the size
     not_too_large(m.len(), x)?;
@@ -299,7 +296,7 @@ mod tests {
         let big = s.0.join("big.zip");
         fs::write(&big, zip_claiming("huge.bin", b"hello", 1 << 30)).unwrap();
         let e = open(&s.0, None, &big, "huge.bin").unwrap_err();
-        assert_eq!(e, "it unpacks to 1.0 GB, too large to open from inside the archive (Extract checks it and unpacks it)");
+        assert_eq!(e, "it's 1.0 GB when extracted, too large to open from inside the archive. Extract it instead");
         assert!(!s.0.join("open").exists(), "nothing was unpacked");
         // what comes out is larger than the listing says; Allow lets it through
         let huge = "#!/bin/sh\n[ \"$1\" = extract ] || exit 9\nfor last; do :; done\nmkdir \"$last\" && truncate -s 300M \"$last/a\"\necho \"{\\\"files\\\":[{\\\"path\\\":\\\"$last/a\\\"}],\\\"refused\\\":null}\"\n";
@@ -344,7 +341,7 @@ mod tests {
                 mine.display()
             );
             let e = open(&s.0, Some(&script(&s.0, "link", &body)), &a, "a").unwrap_err();
-            assert_eq!(e, "it is a link to another file", "{how}");
+            assert_eq!(e, "it's a link to another file", "{how}");
             assert_eq!((mode(&mine), fs::read_to_string(&mine).unwrap().as_str()), (0o640, "mine"));
         }
     }

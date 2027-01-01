@@ -66,13 +66,13 @@ pub fn set(key: &str, on: bool) -> Result<(), String> {
 
 pub fn set_at(file: &Path, key: &str, on: bool) -> Result<(), String> {
     let dir = file.parent().ok_or("no folder for the privacy settings")?;
-    std::fs::create_dir_all(dir).map_err(|e| format!("could not make {}: {e}", dir.display()))?;
+    std::fs::create_dir_all(dir).map_err(|e| format!("couldn't create {}: {e}", dir.display()))?;
     let old = std::fs::read_to_string(file).unwrap_or_default();
     let tmp = dir.join(format!(".privacy.json.{}.tmp", std::process::id()));
-    std::fs::write(&tmp, set_in(&old, key, on)).map_err(|e| format!("could not write {}: {e}", tmp.display()))?;
+    std::fs::write(&tmp, set_in(&old, key, on)).map_err(|e| format!("couldn't write {}: {e}", tmp.display()))?;
     std::fs::rename(&tmp, file).map_err(|e| {
         let _ = std::fs::remove_file(&tmp);
-        format!("could not save {}: {e}", file.display())
+        format!("couldn't save {}: {e}", file.display())
     })
 }
 

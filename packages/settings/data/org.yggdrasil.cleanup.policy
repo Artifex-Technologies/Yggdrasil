@@ -4,7 +4,7 @@
   <vendor>Yggdrasil</vendor>
   <action id="org.yggdrasil.cleanup.run">
     <description>Clean up system files</description>
-    <message>Authentication is required to clean up the system files you ticked</message>
+    <message>Authentication is required to clean up the system files you selected</message>
     <defaults>
       <allow_any>no</allow_any>
       <allow_inactive>no</allow_inactive>

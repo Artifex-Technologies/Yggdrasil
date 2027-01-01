@@ -66,7 +66,7 @@ fn test_parse_and_refuse() {
     for bad in ["40:30", "40-30,60:45", "60:30,40:45", "40:50,60:40", "10:30,60:45", "40:30,60:120", "a:b,c:d", &nine] {
         assert!(parse_curve(bad).is_err(), "{bad}");
     }
-    assert_eq!(parse_curve("40-30,60:45"), Err("'40-30' is not TEMPERATURE:PERCENT".into()), "the Python message");
+    assert_eq!(parse_curve("40-30,60:45"), Err("'40-30' isn't TEMPERATURE:PERCENT".into()));
 }
 
 #[test]
@@ -204,7 +204,7 @@ fn the_fake_card_of_a_fake_root_and_a_dry_run() {
     assert_eq!(
         Nvml::open(&ctx(gone.path())).err(),
         Some(NvmlError(
-            "libnvidia-ml is not available (libnvidia-ml.so.1: cannot open shared object file: No such file or directory)".into()
+            "libnvidia-ml isn't available (libnvidia-ml.so.1: cannot open shared object file: No such file or directory)".into()
         ))
     );
 }

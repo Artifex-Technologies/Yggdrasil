@@ -1,5 +1,5 @@
 //! Settings > General > Software Update: a big update icon with a badge (up to date, updates waiting, approved), "You're up to
-//! date" or "5 updates available" with "Last checked: Today, 2:14 PM", Check for updates; then More options: Available Updates
+//! date" or "5 updates available" with "Last checked: Today, 2:14 PM", Check for updates; then More options: Available updates
 //! (each update with its versions, size and repository, grouped), Pause updates (a week without automatic checks:
 //! `yggdrasil_updates::pause`, which Agora honours too), Update history (every package transaction from pacman's log) and App
 //! Updates (Agora's Updates), and Help with updates.
@@ -26,7 +26,7 @@
 //!   (`update_verdict`) whose first line is "approved" or "held", followed by the "name old -> new" lines it tried. A verdict
 //!   counts only for exactly the updates available now. Only "approved" turns Check for updates into Install updates. An
 //!   assistant that names no such file does not try updates, and the page says nothing about it.
-//! - **Update History** is pacman's log read by `yggdrasil_updates::history` (a module of its own, which an assistant can use
+//! - **Update history** is pacman's log read by `yggdrasil_updates::history` (a module of its own, which an assistant can use
 //!   to tell which update came before a problem), read when the page is opened.
 //!
 //! A made-up system (fixture) answers from its `run` entries "pacman -Qu", "pacman -Sup --print-format %n %r %s" and "cat
@@ -43,7 +43,7 @@ use yggdrasil_updates::{add_sizes, parse_download, parse_updates, plain_update, 
 /// A check older than this is done again when the page opens.
 pub const STALE_SECS: i64 = 15 * 60;
 
-/// How many transactions Update History shows (the newest).
+/// How many transactions Update history shows (the newest).
 pub const HISTORY_MAX: usize = 300;
 
 /// Which part of Software Update is open.
@@ -98,9 +98,9 @@ impl Validation {
     pub fn note(&self) -> Option<String> {
         match self {
             Validation::Hidden => None,
-            Validation::NotYet(n) => Some(format!("Not validated yet: {n}'s update check comes later")),
-            Validation::Approved(n) => Some(format!("{n} tried these updates in a Limbo guest: they can be installed")),
-            Validation::Held(n) => Some(format!("{n} held these updates back after trying them in a Limbo guest")),
+            Validation::NotYet(n) => Some(format!("Not tested yet. {n}'s update check comes later")),
+            Validation::Approved(n) => Some(format!("Tested by {n} in a Limbo guest. You can install these updates")),
+            Validation::Held(n) => Some(format!("Held back by {n} after testing in a Limbo guest")),
         }
     }
 }
@@ -270,7 +270,7 @@ fn keep(path: &Path, s: &State) -> std::io::Result<()> {
     yggdrasil_updates::write_whole(path, |mut f| f.write_all(kept_text(s).as_bytes()))
 }
 
-/// Update History: the newest transactions in pacman's log (on a thread of its own: the log can be a few megabytes).
+/// Update history: the newest transactions in pacman's log (on a thread of its own: the log can be a few megabytes).
 pub fn history() -> Vec<Transaction> {
     let text = if crate::fixture::get().is_some() {
         crate::sys::run("cat", &[history::LOG]).unwrap_or_default()
@@ -288,18 +288,18 @@ pub fn headline(s: &State, checking: bool) -> String {
         (0, _) if s.checked == 0 => "Not checked yet".to_string(),
         (0, 1) => "1 new package available".to_string(),
         (0, n) if n > 0 => format!("{n} new packages available"),
-        (0, _) if s.asked != Asked::Answered => "No updates known".to_string(),
+        (0, _) if s.asked != Asked::Answered => "No known updates".to_string(),
         (0, _) => "You're up to date".to_string(),
         (1, _) => "1 update available".to_string(),
         (n, _) => format!("{n} updates available"),
     }
 }
 
-/// What the Available Updates row and page say when the list is empty: none, only when the update servers said so.
+/// What the Available updates row and page say when the list is empty: none, only when the update servers said so.
 pub fn none_line(s: &State) -> &'static str {
     match s.asked {
         _ if s.checked == 0 => "Not checked yet",
-        _ if s.joined > 0 => "Only new packages: Agora installs them",
+        _ if s.joined > 0 => "Only new packages. Install them in Agora",
         Asked::Answered => "None right now",
         _ => "None known",
     }
@@ -338,7 +338,7 @@ pub fn day(t: i64) -> String {
         .unwrap_or_default()
 }
 
-/// The groups Available Updates shows, in order: the kernel, drivers and firmware, the base system, then the rest.
+/// The groups Available updates shows, in order: the kernel, drivers and firmware, the base system, then the rest.
 pub fn group(u: &Update) -> &'static str {
     let n = u.name.as_str();
     let kernel = n == "linux" || n.starts_with("linux-") && !n.starts_with("linux-firmware") && !n.starts_with("linux-api");
@@ -543,7 +543,7 @@ mod tests {
         assert_eq!(headline(&s, false), "You're up to date");
         assert!(last_checked(&s, s.checked + 60, true).starts_with("Last checked: Today, "));
         for asked in [Asked::NoAnswer, Asked::Failed, Asked::Busy, Asked::Not] {
-            assert_eq!(headline(&State { asked, ..s.clone() }, false), "No updates known", "{asked:?}: nobody said up to date");
+            assert_eq!(headline(&State { asked, ..s.clone() }, false), "No known updates", "{asked:?}: nobody said up to date");
         }
         assert_eq!(none_line(&State::default()), "Not checked yet");
         assert_eq!(none_line(&s), "None right now");
@@ -556,14 +556,14 @@ mod tests {
         assert_eq!(headline(&new, false), "1 new package available");
         assert_eq!(headline(&State { joined: 3, asked: Asked::NoAnswer, ..new.clone() }, false), "3 new packages available");
         assert_eq!(headline(&new, true), "Checking for updates…");
-        assert_eq!(none_line(&new), "Only new packages: Agora installs them");
+        assert_eq!(none_line(&new), "Only new packages. Install them in Agora");
         assert_eq!(headline(&State { checked: 0, ..new }, false), "Not checked yet");
         s.asked = Asked::NoAnswer;
-        assert!(last_checked(&s, s.checked + 60, true).ends_with("(an update server did not answer)"));
+        assert!(last_checked(&s, s.checked + 60, true).ends_with("(an update server didn't respond)"));
         // nobody asked them (YGG-497): not their fault
         s.asked = Asked::Not;
         let line = last_checked(&s, s.checked + 60, true);
-        assert!(line.ends_with("(the package lists are from the system's last sync, the update servers were not asked)"), "{line}");
+        assert!(line.ends_with("(the package lists are from the last time the system checked)"), "{line}");
         s.asked = Asked::Busy;
         assert!(last_checked(&s, s.checked + 60, true).ends_with("(another update check was still running)"));
         assert!(
@@ -622,7 +622,7 @@ mod tests {
         assert_eq!(verdict("approved\n", &[]), None, "nothing to install");
         assert_eq!(verdict("", &now), None);
         assert_eq!(Validation::Hidden.note(), None);
-        assert_eq!(Validation::NotYet("Sarina".into()).note().as_deref(), Some("Not validated yet: Sarina's update check comes later"));
+        assert_eq!(Validation::NotYet("Sarina".into()).note().as_deref(), Some("Not tested yet. Sarina's update check comes later"));
     }
 
     #[test]

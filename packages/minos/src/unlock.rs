@@ -58,7 +58,7 @@ impl UnlockAsk {
             let enter = field.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
             if self.wrong {
                 ui.add_space(4.0);
-                ui.colored_label(pal.red, "That password does not open it.");
+                ui.colored_label(pal.red, "That password didn't work.");
             }
             let some = !self.password.is_empty();
             if enter && !some {

@@ -2,7 +2,7 @@
 Type=Application
 Name=Picture Viewer
 GenericName=Picture Viewer
-Comment=Look at pictures, one after another
+Comment=View your pictures
 Exec=yggdrasil-pictures %f
 Icon=yggdrasil-pictures
 Terminal=false

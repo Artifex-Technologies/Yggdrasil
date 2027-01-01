@@ -271,7 +271,7 @@ pub fn udisks(verb: &str, device: &str) -> Result<String, String> {
         return Ok(String::from_utf8_lossy(&out.stdout).into_owned());
     }
     let said = String::from_utf8_lossy(&out.stderr).into_owned();
-    Err(said.lines().rev().map(str::trim).find(|l| !l.is_empty()).unwrap_or("udisksctl gave no reason").to_string())
+    Err(said.lines().rev().map(str::trim).find(|l| !l.is_empty()).unwrap_or("udisksctl didn't give a reason").to_string())
 }
 
 /// A log that was saved: the file, and whether its drive was opened for it and is closed again.
@@ -290,7 +290,7 @@ pub fn save_on_drive(
     open_at: &dyn Fn(&str) -> Option<PathBuf>,
 ) -> Result<Saved, String> {
     let (dir, ours) = match udisks("mount", device) {
-        Ok(said) => (folder(&said).ok_or_else(|| format!("the drive's folder was not found: {}", said.trim()))?, true),
+        Ok(said) => (folder(&said).ok_or_else(|| format!("couldn't find the drive's folder: {}", said.trim()))?, true),
         Err(why) => (open_at(device).ok_or(why)?, false),
     };
     let saved = save(&dir, text).map_err(|e| e.to_string());
@@ -319,7 +319,7 @@ pub fn save(dir: &Path, text: &str) -> std::io::Result<PathBuf> {
             Err(e) => return Err(e),
         }
     }
-    Err(std::io::Error::new(std::io::ErrorKind::AlreadyExists, "installer.log to installer-99.log are all there"))
+    Err(std::io::Error::new(std::io::ErrorKind::AlreadyExists, "installer.log through installer-99.log already exist"))
 }
 
 #[cfg(test)]

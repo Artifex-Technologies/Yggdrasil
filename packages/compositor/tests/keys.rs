@@ -1164,7 +1164,7 @@ fn win_tab_says_the_task_view_is_not_available_yet() {
     let before = c.state.keys.len();
     // Win+Tab: a hint, no switcher; Tab coming between keeps Win from opening the start menu
     runs_nothing(&comp, &log, "super+Tab");
-    assert_eq!(comp.must("hint"), ["Task view is not available yet"]);
+    assert_eq!(comp.must("hint"), ["Task view isn't available yet"]);
     assert!(comp.must("switcher").is_empty());
     // Win reaches the program (a modifier always does), Tab does not
     c.roundtrip();

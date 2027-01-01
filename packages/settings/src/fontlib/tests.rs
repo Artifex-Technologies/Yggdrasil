@@ -108,7 +108,7 @@ fn the_guards_answers_are_read_strictly() {
     assert_eq!(v[0].level, Level::Refused, "an infection is a refusal whatever the verdict says");
     assert!(v[0].words().contains("Font.Exploit"));
     assert_eq!(v[1].level, Level::Warn);
-    assert_eq!(v[1].words(), "odd; the virus scanner (ClamAV) is not available");
+    assert_eq!(v[1].words(), "odd; the virus scanner (ClamAV) isn't available");
     assert!(parse_scan(r#"{"files":[]}"#, &a).is_err(), "a file it said nothing about");
     assert!(parse_scan("nonsense", &a).is_err());
     assert!(parse_scan(r#"{"files":[{"path":"/s/0.ttf","verdict":"fine"},{"path":"/s/1.otf","verdict":"ok"}]}"#, &a).is_err());
