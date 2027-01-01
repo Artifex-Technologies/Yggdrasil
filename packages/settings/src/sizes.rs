@@ -1449,8 +1449,8 @@ fn readouts(ctx: &egui::Context, how: &str, more: &[Vec2]) {
     }
 }
 
-/// A made-up home for `system` under `work`: the pictures' (tests/screenshots/home), two apps, the operating system's list of
-/// optional software (tests/os), and for some the other layout.
+/// A made-up home for `system` under `work`: the pictures' (tests/screenshots/home), the packaged wallpapers' names, two apps,
+/// the operating system's list of optional software (tests/os), and for some the other layout.
 fn home(work: &Path, system: &str) -> PathBuf {
     fn copy(from: &Path, to: &Path) {
         std::fs::create_dir_all(to).unwrap();
@@ -1474,6 +1474,18 @@ fn home(work: &Path, system: &str) -> PathBuf {
             format!("[Desktop Entry]\nType=Application\nName={name}\nExec=/nonexistent/{id} %U\nMimeType=text/markdown;application/pdf;\n");
         std::fs::write(apps.join(format!("{id}.desktop")), text).unwrap();
     }
+    // the names of the packaged wallpapers, each under a small picture (they are in no folder of the system where none is installed)
+    let pictures = home.join("Pictures/Packaged");
+    std::fs::create_dir_all(&pictures).unwrap();
+    for facts in std::fs::read_dir(here.join("../wallpapers")).unwrap().flatten().map(|e| e.path()) {
+        if facts.extension().is_some_and(|e| e == "txt") {
+            let to = pictures.join(facts.file_name().unwrap());
+            std::fs::copy(&facts, &to).unwrap();
+            std::fs::copy(home.join("Pictures/Morning lake.png"), to.with_extension("png")).unwrap();
+            std::fs::copy(facts.with_extension("day"), to.with_extension("day")).unwrap();
+        }
+    }
+    std::fs::write(home.join(".config/yggdrasil/wallpapers.conf"), format!("folder = {}\n", pictures.display())).unwrap();
     if system == "parts" {
         std::fs::write(home.join(".config/yggdrasil/panel.conf"), "layout = windows\ndeveloper = yes\n").unwrap();
     }
