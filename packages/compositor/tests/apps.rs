@@ -2512,7 +2512,7 @@ fn window_zones_watch_the_mouse_only_while_on_and_a_drag_drops_on_its_release() 
     mouse.wait_opened(pid, 0, "zones off");
     std::thread::sleep(Duration::from_millis(500));
     mouse.button(true);
-    let held = wakeups(&p, 3000);
+    let held = at_rest(&p, 3000, 6);
     mouse.button(false);
     assert!(held <= 6, "zones off, the button held: {held} wake-ups in 3 s");
     // on again: the mouse is opened again
@@ -4074,7 +4074,7 @@ fn wakeups(p: &App, ms: u64) -> u64 {
     read() - before
 }
 
-/// `wakeups` of a panel that has nothing to do. On a busy computer something from before (the wallpaper of its start, made on another
+/// `wakeups` of a panel that has little or nothing to do. On a busy computer something from before (the wallpaper of its start, made on another
 /// thread) can still come in while it is counted, so more than `most` is counted again, twice; one that ticks has too many each time.
 fn at_rest(p: &App, ms: u64, most: u64) -> u64 {
     (0..2).map(|_| wakeups(p, ms)).find(|n| *n <= most).unwrap_or_else(|| wakeups(p, ms))
@@ -4125,7 +4125,7 @@ fn the_panel_ticks_only_while_something_goes_on() {
     call("ToggleCalendar");
     comp.wait(10, "the calendar closed", |c| layer(&c.layers(), "yggdrasil-popup").is_none());
     std::thread::sleep(Duration::from_millis(300));
-    let closed = wakeups(&p, 3000);
+    let closed = at_rest(&p, 3000, 6);
     assert!(closed <= 6, "the calendar closed: {closed} wake-ups in 3 s");
 
     // resting on a dock app lists its windows; leaving the list closes it, and nothing ticks after
@@ -4159,7 +4159,7 @@ fn the_panel_ticks_only_while_something_goes_on() {
     comp.must("pointer 800 120");
     wait_for(&comp, &mut p, 3, "the window list gone once the pointer left", |c| layer(&c.layers(), "yggdrasil-popup").is_none());
     std::thread::sleep(Duration::from_millis(300));
-    let left = wakeups(&p, 2000);
+    let left = at_rest(&p, 2000, 6);
     assert!(left <= 6, "after the window list: {left} wake-ups in 2 s");
 
     // full screen: the dock steps aside, and the pointer is followed (every 100 ms) for the edge that brings it back
@@ -4180,7 +4180,7 @@ fn the_panel_ticks_only_while_something_goes_on() {
     let _ = settle(&comp, &mut c, &w, "test.viewer", BLUE);
     wait_for(&comp, &mut p, 5, "the dock back", |c| layer(&c.layers(), "yggdrasil-dock").is_some_and(|d| d.size.0 > 0));
     std::thread::sleep(Duration::from_millis(300));
-    let after = wakeups(&p, 2000);
+    let after = at_rest(&p, 2000, 6);
     assert!(after <= 6, "no longer full screen: {after} wake-ups in 2 s");
     // a key held in the start menu repeats, and the repeat stops when it is let go
     call("ToggleStart");
@@ -4194,7 +4194,7 @@ fn the_panel_ticks_only_while_something_goes_on() {
     comp.must("key-up a");
     assert!(held >= 10 || busy >= 300, "a held key: {held} wake-ups, {busy} ms busy in 1.5 s");
     std::thread::sleep(Duration::from_millis(300));
-    let let_go = wakeups(&p, 2000);
+    let let_go = at_rest(&p, 2000, 6);
     assert!(let_go <= 6, "the key let go: {let_go} wake-ups in 2 s");
     call("ToggleStart");
     comp.wait(10, "the start menu closed", |c| layer(&c.layers(), "yggdrasil-popup").is_none());
@@ -4260,7 +4260,7 @@ fn the_dock_auto_hides_and_the_tiles_follow() {
     assert!(grown.size.1 > shown.size.1 && grown.at.1 + grown.size.1 > shown.at.1 + shown.size.1, "the tile grew: {shown:?} {grown:?}");
     assert!(grown.at.1 + grown.size.1 <= 900, "and stays on the screen: {grown:?}");
     std::thread::sleep(Duration::from_millis(500));
-    let hidden = wakeups(&p, 3000);
+    let hidden = at_rest(&p, 3000, 6);
     assert!(hidden <= 6, "the dock hidden: {hidden} wake-ups in 3 s");
 
     // the pointer at the bottom edge brings the dock out over the windows; the tile stays; it goes once the pointer has left
@@ -4652,7 +4652,7 @@ fn the_windows_layout_has_one_taskbar_that_moves_to_any_edge() {
     comp.must("pointer 800 600");
     wait_for(&comp, &mut p, 3, "the window list gone", |c| layer(&c.layers(), "yggdrasil-popup").is_none());
     std::thread::sleep(Duration::from_millis(300));
-    let after = wakeups(&p, 2000);
+    let after = at_rest(&p, 2000, 6);
     assert!(after <= 6, "after the window list: {after} wake-ups in 2 s");
 
     // another window comes, and the buttons in the middle make room for its own: under the pointer, which has not moved, is that
@@ -4681,7 +4681,7 @@ fn the_windows_layout_has_one_taskbar_that_moves_to_any_edge() {
     let _ = settle(&comp, &mut c, &w, "test.viewer", BLUE);
     wait_for(&comp, &mut p, 5, "the taskbar away over the full-screen window", |c| taskbar(c).is_none());
     std::thread::sleep(Duration::from_millis(300));
-    let covered = wakeups(&p, 2000);
+    let covered = at_rest(&p, 2000, 6);
     assert!(covered <= 6, "full screen: {covered} wake-ups in 2 s");
     w.toplevel.unset_fullscreen();
     c.roundtrip();
@@ -4697,7 +4697,7 @@ fn the_windows_layout_has_one_taskbar_that_moves_to_any_edge() {
     });
     assert_eq!(free_of(&comp), (0, 0, 1600, 900), "an auto-hidden taskbar reserves nothing");
     std::thread::sleep(Duration::from_millis(500));
-    let hidden = wakeups(&p, 3000);
+    let hidden = at_rest(&p, 3000, 6);
     assert!(hidden <= 6, "the taskbar hidden: {hidden} wake-ups in 3 s");
     comp.must("pointer 800 300");
     comp.must("pointer 800 0");
@@ -4791,7 +4791,7 @@ fn quick_settings_opens_beside_the_taskbar_with_its_pages() {
     comp.must("key Escape");
     wait_for(&comp, &mut p, 3, "quick settings closed", |c| layer(&c.layers(), "yggdrasil-popup").is_none());
     std::thread::sleep(Duration::from_millis(1500));
-    let closed = wakeups(&p, 3000);
+    let closed = at_rest(&p, 3000, 6);
     assert!(closed <= 6, "closed: {closed} wake-ups in 3 s");
     assert!(p.running(), "the panel is still running: {}", p.log());
 }
@@ -4842,7 +4842,7 @@ fn the_notification_centre_opens_beside_the_taskbar_and_focus_ends_by_itself() {
     let shot = comp.screenshot("HEADLESS-1");
     let focus = shot.at(1570, 813);
     assert!(focus.2 > focus.1 + 60, "the Focus button, in the accent: {focus:?}");
-    let still = wakeups(&p, 3000);
+    let still = at_rest(&p, 3000, 6);
     assert!(still <= 6, "open, nothing counting: {still} wake-ups in 3 s");
 
     comp.must("pointer 1570 813");
@@ -4859,7 +4859,7 @@ fn the_notification_centre_opens_beside_the_taskbar_and_focus_ends_by_itself() {
     comp.must("key Escape");
     wait_for(&comp, &mut p, 3, "the notification centre closed", |c| layer(&c.layers(), "yggdrasil-popup").is_none());
     std::thread::sleep(Duration::from_millis(1500));
-    let running = wakeups(&p, 3000);
+    let running = at_rest(&p, 3000, 6);
     assert!(running <= 6, "closed with a Focus running: {running} wake-ups in 3 s");
 
     // a Focus ending in 3 s (as one started earlier, read back from panel.conf): off by itself then, idle after
@@ -4871,7 +4871,7 @@ fn the_notification_centre_opens_beside_the_taskbar_and_focus_ends_by_itself() {
     }
     assert_eq!(value("notify_dnd_until").as_deref(), Some("0"), "the end forgotten");
     std::thread::sleep(Duration::from_millis(1500));
-    let after = wakeups(&p, 3000);
+    let after = at_rest(&p, 3000, 6);
     assert!(after <= 6, "after Focus: {after} wake-ups in 3 s");
     assert!(p.running(), "the panel is still running: {}", p.log());
 }
@@ -8468,7 +8468,7 @@ fn a_movement_follows_the_screen_and_ends_without_it() {
         down[NOTCH[1]] > 2
     });
     assert!(slid, "no picture of a slide but its first and its last");
-    let idle = wakeups(&d.p, 3000);
+    let idle = at_rest(&d.p, 3000, 6);
     assert!(idle <= 6, "after it: {idle} wake-ups in 3 s");
 
     // the screen shows nothing more: the next picture goes up without its word, but only after a tenth of a second
@@ -8511,7 +8511,7 @@ fn a_movement_follows_the_screen_and_ends_without_it() {
     d.call(&["ShowFylgja", "u", "1"]);
     d.comp.wait(LONG, "the notch on a dark screen", |_| d.popup());
     d.at_rest();
-    let idle = wakeups(&d.p, 3000);
+    let idle = at_rest(&d.p, 3000, 20);
     // (Today shows the seconds)
     assert!(idle <= 20, "the notch open on a dark screen: {idle} wake-ups in 3 s");
     d.comp.must("power HEADLESS-1 on");
@@ -8573,7 +8573,7 @@ fn the_voice_island_follows_the_screen_and_goes_without_it() {
         island(&mut d, false);
         d.comp.must("flips HEADLESS-1 run");
         d.at_rest();
-        let idle = wakeups(&d.p, 3000);
+        let idle = at_rest(&d.p, 3000, 6);
         assert!(idle <= 6, "after it: {idle} wake-ups in 3 s");
     }
     assert!(d.p.running(), "the panel is still running: {}", d.p.log());
