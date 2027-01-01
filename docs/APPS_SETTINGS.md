@@ -752,7 +752,11 @@ settings (where it opens, hidden items, the see-through window) are in Minos its
   without Disconnect. While a display is scaled above 100 %, **Older programs (X11)** has a switch for how those are drawn: sharply, at
   the display's own resolution (as it comes), or enlarged with the desktop, all in their usual size but soft (`stretch = true` in
   xwayland.conf, [COMPOSITOR.md](COMPOSITOR.md)); it holds at once, though a program that is open may have to be
-  opened again to get its right size. On a 2-in-1, Lock rotation and the on-screen keyboard's switch ([LAPTOP.md](LAPTOP.md)). HDR is not
+  opened again to get its right size. **Drawing** has a switch for Yggdrasil's own apps: drawn by the processor instead of the graphics
+  card (`drawing = software` in appearance.conf), for a driver whose windows stay empty or flicker. It counts for apps opened from then
+  on. Where no window opens at all, an app starts itself once more that way without being asked (`yggdrasil-ui`'s `drawing.rs`; the
+  box of a waiting restart does not, as it has read its question by then), and a computer without a graphics card needs no switch:
+  Mesa draws on the processor there. On a 2-in-1, Lock rotation and the on-screen keyboard's switch ([LAPTOP.md](LAPTOP.md)). HDR is not
   offered. Dragging is unit-tested (`displays.rs`: the snapping, the joining up, the main display at 0,0).
 - **Games** (`yggdrasil-settings games`): the graphics cards a game can draw on, fixes for particular games, and frame generation.
   "Win key opens the start menu" (panel.conf's `start_over_fullscreen`, on at first): off, the key on its own does nothing while a

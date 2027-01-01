@@ -1027,6 +1027,42 @@ fn the_dock_moves_to_the_main_display_chosen_in_settings() {
     assert!(p.running(), "the panel kept running: {}", p.log());
 }
 
+/// A graphics driver that opens no window (here: no Vulkan driver, and nothing else allowed) keeps no app from opening: it draws on the
+/// processor. What the password box was asked before is not lost. With Settings > Displays > Drawing it does so at once.
+#[test]
+fn an_app_opens_without_a_working_graphics_driver() {
+    let Some(polkit) = program("YGGDRASIL_TEST_POLKIT") else { return };
+    let _l = limit(120, "no graphics driver");
+    let comp = Compositor::start(&["--size", "1280x720"]);
+    let broken = [("WGPU_BACKEND", "vulkan"), ("VK_DRIVER_FILES", "/none"), ("GALLIUM_DRIVER", "zink")];
+    for chosen in [false, true] {
+        let conf = comp.dir.join("home/.config/yggdrasil");
+        std::fs::create_dir_all(&conf).unwrap();
+        std::fs::write(conf.join("appearance.conf"), if chosen { "drawing = software\n" } else { "" }).unwrap();
+        let (mut cmd, log) = App::command(&comp, &polkit, None, &broken, &["--dialog"]);
+        let child = dies_with_test(cmd.stdin(Stdio::piped()).stdout(Stdio::piped())).spawn().unwrap();
+        let mut b = App { child, log };
+        let mut ask = b.child.stdin.take().unwrap();
+        writeln!(ask, r#"{{"t":"begin","kind":"admin","title":"A question","message":"m","user":"tester"}}"#).unwrap();
+        writeln!(ask, r#"{{"t":"prompt","text":"Password:","echo":false}}"#).unwrap();
+        wait_for(&comp, &mut b, 40, "the password box", |c| c.focus().starts_with("window\tyggdrasil-polkit\t"));
+        // (the box takes nothing in its first moment)
+        std::thread::sleep(Duration::from_secs(2));
+        for key in ["s", "o", "Return"] {
+            comp.must(&format!("key {key}"));
+        }
+        let mut line = String::new();
+        BufReader::new(b.child.stdout.take().unwrap()).read_line(&mut line).unwrap();
+        assert_eq!(line.trim(), r#"{"answer":"so"}"#);
+        assert_eq!(b.log().contains("drawing on the processor"), !chosen, "{}", b.log());
+        // (Minos finds its other windows by this name, and the Task Manager shows it)
+        let called = std::fs::read_to_string(format!("/proc/{}/comm", b.child.id())).unwrap();
+        assert_eq!(called.trim(), "yggdrasil-polki");
+        drop(ask);
+        b.wait_exit(20);
+    }
+}
+
 /// The password box opens when a program asks, often while somebody types into another window. The rest of that word is no password
 /// and no yes, and a few wrong ones would lock the account.
 #[test]

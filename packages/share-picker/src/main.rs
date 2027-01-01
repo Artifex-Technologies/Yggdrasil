@@ -272,7 +272,7 @@ fn main() -> eframe::Result {
             .with_always_on_top(),
         ..Default::default()
     };
-    eframe::run_native(
+    yggdrasil_ui::drawing::run(
         "Share your screen",
         options,
         Box::new(move |cc| {

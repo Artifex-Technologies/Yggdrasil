@@ -243,10 +243,15 @@ look right needs neither line. Without them both were chosen by hand. The panel 
 `ygg-theme apply --wallpaper`, which changes only what still goes with the wallpaper; `ygg-theme apply` with `--dark`, `--light` or
 `--accent` takes that one's line away, and `--scheme` the accent's.
 
+`drawing = software` (Settings > Displays > Drawing; `automatic` or no line otherwise) has the apps draw their windows on the processor.
+`yggdrasil-ui` reads it when an app opens its window (`drawing::run`, which an app calls in place of `eframe::run_native`; it starts
+the app once more when the driver opens no window, so an app that has read its input by then calls `drawing::run_once`, which does
+not). An app with a repository of its own follows the line once it calls one of them.
+
 These write the file: `ygg-theme` (`apply`, `cursor`, `cursor-size`; Settings and the panel run it), Settings itself (the icon pack,
-the fonts, and the two lines above), and the installer, which makes the first one. Each leaves the lines that it does not know as they are.
-`ygg-theme` and the two lines take turns as described below. An `ygg-theme` of 1.1 or older leaves the two lines out
-when it writes, so what it writes counts as chosen by hand, and Match wallpaper is chosen again after the update.
+the fonts, the two lines above and `drawing`), and the installer, which makes the first one. Each leaves the lines that it does not know as they are.
+`ygg-theme` and the two lines take turns as described below. An `ygg-theme` of 1.1 or older leaves the two lines and
+`drawing` out when it writes, so what it writes counts as chosen by hand, and both are chosen again after the update.
 
 What was found in a picture is kept in `~/.cache/yggdrasil/wallpaper-colors`, a line for each file (its size, its time, `light` or
 `dark`, its accent or `none`, its path). It can be deleted at any time.

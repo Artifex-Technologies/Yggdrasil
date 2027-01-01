@@ -1052,7 +1052,7 @@ fn main() -> eframe::Result {
     };
     #[cfg(feature = "demo")]
     let dir = stand_in.as_ref().map(|d| d.1.clone());
-    let r = eframe::run_native(
+    let r = yggdrasil_ui::drawing::run(
         "Sarina",
         options,
         Box::new(move |cc| {

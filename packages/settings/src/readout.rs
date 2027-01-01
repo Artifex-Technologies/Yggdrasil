@@ -220,7 +220,7 @@ pub fn window_main(kind: Kind, signals: Option<std::fs::File>) -> eframe::Result
         viewport: SIZES.open(egui::ViewportBuilder::default()).with_title(kind.title()).with_app_id(kind.app_id()).with_decorations(false),
         ..Default::default()
     };
-    eframe::run_native(
+    yggdrasil_ui::drawing::run(
         kind.title(),
         options,
         Box::new(move |cc| {

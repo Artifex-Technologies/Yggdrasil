@@ -201,7 +201,7 @@ pub fn run(layout: yggdrasil_conf::DesktopLayout) -> eframe::Result {
             .with_always_on_top(),
         ..Default::default()
     };
-    eframe::run_native(
+    yggdrasil_ui::drawing::run(
         layout.empty_trash_label(),
         options,
         Box::new(move |cc| {
