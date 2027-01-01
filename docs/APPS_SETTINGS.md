@@ -818,7 +818,7 @@ settings (where it opens, hidden items, the see-through window) are in Minos its
     of its own, starting from everyone's). Find my mouse moved here from Keyboard. With a touchpad there is also "Three fingers
     open the start menu" (panel.conf's `start_swipe`, on at first): three fingers up open it, three down close it.
   - **Keyboard:** repeat delay and rate with a box to try them, **Num Lock at sign-in** (On, the default; Off; Remember, the
-    state it was left in; `numlock` in `~/.config/yggdrasil/input.conf`, taken when the desktop starts: the compositor sets the
+    state it was left in; also handed to the login screen, [LOGIN_SCREEN.md](LOGIN_SCREEN.md); `numlock` in `~/.config/yggdrasil/input.conf`, taken when the desktop starts: the compositor sets the
     lock and every keyboard's light, also one plugged in later, and Remember keeps the state in the file `numlock` of the
     account's state folder each time the key changes it), the layout and its variant (the system's, for every account and
     the sign-in screen from its next start: `localectl set-x11-keymap`, which asks for the password, then the running session

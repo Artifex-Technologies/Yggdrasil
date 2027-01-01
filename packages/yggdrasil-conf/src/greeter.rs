@@ -13,6 +13,10 @@
 //! Its values change how big the text is, which colours are used and what is heard of the keyboard; nothing in it names a program
 //! or a path. The keyboard's are written only when one of them is on, so a login screen from before them reads the rest.
 
+//!
+//! Num Lock there (YGG-371) is a copy of its own beside it, `numlock.conf`, written when Settings > Keyboard > Num Lock at sign-in
+//! changes (`--numlock on|off`): every account has that choice, ticked or not. The latest one wins, also over greeter.conf's.
+
 use crate::{PanelConf, TEXT_SCALE_MAX, TEXT_SCALE_MIN};
 
 /// Where the copy is kept (beside the main display's; the folder root's 0755, the file 0644).
@@ -162,9 +166,56 @@ pub fn from_helper_args(args: &[String]) -> Option<Option<Access>> {
     }
 }
 
+/// Where the login screen's Num Lock is kept.
+pub const NUMLOCK_PATH: &str = "/var/lib/yggdrasil/greeter/numlock.conf";
+
+/// The text of `NUMLOCK_PATH`.
+pub fn numlock_text(on: bool) -> String {
+    format!(
+        "# From Settings > Keyboard, for the login screen (written by /usr/lib/yggdrasil/greeter-display)\nnumlock = {}\n",
+        if on { "on" } else { "off" }
+    )
+}
+
+/// Reads it back: that text and no other (None: as if it were not there).
+pub fn parse_numlock(text: &str) -> Option<bool> {
+    [true, false].into_iter().find(|on| numlock_text(*on) == text)
+}
+
+/// Reads the file at `path` when it can be trusted, as `load`.
+pub fn load_numlock(path: &std::path::Path, owner: u32) -> Option<bool> {
+    parse_numlock(&crate::display::read_trusted(path, owner, SYSTEM_MAX)?)
+}
+
+/// The helper's arguments for it (after pkexec and its path).
+pub fn numlock_args(on: bool) -> [&'static str; 2] {
+    ["--numlock", if on { "on" } else { "off" }]
+}
+
+/// Those arguments read back; None for anything else.
+pub fn numlock_from_args(args: &[String]) -> Option<bool> {
+    [true, false].into_iter().find(|on| args == numlock_args(*on))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn num_lock_reads_back_and_anything_else_is_no_choice() {
+        for on in [true, false] {
+            assert_eq!(parse_numlock(&numlock_text(on)), Some(on));
+            assert!(numlock_text(on).len() <= SYSTEM_MAX);
+            assert_eq!(numlock_from_args(&numlock_args(on).map(String::from)), Some(on));
+        }
+        for bad in ["", "numlock = on\n", "numlock = yes\n", &(numlock_text(true) + "numlock = off\n")] {
+            assert_eq!(parse_numlock(bad), None, "{bad:?}");
+        }
+        for bad in [&["--numlock"][..], &["--numlock", "remember"], &["--numlock", "on", "off"], &["--accessibility", "on"]] {
+            let args: Vec<String> = bad.iter().map(|s| s.to_string()).collect();
+            assert_eq!(numlock_from_args(&args), None, "{bad:?}");
+        }
+    }
 
     #[test]
     fn the_copy_reads_back_what_was_written() {
