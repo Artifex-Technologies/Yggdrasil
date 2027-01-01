@@ -7,10 +7,6 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 use yggdrasil_conf::timezone::{self, NoCity};
 
-/// "yggdrasil-weather/1.0.0 (+https://github.com/Artifex-Technologies/Yggdrasil)"
-fn ua() -> String {
-    format!("{} (+https://github.com/Artifex-Technologies/Yggdrasil)", crate::user_agent())
-}
 /// How close the time zone's city must be to name a detected place after it.
 const NAME_KM: f64 = 80.0;
 
@@ -53,7 +49,7 @@ pub fn km(a: (f64, f64), b: (f64, f64)) -> f64 {
 /// From the IP address through beaconDB (rounded to two decimals); `Error::Vpn` while a VPN is on, and nothing is asked then.
 /// Named after the time zone's city when that is close by.
 pub fn from_ip() -> Result<Found, geolocate::Error> {
-    let geolocate::Place { lat, lon } = geolocate::locate(&ua())?;
+    let geolocate::Place { lat, lon } = geolocate::locate(&crate::user_agent())?;
     let name = from_timezone()
         .ok()
         .filter(|t| km((t.lat, t.lon), (lat, lon)) <= NAME_KM)
@@ -67,7 +63,7 @@ pub fn search_places(query: &str) -> Result<Vec<crate::openmeteo::Place>, String
     let agent: ureq::Agent = ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(12))).build().into();
     let mut resp = agent
         .get(&crate::openmeteo::geocode_url(query))
-        .header("User-Agent", &ua())
+        .header("User-Agent", &crate::user_agent())
         .call()
         .map_err(|e| format!("the place search could not be reached: {e}"))?;
     crate::openmeteo::parse_places(&resp.body_mut().read_to_string().map_err(|e| e.to_string())?)

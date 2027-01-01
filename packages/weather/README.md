@@ -52,15 +52,40 @@ The two timers run in people's accounts only, not in system accounts such as the
   place is sent. It says how disturbed the Earth's magnetic field is, from 0 to 9. The pill shows it right of the weather, always or
   from a chosen level on; the card has it in words, with the highest of the next 24 hours.
 - Official warnings: the [National Weather Service](https://www.weather.gov/documentation/services-web-api) for places in the United
-  States and [Environment Canada](https://api.weather.gc.ca/collections/weather-alerts) for places in Canada, both free and without a
-  key. Elsewhere nobody is asked. Near the border, from the Great Lakes east, about Vancouver Island and beside the south of Alaska, the
-  American service is asked first, and the Canadian one only when it answers that the place is not its own. The card shows the three
-  most serious ones that are not over, in the service's words; the pill gets a warning sign while a severe one is in force. A watch, which
-  only says that something is possible in the coming days, stays on the card. Off, or only on the card: Settings > General > Weather.
+  States, [Environment Canada](https://api.weather.gc.ca/collections/weather-alerts) for places in Canada, Deutscher Wetterdienst
+  ([maps.dwd.de](https://maps.dwd.de)) for Germany and [GeoSphere Austria](https://openapi.hub.geosphere.at/warnapi/v1/) for Austria,
+  all free and without a key. Elsewhere nobody is asked. Near the American border, from the Great Lakes east, about Vancouver Island and
+  beside the south of Alaska, the American service is asked first, and the Canadian one only when it answers that the place is not its
+  own. In Europe a service is asked only for a place that is certainly in its country ("Which country" below). The card shows the three
+  most serious ones that are not over, in the service's words (Germany's in German); the pill gets a warning sign while a severe one is
+  in force. A watch, or Germany's advance notice (VORABINFORMATION), which only says that something is possible in the coming days, stays
+  on the card. Off, or only on the card: Settings > General > Weather.
+  - What counts as severe: orange in Austria, red in Germany (whose orange is "markant", one step lower). Red in Austria and violet in
+    Germany are extreme.
+  - The texts of the two European services are [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/): the card names the service
+    and says that they are shortened, the notification ends with the service's name.
 - Measured temperatures: airport reports (METAR) from aviationweather.gov.
 
 These services (all but the one for the Kp index) receive the coordinates of the place in use, rounded to two decimals (about 1 km) whichever way the place was
 found, and nothing else.
+
+## Which country
+
+`src/country.rs` knows it without asking anybody. `data/germany.txt` and `austria.txt` (22 KB together) list the cells of
+0.01 degrees, about a kilometer, that are wholly in the country, its waters to the territorial limit included. A place is rounded to two
+decimals before it is sent, so all places that round to one point are one cell. Where a border goes through a cell, the cell is not in
+the lists: nobody is asked there, and Settings has no choice about warnings.
+
+They are made by `examples/cells.rs` from the official outlines, each changed into such a list. A cell has to be in the country with a
+margin around it, as wide as the outline can be wrong: 0.0002 degrees (about 20 m) for Austria, 0.001 (70 to 110 m) for
+Germany, whose outline is drawn for 1:250,000 and differs by more than 60 m from Austria's in one place.
+
+| Country | From | Licence |
+|---|---|---|
+| Germany | © BKG (2027), VG250: `https://sgx.geodatenzentrum.de/wfs_vg250?service=WFS&version=2.0.0&request=GetFeature&typenames=vg250:vg250_sta&outputFormat=application/json&srsName=EPSG:4326&CQL_FILTER=lkz='DE'` ([its sources](https://sg.geodatenzentrum.de/web_public/gdz/datenquellen/datenquellen_vg_nuts.pdf)) | [dl-de/by-2-0](https://www.govdata.de/dl-de/by-2-0) |
+| Austria | Statistik Austria, the municipalities of 1 January 2026: `https://www.statistik.gv.at/gs-open/GEODATA/ows?service=WFS&version=1.0.0&request=GetFeature&typeName=GEODATA:STATISTIK_AUSTRIA_GEM_20260101&outputFormat=application/json&srsName=EPSG:4326` | [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) |
+
+    cargo run --release --example cells -- Germany "VG250 (vg250_sta), © BKG 2027, dl-de/by-2-0, changed" 0.001 vg250_sta.json > data/germany.txt
 
 ## Files
 
@@ -69,4 +94,4 @@ found, and nothing else.
 - `~/.cache/yggdrasil/weather-place/changed`: written when the place or the units change. The panel watches that folder, so the pill
   follows a change made in Settings within a minute.
 - `~/.local/share/yggdrasil/weather/`: recorded predictions and measurements, and `nowcast-state.json` (the
-  last rain start that was announced).
+  last rain start that was announced) and `warnings-told.json` (the warnings a notification came for).

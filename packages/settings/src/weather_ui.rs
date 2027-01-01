@@ -219,8 +219,9 @@ impl App {
         // (at a place that nobody warns for there is nothing to choose)
         if let Some(by) = &w.warned_by {
             ui::group(ui, pal, Some("Severe weather"), |ui| {
-                let about =
-                    format!("From the {by}. The weather's card lists them; a notification comes once for a severe one, also during a game");
+                let about = format!(
+                    "Issued by: {by}. The weather's card lists them; a notification comes once for a severe one, also during a game"
+                );
                 let now = WARNINGS.iter().position(|s| *s == w.warnings).unwrap_or(2);
                 ui::row(ui, pal, true, "Official warnings", Some(&about), |ui| {
                     if let Some(i) = ui::segmented(ui, pal, &["Off", "On the card", "Notify me"], now) {
