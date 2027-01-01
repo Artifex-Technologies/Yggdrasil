@@ -912,8 +912,8 @@ impl Panel {
     /// "Remove NAME?": what goes and what stays, then the removal on a thread.
     fn remove_window(&mut self, ctx: &egui::Context, pal: &Palette) {
         let Some((d, left)) = self.confirm_remove.clone() else { return };
-        let (mut go, mut cancel) = (false, ctx.input(|i| i.key_pressed(egui::Key::Escape)));
-        ui::dialog(format!("Remove {}?", d.label())).width(420.0).show(ctx, |ui| {
+        let (mut go, mut cancel) = (false, false);
+        let escaped = ui::dialog(format!("Remove {}?", d.label())).width(420.0).show(ctx, |ui| {
             let what = match d.kind {
                 Kind::Remote { .. } => format!(
                     "{} is unmounted and its rclone sign-in and mount service are removed from this computer. Your files in \
@@ -939,7 +939,7 @@ impl Panel {
                 }
             });
         });
-        if cancel {
+        if cancel || escaped {
             self.confirm_remove = None;
         }
         if go {

@@ -949,7 +949,7 @@ impl Panel {
         ui.label(RichText::new("Held guests and quarantined files are on Heimdall's page (Settings > Security). Changes that need it ask for your password.").size(11.5).color(pal.dim));
         if let Some(name) = self.free_confirm.clone() {
             let mut close = false;
-            ui::dialog(format!("Free the space of {name}?")).show(ctx, |ui| {
+            let escaped = ui::dialog(format!("Free the space of {name}?")).show(ctx, |ui| {
                 ui.label("Everything changed inside this guest since it was made is deleted: it starts again as new.");
                 ui.horizontal(|ui| {
                     if ui.button("Free space").clicked() {
@@ -961,13 +961,13 @@ impl Panel {
                     }
                 });
             });
-            if close {
+            if close || escaped {
                 self.free_confirm = None;
             }
         }
         if let Some((id, name)) = self.lic_confirm.clone() {
             let mut close = false;
-            ui::dialog(format!("Remove {name}?")).show(ctx, |ui| {
+            let escaped = ui::dialog(format!("Remove {name}?")).show(ctx, |ui| {
                 ui.label("Limbo forgets this key. A Windows that is installed already keeps it. This asks for your password.");
                 ui.horizontal(|ui| {
                     if ui.button("Remove").clicked() {
@@ -979,7 +979,7 @@ impl Panel {
                     }
                 });
             });
-            if close {
+            if close || escaped {
                 self.lic_confirm = None;
             }
         }
@@ -1004,7 +1004,7 @@ impl Panel {
         let s = |x: &[&str]| x.iter().map(|a| a.to_string()).collect::<Vec<String>>();
         let mut run = None;
         let mut close = false;
-        ui::dialog(format!("Snapshots of {name}")).show(ctx, |ui| {
+        let escaped = ui::dialog(format!("Snapshots of {name}")).width(420.0).show(ctx, |ui| {
             ui.label("A snapshot keeps this guest's disk as it is now. Going back to one deletes what changed since.");
             ui.add_space(6.0);
             match &list {
@@ -1070,7 +1070,7 @@ impl Panel {
         if let Some((guest, id, back)) = self.snap_confirm.clone() {
             let mut done = false;
             let title = if back { format!("Go back to the snapshot of {guest}?") } else { "Forget this snapshot?".to_string() };
-            ui::dialog(title).lower(40.0).show(ctx, |ui| {
+            let escaped = ui::dialog(title).lower(ctx, 40.0).show(ctx, |ui| {
                 ui.label(if back {
                     "Everything the guest changed since this snapshot is deleted. The snapshot stays."
                 } else {
@@ -1088,11 +1088,11 @@ impl Panel {
                     }
                 });
             });
-            if done {
+            if done || escaped {
                 self.snap_confirm = None;
             }
         }
-        if close {
+        if close || escaped {
             self.snaps = None;
             self.snap_confirm = None;
         }
@@ -1394,6 +1394,23 @@ mod tests {
         fn seen(&self) -> String {
             std::fs::read_to_string(self.dir.join("seen")).unwrap_or_default()
         }
+    }
+
+    /// Escape is for the question over the list first, then for the list.
+    #[test]
+    fn escape_closes_one_window_after_the_other() {
+        let mut r = Rig::new("escape", YES);
+        let p = r.panel.as_mut().unwrap();
+        p.snaps = Some(("lab".into(), Some(Ok(Snaps { list: vec![], before_start: None }))));
+        p.snap_confirm = Some(("lab".into(), "limbo-20261201T120000Z".into(), true));
+        assert!(r.has("No snapshots yet.") && r.has("Go back to the snapshot of lab?"));
+        let escape =
+            egui::Event::Key { key: egui::Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() };
+        r.frame(vec![escape.clone()]);
+        assert!(!r.has("Go back to the snapshot of lab?") && r.has("No snapshots yet."));
+        r.frame(vec![escape]);
+        assert!(!r.has("No snapshots yet."));
+        assert!(!r.dir.join("seen").exists(), "nothing is asked of Limbo");
     }
 
     impl Drop for Rig {

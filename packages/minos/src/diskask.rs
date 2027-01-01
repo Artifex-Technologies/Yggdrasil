@@ -1,10 +1,11 @@
 //! The pop-up about a disk that was not opened because of a hibernated system (YGG-560): one has it open, which opening the disk
 //! here would damage, or nobody can tell whether one has, and then the person decides.
 
-use eframe::egui::{self, style::ScrollStyle, vec2, Align2, Event, Key, RichText};
+use eframe::egui::{self, style::ScrollStyle, Event, RichText};
 use minos_core::devices::Device;
 use minos_core::hibernated::Doubt;
 use std::time::Duration;
+use yggdrasil_ui::smallwin;
 
 /// For so long nothing must have been typed or clicked before a yes counts. The pop-up can come nine seconds after the click that
 /// was to open the disk, while somebody types or clicks somewhere else.
@@ -69,48 +70,39 @@ impl DiskAsk {
                 "Cancel",
             ),
         };
-        let mut answer = ctx.input(|i| i.key_pressed(Key::Escape)).then_some(false);
+        let mut answer = None;
         // in a small window, or with large text, the words scroll and the buttons stay in sight
-        let room = ctx.content_rect().size() - vec2(40.0, 100.0);
-        let width = room.x.min(400.0);
-        egui::Window::new(title)
-            .id(egui::Id::unique("minos-disk-ask"))
-            .collapsible(false)
-            .resizable(false)
-            .anchor(Align2::CENTER_CENTER, vec2(0.0, 0.0))
-            .default_width(width)
-            .show(ctx, |ui| {
-                yggdrasil_ui::theme::edges(ui);
-                ui.set_max_width(width);
-                // a bar shows that there is more to read, in the text's colour: egui's usual one is the pop-up's own here
-                ui.spacing_mut().scroll = ScrollStyle { foreground_color: true, ..ScrollStyle::solid() };
-                egui::ScrollArea::vertical().max_height(room.y).show(ui, |ui| {
-                    ui.label(RichText::new(&self.name).strong());
-                    for w in words {
-                        ui.add_space(4.0);
-                        ui.label(w);
-                    }
-                    if !why.is_empty() {
-                        ui.add_space(4.0);
-                        ui.label(format!("Reason: {why}"));
-                    }
-                    yggdrasil_ui::focus::follow(ui);
-                });
-                ui.add_space(8.0);
-                ui.horizontal(|ui| {
-                    let stay = ui.button(no);
-                    // it has the keyboard, also when something else had it, so an Enter too many opens nothing
-                    if std::mem::take(&mut self.fresh) || crate::stop::free(ctx) {
-                        stay.request_focus();
-                    }
-                    if stay.clicked() {
-                        answer = Some(false);
-                    }
-                    if matches!(self.doubt, Doubt::Unknown(_)) && ui.button("Open anyway").clicked() && self.listens {
-                        answer = Some(true);
-                    }
-                });
+        let high = smallwin::room(ctx).y - 40.0;
+        let shown = smallwin::window(egui::Id::unique("minos-disk-ask"), title).show(ctx, |ui| {
+            // a bar shows that there is more to read, in the text's colour
+            ui.spacing_mut().scroll = ScrollStyle { foreground_color: true, ..ScrollStyle::solid() };
+            egui::ScrollArea::vertical().max_height(high).show(ui, |ui| {
+                ui.label(RichText::new(&self.name).strong());
+                for w in words {
+                    ui.add_space(4.0);
+                    ui.label(w);
+                }
+                if !why.is_empty() {
+                    ui.add_space(4.0);
+                    ui.label(format!("Reason: {why}"));
+                }
+                yggdrasil_ui::focus::follow(ui);
             });
-        answer
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                if matches!(self.doubt, Doubt::Unknown(_)) && ui.button("Open anyway").clicked() && self.listens {
+                    answer = Some(true);
+                }
+                let stay = ui.button(no);
+                // it has the keyboard, also when something else had it, so an Enter too many opens nothing
+                if std::mem::take(&mut self.fresh) || crate::stop::free(ctx) {
+                    stay.request_focus();
+                }
+                if stay.clicked() {
+                    answer = Some(false);
+                }
+            });
+        });
+        answer.or(shown.is_some_and(|s| s.escaped).then_some(false))
     }
 }

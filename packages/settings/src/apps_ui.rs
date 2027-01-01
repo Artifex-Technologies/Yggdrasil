@@ -701,7 +701,7 @@ impl App {
         let mut close = false;
         let mut go = false;
         let owner = if matches!(c, Confirm::Remove(_)) { self.app_owner(&a) } else { None };
-        ui::dialog(match c {
+        let escaped = ui::dialog(match c {
             Confirm::Remove(_) => format!("Remove {}?", a.name),
             Confirm::ClearData(_) => format!("Clear {}'s data?", a.name),
         })
@@ -777,7 +777,7 @@ impl App {
                     });
                 }
             }
-        } else if close {
+        } else if close || escaped {
             self.app_confirm = None;
         }
     }

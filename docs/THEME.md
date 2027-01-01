@@ -55,6 +55,15 @@ GTK 3, GTK 4 and libadwaita programs draw their own title bar. Which buttons it 
 | Flatpak programs | the layout's only when their sandbox lets them read `~/.config/gtk-3.0` and `~/.config/gtk-4.0`; not checked |
 | Ghostty with a `gtk-custom-css` of its own that styles the buttons | what that file says: Ghostty loads it after the user's stylesheet |
 
+## Small windows in an app
+
+What an app opens inside its own window, a question, a form or what there is to know of a file, comes from one place:
+`smallwin::window` in `packages/yggdrasil-ui/src/smallwin.rs`. It has the page's own ground with a line around it and corners of 12
+points, the title as a plain line in that ground, 16 points of room on every side and 12 under the title, and buttons with 10 by 4
+points around their words. The answer that does something comes first in the line of buttons, the one that changes nothing (Cancel,
+Close) after it. It is never larger than the app's window: what does not fit scrolls, with a bar that is always seen then. `smallwin::frame` is the same ground and edges
+for something that covers the page. A test (`packages/yggdrasil-ui/tests/one_place.rs`) fails when an app makes a window of its own.
+
 ## Why this and not a bigger theme
 Lightweight (a few text files and one small cursor set, nothing running), stable (it uses Qt's and GTK's own styles, which every release keeps working), secure and private (nothing is downloaded, no third-party theme code or scripts are installed or run, no network), and one palette for everything.
 

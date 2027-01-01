@@ -130,7 +130,7 @@ pub(crate) fn password_window(ctx: &egui::Context, pal: &Palette, r: &mut Reques
     // (with the keyboard nowhere, as after a click beside the boxes, Enter is for the window)
     let mut enter = ctx.memory(|m| m.focused().is_none()) && ctx.input(|i| i.key_pressed(egui::Key::Enter));
     let title = if r.hidden { "Join a hidden network".to_string() } else { format!("Connect to “{}”", r.ssid) };
-    ui::dialog(title).show(ctx, |ui| {
+    let escaped = ui::dialog(title).width(420.0).show(ctx, |ui| {
         if r.hidden {
             ui.label("Network name");
             let name = ui.add(egui::TextEdit::singleline(&mut r.ssid).desired_width(280.0)).accessible_name("Network name");
@@ -159,19 +159,18 @@ pub(crate) fn password_window(ctx: &egui::Context, pal: &Palette, r: &mut Reques
         }
         ui.add_space(6.0);
         address_choice(ui, pal, r, n);
-        let escape = ui.input(|i| i.key_pressed(egui::Key::Escape));
         ui.add_space(6.0);
         let ready = !r.ssid.trim().is_empty() && (!asks || !r.password.is_empty());
         ui.horizontal(|ui| {
             if (ui::action(ui, pal, "Connect").clicked() || enter) && ready {
                 done = Some(true);
             }
-            if ui::quiet(ui, pal, "Cancel").clicked() || escape {
+            if ui::quiet(ui, pal, "Cancel").clicked() {
                 done = Some(false);
             }
         });
     });
-    done
+    done.or(escaped.then_some(false))
 }
 
 /// The address the network will see (yggdrasil-netjoin's `seen_by_network`), each with a Copy button; while the system gives
@@ -189,17 +188,13 @@ pub(crate) fn address_choice(ui: &mut egui::Ui, pal: &Palette, r: &mut Request, 
             None if many => format!("{label}: a private address of its own for this network"),
             None => "A private address of its own for this network (made as it joins)".to_string(),
         };
-        ui.scope(|ui| {
-            // on one line, wider than the rest of the window, where Settings is wide enough for that
-            ui.set_max_width(ui.ctx().content_rect().width() - 40.0);
-            ui::line(ui, |ui| {
-                ui::words(ui, RichText::new(what).color(pal.dim));
-                if let Some(m) = mac {
-                    if ui::quiet(ui, pal, "Copy").clicked() {
-                        ui.ctx().copy_text(m);
-                    }
+        ui::line(ui, |ui| {
+            ui::words(ui, RichText::new(what).color(pal.dim));
+            if let Some(m) = mac {
+                if ui::quiet(ui, pal, "Copy").clicked() {
+                    ui.ctx().copy_text(m);
                 }
-            });
+            }
         });
     }
 }

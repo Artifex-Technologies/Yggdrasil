@@ -166,7 +166,7 @@ mod tests {
             });
             self.last = path;
             if self.asks {
-                crate::ui::dialog("Remove it?").show(&ctx, |ui| {
+                self.asks &= !crate::ui::dialog("Remove it?").show(&ctx, |ui| {
                     if ui.button("Remove").clicked() {
                         (self.removed, self.asks) = (true, false);
                     }
@@ -194,6 +194,13 @@ mod tests {
         w.press(Key::Enter);
         w.rest();
         assert_eq!((w.app.asks, w.at()), (false, "More for it".into()));
+    }
+
+    #[test]
+    fn escape_answers_a_question_as_cancel_does() {
+        let mut w = Window::open(Pages { level: true, asks: true, ..Default::default() }, vec2(500.0, 400.0));
+        w.press(Key::Escape);
+        assert_eq!((w.app.asks, w.app.removed), (false, false));
     }
 
     fn enter_again(w: &mut Window<Pages>) {

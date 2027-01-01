@@ -52,8 +52,7 @@ impl ReportUi {
             }
         }
         let mut open = true;
-        ui::dialog("Report a problem").open(&mut open).width(460.0).show(ctx, |ui| {
-            ui.set_width(ui.available_width());
+        let escaped = ui::dialog("Report a problem").open(&mut open).width(460.0).show(ctx, |ui| {
             if self.making.is_some() {
                 ui.horizontal(|ui| {
                     ui.spinner();
@@ -65,7 +64,7 @@ impl ReportUi {
                 self.form(ui, pal, ctx);
             }
         });
-        if !open {
+        if !open || escaped {
             self.open = false;
         }
     }

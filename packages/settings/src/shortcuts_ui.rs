@@ -395,7 +395,7 @@ impl State {
             What::Change(_) => "Change a shortcut",
             What::New { .. } => "Add a shortcut",
         };
-        ui::dialog(title).width(420.0).show(ctx, |ui| {
+        let escaped = ui::dialog(title).width(420.0).show(ctx, |ui| {
             if let Some(l) = ask.old().first() {
                 ui.add(egui::Label::new(name(l)).wrap());
                 ui.add_space(4.0);
@@ -464,7 +464,8 @@ impl State {
                 }
             });
         });
-        if let Some(change) = done {
+        // (while it listens Escape is a key it hears, which leaves it as it is)
+        if let Some(change) = done.or((escaped && !ask.listens).then_some(None)) {
             self.ask = None;
             if let Some(c) = change {
                 self.save(c);
@@ -478,7 +479,7 @@ impl State {
             return;
         }
         let mut sure = None;
-        ui::dialog("Back to the built-in shortcuts?").width(400.0).show(ctx, |ui| {
+        let escaped = ui::dialog("Back to the built-in shortcuts?").width(400.0).show(ctx, |ui| {
             ui.add(egui::Label::new("The keys you changed are as they were, and the shortcuts you added go.").wrap());
             ui.add_space(6.0);
             ui::line(ui, |ui| {
@@ -490,7 +491,7 @@ impl State {
                 }
             });
         });
-        if let Some(sure) = sure {
+        if let Some(sure) = sure.or(escaped.then_some(false)) {
             self.all = false;
             if sure {
                 let gone = lines.iter().filter_map(|l| match &l.from {

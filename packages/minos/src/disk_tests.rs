@@ -324,7 +324,7 @@ fn a_disk_nobody_can_tell_about_is_opened_only_when_the_person_says_so() {
             w.until("the window asks", |w| w.says("Minos could not find out whether a hibernated system has this disk open"));
             assert!(w.says("files can be lost"), "what happens if one does");
             assert!(w.says("Reason: a hibernated system in /dev/sdc3, which is encrypted and not open, may have it open"));
-            assert_eq!(w.buttons(), ["[Cancel]", "Open anyway"]);
+            assert_eq!(w.buttons(), ["Open anyway", "[Cancel]"]);
         };
         for key in [egui::Key::Enter, egui::Key::Escape] {
             ask(&mut w);
@@ -335,8 +335,8 @@ fn a_disk_nobody_can_tell_about_is_opened_only_when_the_person_says_so() {
         assert_eq!(w.calls(), [asked(d, "sdc1"), asked(d, "sdc1")]);
         ask(&mut w);
         w.read();
-        w.press(egui::Key::Tab);
-        assert_eq!(w.buttons(), ["Cancel", "[Open anyway]"]);
+        w.press(egui::Key::ArrowLeft);
+        assert_eq!(w.buttons(), ["[Open anyway]", "Cancel"]);
         w.press(egui::Key::Enter);
         w.until("it is open", |w| w.dir() == d.join("media/sdc1"));
         assert_eq!(w.buttons(), [""; 0]);
@@ -395,7 +395,7 @@ fn a_drive_that_was_plugged_in_is_opened_by_itself_where_it_may_be() {
         w.click("PHOTOS", 1);
         w.until("its partitions are listed", |w| w.says("DATA (sdb3)"));
         w.click("DATA (sdb3)", 2);
-        w.until("the window asks", |w| w.buttons() == ["[Cancel]", "Open anyway"]);
+        w.until("the window asks", |w| w.buttons() == ["Open anyway", "[Cancel]"]);
     });
 }
 
@@ -430,12 +430,20 @@ fn a_click_on_a_drive_that_was_not_opened_by_itself_asks() {
         assert!(!w.says("Open this disk?"));
         assert_eq!(w.calls().len(), 2);
         w.click("PHOTOS", 1);
-        w.until("that window asks too", |w| w.buttons() == ["[Cancel]", "Open anyway"]);
+        w.until("that window asks too", |w| w.buttons() == ["Open anyway", "[Cancel]"]);
         w.press(egui::Key::Escape);
+        // so it is for what else asks there (it ends the program when it is for the window)
+        let spec = archive::ExtractSpec::all(d.join("big.zip"), archive::Put::Here);
+        let refusal =
+            archive::Refusal { kind: "scan".into(), limit: None, value: 0, max: 0, allowable: false, why: "x".into(), listed: None };
+        w.app.refusals.push(spec, refusal);
+        w.until("it asks", |w| w.says("Not unpacked: big.zip"));
+        w.press(egui::Key::Escape);
+        assert!(w.app.refusals.current().is_none());
         // and with the drive's own menu
         w.click_with(egui::PointerButton::Secondary, "PHOTOS", 1);
         w.click("Open", 1);
-        w.until("it asks once more", |w| w.buttons() == ["[Cancel]", "Open anyway"]);
+        w.until("it asks once more", |w| w.buttons() == ["Open anyway", "[Cancel]"]);
         assert_eq!(w.calls().len(), 4);
     });
 }
@@ -537,7 +545,7 @@ fn a_window_started_for_a_disk_opens_it_as_a_click_does() {
         w.until("the other one is opened by itself", |w| w.says("PHOTOS is ready"));
         assert!(w.app.dev_busy.is_some(), "the first one has not answered");
         std::fs::write(d.join("go"), "").unwrap();
-        w.until("the window asks", |w| w.buttons() == ["[Cancel]", "Open anyway"]);
+        w.until("the window asks", |w| w.buttons() == ["Open anyway", "[Cancel]"]);
         let mut calls = w.calls();
         calls.sort();
         assert_eq!(calls, [asked(d, "sdb1"), asked(d, "sdb2"), mounted_quietly("sdb2")], "each is asked about once");
@@ -587,7 +595,7 @@ fn the_question_takes_the_keyboard() {
         w.draw(vec![egui::Event::Text("/tmp".into())]);
         assert!(w.ctx.egui_wants_keyboard_input(), "the address has the keyboard");
         std::fs::write(d.join("go"), "").unwrap();
-        w.until("the question has it", |w| w.buttons() == ["[Cancel]", "Open anyway"]);
+        w.until("the question has it", |w| w.buttons() == ["Open anyway", "[Cancel]"]);
         w.press(egui::Key::Enter);
         assert_eq!(w.buttons(), [""; 0]);
         assert!(w.app.dev_busy.is_none(), "something was started");
@@ -657,7 +665,7 @@ fn the_question_fits_a_small_window_and_can_be_read_out() {
         let mut w = Desk::beside_a_second_system(d, IN_USE);
         for (does, title, words, buttons) in [
             (IN_USE, "This disk cannot be opened", "Start that system and shut it down", vec!["Close"]),
-            (NOT_KNOWN, "Open this disk?", "files can be lost", vec!["Cancel", "Open anyway"]),
+            (NOT_KNOWN, "Open this disk?", "files can be lost", vec!["Open anyway", "Cancel"]),
         ] {
             answer(d, "sdc1", does);
             w.size = vec2(1200.0, 760.0);
@@ -698,7 +706,7 @@ fn the_question_fits_a_small_window_and_can_be_read_out() {
             assert_eq!(name, title);
             let has = |role, words: &str| parts.iter().any(|(_, r, name)| *r == role && name.contains(words));
             assert!(["HOME (sdc1)", words, "Reason: "].iter().all(|t| has(Role::Label, t)), "{parts:?}");
-            assert_eq!(w.buttons()[0], format!("[{}]", buttons[0]));
+            assert_eq!(w.buttons().last(), buttons.last().map(|b| format!("[{b}]")).as_ref());
             w.press(egui::Key::Escape);
             assert_eq!(w.buttons(), [""; 0]);
         }
@@ -836,7 +844,7 @@ fn a_drive_in_use_says_by_whom() {
             w.draw(vec![]);
             at.push(w.tree.nodes.iter().find(|(id, _)| *id == w.tree.focus).and_then(|(_, n)| n.label()).unwrap_or("nothing").to_string());
         }
-        assert_eq!(at, ["Eject again", "End sleep", "Close", "Eject again", "End sleep", "Close"]);
+        assert_eq!(at, ["End sleep", "Eject again", "Close", "End sleep", "Eject again", "Close"]);
         w.click("End", 1);
         assert!(named(&w, "End for good: sleep") && w.says("What is not saved in it is lost") && plays.try_wait().unwrap().is_none());
         w.click("Keep it", 1);
@@ -850,6 +858,49 @@ fn a_drive_in_use_says_by_whom() {
         w.click("Eject again", 1);
         w.until("it can be taken out", |w| w.says("can be removed safely"));
         assert!(!w.says("Still in use"));
+    });
+}
+
+/// Each window over the files is closed by Escape, and nothing is done.
+#[test]
+fn escape_closes_what_opens_over_the_files() {
+    apart("escape_closes_what_opens_over_the_files", |d| {
+        plug(d, "sdb", &["DATA"]);
+        let mut w = Desk::new(d);
+        w.until("the drive is there", |w| w.says("DATA"));
+        let form = || crate::FormatForm { disk: "sdb".into(), fs: 0, label: String::new(), sure: true };
+        type Opens<'a> = (&'a str, &'a dyn Fn(&mut Desk));
+        let opens: [Opens; 5] = [
+            ("Minos settings", &|w| w.app.apply(&w.ctx, vec![Action::OpenSettings])),
+            ("Recent changes", &|w| w.app.apply(&w.ctx, vec![Action::RecentChanges])),
+            ("Properties: ", &|w| w.app.apply(&w.ctx, vec![Action::Properties(0)])),
+            ("Format ", &|w| w.app.format_form = Some(form())),
+            ("Connect Proton Drive", &|w| w.app.proton_form = Some(Default::default())),
+        ];
+        let named = |w: &Desk, title: &str| w.words.iter().any(|(t, ..)| t.starts_with(title));
+        for (title, open) in opens {
+            open(&mut w);
+            w.until(title, |w| named(w, title));
+            w.press(egui::Key::Escape);
+            w.draw(vec![]);
+            assert!(!named(&w, title), "{title} stays");
+        }
+        // a job that came up over one of them and still runs stays, and does not keep the key from it
+        opens[2].1(&mut w);
+        w.until("the first", |w| named(w, "Properties: "));
+        let (tx, rx) = std::sync::mpsc::channel();
+        let (frac, name) = (Default::default(), "memo.wav".into());
+        w.app.scrubs.push(crate::ScrubJob { id: 1, name, frac, pid: 0, rx, result: None, stopped: false });
+        w.until("the job", |w| named(w, "Scrub location sounds"));
+        w.press(egui::Key::Escape);
+        w.draw(vec![]);
+        assert!(!named(&w, "Properties: ") && named(&w, "Scrub location sounds"));
+        tx.send(Err("made up".into())).unwrap();
+        w.until("it ended", |w| w.app.scrubs[0].result.is_some());
+        w.press(egui::Key::Escape);
+        assert!(w.app.scrubs.is_empty());
+        // (the drive is asked about by itself as it comes)
+        assert!(w.calls().iter().all(|c| *c == asked(d, "sdb1")), "{:?}", w.calls());
     });
 }
 
@@ -911,7 +962,7 @@ fn what_was_unlocked_and_not_opened_is_locked_again() {
         answer(d, "dm-7", NOT_KNOWN);
         w.write(SECRET);
         w.click("Open", 1);
-        w.until("the window asks", |w| w.buttons() == ["[Cancel]", "Open anyway"]);
+        w.until("the window asks", |w| w.buttons() == ["Open anyway", "[Cancel]"]);
         assert!(d.join("open-sdb1").exists());
         w.press(egui::Key::Escape);
         w.until("it is locked", |_| !d.join("open-sdb1").exists());
@@ -943,11 +994,11 @@ fn a_yes_in_passing_opens_nothing() {
             assert!(w.app.dev_busy.is_none() && w.says("Open anyway"), "{what}");
             assert_eq!(w.calls(), [asked(d, "sdc1")], "{what}");
         };
-        // the next folder of the list and into it
-        w.press(egui::Key::ArrowRight);
-        assert_eq!(w.buttons(), ["Cancel", "[Open anyway]"]);
+        // the folder before it in the list and into it
+        w.press(egui::Key::ArrowLeft);
+        assert_eq!(w.buttons(), ["[Open anyway]", "Cancel"]);
         w.press(egui::Key::Enter);
-        stays(&w, "Right and Enter at once");
+        stays(&w, "Left and Enter at once");
         w.click("Open anyway", 1);
         stays(&w, "a click at once");
         // the moment begins anew with each of them

@@ -6,7 +6,8 @@
 //! programs on Wayland (`dnd`), which winit lacks, and small shared controls (`widgets`: the on/off switch, and the desktop
 //! layout choice with a picture of each), and a line of text that scrolls when it does not fit (`marquee`, the
 //! player's title), and a window's size at every text size (`winsize`). And the ring around what has the keyboard, with the page
-//! that follows it (`focus`). And what a window is drawn with (`drawing`).
+//! that follows it (`focus`). And what a window is drawn with (`drawing`), and the small windows
+//! inside it (`smallwin`).
 //!
 //! It is also built for Windows, for Icarus: the look, the title bar and the controls, with the built-in settings and egui's own
 //! fonts. The modules that ask the compositor, the system's icons or other programs are the desktop's alone.
@@ -26,6 +27,7 @@ pub mod marquee;
 pub mod privacy_prefs;
 #[cfg(unix)]
 pub mod single;
+pub mod smallwin;
 #[cfg(unix)]
 pub mod sysicon;
 pub mod table;

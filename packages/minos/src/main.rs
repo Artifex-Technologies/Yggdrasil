@@ -99,7 +99,7 @@ use springs::{Opens, Spot};
 use theme::{palette_for, Palette};
 use unlock::UnlockAsk;
 use yggdrasil_ui::sysicon;
-use yggdrasil_ui::{chrome, theme};
+use yggdrasil_ui::{chrome, smallwin, theme};
 
 /// Right-click > Scrub location sounds, running on its own thread (see App::start_scrub): a small window with its progress, then
 /// whether it worked, until closed.
@@ -3582,12 +3582,14 @@ impl App {
     }
 
     /// The scrubs' windows: progress and Stop while one runs, then Done (with Show) or Failed, until closed.
-    fn poll_scrubs(&mut self, ctx: &egui::Context) {
+    /// Returns how high they stand, one on the other.
+    fn poll_scrubs(&mut self, ctx: &egui::Context) -> f32 {
         let red = palette_for(self.st.dark, self.st.accent()).red;
         let mut close = vec![];
         let mut show: Option<PathBuf> = None;
         let mut status: Option<String> = None;
-        for (i, job) in self.scrubs.iter_mut().enumerate() {
+        let mut up = 16.0;
+        for job in &mut self.scrubs {
             if job.result.is_none() {
                 if let Ok(r) = job.rx.try_recv() {
                     // one that was finished just before Stop is saved, and says so
@@ -3600,15 +3602,11 @@ impl App {
                 }
             }
             let mut open = true;
-            egui::Window::new(format!("Scrub location sounds: {}", job.name))
-                .id(egui::Id::unique(("minos-scrub", job.id)))
-                .collapsible(false)
-                .resizable(false)
-                .anchor(Align2::RIGHT_BOTTOM, vec2(-16.0, -16.0 - 120.0 * i as f32))
-                .default_width(380.0)
+            let shown = smallwin::window(egui::Id::unique(("minos-scrub", job.id)), format!("Scrub location sounds: {}", job.name))
+                .width(360.0)
+                .stays(job.result.is_none())
+                .at(Align2::RIGHT_BOTTOM, vec2(-16.0, -up))
                 .show(ctx, |ui| {
-                    yggdrasil_ui::theme::edges(ui);
-                    ui.set_min_width(360.0);
                     match &job.result {
                         None => {
                             let f = job.frac.load(std::sync::atomic::Ordering::Relaxed) as f32 / 1000.0;
@@ -3649,6 +3647,10 @@ impl App {
                         }
                     }
                 });
+            if let Some(s) = shown {
+                up += s.response.rect.height() + 8.0;
+                open &= !s.escaped;
+            }
             if !open {
                 close.push(job.id);
             }
@@ -3668,6 +3670,7 @@ impl App {
                 t.selected.insert(p);
             }
         }
+        up
     }
 
     /// Right-click > Remove hidden info: heimdall-strip writes "name (clean).ext" beside the file (a new name, never over one) on
@@ -3788,14 +3791,14 @@ impl App {
         }
     }
 
-    /// The Remove hidden info windows: Stop while one runs, then what was removed (with Show), nothing found, or Failed.
-    fn poll_strips(&mut self, ctx: &egui::Context) {
+    /// The Remove hidden info windows: Stop while one runs, then what was removed (with Show), nothing found, or Failed. They stand
+    /// on the others, which are `up` high.
+    fn poll_strips(&mut self, ctx: &egui::Context, mut up: f32) {
         let red = palette_for(self.st.dark, self.st.accent()).red;
         let mut close = vec![];
         let mut show: Option<PathBuf> = None;
         let mut status: Option<String> = None;
-        let below = self.scrubs.len();
-        for (i, job) in self.strips.iter_mut().enumerate() {
+        for job in &mut self.strips {
             if job.result.is_none() {
                 if let Ok(r) = job.rx.try_recv() {
                     let r = r.map_err(|e| if job.stopped { "Stopped".into() } else { e });
@@ -3810,15 +3813,11 @@ impl App {
                 }
             }
             let mut open = true;
-            egui::Window::new(format!("Remove hidden info: {}", job.name))
-                .id(egui::Id::unique(("minos-strip", job.id)))
-                .collapsible(false)
-                .resizable(false)
-                .anchor(Align2::RIGHT_BOTTOM, vec2(-16.0, -16.0 - 120.0 * (below + i) as f32))
-                .default_width(380.0)
+            let shown = smallwin::window(egui::Id::unique(("minos-strip", job.id)), format!("Remove hidden info: {}", job.name))
+                .width(360.0)
+                .stays(job.result.is_none())
+                .at(Align2::RIGHT_BOTTOM, vec2(-16.0, -up))
                 .show(ctx, |ui| {
-                    yggdrasil_ui::theme::edges(ui);
-                    ui.set_min_width(360.0);
                     match &job.result {
                         None => {
                             ui.horizontal(|ui| {
@@ -3870,6 +3869,10 @@ impl App {
                         }
                     }
                 });
+            if let Some(s) = shown {
+                up += s.response.rect.height() + 8.0;
+                open &= !s.escaped;
+            }
             if !open {
                 close.push(job.id);
             }
@@ -4155,36 +4158,27 @@ impl App {
             TrashAsk::NoTrash(why, items, _) => ("Delete for good", vec![why.clone(), chosen(items)]),
         };
         let (mut go, mut cancel) = (false, false);
-        egui::Window::new(title)
-            .id(egui::Id::unique("minos-empty-trash"))
-            .collapsible(false)
-            .resizable(false)
-            .anchor(Align2::CENTER_CENTER, vec2(0.0, 0.0))
-            .show(ctx, |ui| {
-                yggdrasil_ui::theme::edges(ui);
-                for l in lines {
-                    ui.label(l);
+        let shown = smallwin::window(egui::Id::unique("minos-empty-trash"), title).show(ctx, |ui| {
+            for l in lines {
+                ui.label(l);
+            }
+            ui.label("This cannot be undone.");
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                if ui.button("Delete for good").clicked() {
+                    go = true;
                 }
-                ui.label("This cannot be undone.");
-                ui.add_space(6.0);
-                ui.horizontal(|ui| {
-                    let no = ui.button("Cancel");
-                    // Enter chooses Cancel unless the other button was moved to
-                    if stop::free(ctx) {
-                        no.request_focus();
-                    }
-                    if no.clicked() {
-                        cancel = true;
-                    }
-                    if ui.button("Delete for good").clicked() {
-                        go = true;
-                    }
-                });
+                let no = ui.button("Cancel");
+                // Enter chooses Cancel unless the other button was moved to
+                if stop::free(ctx) {
+                    no.request_focus();
+                }
+                if no.clicked() {
+                    cancel = true;
+                }
             });
-        if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
-            cancel = true;
-        }
-        if cancel {
+        });
+        if cancel || shown.is_some_and(|s| s.escaped) {
             self.trash_ask = None;
         }
         if go {
@@ -4222,8 +4216,7 @@ impl App {
             return;
         };
         let (mut go, mut cancel) = (false, false);
-        egui::Window::new(format!("Format {}", d.display_name())).id(egui::Id::unique("minos-format")).collapsible(false).resizable(false).anchor(Align2::CENTER_CENTER, vec2(0.0, 0.0)).show(ctx, |ui| {
-            yggdrasil_ui::theme::edges(ui);
+        let shown = smallwin::window(egui::Id::unique("minos-format"), format!("Format {}", d.display_name())).show(ctx, |ui| {
             ui.label(format!("{}{} ({})", if d.model.is_empty() { String::new() } else { format!("{} ", d.model) }, listing::human_size(d.size), d.name));
             ui.add_space(6.0);
             ui.label("File system");
@@ -4243,6 +4236,7 @@ impl App {
             ui.add_space(6.0);
             ui.label(RichText::new(format!("The whole drive is erased and made one {} partition again, its full size, even if an ISO or other partitions were put on it.", listing::human_size(d.size))).small());
             ui.checkbox(&mut f.sure, format!("Erase everything on {}", d.display_name()));
+            ui.add_space(8.0);
             ui.horizontal(|ui| {
                 if ui.add_enabled(f.sure, egui::Button::new("Format")).clicked() {
                     go = true;
@@ -4252,7 +4246,7 @@ impl App {
                 }
             });
         });
-        if cancel {
+        if cancel || shown.is_some_and(|s| s.escaped) {
             self.format_form = None;
         }
         if go && !self.still_opening(&d) {
@@ -6117,7 +6111,16 @@ impl eframe::App for App {
             || self.wait_list.is_some()
             || self.unlock_ask.is_some()
             || self.trash_ask.is_some()
-            || self.finder.is_some();
+            || self.finder.is_some()
+            || self.format_form.is_some()
+            || self.props.is_some()
+            || self.settings_win.is_some()
+            || self.proton_form.is_some()
+            || self.renames.is_some()
+            || self.tag_ask.is_some()
+            || self.recent
+            || self.refusals.current().is_some()
+            || self.transfers.asks();
         if let Some(pk) = self.picker.as_mut() {
             let t = &self.panes[focus].tabs[self.panes[focus].active];
             let cur = t.dir();
@@ -6335,17 +6338,20 @@ impl eframe::App for App {
         }
         if let Some(f) = &mut self.proton_form {
             let busy = self.proton_busy;
-            egui::Window::new("Connect Proton Drive").collapsible(false).show(&ctx, |ui| {
-                yggdrasil_ui::theme::edges(ui);
+            let window = smallwin::window(egui::Id::unique("minos-proton"), "Connect Proton Drive").stays(busy);
+            let shown = window.show(&ctx, |ui| {
                 ui.label("Proton email or username");
-                ui.text_edit_singleline(&mut f[0]);
+                ui.add(egui::TextEdit::singleline(&mut f[0]).desired_width(f32::INFINITY));
+                ui.add_space(4.0);
                 ui.label("Password");
-                yggdrasil_ui::widgets::password(ui, egui::TextEdit::singleline(&mut f[1]));
+                yggdrasil_ui::widgets::password(ui, egui::TextEdit::singleline(&mut f[1]).desired_width(f32::INFINITY));
+                ui.add_space(4.0);
                 ui.label("Two-factor code (if you use one; it lasts about 30 seconds)");
-                ui.text_edit_singleline(&mut f[3]);
+                ui.add(egui::TextEdit::singleline(&mut f[3]).desired_width(f32::INFINITY));
                 ui.label(
                     RichText::new("Kept, scrambled, in rclone's own config, which only you can read; never on a command line.").small(),
                 );
+                ui.add_space(8.0);
                 ui.horizontal(|ui| {
                     if ui
                         .add_enabled(
@@ -6361,6 +6367,7 @@ impl eframe::App for App {
                     }
                 });
             });
+            proton_cancel |= shown.is_some_and(|s| s.escaped);
         }
         if proton_go {
             if let Some(f) = self.proton_form.clone() {
@@ -6378,8 +6385,8 @@ impl eframe::App for App {
 
         self.poll_transfer(&ctx);
         self.poll_refusals(&ctx);
-        self.poll_scrubs(&ctx);
-        self.poll_strips(&ctx);
+        let up = self.poll_scrubs(&ctx);
+        self.poll_strips(&ctx, up);
         self.poll_compress();
         self.drawer_target(&ctx, &pal);
         let spots = springs::take_spots(&ctx);

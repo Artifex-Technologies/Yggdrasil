@@ -10,6 +10,7 @@ use minos_core::fileops::reason;
 use minos_core::listing::Entry;
 use minos_core::tagged::{self, Query, Reader};
 use yggdrasil_tags::{Colour, Registry};
+use yggdrasil_ui::smallwin;
 
 use crate::theme::Palette;
 use crate::{let_go_on, menu, rgb, Action, App, DragPaths};
@@ -81,74 +82,66 @@ enum Answer {
 
 impl TagAsk {
     fn show(&mut self, ctx: &egui::Context, pal: &Palette, known: &Registry) -> Option<Answer> {
-        let mut answer = ctx.input(|i| i.key_pressed(egui::Key::Escape)).then_some(Answer::Cancel);
+        let mut answer = None;
         let title = match self {
             TagAsk::Edit { of: None, .. } => "New tag".into(),
             TagAsk::Edit { of: Some(tag), .. } => format!("Tag: {tag}"),
             TagAsk::Delete(tag) => format!("Delete the tag \"{tag}\"?"),
         };
-        egui::Window::new(title)
-            .id(egui::Id::unique("minos-tag"))
-            .collapsible(false)
-            .resizable(false)
-            .anchor(Align2::CENTER_CENTER, vec2(0.0, 0.0))
-            .show(ctx, |ui| {
-                yggdrasil_ui::theme::edges(ui);
-                ui.set_width(330.0);
-                let (yes, ready) = match self {
-                    TagAsk::Delete(_) => {
-                        ui.label("It is taken off the files in your home folder that have it. The files stay.");
-                        ("Delete", true)
+        let shown = smallwin::window(egui::Id::unique("minos-tag"), title).width(330.0).show(ctx, |ui| {
+            let (yes, ready) = match self {
+                TagAsk::Delete(_) => {
+                    ui.label("It is taken off the files in your home folder that have it. The files stay.");
+                    ("Delete", true)
+                }
+                TagAsk::Edit { of, files, name, color, fresh } => {
+                    let label = ui.label("Name");
+                    let field = ui.add(egui::TextEdit::singleline(name).desired_width(f32::INFINITY)).labelled_by(label.id);
+                    if std::mem::take(fresh) {
+                        field.request_focus();
                     }
-                    TagAsk::Edit { of, files, name, color, fresh } => {
-                        let label = ui.label("Name");
-                        let field = ui.add(egui::TextEdit::singleline(name).desired_width(f32::INFINITY)).labelled_by(label.id);
-                        if std::mem::take(fresh) {
-                            field.request_focus();
-                        }
-                        ui.add_space(8.0);
-                        ui.label("Color");
-                        ui.horizontal(|ui| {
-                            ui.spacing_mut().item_spacing.x = 6.0;
-                            for c in std::iter::once(None).chain(Colour::ALL.map(Some)) {
-                                if swatch(ui, pal, c, *color == c) {
-                                    *color = c;
-                                }
+                    ui.add_space(8.0);
+                    ui.label("Color");
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 6.0;
+                        for c in std::iter::once(None).chain(Colour::ALL.map(Some)) {
+                            if swatch(ui, pal, c, *color == c) {
+                                *color = c;
                             }
-                        });
-                        let clean = yggdrasil_tags::clean(name);
-                        let same = |a: &str, b: &str| a.to_lowercase() == b.to_lowercase();
-                        let there =
-                            clean.as_deref().and_then(|n| known.find(n)).filter(|t| !of.as_deref().is_some_and(|of| same(of, &t.name)));
-                        let said = match (there, &of) {
-                            (Some(_), Some(_)) => "There is such a tag: the two become one",
-                            // the names on a file are kept with one between them
-                            _ if name.contains(',') => "The comma is left out",
-                            _ => "",
-                        };
-                        ui.add_space(4.0);
-                        ui.label(RichText::new(said).color(pal.dim));
-                        (if of.is_none() && !files.is_empty() { "Add" } else { "Save" }, clean.is_some())
-                    }
-                };
-                ui.add_space(8.0);
-                ui.horizontal(|ui| {
-                    if ui.button("Cancel").clicked() {
-                        answer = Some(Answer::Cancel);
-                    }
-                    // in the name Enter is for the button, as it is where nothing has the keyboard
-                    let typing = ctx.memory(|m| m.focused()).is_none() || ctx.text_edit_focused();
-                    let enter = ui.input(|i| i.key_pressed(egui::Key::Enter)) && typing;
-                    if ui.add_enabled(ready, egui::Button::new(yes)).clicked() || (enter && ready) {
-                        answer = Some(Answer::Yes);
-                    }
-                    // Enter took the keyboard out of the name
-                    if let (true, false, TagAsk::Edit { fresh, .. }) = (enter, ready, &mut *self) {
-                        *fresh = true;
-                    }
-                });
+                        }
+                    });
+                    let clean = yggdrasil_tags::clean(name);
+                    let same = |a: &str, b: &str| a.to_lowercase() == b.to_lowercase();
+                    let there = clean.as_deref().and_then(|n| known.find(n)).filter(|t| !of.as_deref().is_some_and(|of| same(of, &t.name)));
+                    let said = match (there, &of) {
+                        (Some(_), Some(_)) => "There is such a tag: the two become one",
+                        // the names on a file are kept with one between them
+                        _ if name.contains(',') => "The comma is left out",
+                        _ => "",
+                    };
+                    ui.add_space(4.0);
+                    ui.label(RichText::new(said).color(pal.dim));
+                    (if of.is_none() && !files.is_empty() { "Add" } else { "Save" }, clean.is_some())
+                }
+            };
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                // in the name Enter is for the button, as it is where nothing has the keyboard
+                let typing = ctx.memory(|m| m.focused()).is_none() || ctx.text_edit_focused();
+                let enter = ui.input(|i| i.key_pressed(egui::Key::Enter)) && typing;
+                if ui.add_enabled(ready, egui::Button::new(yes)).clicked() || (enter && ready) {
+                    answer = Some(Answer::Yes);
+                }
+                if ui.button("Cancel").clicked() {
+                    answer = Some(Answer::Cancel);
+                }
+                // Enter took the keyboard out of the name
+                if let (true, false, TagAsk::Edit { fresh, .. }) = (enter, ready, &mut *self) {
+                    *fresh = true;
+                }
             });
-        answer
+        });
+        answer.or(shown.is_some_and(|s| s.escaped).then_some(Answer::Cancel))
     }
 }
 

@@ -26,6 +26,7 @@ use minos_core::notes;
 use minos_core::places;
 use minos_core::queue::{Phase, Queue, Slot};
 use minos_core::undo::{Pair, Side, Step};
+use yggdrasil_ui::smallwin;
 use yggdrasil_ui::theme::Palette;
 
 use crate::icons::{self, Icon};
@@ -587,6 +588,11 @@ impl Transfers {
     #[cfg(test)]
     pub fn idle(&self) -> bool {
         !self.q.busy()
+    }
+
+    /// One of them waits for an answer.
+    pub fn asks(&self) -> bool {
+        self.q.running().any(|s| s.job.ask.is_some())
     }
 
     /// The title of each that has not ended.
@@ -1282,36 +1288,32 @@ fn ask_dialog(ctx: &egui::Context, job: &mut Job) {
     let name = there.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     let folder = there.parent().map(|p| p.display().to_string()).unwrap_or_default();
     let mut all = job.all;
-    egui::Window::new("File already exists").collapsible(false).resizable(false).anchor(Align2::CENTER_CENTER, vec2(0.0, 0.0)).show(
-        ctx,
-        |ui| {
-            yggdrasil_ui::theme::edges(ui);
-            ui.label(RichText::new(&name).strong());
-            ui.label(format!("is already in {folder}"));
-            ui.add_space(6.0);
-            ui.label(format!("Already there:  {}", info(already)));
-            ui.label(format!("Coming in:  {}", info(coming)));
-            ui.add_space(6.0);
-            ui.checkbox(&mut all, "Do this for all remaining files that already exist");
-            ui.add_space(4.0);
-            ui.horizontal(|ui| {
-                if ui.button("Replace").on_hover_text("The one that is there now cannot be brought back").clicked() {
-                    answer = Some(Some(fileops::Decision::Replace));
-                }
-                if ui.button("Skip").clicked() {
-                    answer = Some(Some(fileops::Decision::Skip));
-                }
-                if ui.button("Keep both").clicked() {
-                    answer = Some(Some(fileops::Decision::KeepBoth));
-                }
-                if ui.button("Stop").clicked() {
-                    answer = Some(None);
-                }
-            });
-        },
-    );
+    let shown = smallwin::window(egui::Id::unique("minos-exists"), "File already exists").show(ctx, |ui| {
+        ui.label(RichText::new(&name).strong());
+        ui.label(format!("is already in {folder}"));
+        ui.add_space(6.0);
+        ui.label(format!("Already there:  {}", info(already)));
+        ui.label(format!("Coming in:  {}", info(coming)));
+        ui.add_space(6.0);
+        ui.checkbox(&mut all, "Do this for all remaining files that already exist");
+        ui.add_space(8.0);
+        ui.horizontal(|ui| {
+            if ui.button("Replace").on_hover_text("The one that is there now cannot be brought back").clicked() {
+                answer = Some(Some(fileops::Decision::Replace));
+            }
+            if ui.button("Skip").clicked() {
+                answer = Some(Some(fileops::Decision::Skip));
+            }
+            if ui.button("Keep both").clicked() {
+                answer = Some(Some(fileops::Decision::KeepBoth));
+            }
+            if ui.button("Stop").clicked() {
+                answer = Some(None);
+            }
+        });
+    });
     job.all = all;
-    if let Some(ans) = answer {
+    if let Some(ans) = answer.or(shown.is_some_and(|s| s.escaped).then_some(None)) {
         if let Some(q) = job.ask.take() {
             let _ = q.reply.send(ans);
         }

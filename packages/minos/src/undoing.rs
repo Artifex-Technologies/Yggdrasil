@@ -1,11 +1,12 @@
 //! Ctrl+Z and Ctrl+Shift+Z in the window, the two entries in the menus, and the list of recent changes. What a step is and how it is
 //! kept for all windows: undo.rs.
 
-use eframe::egui::{self, vec2, Align, Layout, RichText};
+use eframe::egui::{self, Align, Layout, RichText};
 use minos_core::names::{self, Renamed};
 use minos_core::undo::{self, Deed, Pair, Side, Step, Way};
 use minos_core::{fileops, trash};
 use std::time::{Duration, UNIX_EPOCH};
+use yggdrasil_ui::smallwin;
 
 use crate::transfers::Going;
 use crate::{Action, App, State};
@@ -159,58 +160,50 @@ impl App {
         }
         let [last, again] = [Side::Undo, Side::Redo].map(|side| undo::next(&self.steps, side));
         let mut open = true;
-        egui::Window::new("Recent changes")
-            .collapsible(false)
-            .resizable(true)
-            .default_size(vec2(520.0, 320.0))
-            .pivot(egui::Align2::CENTER_CENTER)
-            .default_pos(ctx.content_rect().center())
-            .open(&mut open)
-            .show(ctx, |ui| {
-                yggdrasil_ui::theme::edges(ui);
+        smallwin::window(egui::Id::unique("minos-recent"), "Recent changes").width(520.0).resizable(280.0).open(&mut open).show(
+            ctx,
+            |ui| {
                 if self.steps.is_empty() {
                     ui.label("Nothing was moved, renamed, copied or deleted since you signed in.");
                 }
-                egui::ScrollArea::vertical().auto_shrink([false, true]).show(ui, |ui| {
-                    for (i, s) in self.steps.iter().enumerate().rev() {
-                        ui.horizontal(|ui| {
-                            ui.label(RichText::new(minos_core::fmt::local(UNIX_EPOCH + Duration::from_secs(s.at))).weak());
-                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                let button = if Some(i) == last {
-                                    Some(("Undo", "Ctrl+Z", Side::Undo))
-                                } else {
-                                    (Some(i) == again).then_some(("Redo", "Ctrl+Shift+Z", Side::Redo))
-                                };
-                                match (&s.way, button) {
-                                    (Way::Never(why), _) => {
-                                        ui.label(RichText::new("cannot be undone").weak()).on_hover_text(why);
-                                    }
-                                    (_, Some((word, keys, side))) => {
-                                        if ui.button(word).on_hover_text(keys).clicked() {
-                                            actions.push(Action::Step(side));
-                                        }
-                                    }
-                                    _ => {}
+                for (i, s) in self.steps.iter().enumerate().rev() {
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new(minos_core::fmt::local(UNIX_EPOCH + Duration::from_secs(s.at))).weak());
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            let button = if Some(i) == last {
+                                Some(("Undo", "Ctrl+Z", Side::Undo))
+                            } else {
+                                (Some(i) == again).then_some(("Redo", "Ctrl+Shift+Z", Side::Redo))
+                            };
+                            match (&s.way, button) {
+                                (Way::Never(why), _) => {
+                                    ui.label(RichText::new("cannot be undone").weak()).on_hover_text(why);
                                 }
-                                if button.is_some()
-                                    && ui.button("Forget").on_hover_text("Take it off this list; the files stay as they are").clicked()
-                                {
-                                    actions.push(Action::Forget(s.id));
-                                }
-                                ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                                    let what = RichText::new(&s.what);
-                                    let what = if s.undone { what.weak().strikethrough() } else { what };
-                                    let shown = ui.add(egui::Label::new(what).truncate());
-                                    if s.undone {
-                                        shown.on_hover_text("Undone");
+                                (_, Some((word, keys, side))) => {
+                                    if ui.button(word).on_hover_text(keys).clicked() {
+                                        actions.push(Action::Step(side));
                                     }
-                                });
+                                }
+                                _ => {}
+                            }
+                            if button.is_some()
+                                && ui.button("Forget").on_hover_text("Take it off this list; the files stay as they are").clicked()
+                            {
+                                actions.push(Action::Forget(s.id));
+                            }
+                            ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                                let what = RichText::new(&s.what);
+                                let what = if s.undone { what.weak().strikethrough() } else { what };
+                                let shown = ui.add(egui::Label::new(what).truncate());
+                                if s.undone {
+                                    shown.on_hover_text("Undone");
+                                }
                             });
                         });
-                    }
-                    yggdrasil_ui::focus::follow(ui);
-                });
-            });
+                    });
+                }
+            },
+        );
         self.recent = open;
     }
 }

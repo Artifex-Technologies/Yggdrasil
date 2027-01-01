@@ -2920,7 +2920,7 @@ impl App {
             ui.label(RichText::new("Desktop: Yggdrasil").size(13.0).color(pal.dim));
         });
         if self.dev_prompt {
-            ui::dialog("Turn on Developer options?").width(400.0).show(ctx, |ui| {
+            let escaped = ui::dialog("Turn on Developer options?").width(400.0).show(ctx, |ui| {
                 ui.label("They add more technical settings: per-mode CPU and graphics limits under Power, and choosing which kind of connection an app may use under Apps. Nothing changes until you use them.");
                 ui.add_space(8.0);
                 ui.horizontal(|ui| {
@@ -2935,6 +2935,7 @@ impl App {
                     }
                 });
             });
+            self.dev_prompt &= !escaped;
         }
         if developer {
             ui::group(ui, pal, None, |ui| {
@@ -4597,7 +4598,7 @@ impl App {
         if let Some(backup) = self.unlock_confirm.clone() {
             let hold = p.limits.as_ref().and_then(|l| l.gpu.as_ref()).map(|g| g.default).unwrap_or(0);
             let mut arm = false;
-            ui::dialog("Add the graphics card unlock to the boot menu?").width(460.0).show(ctx, |ui| {
+            let escaped = ui::dialog("Add the graphics card unlock to the boot menu?").width(460.0).show(ctx, |ui| {
                 ui.label("A one-try entry is added to the boot menu. Pick it at a restart: early in that start, before the graphics driver, a small module (turing-unlock) changes one setting inside the graphics card. Any other choice in the menu starts normally, and the entry goes away after its one try.");
                 ui.add_space(6.0);
                 for line in [
@@ -4623,6 +4624,9 @@ impl App {
                     }
                 });
             });
+            if escaped {
+                self.unlock_confirm = None;
+            }
             if arm {
                 self.unlock_confirm = None;
                 self.change(ctx, || sys::act("pkexec", &["/usr/lib/yggdrasil/gpuunlock", "arm"]));
@@ -5896,7 +5900,7 @@ impl App {
             let mut keep = true;
             let mut go = false;
             let mut home = delete_home;
-            ui::dialog(format!("Remove {login}?")).width(380.0).show(ctx, |ui| {
+            let escaped = ui::dialog(format!("Remove {login}?")).width(380.0).show(ctx, |ui| {
                 ui.label("They will no longer be able to log in. This cannot be undone.");
                 ui.add_space(6.0);
                 ui.checkbox(&mut home, "Also delete their files (home folder)");
@@ -5911,15 +5915,15 @@ impl App {
                 );
                 ui.add_space(10.0);
                 ui.horizontal(|ui| {
-                    if ui.button("Cancel").clicked() {
-                        keep = false;
-                    }
                     if ui.button(if home { "Remove and delete files" } else { "Remove account" }).clicked() {
                         go = true;
                     }
+                    if ui.button("Cancel").clicked() {
+                        keep = false;
+                    }
                 });
             });
-            self.acct_remove = if keep && !go { Some((login.clone(), home)) } else { None };
+            self.acct_remove = if keep && !go && !escaped { Some((login.clone(), home)) } else { None };
             if go {
                 self.acct_busy = true;
                 let (tx, ctx2) = (self.tx.clone(), ctx.clone());

@@ -481,7 +481,7 @@ impl PropsDlg {
             (self.facts, self.coming) = (Some(f), None);
         }
         let mut open = true;
-        let mut close = ctx.input(|i| i.key_pressed(egui::Key::Escape));
+        let mut close = false;
         let title = match (&self.facts, self.paths.len()) {
             (_, n) if n > 1 => format!("{n} items"),
             (Some(Ok(f)), _) => f.name.clone(),
@@ -489,71 +489,55 @@ impl PropsDlg {
         };
         let size = self.size_line();
         let contains = self.contains_line();
-        egui::Window::new(format!("Properties: {title}"))
-            .id(egui::Id::unique("minos-properties"))
-            .open(&mut open)
-            .collapsible(false)
-            .resizable(false)
-            .anchor(Align2::CENTER_CENTER, vec2(0.0, 0.0))
-            .show(ctx, |ui| {
-                yggdrasil_ui::theme::edges(ui);
-                let row = |ui: &mut egui::Ui, k: &str, v: String| {
-                    ui.label(RichText::new(k).color(pal.dim));
-                    ui.add(egui::Label::new(v).wrap());
-                    ui.end_row();
-                };
-                egui::Grid::new("minos-properties-grid").num_columns(2).spacing([16.0, 8.0]).max_col_width(420.0).show(
-                    ui,
-                    |ui| match &self.facts {
-                        Some(Err(e)) => row(ui, "Error", e.clone()),
-                        Some(Ok(f)) if self.paths.len() == 1 => {
-                            row(ui, "Name", f.name.clone());
-                            row(ui, "Type", f.kind.clone());
-                            let size = match (self.stalls, f.is_dir) {
-                                (true, true) => "Not counted: it is on a network or cloud drive".into(),
-                                (true, false) => bytes_line(f.size),
-                                (false, _) => size,
-                            };
-                            row(ui, "Size", size);
-                            if f.is_dir && !self.stalls {
-                                row(ui, "Contains", contains);
-                            }
-                            row(ui, "Location", self.location.clone());
-                            row(
-                                ui,
-                                "Created",
-                                f.created.map(minos_core::fmt::local).unwrap_or_else(|| "Not recorded by this drive".into()),
-                            );
-                            row(ui, "Modified", f.modified.map(minos_core::fmt::local).unwrap_or_default());
-                            if !f.tags.is_empty() {
-                                let why = if f.listed { "\nKept by Minos: this drive cannot hold tags" } else { "" };
-                                row(ui, "Tags", format!("{}{why}", f.tags.join(", ")));
-                            }
-                            row(ui, "Permissions", format!("{}\n{}", f.mode, f.access));
-                            row(ui, "Owner", f.owner.clone());
-                        }
-                        None if self.paths.len() == 1 => {
-                            row(ui, "Location", self.location.clone());
-                            row(ui, "", "Waiting for the drive to answer...".into());
-                        }
-                        _ => {
-                            row(ui, "Items", format!("{} selected", self.paths.len()));
-                            let size = if self.stalls { "Not counted: they are on a network or cloud drive".into() } else { size };
-                            row(ui, "Size", size);
-                            if !self.stalls {
-                                row(ui, "Contains", contains);
-                            }
-                            row(ui, "Location", self.location.clone());
-                        }
-                    },
-                );
-                ui.add_space(8.0);
-                ui.allocate_ui_with_layout(vec2(ui.available_width(), 28.0), Layout::right_to_left(Align::Center), |ui| {
-                    if ui.button("Close").clicked() {
-                        close = true;
+        smallwin::window(egui::Id::unique("minos-properties"), format!("Properties: {title}")).open(&mut open).show(ctx, |ui| {
+            let row = |ui: &mut egui::Ui, k: &str, v: String| {
+                ui.label(RichText::new(k).color(pal.dim));
+                ui.add(egui::Label::new(v).wrap());
+                ui.end_row();
+            };
+            egui::Grid::new("minos-properties-grid").num_columns(2).spacing([16.0, 8.0]).show(ui, |ui| match &self.facts {
+                Some(Err(e)) => row(ui, "Error", e.clone()),
+                Some(Ok(f)) if self.paths.len() == 1 => {
+                    row(ui, "Name", f.name.clone());
+                    row(ui, "Type", f.kind.clone());
+                    let size = match (self.stalls, f.is_dir) {
+                        (true, true) => "Not counted: it is on a network or cloud drive".into(),
+                        (true, false) => bytes_line(f.size),
+                        (false, _) => size,
+                    };
+                    row(ui, "Size", size);
+                    if f.is_dir && !self.stalls {
+                        row(ui, "Contains", contains);
                     }
-                });
+                    row(ui, "Location", self.location.clone());
+                    row(ui, "Created", f.created.map(minos_core::fmt::local).unwrap_or_else(|| "Not recorded by this drive".into()));
+                    row(ui, "Modified", f.modified.map(minos_core::fmt::local).unwrap_or_default());
+                    if !f.tags.is_empty() {
+                        let why = if f.listed { "\nKept by Minos: this drive cannot hold tags" } else { "" };
+                        row(ui, "Tags", format!("{}{why}", f.tags.join(", ")));
+                    }
+                    row(ui, "Permissions", format!("{}\n{}", f.mode, f.access));
+                    row(ui, "Owner", f.owner.clone());
+                }
+                None if self.paths.len() == 1 => {
+                    row(ui, "Location", self.location.clone());
+                    row(ui, "", "Waiting for the drive to answer...".into());
+                }
+                _ => {
+                    row(ui, "Items", format!("{} selected", self.paths.len()));
+                    let size = if self.stalls { "Not counted: they are on a network or cloud drive".into() } else { size };
+                    row(ui, "Size", size);
+                    if !self.stalls {
+                        row(ui, "Contains", contains);
+                    }
+                    row(ui, "Location", self.location.clone());
+                }
             });
+            ui.add_space(8.0);
+            if ui.button("Close").clicked() {
+                close = true;
+            }
+        });
         open && !close
     }
 }

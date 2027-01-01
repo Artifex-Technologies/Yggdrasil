@@ -138,7 +138,7 @@ impl State {
             ask.take(h);
         }
         let (mut close, mut new) = (false, None);
-        ui::dialog("Change a key").width(420.0).show(ctx, |ui| {
+        let escaped = ui::dialog("Change a key").width(420.0).show(ctx, |ui| {
             let listens = ask.listens;
             let shown = |which: Which, key: Option<u32>, none: &str| match key {
                 _ if listens == Some(which) => "Press the key".to_string(),
@@ -186,6 +186,8 @@ impl State {
                 close = ui::quiet(ui, pal, "Cancel").clicked();
             });
         });
+        // (while it listens Escape is a key as any other)
+        close |= escaped && ask.listens.is_none();
         if !close && new.is_none() {
             self.ask = Some(ask);
         }
