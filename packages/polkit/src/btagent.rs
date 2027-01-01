@@ -4,6 +4,7 @@
 
 use std::sync::Arc;
 
+use zbus::blocking::connection::Builder;
 use zbus::blocking::Connection;
 use zbus::zvariant::{ObjectPath, OwnedObjectPath};
 
@@ -32,17 +33,26 @@ pub fn valid_pin(s: &str) -> bool {
     (1..=16).contains(&s.chars().count()) && s.chars().all(|c| c.is_ascii_alphanumeric())
 }
 
+/// What BlueZ waits for an answer to, one at a time, and a code it only has shown.
+const ASKED: &str = "asked";
+const SHOWN: &str = "shown";
+
 struct BtAgent(Arc<Service>);
 
 impl BtAgent {
     /// Only BlueZ may ask.
-    fn question(&self, hdr: &zbus::message::Header<'_>) -> Result<Question, BtError> {
-        self.0.question(hdr).ok_or_else(|| BtError::Rejected("only BlueZ may ask".into()))
+    fn question(&self, hdr: &zbus::message::Header<'_>, kind: &str) -> Result<Question, BtError> {
+        self.0.question(hdr, kind).ok_or_else(not_bluez)
     }
+}
+
+fn not_bluez() -> BtError {
+    BtError::Rejected("only BlueZ may ask".into())
 }
 
 #[zbus::interface(name = "org.bluez.Agent1")]
 impl BtAgent {
+    /// BlueZ unregisters this agent; what it still asked it has taken back before.
     fn release(&self) {}
 
     async fn request_pin_code(
@@ -51,7 +61,7 @@ impl BtAgent {
         #[zbus(header)] hdr: zbus::message::Header<'_>,
         #[zbus(connection)] conn: &zbus::Connection,
     ) -> Result<String, BtError> {
-        let question = self.question(&hdr)?;
+        let question = self.question(&hdr, ASKED)?;
         let name = device_name(conn, &device).await;
         let pin = blocking::unblock(move || {
             ask_text(
@@ -72,7 +82,7 @@ impl BtAgent {
         #[zbus(header)] hdr: zbus::message::Header<'_>,
         #[zbus(connection)] conn: &zbus::Connection,
     ) -> Result<(), BtError> {
-        let question = self.question(&hdr)?;
+        let question = self.question(&hdr, ASKED)?;
         let name = device_name(conn, &device).await;
         blocking::unblock(move || show(&question, &format!("Pairing with “{name}”"), &format!("Type {pincode} on “{name}”, then Enter.")))
             .await;
@@ -85,7 +95,7 @@ impl BtAgent {
         #[zbus(header)] hdr: zbus::message::Header<'_>,
         #[zbus(connection)] conn: &zbus::Connection,
     ) -> Result<u32, BtError> {
-        let question = self.question(&hdr)?;
+        let question = self.question(&hdr, ASKED)?;
         let name = device_name(conn, &device).await;
         let t = blocking::unblock(move || {
             ask_text(&question, &format!("Pairing with “{name}”"), "Type the six-digit code shown on the device.", "Code")
@@ -102,7 +112,7 @@ impl BtAgent {
         #[zbus(header)] hdr: zbus::message::Header<'_>,
         #[zbus(connection)] conn: &zbus::Connection,
     ) -> Result<(), BtError> {
-        let question = self.question(&hdr)?;
+        let question = self.question(&hdr, SHOWN)?;
         // called again for every key typed on the device; the box is shown once
         if entered == 0 {
             let name = device_name(conn, &device).await;
@@ -120,7 +130,7 @@ impl BtAgent {
         #[zbus(header)] hdr: zbus::message::Header<'_>,
         #[zbus(connection)] conn: &zbus::Connection,
     ) -> Result<(), BtError> {
-        let question = self.question(&hdr)?;
+        let question = self.question(&hdr, ASKED)?;
         let name = device_name(conn, &device).await;
         let code = passkey_text(passkey);
         let yes = blocking::unblock(move || {
@@ -140,7 +150,7 @@ impl BtAgent {
         #[zbus(header)] hdr: zbus::message::Header<'_>,
         #[zbus(connection)] conn: &zbus::Connection,
     ) -> Result<(), BtError> {
-        let question = self.question(&hdr)?;
+        let question = self.question(&hdr, ASKED)?;
         let name = device_name(conn, &device).await;
         let yes = blocking::unblock(move || {
             confirm(&question, &format!("Pair with “{name}”?"), &format!("“{name}” wants to pair with this computer."), "Pair")
@@ -160,7 +170,7 @@ impl BtAgent {
         #[zbus(header)] hdr: zbus::message::Header<'_>,
         #[zbus(connection)] conn: &zbus::Connection,
     ) -> Result<(), BtError> {
-        let question = self.question(&hdr)?;
+        let question = self.question(&hdr, ASKED)?;
         // a device you paired (or marked trusted) may use its services; anything else is asked about
         if device_flag(conn, &device, "Paired").await || device_flag(conn, &device, "Trusted").await {
             return Ok(());
@@ -182,8 +192,13 @@ impl BtAgent {
         }
     }
 
-    fn cancel(&self) {
-        self.0.cancel();
+    /// BlueZ does not say which question it means: the one it waits for. Its manual has this for the code of DisplayPasskey too, so
+    /// without such a question it is for that.
+    fn cancel(&self, #[zbus(header)] hdr: zbus::message::Header<'_>) -> Result<(), BtError> {
+        if self.0.cancel(&hdr, ASKED).ok_or_else(not_bluez)? == 0 {
+            self.0.cancel(&hdr, SHOWN);
+        }
+        Ok(())
     }
 }
 
@@ -230,8 +245,8 @@ fn show(question: &Question, title: &str, text: &str) {
     b.close();
 }
 
-/// Exports the agent on the system bus, as the one BlueZ asks first.
-pub fn service(conn: &Connection) -> zbus::Result<Arc<Service>> {
+/// Puts the agent on this connection, as the one BlueZ asks first.
+pub fn service(bus: Builder<'static>) -> zbus::Result<(Builder<'static>, Arc<Service>)> {
     let sign_up = |conn: &Connection, bluez: &str| {
         let (manager, path) = (Some("org.bluez.AgentManager1"), ObjectPath::try_from(OBJECT_PATH)?);
         conn.call_method(Some(bluez), "/org/bluez", manager, "RegisterAgent", &(&path, "KeyboardDisplay"))?;
@@ -239,8 +254,7 @@ pub fn service(conn: &Connection) -> zbus::Result<Arc<Service>> {
         Ok(true)
     };
     let bluez = Service::new(BLUEZ, "Bluetooth pairing agent", Box::new(sign_up));
-    conn.object_server().at(OBJECT_PATH, BtAgent(bluez.clone()))?;
-    Ok(bluez)
+    Ok((bus.serve_at(OBJECT_PATH, BtAgent(bluez.clone()))?, bluez))
 }
 
 #[cfg(test)]
