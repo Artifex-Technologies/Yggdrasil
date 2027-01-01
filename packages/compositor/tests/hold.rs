@@ -22,6 +22,15 @@ use common::*;
 const UPDATE: &str =
     r#""shutdown:sleep:handle-lid-switch" "Software update" "Programs are being installed, updated or removed." "block" 0 4711"#;
 
+/// The rest of the stand-in for `busctl`: the user manager, which writes down the process that it takes out of its unit (after that
+/// the update ends, when a test left `ends_then`), and what logind does with the computer's power button.
+const MANAGERS: &str = r#"case "$*" in
+--user*" StartTransientUnit "*" PIDs au 1 "*) echo "${14}" >> "$d/moved"
+    [ -e "$d/ends_then" ] && echo 'a(ssssuu) 0' > "$d/holds"; exit 0 ;;
+*" HandlePowerKey") exec /usr/bin/cat "$d/button" ;;
+esac
+"#;
+
 /// A session with one window, whose program closes when it is asked to, and the made-up system around yggdrasil-logout.
 struct World {
     comp: Compositor,
@@ -58,7 +67,7 @@ impl World {
         w.stand_in(
             "busctl",
             &format!(
-                "#!/bin/sh\nd='{}'\necho >> \"$d/asked\"\n[ -e \"$d/slow\" ] && exec /usr/bin/sleep 60\nexec /usr/bin/cat \"$d/holds\"\n",
+                "#!/bin/sh\nd='{}'\n{MANAGERS}echo >> \"$d/asked\"\n[ -e \"$d/slow\" ] && exec /usr/bin/sleep 60\nexec /usr/bin/cat \"$d/holds\"\n",
                 w.comp.dir.display()
             ),
         );
@@ -1032,6 +1041,135 @@ fn sleep_that_an_update_holds_says_so() {
     assert_eq!(w.read("calls").matches("systemctl suspend\n").count(), 1, "{}", w.read("calls"));
 }
 
+/// What systemd does when the panel's unit ends: the panel and all it started are killed, except what was taken out of the unit.
+fn end_unit(w: &World, p: &mut App) {
+    let moved: Vec<u32> = w.read("moved").lines().map(|l| l.parse().unwrap()).collect();
+    let stat = |e: std::fs::DirEntry| {
+        let pid: u32 = e.file_name().to_str()?.parse().ok()?;
+        let stat = std::fs::read_to_string(e.path().join("stat")).ok()?;
+        Some((pid, stat.rsplit_once(") ")?.1.split(' ').nth(1)?.parse::<u32>().ok()?))
+    };
+    let all: Vec<(u32, u32)> = std::fs::read_dir("/proc").unwrap().flatten().filter_map(stat).collect();
+    let mut unit = vec![p.child.id()];
+    let mut i = 0;
+    while i < unit.len() {
+        let of = unit[i];
+        unit.extend(all.iter().filter(|(pid, parent)| *parent == of && !moved.contains(pid)).map(|(pid, _)| *pid));
+        i += 1;
+    }
+    let _ = Command::new("/usr/bin/kill").arg("-KILL").args(unit.iter().map(u32::to_string)).stderr(Stdio::null()).status();
+    let _ = p.child.wait();
+}
+
+/// Restart chosen in the panel during an update, and the panel started anew while that waits: it goes on waiting, and restarts once.
+/// When the person cancelled it, a new panel brings nothing of it back.
+#[test]
+fn a_restart_goes_on_waiting_when_the_panel_is_started_anew() {
+    for cancelled in [false, true] {
+        let (Some(mut w), Some(panel)) = (World::new(), program("YGGDRASIL_TEST_PANEL")) else { return };
+        let _l = limit(180, "the panel is started anew");
+        // the panel asks busctl for other things too: those reach the test's own bus, or none
+        let (d, list) = (w.comp.dir.display().to_string(), w.path("holds").display().to_string());
+        let others = format!("case \"$*\" in *ListInhibitors) exec /usr/bin/cat '{list}' ;; *) exec /usr/bin/busctl \"$@\" ;; esac");
+        w.stand_in("busctl", &format!("#!/bin/sh\nd='{d}'\n{MANAGERS}{others}\n"));
+        w.stand_in("yggdrasil-logout", &format!("#!/bin/sh\nexec '{}' \"$@\"\n", w.logout.display()));
+        w.holds(&[UPDATE]);
+        let bus = Bus::start(&w.comp.dir);
+        let (path, state, note) = (format!("{}:/usr/bin", w.path("bin").display()), w.path("state.json"), w.path("note.json"));
+        let env = [
+            ("PATH", path.as_str()),
+            ("YGGDRASIL_HOLD_PROGRESS", state.to_str().unwrap()),
+            ("YGGDRASIL_HOLD_NOTE", note.to_str().unwrap()),
+        ];
+        let start = |w: &World| {
+            let mut p = App::start(&w.comp, &panel, Some(&bus), &env);
+            wait_for(&w.comp, &mut p, 60, "the bar", |c| c.layers().iter().any(|l| l.namespace == "yggdrasil-panel"));
+            wait_for(&w.comp, &mut p, 20, "the panel on the bus", |_| bus.has("org.yggdrasil.Panel"));
+            p
+        };
+        let mut p = start(&w);
+        bus.call(&["call", "org.yggdrasil.Panel", "/Panel", "org.yggdrasil.Panel", "Restart"]).expect("Restart");
+        w.comp.wait(10, "the countdown", |c| c.focus().starts_with("layer\tyggdrasil-confirm\t"));
+        w.comp.must("key Return");
+        w.until(20, "the box", |w| w.read("box").starts_with(BOX));
+        let pid = w.read("run/yggdrasil-logout.pid").split(' ').next().unwrap().to_string();
+        let runs = || std::fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|s| !s.contains(") Z "));
+        assert!(runs());
+        if cancelled {
+            w.press("cancel");
+            w.until(10, "the cancel", |_| !runs());
+        }
+        end_unit(&w, &mut p);
+        let _p = start(&w);
+        assert_eq!(runs(), !cancelled, "{}", w.read("calls"));
+        assert!(w.window.is_some() && w.after_session().is_empty());
+        w.holds(&[]);
+        if cancelled {
+            // (one that waits goes on eight seconds after the update)
+            let end = Instant::now() + Duration::from_secs(12);
+            while Instant::now() < end {
+                w.serve();
+                std::thread::sleep(Duration::from_millis(30));
+            }
+            assert!(w.window.is_some() && w.after_session().is_empty(), "{}", w.read("calls"));
+        } else {
+            w.until(30, "the restart", |w| w.after_session() == "reboot\n");
+            assert!(w.window.is_none(), "the window was asked to close");
+        }
+        let calls = w.read("calls");
+        assert_eq!((calls.matches("[reboot waits: ").count(), w.boxes()), (1, 1), "one restart, one box: {calls}");
+        assert!(!calls.contains(" systemctl"), "{calls}");
+    }
+}
+
+/// The computer's own power button, which logind refuses without a word while an update holds: the box that Shut down brings.
+#[test]
+fn the_power_button_brings_the_same_box_during_an_update() {
+    let Some(mut w) = World::new() else { return };
+    let _l = limit(120, "the power button");
+    w.write("button", "s \"poweroff\"\n");
+    let mut chosen = w.start_held("poweroff");
+    let menu = w.read("box");
+    w.press("cancel");
+    assert_eq!(w.ends(10, &mut chosen), 1);
+    w.write("box", "");
+    let mut button = w.start_held("power-button");
+    assert_eq!(w.read("box"), menu);
+    w.waits(3, &mut button);
+    w.holds(&[]);
+    assert_eq!(w.ends(40, &mut button), 0);
+    assert!(w.window.is_none(), "the window was asked to close");
+    assert_eq!(w.after_session(), "poweroff\n");
+    assert!(!w.read("calls").contains(" systemctl"), "{}", w.read("calls"));
+}
+
+/// With nothing in the way logind has switched off by itself, and a logind that is silent or does something else with the button
+/// gets no help. An update that ends right after the press has the same seconds to cancel in as any other.
+#[test]
+fn the_power_button_does_nothing_by_itself_and_ends_nothing_at_once() {
+    let Some(mut w) = World::new() else { return };
+    let _l = limit(120, "the power button");
+    for (holds, button) in
+        [("a(ssssuu) 0\n".to_string(), "poweroff"), ("nothing".into(), "poweroff"), (format!("a(ssssuu) 1 {UPDATE}\n"), "suspend")]
+    {
+        w.write("holds", &holds);
+        w.write("button", &format!("s \"{button}\"\n"));
+        let mut child = w.start("power-button");
+        assert_eq!(w.ends(10, &mut child), 0);
+        assert!(w.window.is_some() && !w.close_asked() && w.after_session().is_empty());
+        assert_eq!((w.read("calls").as_str(), w.read("moved").as_str()), ("", ""), "{holds} {button}");
+    }
+    w.holds(&[UPDATE]);
+    w.write("button", "s \"poweroff\"\n");
+    w.write("ends_then", "");
+    let mut child = w.start("power-button");
+    w.until(10, "the box", |w| w.says("The update has ended"));
+    w.waits(4, &mut child);
+    w.press("cancel");
+    assert_eq!(w.ends(10, &mut child), 1);
+    assert!(w.window.is_some() && !w.close_asked() && w.after_session().is_empty());
+}
+
 /// The idle watch's own sleep while an update holds it: the computer stays awake but locked, and it is tried again now and then
 /// until it goes, with one line in the log for the wait.
 #[test]
@@ -1149,6 +1287,34 @@ fn the_box_shows_what_is_waited_for_and_answers() {
     w.comp.must("key Escape");
     assert_eq!(w.ends(20, &mut child), 1);
     assert!(w.window.is_some() && w.after_session().is_empty());
+}
+
+/// The text made larger while the box is open: it grows, and all of it stays on the screen, so that its buttons can be pressed.
+#[test]
+fn the_box_stays_on_the_screen_when_the_text_size_changes() {
+    for (width, height) in [(1920.0, 1080.0), (1280.0, 720.0)] {
+        let (Some(mut w), Some(polkit)) = (World::on(&format!("{width}x{height}")), program("YGGDRASIL_TEST_POLKIT")) else { return };
+        let _l = limit(120, "another text size");
+        w.stand_in("yggdrasil-polkit", &format!("#!/bin/sh\nexec '{}' \"$@\"\n", polkit.display()));
+        w.holds(&[UPDATE]);
+        let mut child = w.start("reboot");
+        w.until(60, "the box", |w| w.comp.window("yggdrasil-logout").is_some_and(|b| b.size.0 == WIDTH));
+        let first = w.comp.window("yggdrasil-logout").unwrap();
+        w.waits(2, &mut child);
+        w.write("home/.config/yggdrasil/panel.conf", "reduce_motion = yes\ntext_scale = 200\n");
+        // (something new to say: it draws)
+        w.write("state.json", r#"{"done":62,"packages":290}"#);
+        w.until(20, "a larger box", |w| w.comp.window("yggdrasil-logout").is_some_and(|b| b.size.0 > WIDTH * 3 / 2));
+        w.waits(3, &mut child);
+        let b = w.comp.window("yggdrasil-logout").unwrap();
+        println!("{width}x{height}: {:?} {:?} -> {:?} {:?}", first.at, first.size, b.at, b.size);
+        let [x, y, bw, bh] = [b.at.0, b.at.1, b.size.0, b.size.1].map(f64::from);
+        assert!(x >= 0.0 && y >= 0.0 && x + bw <= width && y + bh <= height, "{bw}x{bh} at {x},{y} on {width}x{height}");
+        let drawn = bw / f64::from(WIDTH);
+        w.comp.must(&format!("pointer {} {}", (x + bw - 74.0 * drawn).round(), (y + bh - 38.0 * drawn).round()));
+        w.comp.must("click left");
+        assert_eq!(w.ends(20, &mut child), 1);
+    }
 }
 
 /// The largest text there is, where there is room for it, on a laptop's screen and on one that is too small for it: both buttons

@@ -563,6 +563,11 @@ sample lsblk output (`drives_that_are_not_open_are_offered`), a drive opened and
 (`a_drive_is_opened_for_the_log_and_closed_again`); the bounds
 (`the_log_is_bounded`).
 
+**Restart now** asks logind first whether a program keeps the computer on, such as an update of programs on the live system. Then
+nothing restarts, and the page says what holds it and to press the button again when that is done; it says so too when the restart
+was refused (`packages/installer/src/restart.rs`). It does not wait by itself. Tests:
+`a_hold_is_named_and_nothing_restarts`, `the_sample_install_pages_are_what_a_real_install_shows`.
+
 ### Closing the window while it installs
 
 From the Disk page's confirmation until the install program has ended, closing the window (its close button, Alt+F4, the

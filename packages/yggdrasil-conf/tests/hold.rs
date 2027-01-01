@@ -4,7 +4,7 @@
 use std::process::Command;
 use std::time::{Duration, Instant};
 
-use yggdrasil_conf::hold::{ask, ask_for, note, only_suspend, refused, sleep, Answer, Hold, Note, What};
+use yggdrasil_conf::hold::{ask, ask_for, leave_the_unit, note, only_suspend, power_button, refused, sleep, Answer, Hold, Note, What};
 
 /// The first of what holds.
 fn held(answer: Answer) -> Hold {
@@ -142,6 +142,38 @@ fn a_made_up_logind_is_asked_and_a_silent_one_is_not_waited_for() {
     std::fs::remove_dir(&file).unwrap();
     std::fs::write(bat.join("capacity"), "60\n").unwrap();
     assert_eq!((ask(What::Shutdown), only_suspend(&dir)), (Answer::Free, None));
+
+    // the computer's power button: of use only while something holds the shutdown, logind is to switch off or restart with it, and
+    // no other program has taken it over
+    let update = r#""shutdown:sleep" "Software update" "x" "block" 0 5"#;
+    let taken = r#""handle-power-key" "Another desktop" "x" "block" 1000 6"#;
+    let button = |list: String, set: &str| {
+        tool("busctl", &format!("case \"$*\" in\n*' ListInhibitors') echo '{list}' ;;\n*' HandlePowerKey') {set} ;;\nesac"));
+        power_button().map(|(verb, held)| (verb, held.len(), held[0].update))
+    };
+    let one = format!("a(ssssuu) 1 {update}");
+    assert_eq!(button(one.clone(), "echo 's \"poweroff\"'"), Some(("poweroff", 1, true)));
+    assert_eq!(button(one.clone(), "echo 's \"reboot\"'"), Some(("reboot", 1, true)));
+    for set in ["echo 's \"suspend\"'", "echo 's \"ignore\"'", "echo 'u 1'", "echo", "exit 1"] {
+        assert_eq!(button(one.clone(), set), None, "{set}");
+    }
+    for list in ["a(ssssuu) 0".to_string(), "a(ssssuu) 1".into(), String::new(), format!("a(ssssuu) 2 {update} {taken}")] {
+        assert_eq!(button(list.clone(), "echo 's \"poweroff\"'"), None, "{list}");
+    }
+
+    // this process as a unit of its own, which ends with the session; a user manager that does not answer is not waited for long
+    leave_the_unit();
+    let me = std::process::id();
+    let asked = format!(
+        "busctl --user call org.freedesktop.systemd1 /org/freedesktop/systemd1 org.freedesktop.systemd1.Manager StartTransientUnit \
+         ssa(sv)a(sa(sv)) yggdrasil-logout-{me}.scope fail 3 PIDs au 1 {me} PartOf as 1 graphical-session.target \
+         CollectMode s inactive-or-failed 0\n"
+    );
+    assert!(calls().ends_with(&asked), "{}", calls());
+    tool("busctl", "/usr/bin/sleep 20");
+    let start = Instant::now();
+    leave_the_unit();
+    assert!(start.elapsed() < Duration::from_secs(4), "{:?}", start.elapsed());
 
     // a file of root's where the note is looked for, when this account is not root: not the note
     std::env::set_var("YGGDRASIL_HOLD_NOTE", "/etc/passwd");

@@ -16,7 +16,7 @@ const BLUE: u32 = 0xff0000ff;
 const YELLOW: u32 = 0xffffff00;
 
 /// The programs the session's shortcuts start; each stand-in writes its name and arguments to `called` in the test's folder.
-const PROGRAMS: [&str; 14] = [
+const PROGRAMS: [&str; 15] = [
     "yggdrasil-panelctl",
     "yggdrasil-clipboard",
     "minos",
@@ -31,6 +31,7 @@ const PROGRAMS: [&str; 14] = [
     "yggdrasil-osk",
     "yggdrasil-mediakey",
     "yggdrasil-lock",
+    "yggdrasil-logout",
 ];
 
 /// A compositor whose PATH holds only the stand-ins (a command it would find nowhere else does nothing).
@@ -150,6 +151,7 @@ fn every_key_runs_what_it_runs_in_the_session() {
         ("XF86AudioStop", "yggdrasil-mediakey stop"),
         ("XF86MonBrightnessUp", "yggdrasil-mediakey brightness-up"),
         ("XF86MonBrightnessDown", "yggdrasil-mediakey brightness-down"),
+        ("XF86PowerOff", "yggdrasil-logout power-button"),
         // a modifier on its own: Super is the start menu, either Ctrl a tap of Find my mouse
         ("super", "yggdrasil-panelctl start"),
         ("rsuper", "yggdrasil-panelctl start"),
@@ -635,7 +637,7 @@ fn the_bindings_are_listed_with_the_docs_words() {
     let binds = desk.binds().expect("the bindings");
     assert!(binds.iter().any(|b| b.key == "Super_L" && b.release));
     let live = yggdrasil_conf::shortcuts::list(&binds);
-    assert_eq!(live.len(), 77);
+    assert_eq!(live.len(), 78);
     let mut ours: Vec<(String, String, &str)> =
         yggdrasil_conf::shortcuts::ranges(live).iter().map(|s| (s.keys.clone(), s.what.clone(), s.group)).collect();
     ours.sort();

@@ -25,12 +25,16 @@ pub const UPDATE: &str = "Software update";
 const NOTE: &str = "/run/labyrinth-update-problem.json";
 /// How long logind is asked before it counts as silent: it must never keep anybody from switching off.
 const MOMENT: Duration = Duration::from_secs(2);
+/// logind on the system's bus: its name, its object, its interface.
+const LOGIND: [&str; 3] = ["org.freedesktop.login1", "/org/freedesktop/login1", "org.freedesktop.login1.Manager"];
 
 /// What is held.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum What {
     Shutdown,
     Sleep,
+    /// The computer's own power button, which another program may have taken over.
+    PowerButton,
 }
 
 /// One program's hold.
@@ -280,16 +284,42 @@ pub fn only_suspend(root: &Path) -> Option<Note> {
     note().filter(|_| !power_supply::almost_empty(root))
 }
 
-/// logind's list of inhibitors as `busctl` prints it, when it comes within `wait`.
+/// What the computer's own power button is set to do, `poweroff` or `reboot`, and what holds that, so that logind has refused it
+/// without a word. logind answers the button by itself: with nothing in the way there is nothing to do here. None also when logind is
+/// silent, when another program has taken the button over, and when the button is set to anything else.
+pub fn power_button() -> Option<(&'static str, Vec<Hold>)> {
+    let Answer::Held(held) = holding(What::Shutdown, |_| true) else { return None };
+    if holding(What::PowerButton, |_| true) != Answer::Free {
+        return None;
+    }
+    let set = busctl(&[&["--system", "get-property"], &LOGIND[..], &["HandlePowerKey"]].concat(), MOMENT)?;
+    match words(&set).as_slice() {
+        [kind, set] if kind == "s" => ["poweroff", "reboot"].into_iter().find(|verb| set == verb).map(|verb| (verb, held)),
+        _ => None,
+    }
+}
+
+/// Takes this process out of the unit it was started in, into one of its own. A restart can wait for an update for a long time, and
+/// what is left in the panel's unit ends when the panel does. It still ends with the session. Where there is no user manager, or it
+/// does not answer, the process stays where it is.
+pub fn leave_the_unit() {
+    let me = std::process::id().to_string();
+    let manager = ["org.freedesktop.systemd1", "/org/freedesktop/systemd1", "org.freedesktop.systemd1.Manager"];
+    let scope = format!("yggdrasil-logout-{me}.scope");
+    let start = ["StartTransientUnit", "ssa(sv)a(sa(sv))", &scope, "fail"];
+    let with =
+        ["3", "PIDs", "au", "1", &me, "PartOf", "as", "1", "graphical-session.target", "CollectMode", "s", "inactive-or-failed", "0"];
+    busctl(&[&["--user", "call"], &manager[..], &start, &with].concat(), MOMENT);
+}
+
+/// logind's list of inhibitors, when it comes within `wait`.
 fn inhibitors(wait: Duration) -> Option<String> {
-    let mut child = Command::new("busctl")
-        .args(["--system", "call", "org.freedesktop.login1", "/org/freedesktop/login1"])
-        .args(["org.freedesktop.login1.Manager", "ListInhibitors"])
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .ok()?;
+    busctl(&[&["--system", "call"], &LOGIND[..], &["ListInhibitors"]].concat(), wait)
+}
+
+/// What `busctl` prints, when all of it comes within `wait` and it ends well.
+fn busctl(args: &[&str], wait: Duration) -> Option<String> {
+    let mut child = Command::new("busctl").args(args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().ok()?;
     let out = child.stdout.take()?;
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
@@ -320,6 +350,7 @@ fn holds(list: &str, what: What, far: impl Fn() -> Option<(u32, u32)>) -> Option
     let name = match what {
         What::Shutdown => "shutdown",
         What::Sleep => "sleep",
+        What::PowerButton => "handle-power-key",
     };
     let mut held = entries
         .iter()

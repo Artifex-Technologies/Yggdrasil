@@ -313,6 +313,8 @@ pub fn defaults() -> Vec<Binding> {
     ] {
         v.push(b(key, exec(&format!("yggdrasil-mediakey {what}")), words));
     }
+    // the computer's own power button, which logind answers by itself: this only says why when an update holds the computer on
+    v.push(b("XF86PowerOff", exec("yggdrasil-logout power-button"), "During an update: shut down when it is done"));
     v
 }
 
@@ -618,7 +620,7 @@ mod tests {
     /// The table's size, and the keys that go on while held: the magnifier's two and the volume and brightness keys.
     #[test]
     fn the_table_has_its_size_and_the_keys_that_repeat() {
-        assert_eq!(as_listed().len(), 79);
+        assert_eq!(as_listed().len(), 80);
         let mut repeating: Vec<(u32, String)> = defaults().iter().filter(|b| b.repeat).map(listed).map(|(m, k, _, _)| (m, k)).collect();
         repeating.sort();
         let want: Vec<(u32, String)> = [

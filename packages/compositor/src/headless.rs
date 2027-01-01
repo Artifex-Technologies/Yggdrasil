@@ -1745,6 +1745,7 @@ fn key_code(name: &str) -> Option<u32> {
         "xf86audiomute" | "mute" => 113,
         "xf86audiolowervolume" | "volumedown" => 114,
         "xf86audioraisevolume" | "volumeup" => 115,
+        "xf86poweroff" => 116,
         "xf86audionext" => 163,
         "xf86audioplay" => 164,
         "xf86audioprev" => 165,

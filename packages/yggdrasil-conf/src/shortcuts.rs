@@ -183,6 +183,7 @@ fn media_name(k: &str) -> Option<&'static str> {
         "AudioStop" => "Stop",
         "MonBrightnessUp" => "Brightness up",
         "MonBrightnessDown" => "Brightness down",
+        "PowerOff" => "Power button",
         _ => return None,
     })
 }
