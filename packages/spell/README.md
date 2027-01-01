@@ -13,6 +13,9 @@ keeps **one word list** that all your apps share.
   GTK apps through enchant (`~/.config/enchant/<language>.dic`), Firefox (`persdict.dat` in each profile), and every Chromium
   browser and Electron app (`Custom Dictionary.txt` in each profile, with the checksum line Chromium expects). Apps are found by
   what is on disk, so a newly installed Electron app joins by itself. A browser reads its list when it starts.
+  A word pack that is on is written to these lists too, and leaves them when it is switched off: with more than half of a
+  switched-off pack in an app's list, its words there are the pack's (also when a browser that ran all the time writes them back
+  from memory). Fewer are words somebody added in that app, and join the user's own.
 - **Shared by the computer:** `/var/lib/yggdrasil/spell/global.txt`. A word gets there when **two accounts offer it, or an
   administrator approves it** (`src/global.rs`):
   - Each account offers the words it added itself (spell.conf `share = yes`, the default; Settings > Keyboard > Spelling and
@@ -64,5 +67,17 @@ Still open:
   as I type" (and `yggdrasil-spell electron on|off|status`) writes it into `~/.config/electron-flags.conf` (apps on Arch's
   electron, Obsidian among them) and `code-flags.conf` (VS Code), marked as Yggdrasil's; off takes out only that line. Off by
   default: with some Electron versions the flag has caused doubled or lost keys. Not tried with VS Code and Obsidian here.
-- Word packs by size (SCOWL's small, medium and large English lists) are not built; the packs now are the cspell-dicts topic
-  lists (tech terms, companies, gaming, names).
+
+Decided against: word packs by size (SCOWL's small, medium and large English lists, sizes 35, 50 and 70). The packs stay topic
+lists (tech terms, companies, gaming, names), because the English dictionaries are made from SCOWL themselves, and Arch's
+packages install the large one under every name (`en_US.dic` is a link to `en_US-large.dic`). Measured with SCOWL 2020.12.07
+(the last release with plain lists by size) against hunspell-en_us 2026.02.25:
+
+- Of the medium list's 101,359 words the dictionary does not know 12,011. 11,849 of them are possessives the dictionary leaves
+  out (photo's, kernel's); the other 162 are mostly odd forms (anybodies, lipsticking, anchorpeople). In 104,000 words of
+  encyclopedia articles the medium list would clear 12 of 3,225 marks, the large list 77.
+- Only the next size (80, 177,000 more words) would clear many marks (587 of those 3,225), but SCOWL's author calls it not
+  reasonable for spell checking. Of 134,574 typos made by leaving out or swapping letters in common words, the dictionary lets
+  2,722 pass. Size 80 would let 1,201 more pass (electively, indow, mae), not counting those that cspell's list of misspellings
+  would take out. And every installed pack is read, even one that is switched off: a pack of the 138,000 words that are new to
+  the dictionary and not possessives about doubled the time of every check command and sync.
