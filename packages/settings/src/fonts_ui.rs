@@ -22,7 +22,7 @@ use yggdrasil_ui::fonts::{has_family, preview_name, Found};
 use yggdrasil_ui::theme::Palette;
 
 use crate::fontlib::{self, Family, Incoming};
-use crate::{ui, App};
+use crate::{ui, App, FIELD};
 
 /// The cards' sample line.
 pub const CARD_SAMPLE: &str = "The quick brown fox jumps";
@@ -365,13 +365,28 @@ fn text_size(ui: &egui::Ui, text: &str, size: f32, width: f32) -> egui::Vec2 {
     ui.painter().layout(text.to_string(), egui::FontId::proportional(size), egui::Color32::WHITE, width).size()
 }
 
-/// How high a card is: its sample and its words each as high as they are.
-fn card_height(ui: &egui::Ui, lib: &mut Library, f: &Family) -> f32 {
-    let sample = match lib.textures.get(&f.name) {
-        Some(Some(tex)) => tex.resolution_vec2().y / ui.ctx().pixels_per_point(),
-        _ => lib.sizes.dots,
-    };
-    sample + ui.spacing().item_spacing.y + CARD_GAP + lib.sizes.lines(ui, f) + 2.0 * CARD_EDGE.y
+/// How high the parts of the cards in one row are, so that their names and "···" stand in one line: the sample, and the words.
+#[derive(Clone, Copy)]
+struct Parts {
+    sample: f32,
+    words: f32,
+}
+
+impl Parts {
+    /// Each as high as the highest of the `row`. Most fonts' samples fit into `SAMPLE`: the cards stay as they are once those are drawn.
+    fn of(ui: &egui::Ui, lib: &mut Library, row: &[&Family]) -> Parts {
+        const SAMPLE: f32 = 32.0;
+        let drawn = |f: &&Family| match lib.textures.get(&f.name) {
+            Some(Some(tex)) => tex.resolution_vec2().y / ui.ctx().pixels_per_point(),
+            _ => lib.sizes.dots,
+        };
+        let sample = row.iter().map(drawn).fold(SAMPLE, f32::max);
+        Parts { sample, words: row.iter().map(|f| lib.sizes.lines(ui, f)).fold(0.0, f32::max) }
+    }
+
+    fn card(&self, ui: &egui::Ui) -> f32 {
+        self.sample + ui.spacing().item_spacing.y + CARD_GAP + self.words + 2.0 * CARD_EDGE.y
+    }
 }
 
 /// Lets what is drawn in `line` fade into the ground `to` at its right end.
@@ -390,7 +405,7 @@ fn fade_out(painter: &egui::Painter, line: egui::Rect, to: egui::Color32) {
 }
 
 /// One installed family as a card: its sample, its name, how many styles, and "···" (Remove, for one you added).
-fn card(ui: &mut egui::Ui, pal: &Palette, lib: &mut Library, f: &Family, size: egui::Vec2) -> Option<Family> {
+fn card(ui: &mut egui::Ui, pal: &Palette, lib: &mut Library, f: &Family, size: egui::Vec2, parts: Parts) -> Option<Family> {
     let mut remove = None;
     let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
     if !ui.is_rect_visible(rect) {
@@ -412,7 +427,8 @@ fn card(ui: &mut egui::Ui, pal: &Palette, lib: &mut Library, f: &Family, size: e
     let inner = rect.shrink2(CARD_EDGE);
     let mut child = ui.new_child(egui::UiBuilder::new().max_rect(inner).layout(egui::Layout::top_down(egui::Align::Min)));
     child.set_clip_rect(inner.intersect(ui.clip_rect()));
-    match lib.textures.get(&f.name) {
+    let across = egui::Layout::left_to_right(egui::Align::Center);
+    child.allocate_ui_with_layout(vec2(inner.width(), parts.sample), across, |child| match lib.textures.get(&f.name) {
         Some(Some(tex)) => {
             // as much of the line as the card has room for (not squeezed: it fades away, so that no letter is cut)
             let size = tex.resolution_vec2() / ppp;
@@ -430,10 +446,10 @@ fn card(ui: &mut egui::Ui, pal: &Palette, lib: &mut Library, f: &Family, size: e
         None => {
             child.label(RichText::new("…").size(16.0).color(pal.dim));
         }
-    }
+    });
     child.add_space(CARD_GAP);
     let words = lib.sizes.words;
-    child.horizontal(|ui| {
+    child.allocate_ui_with_layout(vec2(inner.width(), parts.words), across, |ui| {
         ui.vertical(|ui| {
             ui.set_max_width(words);
             ui.label(RichText::new(&f.name).size(14.0));
@@ -1239,7 +1255,7 @@ impl App {
         let mut remove = None;
         let title = format!("Installed fonts ({})", list.len());
         let mut search = |ui: &mut egui::Ui| {
-            let field = egui::TextEdit::singleline(&mut lib.search).hint_text("Search fonts").desired_width(220.0);
+            let field = egui::TextEdit::singleline(&mut lib.search).hint_text("Search fonts").desired_width(220.0).margin(FIELD);
             ui.add(field).accessible_name("Search fonts");
         };
         // the search box at the end of the line, or under it where there is no room for both
@@ -1260,11 +1276,12 @@ impl App {
         let width = (ui.available_width() - gap * (cols - 1) as f32) / cols as f32;
         lib.sizes.fit(ui, width);
         for row in shown.chunks(cols) {
-            let height = row.iter().map(|f| card_height(ui, lib, f)).fold(104.0, f32::max);
+            let parts = Parts::of(ui, lib, row);
+            let height = parts.card(ui).max(104.0);
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = gap;
                 for f in row {
-                    if let Some(r) = card(ui, pal, lib, f, vec2(width, height)) {
+                    if let Some(r) = card(ui, pal, lib, f, vec2(width, height), parts) {
                         remove = Some(r);
                     }
                 }
@@ -1296,7 +1313,7 @@ mod tests {
             let img = egui::ColorImage::filled([wide, 30], egui::Color32::WHITE);
             lib.textures.insert(family.name.clone(), Some(ctx.load_texture("sample", img, egui::TextureOptions::LINEAR)));
             let out = ctx.run_ui(Default::default(), |ui| {
-                card(ui, &pal, &mut lib, &family, vec2(200.0, 100.0));
+                card(ui, &pal, &mut lib, &family, vec2(200.0, 100.0), Parts { sample: 30.0, words: 38.0 });
             });
             let meshes = out.shapes.iter().filter_map(|s| if let egui::Shape::Mesh(m) = &s.shape { Some(m) } else { None });
             let fade = meshes.into_iter().find(|m| m.vertices.iter().any(|v| v.color == pal.field) && m.texture_id == Default::default());
@@ -1502,6 +1519,19 @@ mod tests {
             texts
         }
 
+        /// The filled boxes drawn in a frame.
+        fn frame_rects(&mut self) -> Vec<egui::Rect> {
+            let pal = yggdrasil_ui::theme::palette(true);
+            let app = &mut self.app;
+            let out = self.ctx.run_ui(input(vec![]), |ui| {
+                let ctx = ui.ctx().clone();
+                app.font_page(ui, &pal, &ctx);
+            });
+            let rects = out.shapes.iter().filter_map(|s| if let egui::Shape::Rect(r) = &s.shape { Some(r.rect) } else { None }).collect();
+            out.drop_without_applying_deltas();
+            rects
+        }
+
         /// A click on the `nth` text that reads `label`, top to bottom.
         fn click(&mut self, label: &str, nth: usize) {
             let texts = self.frame(vec![]);
@@ -1661,6 +1691,48 @@ mod tests {
         p.app.back();
         p.click(CODE_TITLE, 0);
         assert!(p.app.app_sub == crate::AppSub::FontCode);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// The names and the "…" of the cards in a row stood as high as each one's sample was. The search box is as the one for settings.
+    #[test]
+    fn the_cards_in_a_row_stand_in_line_and_the_search_has_room() {
+        let (dir, t) = scratch("row", 0);
+        let mut p = Page::new(t);
+        let names = ["Low", "High", "None", "Long"];
+        let family = |name: &str| Family { name: name.into(), faces: 1, files: vec![], yours: false, sample: None };
+        for zoom in [1.0, 1.75] {
+            for (name, high) in [("Low", Some(24)), ("High", Some(47)), ("None", None), ("Long", Some(30))] {
+                let image = |high| egui::ColorImage::filled([100, (high as f32 * zoom) as usize], egui::Color32::WHITE);
+                let sample = high.map(|h| p.ctx.load_texture(name, image(h), egui::TextureOptions::LINEAR));
+                p.app.font_lib.textures.insert(name.into(), sample);
+            }
+            p.app.font_lib.list = Some(names.map(family).into());
+            p.ctx.set_zoom_factor(zoom);
+            p.frame(vec![]);
+            p.frame(vec![]);
+            let texts = p.frame(vec![]);
+            let tops = |what: &str| -> Vec<f32> { texts.iter().filter(|(t, _)| t == what).map(|(_, r)| r.top()).collect() };
+            let row: Vec<f32> = names.iter().flat_map(|n| tops(n)).collect();
+            let (styles, dots) = (tops("1 style"), tops(DOTS));
+            assert_eq!((row.len(), styles.len(), dots.len()), (4, 4, 4), "{texts:?}");
+            // (as many as the page has room for are in the first row)
+            let first = row.iter().filter(|y| (**y - row[0]).abs() < 30.0).count();
+            assert!(first > 1);
+            for all in [&row, &styles, &dots] {
+                assert!(all[..first].iter().all(|y| (y - all[0]).abs() < 0.1), "{zoom}: {row:?} {styles:?} {dots:?}");
+            }
+        }
+        // a name on two lines leaves the dots in line, too
+        p.ctx.set_zoom_factor(1.0);
+        p.app.font_lib.list = Some(["Low", &"A long name ".repeat(6)].map(family).into());
+        p.frame(vec![]);
+        let texts = p.frame(vec![]);
+        let of = |what: &str| -> Vec<f32> { texts.iter().filter(|(t, _)| t == what).map(|(_, r)| r.top()).collect() };
+        let (dots, low) = (of(DOTS), of("Low"));
+        assert!(dots[0] == dots[1] && low[0] == of(&"A long name ".repeat(6))[0], "{texts:?}");
+        let hint = texts.iter().find(|(t, _)| t == "Search fonts").unwrap().1;
+        assert!(p.frame_rects().iter().any(|r| (hint.left() - r.left() - 8.0).abs() < 0.5 && (hint.top() - r.top() - 6.0).abs() < 1.5));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

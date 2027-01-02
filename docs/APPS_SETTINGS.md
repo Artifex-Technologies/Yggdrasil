@@ -418,25 +418,25 @@ settings (new windows and tabs, hidden items, the transparent window) are in Min
   the way a reader does).
 - **Appearance > Wallpaper** has a preview card on top (`src/wallpaper.rs`): the lock screen and the desktop side by side in
   the current wallpaper, style, accent, icon pack and lock screen design. The lock screen is the lock's own drawing
-  (`yggdrasil-lock --preview` of the design in use, 640x360, nothing locked; a likeness drawn by Settings stands in while it
-  is made: the lock is a program, its design code is not a library Settings can call); the desktop is drawn by Settings (the
-  top bar, a window with the accent's border, the dock with the first pinned apps in the icon pack). Both are made again
-  only when one of those changes, and dropped when the page is left. The desktop there shows the part of the picture that a
-  16:9 screen shows. Below the two, small and plain, stands what the picture in use says of itself in its text file: its title,
-  the place, what one sees there and who made it ([CONTRACTS.md](CONTRACTS.md), "A wallpaper's text file"); without one there is
-  nothing. A picture that goes through the day has **Light** under it (`src/wallday.rs`): Follows the day, Sunrise, Day, Sunset and
-  Night, each with a small picture that yggdrasil-daylight draws on a thread of its own; Tab goes through them, Space and Enter choose,
-  and to screen readers they are radio buttons. A choice shows on the desktop at once and belongs to this picture alone (the line
-  `light` in wallpapers.conf). The line below says when the sun rises and sets today and which place that is for: the city
-  chosen in Weather, or the main city of the time zone. It is worked out on this computer, and the place stands nowhere else.
-  Then come the pictures to choose from, the one in use outlined in the accent with a tick (a screen reader hears it
-  as "NAME, current", the name being the title, or the file's name when it has none; one that goes through the day has a small sun and its title on
-  it, and is "NAME, changes with the time of day"); **Folders**: the built-in pictures and
-  folders of my own (each with its path, "Not found" while it is not there, and a bin to remove it), and **Add a folder…**
-  through the desktop's file chooser; and **Slideshow**: on or off, every 5, 15 or 30 minutes, every hour or once a day, and
-  with it on a switch on each folder, whether the slideshow takes its pictures. These are the notch's Wallpaper section's
-  choices and file (`~/.config/yggdrasil/wallpapers.conf`, `yggdrasil-conf`'s `wallpapers.rs`): a change in either shows in
-  the other, and the panel runs the slideshow ([FYLGJA.md](FYLGJA.md), "Wallpaper").
+  (`yggdrasil-lock --preview` of the design in use, 1280x720 and made half as large, nothing locked; a likeness drawn by
+  Settings stands in while it is made: the lock is a program, its design code is not a library Settings can call); the desktop
+  is drawn by Settings (the top bar, a window with the accent's border, the dock with the first pinned apps in the icon pack).
+  Both are made again only when one of those changes, and dropped when the page is left. The desktop there shows the part of the
+  picture that a 16:9 screen shows. Below the two, small and plain, stands what the picture in use says of itself in its text
+  file: its title, the place, what one sees there and who made it ([CONTRACTS.md](CONTRACTS.md), "A wallpaper's text file");
+  without one there is nothing. A picture that goes through the day has **Light** under it (`src/wallday.rs`): Follows the day,
+  Sunrise, Day, Sunset and Night, each with a small picture that yggdrasil-daylight draws on a thread of its own; Tab goes
+  through them, Space and Enter choose, and to screen readers they are radio buttons. A choice shows on the desktop at once and
+  belongs to this picture alone (the line `light` in wallpapers.conf). The line below says when the sun rises and sets today and
+  which place that is for: the city chosen in Weather, or the main city of the time zone. It is worked out on this computer, and
+  the place stands nowhere else. Then come the pictures to choose from, the one in use outlined in the accent with a tick (a
+  screen reader hears it as "NAME, current", the name being the title, or the file's name when it has none; one that goes
+  through the day has a small sun and its title on it, and is "NAME, changes with the time of day"); **Folders**: the built-in
+  pictures and folders of my own (each with its path, "Not found" while it is not there, and a bin to remove it), and **Add a
+  folder…** through the desktop's file chooser; and **Slideshow**: on or off, every 5, 15 or 30 minutes, every hour or once a
+  day, and with it on a switch on each folder, whether the slideshow takes its pictures. These are the notch's Wallpaper
+  section's choices and file (`~/.config/yggdrasil/wallpapers.conf`, `yggdrasil-conf`'s `wallpapers.rs`): a change in either
+  shows in the other, and the panel runs the slideshow ([FYLGJA.md](FYLGJA.md), "Wallpaper").
 
 - **Appearance > Fonts** (`src/fonts_ui.rs`; `yggdrasil-settings appearance:fonts`), laid out like Windows
   11's Fonts page since my first try of it the same evening: **Add fonts** at the top (the drop area and "Browse and install

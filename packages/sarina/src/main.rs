@@ -296,6 +296,8 @@ impl App {
 
     fn title_row(&self, ui: &mut egui::Ui, pal: &Palette) {
         ui.horizontal(|ui| {
+            // (as high as all of the row: the title stands in its middle)
+            ui.set_min_height(30.0);
             let title = match self.view {
                 View::Conversation => "Sarina",
                 View::Memory => "Memory",
@@ -1341,6 +1343,11 @@ mod tests {
             };
             let (tier, title) = (at("Access tier 2"), at("Sarina"));
             assert!(tier.y1 - tier.y0 < 22.0 * f64::from(scale), "one line: {tier:?}");
+            let close = at("Close");
+            let middle = |b: egui::accesskit::Rect| (b.y0 + b.y1) / 2.0;
+            for (name, other) in [("the tier", tier), ("Close", close)] {
+                assert!((middle(title) - middle(other)).abs() <= 1.0, "{scale}, the title and {name}: {title:?} {other:?}");
+            }
             assert!(tier.x1 - tier.x0 <= f64::from(STATUS) - 22.0 && tier.x0 > title.x1, "{scale}: {tier:?} {title:?}");
         }
     }

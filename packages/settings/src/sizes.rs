@@ -752,7 +752,10 @@ impl Thing {
 fn no_last_period(text: &str) -> bool {
     let begins = |rest: &str| rest.chars().next().is_some_and(char::is_uppercase);
     let ends = |before: &str| !before.ends_with("Rev") && before.chars().next_back().is_some_and(|c| c.is_lowercase() || ")%”".contains(c));
-    let two = |line: &str| line.match_indices(". ").any(|(i, _)| ends(&line[..i]) && begins(&line[i + 2..]));
+    let two = |line: &str| {
+        let mut stops = [". ", "? ", "! "].into_iter().flat_map(|stop| line.match_indices(stop));
+        stops.any(|(i, _)| ends(&line[..i]) && begins(&line[i + 2..]))
+    };
     text.lines().any(|line| two(line) && !line.ends_with(['.', '!', '?', ':', '…']))
 }
 
@@ -1606,7 +1609,7 @@ fn what_does_not_fit_is_found() {
             missed.extend(not_seen.map(|(at, _)| format!("a {what} {at} ({})", if on_page { "on the page" } else { "in the window" })));
         }
     }
-    let others: [(&str, Plant, Place); 4] = [
+    let others: [(&str, Plant, Place); 5] = [
         (
             "a pop-up below",
             |ui, at| {
@@ -1626,6 +1629,14 @@ fn what_does_not_fit_is_found() {
         (
             "a button without words",
             |ui, at| drop(ui.interact(Rect::from_min_size(at, vec2(20.0, 20.0)), ui.scope_id().with("planted"), egui::Sense::click())),
+            inside,
+        ),
+        (
+            "a question and a sentence without a period",
+            |ui, at| {
+                let words = "Is it planted? It has no period";
+                ui.painter().text(at, egui::Align2::LEFT_TOP, words, egui::FontId::default(), egui::Color32::WHITE);
+            },
             inside,
         ),
         (
@@ -1955,6 +1966,57 @@ fn list_child() {
         assert_eq!(r.focused(), search, "{size}");
         assert!(of(&mut r, zone).is_some(), "{size}: the list lost its place");
     }
+    // the row of the page is in sight in the list, whatever opened the page, and the person scrolls from there
+    let mut r = Rig::new(&ctx, Page::Accessibility, None);
+    r.size = SIZES[1];
+    r.frames(3);
+    fn row(r: &mut Rig, name: &str) -> Rect {
+        let at = r.look().things.into_iter().find(|(_, t)| t.clicks && t.name == name && t.rect.right() < crate::SIDEBAR);
+        at.unwrap_or_else(|| panic!("no row {name}")).1.rect
+    }
+    fn seen(r: &mut Rig, name: &str) -> bool {
+        let row = row(r, name);
+        // (the list ends 16 above the window's end, and fades away in its last 20)
+        row.top() > 60.0 && row.bottom() < r.size.y - 35.0
+    }
+    assert!(seen(&mut r, "Accessibility"), "{:?}", row(&mut r, "Accessibility"));
+    for (page, name) in [(Page::Security, "Security"), (Page::Network, "Wi-Fi & network"), (Page::About, "General")] {
+        let ctx = r.ctx.clone();
+        r.app.open_page(page, &ctx);
+        r.frames(3);
+        assert!(seen(&mut r, name), "{name}: {:?}", row(&mut r, name));
+    }
+    // a new window gets the size it stays at after its first frames
+    for size in [SIZES[0], SIZES[1]] {
+        let ctx = r.ctx.clone();
+        r.app.open_page(Page::Users, &ctx);
+        r.size = size;
+        r.frames(3);
+        assert!(seen(&mut r, "Users"), "{size}: {:?}", row(&mut r, "Users"));
+    }
+    let ctx = r.ctx.clone();
+    r.app.open_page(Page::Network, &ctx);
+    r.frames(3);
+    r.app.open_page(Page::About, &ctx);
+    r.frames(3);
+    let before = row(&mut r, "General");
+    r.frame(vec![Event::PointerMoved(egui::pos2(100.0, 250.0))]).drop_without_applying_deltas();
+    r.frame(vec![wheel(egui::TouchPhase::Move, vec2(0.0, -400.0))]).drop_without_applying_deltas();
+    r.frames(20);
+    assert!(row(&mut r, "General").top() > before.top() + 20.0, "it stays where the person scrolled it");
+    // a click on a row in sight moves nothing
+    let bluetooth = row(&mut r, "Bluetooth");
+    assert!(seen(&mut r, "Bluetooth") && r.press("Bluetooth") && r.app.page == Page::Bluetooth);
+    r.frames(3);
+    assert_eq!(row(&mut r, "Bluetooth"), bluetooth);
+    // (also at the list's end, where it fades away)
+    r.size.y = 420.0;
+    r.frames(3);
+    let printers = row(&mut r, "Printers");
+    assert!(!seen(&mut r, "Printers") && printers.bottom() < r.size.y - 16.0, "{printers:?}");
+    assert!(r.press("Printers") && r.app.page == Page::Printers);
+    r.frames(3);
+    assert_eq!(row(&mut r, "Printers"), printers);
     // Escape is the answer that changes nothing
     let mut r = Rig::new(&ctx, Page::About, Some(|r| r.app.dev_prompt = true));
     assert!(shows(&mut r, "Not now"));

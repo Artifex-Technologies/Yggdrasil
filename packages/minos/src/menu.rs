@@ -3,6 +3,7 @@
 
 use eframe::egui::{self, Key, Modifiers, RichText, WidgetText};
 use yggdrasil_tags::Colour;
+use yggdrasil_ui::theme;
 
 /// What was typed into the menu that is open: for which file, in which frame it was drawn last, the words, and which entry is marked.
 #[derive(Clone, Default, PartialEq)]
@@ -66,12 +67,14 @@ pub(crate) fn show(ui: &mut egui::Ui, of: egui::Id, entries: impl FnOnce(&mut Me
         t.at = 0;
     }
     let head = if t.find.is_empty() { "Type to find an action" } else { &t.find };
-    ui.label(if t.find.is_empty() { RichText::new(head).size(12.0).weak() } else { RichText::new(head).strong() });
+    let head = RichText::new(head);
+    let head = if t.find.is_empty() { head.size(12.0).weak() } else { head.strong() };
+    theme::in_menu(ui, |ui| ui.label(head));
     let mut m = Menu { ui, find: t.find.trim().to_lowercase(), under: String::new(), at: t.at, enter, n: 0, way: Way::Draw };
     entries(&mut m);
     let n = m.n;
     if n == 0 {
-        ui.label(RichText::new("No matching actions").weak());
+        theme::in_menu(ui, |ui| ui.label(RichText::new("No matching actions").weak()));
     }
     if t.at >= n.max(1) {
         t.at = n.max(1) - 1;
@@ -162,13 +165,13 @@ impl<'a> Menu<'a> {
         let Some((r, taken)) = self.put(name, look.into(), true, "") else { return false };
         r.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, true, on, self.named(name)));
         let (p, look, middle) = (self.ui.painter(), self.ui.style().interact(&r), r.rect.center().y);
-        let at = egui::pos2(r.rect.left() + 14.0, middle);
+        let at = egui::pos2(r.rect.left() + 20.0, middle);
         match color {
             Some(c) => p.circle_filled(at, 5.0, crate::rgb(c.rgb())),
             None => p.circle_stroke(at, 4.25, egui::Stroke::new(1.5, look.text_color())),
         };
         if on {
-            let tick = [(-14.0, 0.0), (-10.5, 3.5), (-4.5, -4.0)].map(|(x, y)| egui::pos2(r.rect.right() + x - 2.0, middle + y));
+            let tick = [(-14.0, 0.0), (-10.5, 3.5), (-4.5, -4.0)].map(|(x, y)| egui::pos2(r.rect.right() + x - 8.0, middle + y));
             p.line(tick.to_vec(), egui::Stroke::new(2.0, look.text_color()));
         }
         taken

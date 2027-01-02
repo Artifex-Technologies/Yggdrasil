@@ -634,7 +634,7 @@ impl App {
         let Some(l) = self.data.language.clone() else { return loading(ui) };
         let mut pick: Option<String> = None;
         ui::group(ui, pal, None, |ui| {
-            ui::row(ui, pal, true, "Language and region", Some(&l.lang), |ui| {
+            ui::row(ui, pal, true, "Language & region", Some(&l.lang), |ui| {
                 if l.available.is_empty() {
                     return;
                 }
@@ -682,6 +682,18 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The row was "Language and region" on the page "Language & region".
+    #[test]
+    fn the_language_row_has_the_name_of_its_page() {
+        let name = crate::PAGES.iter().find(|p| p.0 == Page::Language).unwrap().1;
+        let pal = yggdrasil_ui::theme::palette_with(true, None, false);
+        let ctx = egui::Context::default();
+        let mut app = App::bare();
+        app.data.language = Some(Language { lang: "en_US.UTF-8".into(), ..Default::default() });
+        let texts = crate::ui::headless::frame(&ctx, vec![], |ui| app.page_language(ui, &pal, &ctx));
+        assert!(texts.iter().any(|(t, _)| t == name), "{texts:?}");
+    }
 
     /// YGG-353: with only packages that joined the operating system waiting, Software update does not say up to date, and its
     /// list of updates leads to Agora, which installs them.

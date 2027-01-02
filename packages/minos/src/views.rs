@@ -6,6 +6,7 @@ use minos_core::folder_views::FolderView;
 use minos_core::state::State;
 use minos_core::{archive, fileops, listing, places};
 use std::path::Path;
+use yggdrasil_ui::theme;
 
 use crate::{Action, App, Pane};
 
@@ -74,7 +75,7 @@ pub(crate) fn menu(ui: &mut egui::Ui, st: &State, dir: &Path, pi: usize, actions
         return;
     }
     ui.separator();
-    ui.label(RichText::new("This folder").small());
+    theme::in_menu(ui, |ui| ui.label(RichText::new("This folder").small()));
     let from = st.view_from(dir);
     let mut own = from.is_some_and(|(at, _)| at == dir);
     let tip = "Changes to the layout, sorting, and grouping apply only to this folder, and it always opens with them";
@@ -89,7 +90,7 @@ pub(crate) fn menu(ui: &mut egui::Ui, st: &State, dir: &Path, pi: usize, actions
         }
         Some((at, _)) => {
             let name = at.file_name().unwrap_or(at.as_os_str()).to_string_lossy();
-            ui.label(RichText::new(format!("Uses the view of \u{201c}{name}\u{201d}")).small());
+            theme::in_menu(ui, |ui| ui.label(RichText::new(format!("Uses the view of \u{201c}{name}\u{201d}")).small()));
         }
         None => {}
     }

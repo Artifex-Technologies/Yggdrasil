@@ -958,8 +958,11 @@ fn split_sheet<'a>(s: &'a Scene, ink: &Ink, (w, h): (f32, f32), px: f32, with_cl
     let t = text_scale(s, h);
     let (regular, bold) = (&s.fonts.regular, &s.fonts.bold);
     let wide = (w * 0.34 * t).clamp(420.0 * t, 560.0 * t).min(w);
-    let margin = 56.0 * t;
-    let left = px + margin;
+    // the field with the keyboard's button beside it stands in the middle of the pane, which may be the whole picture
+    let across = wide - 112.0 * t;
+    let left = px + (w - px - across) / 2.0;
+    let button = osk::button_rect((0.0, 0.0, 0.0, 54.0 * t), f32::INFINITY, s.look.text);
+    let field = across - button.0 - button.2;
     let line = |font, size, cy, ink, text| Words { font, size, x: left, cy, ink, text, least: SMALL };
     let mut usual = Sheet {
         clock: vec![],
@@ -969,7 +972,7 @@ fn split_sheet<'a>(s: &'a Scene, ink: &Ink, (w, h): (f32, f32), px: f32, with_cl
         ],
         face: Some((left + 42.0 * t, h / 2.0 - 130.0 * t, 42.0 * t + 3.0)),
         logo: None,
-        field: (left, h / 2.0 + 26.0 * t, wide - margin * 2.0, 54.0 * t),
+        field: (left, h / 2.0 + 26.0 * t, field, 54.0 * t),
         said: Said::new(Side::Left(left), h / 2.0 + 110.0 * t, 16.0 * t, w),
     };
     let room = Room::of(s, w, h);
@@ -985,8 +988,16 @@ fn split_sheet<'a>(s: &'a Scene, ink: &Ink, (w, h): (f32, f32), px: f32, with_cl
     if with_clock {
         rows.splice(0..0, clock_rows(s, ink, (h * 0.13).max(48.0), (h * 0.028).max(16.0) * t.min(1.5)));
     }
-    let stack = Stack { rows, field: ((wide - margin * 2.0) / t, 54.0), text: 16.0, scale: t, near: (Side::Left(left), usual.field.1) };
-    stack.put(s, (px, 0.0, w - px, h), &room).unwrap_or(usual)
+    let stack = Stack { rows, field: (field / t, 54.0), text: 16.0, scale: t, near: (Side::Left(left), usual.field.1) };
+    let Some(mut sheet) = stack.put(s, (left, 0.0, w - left, h), &room) else { return usual };
+    // smaller text has no shorter field: it still goes to where the pane's other margin begins
+    let (x, y, short, high) = sheet.field;
+    let button = osk::button_rect((0.0, 0.0, 0.0, high), f32::INFINITY, s.look.text);
+    sheet.field.2 = short.max(left + across - button.0 - button.2 - x);
+    if !room.holds(s, &sheet) {
+        sheet.field = (x, y, short, high);
+    }
+    sheet
 }
 
 /// The clock and the date over a sign-in that stands by itself.

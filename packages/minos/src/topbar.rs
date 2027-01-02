@@ -162,7 +162,7 @@ fn command_icon(c: Command) -> Icon {
 /// Sort: by name, date modified or size, up or down. Changes `sort`.
 fn sort_menu(ui: &mut egui::Ui, sort: &mut minos_core::listing::Sort) {
     use minos_core::listing::SortKey;
-    ui.label(RichText::new("Sort by").small());
+    theme::in_menu(ui, |ui| ui.label(RichText::new("Sort by").small()));
     for (k, label) in
         [(SortKey::Name, "Name"), (SortKey::Modified, "Date modified"), (SortKey::Created, "Date created"), (SortKey::Size, "Size")]
     {
@@ -181,7 +181,7 @@ fn sort_menu(ui: &mut egui::Ui, sort: &mut minos_core::listing::Sort) {
 }
 
 fn group_menu(ui: &mut egui::Ui, st: &State, dir: &Path, pi: usize, actions: &mut Vec<Action>) {
-    ui.label(RichText::new("Group by").small());
+    theme::in_menu(ui, |ui| ui.label(RichText::new("Group by").small()));
     for g in GroupBy::ALL {
         if ui.selectable_label(st.group_in(dir) == g, g.label()).clicked() {
             actions.push(Action::SetGroup(pi, g));
@@ -192,7 +192,7 @@ fn group_menu(ui: &mut egui::Ui, st: &State, dir: &Path, pi: usize, actions: &mu
 
 fn view_menu(ui: &mut egui::Ui, st: &State, dir: &Path, pi: usize, actions: &mut Vec<Action>) {
     let view = st.view_in(dir);
-    ui.label(RichText::new("Layout").small());
+    theme::in_menu(ui, |ui| ui.label(RichText::new("Layout").small()));
     if ui.selectable_label(view == ViewMode::Details, "Details").clicked() {
         actions.push(Action::SetView(pi, ViewMode::Details));
         ui.close();

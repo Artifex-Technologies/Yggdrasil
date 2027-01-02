@@ -1233,7 +1233,8 @@ fn editor(
     // (each with an id after what it is: pieces come and go above it, and the keyboard stays with the piece)
     let list = ui.scope_id();
     let row = |key: &str| list.with(("piece", key));
-    focus::list(ui, egui::ScrollArea::vertical().id_salt("parts").max_height(170.0), |ui, _| {
+    // (as high as that also where the page goes on below the window: a list would get as low as a line and a half there)
+    focus::list(ui, egui::ScrollArea::vertical().id_salt("parts").max_height(170.0).min_scrolled_height(170.0), |ui, _| {
         crate::readers::list(ui, "Partitions");
         if let Some(p) = &problem {
             ui.ctx().accesskit_node_builder(ui.unique_id(), |node| node.set_description(p.as_str()));
