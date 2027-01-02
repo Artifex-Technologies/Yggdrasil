@@ -10,6 +10,7 @@
 
 use std::collections::HashSet;
 use std::sync::Mutex;
+use std::time::{Duration, Instant};
 
 use smithay::output::Output;
 use smithay::reexports::wayland_server::backend::ClientId;
@@ -36,6 +37,42 @@ pub struct Copy {
     pub cursor: bool,
 }
 
+/// A program that has asked for two copies of a screen within this time records or streams it. (A screenshot is a program of its
+/// own that asks once.) Longer than the compositor itself may stand still for a flip that the driver lost, 20 s: no program can ask
+/// meanwhile, and none has stopped.
+const RECORDS: Duration = Duration::from_secs(60);
+
+/// When a program asked for its last copy of a screen, and for the one before.
+struct Asked<C> {
+    by: C,
+    screen: String,
+    last: Instant,
+    before: Option<Instant>,
+}
+
+/// Who asked for copies of which screen in the last `RECORDS`.
+pub struct Askers<C>(Vec<Asked<C>>);
+
+impl<C: PartialEq> Askers<C> {
+    fn asked(&mut self, by: C, screen: String, now: Instant) {
+        self.0.retain(|a| now.saturating_duration_since(a.last) < RECORDS);
+        match self.0.iter_mut().find(|a| a.by == by && a.screen == screen) {
+            Some(a) => (a.before, a.last) = (Some(a.last), now),
+            None => self.0.push(Asked { by, screen, last: now, before: None }),
+        }
+    }
+
+    fn record(&self, screen: &str, now: Instant) -> bool {
+        self.0.iter().any(|a| a.screen == screen && a.before.is_some_and(|b| now.saturating_duration_since(b) < RECORDS))
+    }
+}
+
+impl<C> Default for Askers<C> {
+    fn default() -> Self {
+        Askers(Vec::new())
+    }
+}
+
 #[derive(Default)]
 pub struct Screencopy {
     pub pending: Vec<Copy>,
@@ -43,9 +80,15 @@ pub struct Screencopy {
     pub seen: HashSet<(ClientId, String)>,
     /// the GPU buffer formats a whole screen's copy may go in (the hardware backend with OpenGL ES); empty: shared memory only
     pub dmabuf: Vec<smithay::backend::allocator::Fourcc>,
+    askers: Askers<ClientId>,
 }
 
 impl Screencopy {
+    /// Whether a program records or streams the screen: it took more than one copy lately, or waits for the next change.
+    pub fn records(&self, o: &Output, now: Instant) -> bool {
+        self.pending.iter().any(|c| c.with_damage && c.output == *o) || self.askers.record(&o.name(), now)
+    }
+
     /// A program's first copy of an output was made. The pairs of programs that have gone are let go when a new pair comes:
     /// every screenshot or colour picker run is a new program, and its pairs stayed for good.
     pub fn saw(&mut self, dh: &DisplayHandle, key: (ClientId, String)) {
@@ -150,7 +193,7 @@ impl Dispatch<ZwlrScreencopyManagerV1, ()> for App {
 impl Dispatch<ZwlrScreencopyFrameV1, FrameData> for App {
     fn request(
         state: &mut Self,
-        _: &Client,
+        client: &Client,
         frame: &ZwlrScreencopyFrameV1,
         request: zwlr_screencopy_frame_v1::Request,
         data: &FrameData,
@@ -197,6 +240,7 @@ impl Dispatch<ZwlrScreencopyFrameV1, FrameData> for App {
             );
             return;
         }
+        state.screencopy.askers.asked(client.id(), output.name(), Instant::now());
         state.screencopy.pending.push(Copy { frame: frame.clone(), buffer, output, region: r, with_damage, cursor: data.cursor });
         state.wake();
     }
@@ -251,4 +295,32 @@ pub fn ready(copy: &Copy, when: std::time::Duration) {
     }
     let secs = when.as_secs();
     copy.frame.ready((secs >> 32) as u32, secs as u32, when.subsec_nanos());
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_program_that_takes_picture_after_picture_records_the_screen() {
+        let (start, mut a) = (Instant::now(), Askers::default());
+        let at = |s: u64| start + Duration::from_secs(s);
+        // a screenshot, and one of another program
+        a.asked(1, "DP-1".into(), at(0));
+        a.asked(2, "DP-1".into(), at(1));
+        assert!(!a.record("DP-1", at(1)));
+        // the same program again, and only that screen
+        a.asked(1, "DP-1".into(), at(3));
+        assert!(a.record("DP-1", at(3)) && a.record("DP-1", at(59)) && !a.record("DP-2", at(3)));
+        // no longer once the one before is a minute old; and two screenshots far apart are no recording
+        assert!(!a.record("DP-1", at(60)));
+        a.asked(1, "DP-1".into(), at(63));
+        assert!(!a.record("DP-1", at(63)));
+        // one that goes on after the compositor stood still for the driver has never stopped
+        a.asked(1, "DP-1".into(), at(83));
+        assert!(a.record("DP-1", at(83)));
+        // whoever asked long ago is let go
+        a.asked(3, "DP-2".into(), at(200));
+        assert_eq!(a.0.len(), 1);
+    }
 }

@@ -13,6 +13,9 @@ struct World {
     compositor: Child,
     watcher: Option<Child>,
     heard: Arc<Mutex<Vec<String>>>,
+    /// what stands at the end of HDMI-A-1's line in `outputs`, and what `power` is answered
+    word: Arc<Mutex<&'static str>>,
+    power: Arc<Mutex<&'static str>>,
 }
 
 impl World {
@@ -29,7 +32,8 @@ impl World {
         // the notice's first button, at once
         let notify = format!(
             "echo \"notify-send $*\" >> '{0}/calls'\ncase \"$*\" in *-A*) if [ -e '{0}/waits' ]; then trap 'echo taken back >> {0}/calls; exit 1' INT; \
-             while :; do /usr/bin/sleep 0.05; done; else echo restart; fi;; esac\n",
+             while :; do /usr/bin/sleep 0.05; done; elif [ -e '{0}/again' ]; then case \"$*\" in *again=*) echo again;; *) echo later;; esac; \
+             else echo restart; fi;; esac\n",
             dir.display()
         );
         // written by `install`: this process never holds a program open for writing, which a parallel test's start would inherit
@@ -47,26 +51,34 @@ impl World {
         std::os::unix::process::CommandExt::arg0(&mut compositor, "sleep");
         let compositor = compositor.arg("600").spawn().unwrap();
         let heard = Arc::new(Mutex::new(vec![]));
+        let (word, power) = (Arc::new(Mutex::new("")), Arc::new(Mutex::new("ok\n")));
+        let (words, answers) = (word.clone(), power.clone());
         let (listener, list) = (UnixListener::bind(dir.join("yggdrasil-compositor-wayland-9.ctl")).unwrap(), heard.clone());
         std::thread::spawn(move || {
             while let Ok((mut c, _)) = listener.accept() {
                 let mut line = String::new();
                 let _ = BufReader::new(&c).read_line(&mut line);
                 let answer = match line.trim() {
-                    "main" => "DP-1\n",
-                    "locker" => "unlocked\n",
-                    "outputs" => {
-                        "DP-1 3440x1440 scale=1 at=0,0 logical=3440x1440\nHDMI-A-1 1920x1080 scale=1 at=3440,0 logical=1920x1080\n\
-                         HDMI-A-2 1920x1080 scale=1 at=0,0 logical=1920x1080 copies=DP-1\n"
+                    "main" => "DP-1\nok\n".to_string(),
+                    "locker" => "unlocked\nok\n".into(),
+                    "outputs" => format!(
+                        "DP-1 3440x1440 scale=1 at=0,0 logical=3440x1440\nHDMI-A-1 1920x1080 scale=1 at=3440,0 logical=1920x1080{}\n\
+                         HDMI-A-2 1920x1080 scale=1 at=0,0 logical=1920x1080 copies=DP-1\nok\n",
+                        words.lock().unwrap()
+                    ),
+                    "clients" => "7\teditor\tnotes.txt\t0,0\t400x300\t1\t-\tDP-1\t0\nok\n".into(),
+                    l if l.starts_with("power ") => {
+                        // (one that waits for the driver is longer about it than for a question)
+                        std::thread::sleep(Duration::from_secs(3));
+                        answers.lock().unwrap().to_string()
                     }
-                    "clients" => "7\teditor\tnotes.txt\t0,0\t400x300\t1\t-\tDP-1\t0\n",
-                    _ => "",
+                    _ => "ok\n".into(),
                 };
                 list.lock().unwrap().push(line.trim().to_string());
-                let _ = c.write_all(format!("{answer}ok\n").as_bytes());
+                let _ = c.write_all(answer.as_bytes());
             }
         });
-        World { dir, compositor, watcher: None, heard }
+        World { dir, compositor, watcher: None, heard, word, power }
     }
 
     /// The compositor's note, as it writes it: beside its place and moved there.
@@ -155,6 +167,64 @@ fn a_frozen_screen_is_written_down_told_and_comes_back() {
     assert!(heard.iter().all(|c| ["main", "locker", "clients", "outputs"].contains(&c.as_str())), "{heard:?}");
     let journal = w.journal();
     assert!(journal.contains("The screen HDMI-A-1 stands still for ") && journal.contains("shows frames again after"), "{journal}");
+}
+
+/// What the compositor was told to do with its screens.
+fn powers(w: &World) -> Vec<String> {
+    w.heard.lock().unwrap().iter().filter(|c| c.starts_with("power")).cloned().collect()
+}
+
+#[test]
+fn the_button_turns_that_one_screen_off_and_on_once() {
+    let mut w = World::new("again");
+    std::fs::write(w.dir.join("again"), "").unwrap();
+    *w.word.lock().unwrap() = " again";
+    w.watch();
+    w.note("HDMI-A-1\t40.0\n");
+    w.until("the press", |w| !powers(w).is_empty());
+    assert!(w.calls().contains("-A again=Turn off and on -A restart=Restart -A later=Not now A screen is frozen"), "{}", w.calls());
+    std::thread::sleep(Duration::from_secs(4));
+    assert_eq!(w.calls().matches("notify-send").count(), 1, "a late answer is none: {}", w.calls());
+    // (HDMI carries the screen's sound, which the driver stops meanwhile)
+    assert!(w.calls().contains("for a minute and its sound cuts out. Save your work before you restart."), "{}", w.calls());
+    let status = w.status();
+    assert!(status.contains("run `yggdrasil-compositor ctl power HDMI-A-1 again`. Everything"), "{status}");
+    std::fs::remove_file(w.dir.join("yggdrasil-compositor-stuck")).unwrap();
+    w.until("its end", |w| w.record().contains("end = back"));
+    assert_eq!(powers(&w), ["power HDMI-A-1 again"]);
+    assert!(!w.calls().contains("Restart\n"), "{}", w.calls());
+    let journal = w.journal();
+    assert!(journal.contains("HDMI-A-1: to be turned off and on"), "{journal}");
+}
+
+#[test]
+fn a_screen_that_the_compositor_does_not_turn_off_gets_a_notice_that_says_so() {
+    let mut w = World::new("refused");
+    std::fs::write(w.dir.join("again"), "").unwrap();
+    *w.word.lock().unwrap() = " again";
+    *w.power.lock().unwrap() = "error: HDMI-A-1 is being recorded or streamed\n";
+    w.watch();
+    w.note("HDMI-A-1\t40.0\n");
+    w.until("the second notice", |w| w.calls().contains("couldn't be turned off and on because it's being recorded or streamed. Save"));
+    let calls = w.calls();
+    assert_eq!((calls.matches("notify-send").count(), calls.matches("again=").count(), powers(&w).len()), (2, 1, 1), "{calls}");
+    let journal = w.journal();
+    assert!(journal.contains("HDMI-A-1: HDMI-A-1 is being recorded or streamed"), "{journal}");
+}
+
+#[test]
+fn a_screen_without_the_word_gets_no_button_and_unasked_nothing_is_turned_off() {
+    for word in ["", " again"] {
+        let mut w = World::new(if word.is_empty() { "wordless" } else { "unasked" });
+        *w.word.lock().unwrap() = word;
+        std::fs::write(w.dir.join("waits"), "").unwrap();
+        w.watch();
+        w.note("HDMI-A-1\t40.0\n");
+        w.until("the notice", |w| w.calls().contains("A screen is frozen"));
+        assert_eq!(w.calls().contains("again="), !word.is_empty(), "{}", w.calls());
+        std::thread::sleep(Duration::from_millis(1500));
+        assert!(powers(&w).is_empty(), "{:?}", powers(&w));
+    }
 }
 
 #[test]

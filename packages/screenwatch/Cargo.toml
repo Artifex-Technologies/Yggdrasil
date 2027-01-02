@@ -2,7 +2,7 @@
 name = "yggdrasil-screenwatch"
 version = "0.1.0"
 edition = "2021"
-description = "Yggdrasil's screen watch: when a screen stands still because its graphics driver no longer answers, it writes down which one and since when, and offers a restart. It ends nothing by itself."
+description = "Yggdrasil's screen watch: when a screen stands still because its graphics driver no longer answers, it writes down which one and since when, and offers to turn it off and on or to restart. It does neither by itself."
 license = "MPL-2.0"
 
 [lib]

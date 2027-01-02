@@ -1,7 +1,7 @@
 //! Yggdrasil's screen watch (yggdrasil-screenwatch): the compositor leaves a note while a screen's frame does not come back from
 //! the graphics driver, and this program reads it. It looks, writes down and tells. It ends no program, no session and not the
 //! computer: whether something is unsaved cannot be seen from outside. And it sends the compositor nothing that changes
-//! something: one that hangs would do it whenever it goes on.
+//! something by itself: only the button of its notice has the frozen screen turned off and on.
 //!
 //! - `note`: the compositor's note.
 //! - `watch`: what counts as a screen that stands still, and what follows when. It knows the world only through a trait, so the

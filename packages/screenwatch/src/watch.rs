@@ -7,6 +7,9 @@
 //!
 //! From then on the watcher's own clock counts: `RECORD` after the frame that did not come it is written down, and `OFFER` after it a
 //! notice offers a restart, when the main screen works (that is where notices are). Then nothing more, however long it lasts.
+//!
+//! When it is one screen and the compositor says that it may be turned off and on, the notice has a button for that, too. Only the
+//! button does it, and once: a screen that is frozen after it, or again soon, gets a notice that offers the restart alone.
 
 use std::time::Duration;
 
@@ -28,6 +31,10 @@ pub const AWAKE: Duration = secs(30);
 /// A screen that leaves the note is back when it stays out of it for this long: one that was only set up again is late again, and
 /// in the note, after two to three seconds.
 pub const BACK: Duration = secs(5);
+/// For this long after the button a screen that is off is on its way back, and the compositor may wait for the driver.
+pub const TRY: Duration = secs(60);
+/// A screen that freezes again within this time was not helped by it.
+pub const HELPED: Duration = secs(600);
 /// How often what is written down says that it still lasts.
 const AGAIN: Duration = secs(10);
 
@@ -39,8 +46,31 @@ pub struct Desk {
     pub locked: bool,
     /// the screens that are plugged in and on
     pub screens: Vec<String>,
+    /// those of them that the compositor turns off and on when asked: none that is streamed or shows a copy
+    pub again: Vec<String>,
     /// the open windows' titles
     pub windows: Vec<String>,
+}
+
+/// The notice's button for a screen that is turned off and on.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Again {
+    /// there is none
+    No,
+    /// for this screen
+    Button(String),
+    /// it was pressed, and the screen is frozen all the same
+    InVain,
+    /// it was pressed, and the compositor did not do it: why, as the end of a sentence ("it's off"), or empty
+    Refused(String),
+}
+
+/// A press of that button: when, for which screen, and why the compositor did not do it (as in `Again::Refused`) if it did not.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Press {
+    pub at: Duration,
+    pub screen: String,
+    pub refused: Option<String>,
 }
 
 pub trait World {
@@ -62,7 +92,9 @@ pub trait World {
     fn say(&mut self, line: &str);
     fn keep(&mut self, r: &Record);
     /// The notice with its buttons, and its end when the screen is back.
-    fn offer(&mut self, screens: &str);
+    fn offer(&mut self, screens: &str, again: &Again);
+    /// The press since the last time this was asked.
+    fn pressed(&mut self) -> Option<Press>;
     fn take_back(&mut self);
 }
 
@@ -91,6 +123,8 @@ pub struct Watch {
     record: Option<Record>,
     /// the screens that the notice names (none: there is none)
     offered: Vec<String>,
+    /// the last press of the notice's button for each screen, while it counts (`HELPED`)
+    presses: Vec<Press>,
     /// the compositor's silence was written down
     silent: bool,
     kept_at: Duration,
@@ -115,9 +149,20 @@ pub fn screens(names: &[String], one: &str, more: &str) -> String {
     }
 }
 
+impl Press {
+    fn going(&self, now: Duration) -> bool {
+        self.refused.is_none() && now.saturating_sub(self.at) < TRY
+    }
+}
+
 impl Watch {
     pub fn new(w: &impl World) -> Watch {
         Watch { slept: w.slept(), ..Watch::default() }
+    }
+
+    /// The screen of the notice's button is being turned off and on.
+    fn tries(&self, now: Duration) -> bool {
+        self.presses.iter().any(|p| p.going(now))
     }
 
     fn names(&self) -> Vec<String> {
@@ -132,6 +177,17 @@ impl Watch {
             self.lose(w, "the computer slept");
         }
         self.slept = slept;
+        if let Some(p) = w.pressed() {
+            // (the answer has ended the notice)
+            self.offered.clear();
+            w.say(&format!(
+                "{}: {}",
+                p.screen,
+                if p.refused.is_none() { "to be turned off and on, as the notice's button says" } else { "it was not turned off and on" }
+            ));
+            self.presses.retain(|q| q.screen != p.screen && now.saturating_sub(q.at) < HELPED);
+            self.presses.push(p);
+        }
 
         let note = w.note();
         if let Some((n, _)) = &note {
@@ -175,6 +231,10 @@ impl Watch {
         self.pid = pid;
         if let Some((n, age)) = &note {
             if *age > KEPT {
+                if self.tries(now) {
+                    // (not asked either: as it goes on, it takes this old note away)
+                    return Next::After(secs(1));
+                }
                 if self.silent {
                     // (it is not asked again: a new note says when it goes on)
                     return Next::After(secs(5));
@@ -228,6 +288,12 @@ impl Watch {
             }
             return;
         };
+        for x in self.still.iter_mut().filter(|x| x.missing.is_some() && !desk.screens.contains(&x.name)) {
+            if self.presses.iter().any(|p| p.going(now) && p.screen == x.name) {
+                // (off, and about to be on again)
+                x.missing = Some(now);
+            }
+        }
         let gone = |x: &Still| x.missing.filter(|m| now.saturating_sub(*m) >= BACK);
         if !self.still.iter().any(|x| gone(x).is_some()) {
             return;
@@ -307,11 +373,21 @@ impl Watch {
             }
             self.kept_at = now;
         }
-        if lasted >= OFFER && self.offered.is_empty() && self.still.iter().all(|x| x.missing.is_none()) {
+        if lasted >= OFFER && self.offered.is_empty() && !self.tries(now) && self.still.iter().all(|x| x.missing.is_none()) {
             // (locked, or no answer: at a later look)
             if let Some(d) = w.desk().filter(|d| !d.locked) {
                 if !names.contains(&d.main) {
-                    w.offer(&screens(&names, "is", "are"));
+                    let pressed = |n: &String| self.presses.iter().find(|p| p.screen == *n && now.saturating_sub(p.at) < HELPED);
+                    let again = match &names[..] {
+                        [one] => match pressed(one) {
+                            Some(Press { refused: Some(why), .. }) => Again::Refused(why.clone()),
+                            Some(_) => Again::InVain,
+                            None if d.again.contains(one) => Again::Button(one.clone()),
+                            None => Again::No,
+                        },
+                        _ => Again::No,
+                    };
+                    w.offer(&screens(&names, "is", "are"), &again);
                     self.offered = names;
                 }
             }
@@ -344,6 +420,8 @@ impl Watch {
             w.take_back();
         }
         (self.still, self.record, self.offered, self.silent) = (vec![], None, vec![], false);
+        // (one that came to nothing says nothing of the next freeze)
+        self.presses.retain(|p| p.refused.is_none());
     }
 }
 

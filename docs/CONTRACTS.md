@@ -468,6 +468,13 @@ Virtual outputs, a virtual keyboard and mouse, window lists and screenshots driv
 (never the real devices): [packages/compositor/README.md](../packages/compositor/README.md), "The headless test mode".
 Used by: the Argus app's `argus-tools/crates/argus-app/smoke-yggdrasil.sh` (the app against its fake Flipper, in CI).
 
+### Turning one screen off and on again (`power NAME again` on the compositor's control socket)
+
+A line of `outputs` ends in the word `again` when the compositor would turn that screen off and on now. `power NAME again` does
+it, and is refused with the reason in words for any other screen (virtual, off, a copy or copied, recorded or streamed, just
+done), and while the session is locked. `outputs` may get more words at the end of a line later: readers look for the words they
+know. Used by: `yggdrasil-screenwatch` (the button in its notice); Labyrinth's self-check reads `outputs`.
+
 ### The compositor's frame-times stream (`frame-times NAME` on its control socket)
 
 One line for each page flip of a screen, for measuring how frames reach it (a game's frames against the screen's flips). On

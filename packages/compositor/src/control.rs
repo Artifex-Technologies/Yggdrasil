@@ -5,8 +5,13 @@
 //! What every backend answers (here): the desktop commands Yggdrasil's own tools use through yggdrasil-wm (wmctl.rs), and
 //!   outputs                      one line per output: NAME WxH scale=S at=X,Y logical=WxH, then " power=off" for one that is
 //!                                off (wlr-output-power) and " disabled" for one switched off (Settings, wlr-output-management)
+//!                                and last " again" for one that `power NAME again` would take now
 //!   scale NAME S                 change an output's scale
 //!   power NAME on|off            switch an output on or off (as wlr-output-power does)
+//!   power NAME again             switch it off, and on again once it is dark (outputpower.rs): for a screen the driver has left
+//!                                frozen. Refused, with the reason, for a virtual screen, one that is off, copied, a copy, recorded
+//!                                or streamed, for half a minute after it, and while the session is locked or another terminal
+//!                                has the screens
 //!   virtual-output add NAME WxH[@S[@HZ]] [alone]   a screen without a monitor, for a program that streams it (Sunshine); one of
 //!                                that name takes the new size. alone: the other screens are off while it is there
 //!   virtual-output remove NAME   it goes; the screens it kept off are on again, its windows on them (outputs.rs)
@@ -193,7 +198,7 @@ fn command(words: &[&str], app: &mut App, extra: Extra, usage: &str) -> Result<V
                 let l = state::logical_size(o);
                 let at = o.current_location();
                 format!(
-                    "{} {}x{} scale={} at={},{} logical={}x{}{}{}",
+                    "{} {}x{} scale={} at={},{} logical={}x{}{}{}{}",
                     o.name(),
                     m.w,
                     m.h,
@@ -207,7 +212,8 @@ fn command(words: &[&str], app: &mut App, extra: Extra, usage: &str) -> Result<V
                         Some(of) => format!(" copies={}", of.name()),
                         None if hd.enabled => String::new(),
                         None => " disabled".into(),
-                    } + &hd.vrr.map(|v| format!(" vrr={}", v.word())).unwrap_or_default()
+                    } + &hd.vrr.map(|v| format!(" vrr={}", v.word())).unwrap_or_default(),
+                    if app.again_refused(&o.name()).is_none() { " again" } else { "" }
                 )
             })
             .collect()),
@@ -251,12 +257,16 @@ fn command(words: &[&str], app: &mut App, extra: Extra, usage: &str) -> Result<V
             }
             Ok(lines)
         }
+        ["power", name, "again"] => {
+            app.turn_again(name)?;
+            Ok(vec![])
+        }
         ["power", name, on] => {
             let o = output(name, app)?;
             let on = match *on {
                 "on" => true,
                 "off" => false,
-                v => return Err(format!("{v}: on or off")),
+                v => return Err(format!("{v}: on, off or again")),
             };
             app.set_output_power(&o, on);
             Ok(vec![])
