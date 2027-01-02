@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=Install Labyrinth OS
+Exec=yggdrasil-installer
+Icon=labyrinthos
+NoDisplay=true
+StartupWMClass=yggdrasil-installer

@@ -189,3 +189,35 @@ fn a_folder_is_found_and_opened() {
         assert!(been(&state).is_empty());
     });
 }
+
+/// Liki's folders, not drawn ones of another color: the tab and the list show one icon.
+#[test]
+fn the_folders_in_the_list_look_like_those_in_the_tabs() {
+    apart("palette_tests::the_folders_in_the_list_look_like_those_in_the_tabs", |d| {
+        let svg = r##"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16"><rect width="16" height="16" fill="#123456"/></svg>"##;
+        let theme = d.join("home/.local/share/icons/Liki/places/scalable");
+        std::fs::create_dir_all(&theme).unwrap();
+        std::fs::write(theme.join("folder.svg"), svg).unwrap();
+        let mut w = Window::new(d);
+        w.file("Trips/a.txt", "1");
+        w.tap(Key::K, CTRL);
+        w.until("the folder is listed", |w| w.tells("Trips"));
+        let out = w.ctx.clone().run_ui(
+            egui::RawInput { screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(1200.0, 800.0))), ..Default::default() },
+            |ui| eframe::App::ui(&mut w.app, ui, &mut eframe::Frame::_new_kittest()),
+        );
+        let mut pictures = vec![];
+        fn look(s: &egui::Shape, out: &mut Vec<Rect>) {
+            match s {
+                egui::Shape::Vec(all) => all.iter().for_each(|s| look(s, out)),
+                s if s.texture_id() != egui::TextureId::default() => out.push(s.visual_bounding_rect()),
+                _ => {}
+            }
+        }
+        out.shapes.iter().for_each(|s| look(&s.shape, &mut pictures));
+        let trips = w.words.iter().find(|(t, _)| t == "Trips").unwrap().1;
+        let beside =
+            |r: &Rect| (r.center().y - trips.center().y).abs() < 4.0 && r.right() < trips.left() && r.right() > trips.left() - 20.0;
+        assert!(pictures.iter().any(beside), "no icon of the theme beside {trips:?}: {pictures:?}");
+    });
+}

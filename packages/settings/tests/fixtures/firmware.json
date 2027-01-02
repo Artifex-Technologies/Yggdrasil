@@ -1,5 +1,5 @@
 {
- "_comment": "Settings > General > Software Update > Firmware on a made-up laptop: fwupd installed, LVFS's list fetched, two updates (its system firmware and its fingerprint sensor) and a disk that is current. In fwupdmgr's own JSON (fwupd 2.1, get-updates --json and get-remotes --json); every device, id, version and vendor is made up. YGGDRASIL_SETTINGS_FIXTURE=tests/fixtures/firmware.json yggdrasil-settings softwareupdate:firmware",
+ "_comment": "Settings > General > Software update > Firmware on a made-up laptop: fwupd installed, LVFS's list fetched, two updates (its system firmware and its fingerprint sensor) and a disk that is current. In fwupdmgr's own JSON (fwupd 2.1, get-updates --json and get-remotes --json); every device, id, version and vendor is made up. YGGDRASIL_SETTINGS_FIXTURE=tests/fixtures/firmware.json yggdrasil-settings softwareupdate:firmware",
  "tools": [
   "fwupdmgr"
  ],

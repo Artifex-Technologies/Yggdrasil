@@ -1934,7 +1934,7 @@ pub fn pmon_busy(out: &str) -> R<Vec<String>> {
     Ok(used
         .into_iter()
         .filter(|(_, _, v)| !v.is_empty() && v.iter().sum::<i128>() >= BUSY_SM * v.len() as i128)
-        .map(|(_, n, v)| format!("{n} ({} %)", v.iter().sum::<i128>().div_euclid(v.len() as i128)))
+        .map(|(_, n, v)| format!("{n} ({}%)", v.iter().sum::<i128>().div_euclid(v.len() as i128)))
         .collect())
 }
 

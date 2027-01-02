@@ -7,7 +7,7 @@ use yggdrasil_ui::{table, widgets};
 use crate::entry::{self, Level};
 use crate::logs::Log;
 use crate::problems::{Found, Problem, Solved, Standing, DAYS};
-use crate::{level_colour, level_icon, reader, App, Msg};
+use crate::{entries, in_room, level_colour, level_icon, reader, App, Msg};
 
 const ROW_H: f32 = 48.0;
 /// A day's bar and the gap after it.
@@ -43,10 +43,6 @@ fn times(n: u64) -> String {
         1 => "once".into(),
         n => format!("{n} times"),
     }
-}
-
-fn counted(n: usize, one: &str) -> String {
-    format!("{n} {one}{}", if n == 1 { "" } else { "s" })
 }
 
 /// 2026-11-30 10:15.
@@ -172,11 +168,8 @@ impl App {
         let (tz, rows) = (self.tz.clone(), self.problems.listed());
         if let Some(f) = &self.problems.found {
             let new = f.problems.iter().filter(|p| f.standing(p, &self.problems.solved) == Standing::New).count();
-            let mut says = format!(
-                "{} in {}",
-                counted(f.problems.len(), "problem"),
-                counted(f.entries as usize, "entry").replace("entrys", "entries")
-            );
+            let mut says =
+                format!("{} problem{} in {}", f.problems.len(), if f.problems.len() == 1 { "" } else { "s" }, entries(f.entries as usize));
             if let Some(u) = f.update_us {
                 says += &format!("  ·  {new} new since the update on {}", to_the_minute(u, &tz));
             }
@@ -305,7 +298,8 @@ fn row(
     }
     let left = rect.left() + 34.0;
     let words = paint.with_clip_rect(egui::Rect::from_min_max(egui::pos2(left, rect.top()), egui::pos2(days - 12.0, rect.bottom())));
-    words.text(egui::pos2(left, rect.top() + 15.0), Align2::LEFT_CENTER, &p.of.title, FontId::proportional(13.5), pal.text);
+    let end = days - 12.0;
+    in_room(paint, egui::pos2(left, rect.top() + 15.0), end - left, &p.of.title, FontId::proportional(13.5), pal.text);
     let (mut x, y) = (left, rect.top() + 34.0);
     if standing != Standing::Open {
         let colour = mark_colour(pal, standing);
@@ -316,7 +310,7 @@ fn row(
         x = pill.right() + 8.0;
     }
     let says = about(p, tz);
-    words.text(egui::pos2(x, y), Align2::LEFT_CENTER, &says, FontId::proportional(12.0), dim);
+    in_room(paint, egui::pos2(x, y), end - x, &says, FontId::proportional(12.0), dim);
     let level = if p.level == Level::Critical && p.of.crash { "Crash" } else { p.level.name() };
     let mut spoken = format!("{level}, {}, {says}, {}", p.of.title, times(p.count));
     if standing != Standing::Open {

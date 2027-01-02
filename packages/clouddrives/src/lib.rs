@@ -1,5 +1,5 @@
-//! Cloud drives, shared by Settings > Cloud Storage (which adds, mounts and removes them) and Minos (which lists
-//! them under Cloud Storage in its sidebar).
+//! Cloud drives, shared by Settings > Cloud storage (which adds, mounts and removes them) and Minos (which lists
+//! them under Cloud storage in its sidebar).
 //!
 //! Linux has no single cloud API, so a drive is one of two things:
 //!
@@ -164,12 +164,14 @@ impl Drive {
         }
     }
 
-    /// The name shown: Proton Drive by its own name, the rest as they were named.
+    /// The name shown: Proton Drive and Google Drive by their own names, the rest as they were named. (A remote's name has no spaces.)
     pub fn label(&self) -> &str {
-        if self.is_proton() {
-            "Proton Drive"
-        } else {
-            &self.name
+        match (self.provider(), self.name.as_str()) {
+            (Some(PROTON_TYPE), PROTON_REMOTE) => "Proton Drive",
+            (Some("drive"), "GoogleDrive") => "Google Drive",
+            (Some("drive"), "GoogleDrive2") => "Google Drive 2",
+            (Some("drive"), "GoogleDrive3") => "Google Drive 3",
+            (_, name) => name,
         }
     }
 }
@@ -271,7 +273,7 @@ pub fn parse_list(text: &str) -> Vec<Drive> {
 /// The list as its file holds it.
 pub fn write_list(drives: &[Drive]) -> String {
     let mut s = String::from(
-        "# Cloud drives: written by Settings > Cloud Storage; Minos lists them under Cloud Storage.\n\
+        "# Cloud drives: written by Settings > Cloud storage; Minos lists them under Cloud storage.\n\
          # [remote NAME] is an rclone remote mounted at `mount`; [folder NAME] is a folder a sync app keeps.\n",
     );
     for d in drives {
@@ -418,6 +420,7 @@ pub fn unit_text(name: &str, mount: &Path, rclone: &Path, fusermount: &Path) -> 
     }
     let m = sd_arg(&mount.to_string_lossy());
     let (rc, fm) = (sd_arg(&rclone.to_string_lossy()), sd_arg(&fusermount.to_string_lossy()));
+    // (every letter stays: a unit that is written again is younger than its drive's folder, which Minos then takes for somebody else's)
     Some(format!(
         "# Written by Settings > Cloud Storage: mounts the rclone remote \"{name}\" at {mount}. Removing the drive there\n\
          # removes this file and the remote; the files in the cloud are never touched.\n\
@@ -534,10 +537,10 @@ pub enum State {
 impl State {
     pub fn label(self) -> &'static str {
         match self {
-            State::Mounted => "Mounted",
-            State::NotMounted => "Not mounted",
-            State::Starting => "Mounting...",
-            State::Failed => "Couldn't mount",
+            State::Mounted => "Connected",
+            State::NotMounted => "Not connected",
+            State::Starting => "Connecting...",
+            State::Failed => "Couldn't connect",
             State::NotSignedIn => "Not signed in",
             State::Ready => "Ready",
             State::Missing => "Folder missing",
@@ -744,25 +747,25 @@ fn stop(sys: &dyn Sys, unit: &str) -> Result<(), String> {
 /// Mounts a remote: writes its unit (the first time), and starts it. Returns when systemd has started it (the mount itself
 /// may take a few seconds more; the state says when it is there).
 pub fn mount(sys: &dyn Sys, paths: &Paths, d: &Drive) -> Result<(), String> {
-    let unit = d.unit().ok_or("A sync app's folder can't be mounted")?;
+    let unit = d.unit().ok_or("A sync app's folder can't be connected")?;
     let (rclone, fusermount) = programs(sys)?;
     if write_unit(paths, d, &rclone, &fusermount)? {
         systemctl(sys, &["daemon-reload"])?;
     }
     // a mount that kept failing may have hit its retry limit: cleared, so this start is a fresh one
     let _ = systemctl(sys, &["reset-failed", &unit]);
-    systemctl(sys, &["start", &unit]).map_err(|e| format!("Couldn't mount {}: {}", d.label(), why(paths, d).unwrap_or(e)))
+    systemctl(sys, &["start", &unit]).map_err(|e| format!("Couldn't connect {}: {}", d.label(), why(paths, d).unwrap_or(e)))
 }
 
 /// Unmounts a remote (its unit stops; the files stay in the cloud and in rclone's cache).
 pub fn unmount(sys: &dyn Sys, d: &Drive) -> Result<(), String> {
-    let unit = d.unit().ok_or("A sync app's folder can't be mounted")?;
-    stop(sys, &unit).map_err(|e| format!("Couldn't unmount {}: {e}", d.label()))
+    let unit = d.unit().ok_or("A sync app's folder can't be connected")?;
+    stop(sys, &unit).map_err(|e| format!("Couldn't disconnect {}: {e}", d.label()))
 }
 
-/// "Mount at sign-in": the unit is enabled (written first when needed) or disabled. It is not started or stopped by this.
+/// "Connect at sign-in": the unit is enabled (written first when needed) or disabled. It is not started or stopped by this.
 pub fn set_at_login(sys: &dyn Sys, paths: &Paths, d: &Drive, on: bool) -> Result<(), String> {
-    let unit = d.unit().ok_or("A sync app's folder can't be mounted")?;
+    let unit = d.unit().ok_or("A sync app's folder can't be connected")?;
     if on {
         let (rclone, fusermount) = programs(sys)?;
         if write_unit(paths, d, &rclone, &fusermount)? {
@@ -821,7 +824,7 @@ pub fn remove(sys: &dyn Sys, paths: &Paths, d: &Drive) -> Result<Option<Left>, S
         let unit = d.unit().unwrap_or_default();
         let _ = stop(sys, &unit);
         if !mounted(&sys.mountinfo(), [d]).is_empty() {
-            return Err(format!("{} is still mounted. An app may have a file open in it. Close it and try again", d.label()));
+            return Err(format!("{} is still connected. An app may have a file open in it. Close it and try again", d.label()));
         }
         left = not_in(sys, d);
         if left.is_some() {
@@ -1020,6 +1023,13 @@ mod tests {
         let p = provider("drive").unwrap();
         assert_eq!(default_name(p, &[]), "GoogleDrive");
         assert_eq!(default_name(p, &["googledrive".into(), "GoogleDrive2".into()]), "GoogleDrive3");
+        // a person reads the names it makes of Google Drive's with spaces, and no other one
+        let shown = |name: &str, provider: &str| {
+            let kind = Kind::Remote { provider: provider.into(), mount: "/home/me/x".into() };
+            Drive { name: name.into(), kind }.label().to_string()
+        };
+        assert_eq!(["GoogleDrive", "GoogleDrive2", "Work"].map(|n| shown(n, "drive")), ["Google Drive", "Google Drive 2", "Work"]);
+        assert_eq!(shown("GoogleDrive", "dropbox"), "GoogleDrive");
         assert_eq!(provider_label("onedrive"), "OneDrive");
         assert_eq!(provider_label("sftp"), "sftp");
     }
@@ -1076,6 +1086,7 @@ mod tests {
         assert_eq!(all[0].unit().as_deref(), Some(PROTON_UNIT));
         assert_eq!(all[0].path(), home.join("ProtonDrive"));
         assert_eq!(all[0].label(), "Proton Drive");
+        assert_eq!(all[1].label(), "Google Drive");
         assert_eq!(with_proton(&list, &[], home), list);
         let other_proton = Remote { name: PROTON_REMOTE.into(), provider: "drive".into(), signed_in: true };
         assert_eq!(with_proton(&list, &[other_proton], home).len(), 1, "a remote called proton of another type is not Proton Drive");
@@ -1232,11 +1243,11 @@ mod tests {
         std::fs::create_dir_all(&paths.run).unwrap();
         std::fs::write(paths.run.join("yggdrasil-cloud-GoogleDrive.why"), "The folder is not empty.\n").unwrap();
         assert_eq!(why(&paths, &d).as_deref(), Some("The folder is not empty."));
-        // who presses Mount reads that, and not what systemd says
+        // who presses Connect reads that, and not what systemd says
         let f = Fake { fail: vec!["systemctl --user start yggdrasil-cloud-GoogleDrive.service".into()], ..Default::default() };
-        assert_eq!(mount(&f, &paths, &d), Err("Couldn't mount GoogleDrive: The folder is not empty.".into()));
+        assert_eq!(mount(&f, &paths, &d), Err("Couldn't connect Google Drive: The folder is not empty.".into()));
         std::fs::remove_file(paths.run.join("yggdrasil-cloud-GoogleDrive.why")).unwrap();
-        assert_eq!(mount(&f, &paths, &d), Err("Couldn't mount GoogleDrive: refused".into()));
+        assert_eq!(mount(&f, &paths, &d), Err("Couldn't connect Google Drive: refused".into()));
         let _ = std::fs::remove_dir_all(paths.home.parent().unwrap());
     }
 
@@ -1284,7 +1295,7 @@ mod tests {
 
         // one that is still mounted keeps its remote and its unit
         let f = Fake { mountinfo: line(&disk.join("clouds/GoogleDrive")), ..Default::default() };
-        assert!(remove(&f, &paths, &drives[0]).unwrap_err().contains("still mounted"));
+        assert!(remove(&f, &paths, &drives[0]).unwrap_err().contains("still connected"));
         assert!(f.log.borrow().iter().all(|l| !l.starts_with("rclone")), "{:?}", f.log);
         let _ = std::fs::remove_dir_all(paths.home.parent().unwrap());
     }
@@ -1397,7 +1408,7 @@ mod tests {
         add(&f, &paths, d.clone()).unwrap();
         let busy =
             Fake { mountinfo: format!("99 30 0:77 / {} rw - fuse.rclone GoogleDrive: rw\n", d.path().display()), ..Default::default() };
-        assert!(remove(&busy, &paths, &d).unwrap_err().contains("still mounted"));
+        assert!(remove(&busy, &paths, &d).unwrap_err().contains("still connected"));
         assert!(!busy.log.borrow().iter().any(|l| l.starts_with("rclone")));
         assert_eq!(load(&paths).len(), 1);
         let _ = std::fs::remove_dir_all(paths.list.ancestors().nth(3).unwrap());
@@ -1425,7 +1436,7 @@ mod tests {
         // it does not work: the drive stays as it is, only off
         f.fail.push(move_out.clone());
         f.log.borrow_mut().clear();
-        assert_eq!(remove(&f, &paths, &d), Err("Couldn't move the files that aren't in GoogleDrive yet: refused".into()));
+        assert_eq!(remove(&f, &paths, &d), Err("Couldn't move the files that aren't in Google Drive yet: refused".into()));
         assert_eq!(f.log.borrow().len(), 4, "{:?}", f.log);
         assert_eq!((load(&paths), own_unit(&paths, &d)), (vec![d.clone()], true));
         f.fail.clear();
@@ -1462,7 +1473,7 @@ mod tests {
         save(&paths, &[]).unwrap();
         let mut f = waiting(&d, 2);
         f.fail.push(format!("minos-cloud move-out GoogleDrive drive {}", d.path().display()));
-        assert_eq!(add(&f, &paths, d.clone()), Err("Couldn't move the files that aren't in GoogleDrive yet: refused".into()));
+        assert_eq!(add(&f, &paths, d.clone()), Err("Couldn't move the files that aren't in Google Drive yet: refused".into()));
         assert!(load(&paths).is_empty());
         f.fail.clear();
         assert_eq!(add(&f, &paths, d.clone()).unwrap().unwrap().files, 2);

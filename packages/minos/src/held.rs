@@ -945,8 +945,8 @@ impl Tally {
         let mut out = vec![];
         match self.saved {
             0 => {}
-            1 => out.push(format!("{} is now in the drive. You saved it while the drive was off.", self.name)),
-            n => out.push(format!("{n} files are now in the drive. You saved them while it was off.")),
+            1 => out.push(format!("{} is now in the drive. You saved it while the drive was disconnected.", self.name)),
+            n => out.push(format!("{n} files are now in the drive. You saved them while it was disconnected.")),
         }
         if self.beside > 0 {
             out.push(format!(
@@ -2894,7 +2894,7 @@ mod tests {
         d.saved("b", "b");
         fs::create_dir_all(d.place.join("saved 2026-12-20 10-00-00/Empty/Folder")).unwrap();
         fs::set_permissions(d.saved("read only", "r"), fs::Permissions::from_mode(0o444)).unwrap();
-        assert_eq!(d.bring_in(), ["3 files are now in the drive. You saved them while it was off."]);
+        assert_eq!(d.bring_in(), ["3 files are now in the drive. You saved them while it was disconnected."]);
         assert_eq!((d.cloud().len(), d.place.exists()), (48, false));
         assert_eq!(files_in(&d.folder), files_in(&d.root.join("cloud")), "the mounted folder shows them at once, and the empty one");
         assert_eq!(fs::metadata(d.root.join("cloud/b")).unwrap().modified().unwrap(), day(20), "with its own time");
@@ -2929,7 +2929,7 @@ mod tests {
             // as soon as the cloud has it
             d.rclone.replace(Rclone::new(&d.root.join("cloud"), &d.folder));
             fs::remove_dir_all(d.root.join("cloud")).unwrap();
-            assert_eq!(d.bring_in(), ["a.txt is now in the drive. You saved it while the drive was off."], "{name}");
+            assert_eq!(d.bring_in(), ["a.txt is now in the drive. You saved it while the drive was disconnected."], "{name}");
             assert_eq!((d.cloud(), d.place.exists()), (vec!["a.txt=a".into()], false), "{name}");
         }
     }
@@ -2952,7 +2952,7 @@ mod tests {
         d.saved("f", "mine f");
         let beside =
             |n: usize| format!("{n} files got \"conflict\" in the name because the drive already had something else with that name.");
-        assert_eq!(d.bring_in(), [format!("f is now in the drive. You saved it while the drive was off. {}", beside(3))]);
+        assert_eq!(d.bring_in(), [format!("f is now in the drive. You saved it while the drive was disconnected. {}", beside(3))]);
         let conflict = "(conflict from 1970-01-21 00.00)";
         let want = [
             "a=mine a".into(),
@@ -3176,7 +3176,7 @@ mod tests {
         let d = Fake::new("folder");
         d.in_cloud("Notes/x.txt", "x", day(4));
         d.saved("Notes", "my notes");
-        let told = "Notes is now in the drive. You saved it while the drive was off. 1 file got \"conflict\" in the name because the drive already had something else with that name.";
+        let told = "Notes is now in the drive. You saved it while the drive was disconnected. 1 file got \"conflict\" in the name because the drive already had something else with that name.";
         assert_eq!(d.bring_in(), [told]);
         assert_eq!(d.cloud(), ["Notes (conflict from 1970-01-21 00.00)=my notes", "Notes/x.txt=x"]);
     }
@@ -3236,7 +3236,7 @@ mod tests {
         d.saved("one more", "text");
         assert_eq!(d.bring_in().len(), 1);
         d.rclone.borrow_mut().refuses = None;
-        assert_eq!(d.bring_in(), ["71 files are now in the drive. You saved them while it was off."]);
+        assert_eq!(d.bring_in(), ["71 files are now in the drive. You saved them while it was disconnected."]);
     }
 
     /// A film takes hours, and what a program had open for a moment does not wait for that.
@@ -3542,10 +3542,10 @@ mod tests {
         let why = "links can't be stored there, still open in an app";
         let told = [
             format!(
-                "a.txt is now in the drive. You saved it while the drive was off. 2 files couldn't be uploaded yet ({why}). They're {}",
+                "a.txt is now in the drive. You saved it while the drive was disconnected. 2 files couldn't be uploaded yet ({why}). They're {}",
                 d.kept()
             ),
-            "film.part is now in the drive. You saved it while the drive was off.".into(),
+            "film.part is now in the drive. You saved it while the drive was disconnected.".into(),
         ];
         assert_eq!(d.bring_in(), told);
         assert_eq!(d.cloud(), ["a.txt=a", "film.part=the first half and the second"]);
@@ -3563,7 +3563,7 @@ mod tests {
         assert!(d.bring_in().iter().all(|t| t.contains("being uploaded")), "not half of it");
         assert!(!d.waits().is_empty() && !d.cloud().is_empty());
         d.until.set(Duration::from_secs(3600));
-        assert_eq!(d.bring_in(), ["30 files are now in the drive. You saved them while it was off."]);
+        assert_eq!(d.bring_in(), ["30 files are now in the drive. You saved them while it was disconnected."]);
         assert_eq!((d.cloud().len(), d.place.exists()), (30, false));
         // off from the start: nothing is asked for
         d.saved("a", "a");
@@ -3590,14 +3590,14 @@ mod tests {
         d.desktop.set(false);
         d.saved("a.txt", "a");
         d.later(5, |d| d.desktop.set(true));
-        assert_eq!(d.bring_in(), ["a.txt is now in the drive. You saved it while the drive was off."]);
+        assert_eq!(d.bring_in(), ["a.txt is now in the drive. You saved it while the drive was disconnected."]);
         // none at all: the next start tells it
         d.desktop.set(false);
         d.saved("b.txt", "b");
         assert!(d.bring_in().is_empty());
         assert_eq!(d.cloud(), ["a.txt=a", "b.txt=b"]);
         d.desktop.set(true);
-        assert_eq!(d.bring_in(), ["b.txt is now in the drive. You saved it while the drive was off."]);
+        assert_eq!(d.bring_in(), ["b.txt is now in the drive. You saved it while the drive was disconnected."]);
         assert!(!d.place.exists());
     }
 
@@ -3756,7 +3756,7 @@ mod tests {
     fn an_upload_that_the_cloud_shows_later_is_waited_for() {
         let d = Fake::other("lags", |r| (r.sums, r.lags) = ("md5", 3));
         (0..200).for_each(|i| _ = d.saved(&format!("{i}.txt"), "text"));
-        assert_eq!(d.bring_in(), ["200 files are now in the drive. You saved them while it was off."]);
+        assert_eq!(d.bring_in(), ["200 files are now in the drive. You saved them while it was disconnected."]);
         assert_eq!((d.waits().len(), d.sent().len()), (0, 200));
         assert!(d.clock.get() < Duration::from_secs(60), "one waits for no other: {:?}", d.clock);
         // a cloud that takes its time to answer: not all of them are opened at once when they are due
@@ -3804,7 +3804,7 @@ mod tests {
     fn an_upload_that_rclone_does_not_find_afterwards_is_not_sent_again() {
         let d = Fake::other("misses", |r| (r.sums, r.misses, r.lags) = ("md5", true, 2));
         d.saved("a.txt", "a");
-        assert_eq!(d.bring_in(), ["a.txt is now in the drive. You saved it while the drive was off."]);
+        assert_eq!(d.bring_in(), ["a.txt is now in the drive. You saved it while the drive was disconnected."]);
         assert_eq!((d.waits().len(), d.sent().len()), (0, 1));
         d.rclone.borrow_mut().lags = u32::MAX;
         d.saved("b.txt", "b");
@@ -3992,7 +3992,7 @@ mod tests {
         let d = Fake::other("learn", |r| (r.down, r.sums) = (Some("no answer"), "md5"));
         d.saved("a.txt", "a");
         d.later(100, |d| d.rclone.borrow_mut().down = None);
-        assert_eq!(d.bring_in().pop().as_deref(), Some("a.txt is now in the drive. You saved it while the drive was off."));
+        assert_eq!(d.bring_in().pop().as_deref(), Some("a.txt is now in the drive. You saved it while the drive was disconnected."));
         assert!(d.count_asked("operations/fsinfo") < 10 && d.count_asked("operations/stat") > 0);
         d.rclone.borrow_mut().down = Some("no answer");
         d.saved("b.txt", "b");

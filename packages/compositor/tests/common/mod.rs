@@ -239,9 +239,16 @@ impl Compositor {
         }
     }
 
-    /// A command that must succeed.
+    /// A command that must succeed. (An X11 window is listed a moment before XWayland has given it its surface.)
     pub fn must(&self, cmd: &str) -> Vec<String> {
-        self.ctl(cmd).unwrap_or_else(|e| panic!("{cmd}: {e}"))
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            match self.ctl(cmd) {
+                Ok(lines) => return lines,
+                Err(e) if e.ends_with("has no surface yet") && Instant::now() < deadline => std::thread::sleep(Duration::from_millis(5)),
+                Err(e) => panic!("{cmd}: {e}"),
+            }
+        }
     }
 
     pub fn connect(&self) -> Client {

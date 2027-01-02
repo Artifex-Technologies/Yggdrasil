@@ -306,7 +306,7 @@ width it is dragged to. The sidebar's width is kept the same way: both widths ar
 (`sidebar_width` and `preview_width` in `~/.config/minos/state.json`, written once a drag of the pane's edge ends) and come
 back on the next start. Only a dragged width is saved: a pane that opens narrower in a narrow window leaves the remembered width
 as it was. A saved width that is not a number (null, text), is outside the pane's limits (sidebar 140 to 480, preview from its
-narrowest to 520) or would take more than 40 % of the window falls back to the default (the sidebar's 230, the preview's
+narrowest to 520) or would take more than 40% of the window falls back to the default (the sidebar's 230, the preview's
 narrowest), and the rest of the file is read as usual; a file from before, without the value, does the same. Code:
 `fitted_widths`, `preview_min` and `pane_dragged` in `src/main.rs`, `sidebar_width_for`, `preview_width_for` and `PaneDrag` in
 `src/state.rs`.
@@ -315,13 +315,13 @@ narrowest), and the rest of the file is read as usual; a file from before, witho
 letters and words, and its owner; with nothing selected, the folder's. A folder's size (and several items') is counted on a
 thread by the status bar's walker (`src/foldersize.rs`); on a network or cloud drive it is not counted (it would fetch every file). Code: `src/props.rs`.
 
-**Cloud Storage** (the sidebar): only what has been added, and nothing at all (no heading, no Manage link) before that: Proton
+**Cloud storage** (the sidebar): only what has been added, and nothing at all (no heading, no Manage link) before that: Proton
 Drive once it is signed in or added in Settings (or its folder holds a synced copy), and every cloud drive added in Settings >
-Cloud Storage (packages/clouddrives). Whether Proton Drive was added is read from Settings' list and rclone's config
-file at start and when Settings changes something, never on the frame. A mounted drive, or a sync app's folder that is there, opens on a click; a drive that is not mounted is
-greyed and mounts on a click or with right-click > Mount (and opens once it is up); right-click > Unmount, and Manage cloud
-drives opens the Settings page. A green dot is a mounted drive, a red one an error (the tooltip says which). The list follows
-Settings without a restart; whether a drive is mounted is read from the mount table every few seconds on a thread. When Proton
+Cloud storage (packages/clouddrives). Whether Proton Drive was added is read from Settings' list and rclone's config
+file at start and when Settings changes something, never on the frame. A connected drive, or a sync app's folder that is there, opens on a click; a drive that is not connected is
+gray and connects on a click or with right-click > Connect (and opens once it is up); right-click > Disconnect, and Manage cloud
+drives opens the Settings page. A green dot is a connected drive, a red one an error (the tooltip says which). The list follows
+Settings without a restart; whether a drive is connected is read from the mount table every few seconds on a thread. When Proton
 Drive does not start on Connect, Minos says what kept it off: there is no connection, its files are in the way, or its service is
 not installed. It asks for the sign-in again only when none of that is known to be the reason. In the gallery a picture of a cloud
 drive is shown once all of it is on this computer. Until then it has the icon of its kind, since a small picture would have to
@@ -329,7 +329,7 @@ download the whole file. Once rclone has the `proton` remote, only its mount cou
 computer only, so the row still offers to connect and none of them has a cloud mark. Without that remote, files in the folder are
 a copy that another program keeps, and the row opens it. Code: `src/cloudside.rs`, `proton_place` in `src/places.rs`.
 
-**Files that are not in a cloud yet** have a line under their drive's row, "3 files not in GoogleDrive yet": saved while the drive
+**Files that are not in a cloud yet** have a line under their drive's row, "3 files not in Google Drive yet": saved while the drive
 was off, set aside at its start, refused by the cloud, not uploaded yet when the drive went off, or on their way for more than
 half a minute. When some of them failed the line has a red dot and says "3 files waiting, 1 failed", and the bottom bar has "1 upload
 failed" where the transfers are. A click on either lists them.
@@ -350,7 +350,7 @@ seconds or less often, and only while it is open.
   stays as it is. It is there for a file that was set aside, and while the drive is off for one in rclone's cache, when all of it
   is on this computer and no other drive that may have the same files is on. While the drive is on, rclone has no way to let go of
   an upload: deleting the file in the drive would delete the cloud's copy too, and the waiting one may be the only one with your
-  work in it. So the list says to unmount the drive first.
+  work in it. So the list says to disconnect the drive first.
 - **Open folder** shows a file that was set aside or saved while the drive was off.
 
 Code: `src/uploads.rs`, `src/waitlist.rs`.
@@ -559,7 +559,7 @@ draft exists") unless rclone's `protondrive` remote sets `replace_existing_draft
 cache at every start. Minos's sign-in writes it into the `proton` remote, and the mount's unit runs
 `minos-cloud proton-defaults` before rclone, which adds it to a `proton` remote made earlier that lacks it (a value already
 there, an encrypted config or no remote are left alone; nothing from the file is printed). rclone reads that setting when it starts,
-so Retry on such an upload helps only when this rclone has it or the draft is gone. Otherwise the drive has to be mounted anew, and
+so Retry on such an upload helps only when this rclone has it or the draft is gone. Otherwise the drive has to be disconnected and connected again, and
 the list says that. Code: `ensure_replace_draft_at` in
 `src/cloud.rs`, tested with a made-up config.
 
@@ -601,18 +601,18 @@ in its `/etc/fstab` cannot be told from one that is free. Labyrinth OS's docs/CO
 
 **Menu > Settings...** (Minos's own settings, in a window over Minos): new windows
 and tabs, Browsing (search subfolders, show hidden items, and Proton Drive's file marks once Proton Drive was added), the
-transparent window and its opacity, and a button to Settings > Cloud Storage. Each change is saved at once into the
+transparent window and its opacity, and a button to Settings > Cloud storage. Each change is saved at once into the
 desktop's settings file (read again first, so another program's changes stay) and every open Minos window follows within a
 second. Code: `src/settings_win.rs`.
 
 **New windows and tabs:** Menu > Settings... sets the first window (Home or where you left off), a window opened while another is open (Home or that window's current folder) and a new tab (Home or the current tab's folder). Open windows list their folder in $XDG_RUNTIME_DIR/minos/.
 
-**Right-click > Scrub location sounds** (on one file with sound in it: an audio file, or a video with an audio track): Heimdall's
+**Right-click > Remove location sounds** (on one file with sound in it: an audio file, or a video with an audio track): Heimdall's
 `heimdall-scrub` writes a copy beside it, "name (scrubbed).ext" ("name (scrubbed 2).ext" when that is taken; the original is never
 changed or replaced), without the sounds that can place or date the recording (aircraft overhead, mains hum) and without the
 file's hidden information (dates, places, the device). The picture of a video is copied untouched. A small window shows how far it
 is, with Stop; then Done (Show opens the folder with the copy selected) or Failed with the reason, and the status line says the
-same. A stopped or failed scrub leaves no copy behind; one that was finished just before Stop is kept, and the status line says
+same. A job that was stopped or failed leaves no copy behind; one that was finished just before Stop is kept, and the status line says
 that it is saved. Whether a file has sound is read from its content, not its name: its first
 bytes, and for a video ffprobe (3 seconds at most), only once the menu is opened on it; while that runs the entry is greyed. The
 entry is there only when heimdall-scrub is installed, for one file at a time, and not inside an archive or for a cloud file not

@@ -14,7 +14,7 @@ StartLimitBurst=10
 [Service]
 ExecStart=/usr/lib/yggdrasil/power run
 # whatever way it ended (a crash, a kill), each part still switched on makes its stop once more from a new process: casefan's
-# ports (fans 60 % and the pump 100 %, everything 100 % when SERVICE_RESULT is not "success"), gpufan's fans back to the card
+# ports (fans 60% and the pump 100%, everything 100% when SERVICE_RESULT is not "success"), gpufan's fans back to the card
 ExecStopPost=/usr/lib/yggdrasil/power stopped
 Restart=on-failure
 RestartSec=5

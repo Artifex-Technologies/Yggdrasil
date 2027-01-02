@@ -17,10 +17,13 @@
 # for a name ending in "-light"; in the Windows-style layout, the taskbar in place of the bar and the dock, for a Settings picture
 # whose name has "-windows"). The made-up system is in tests/screenshots: the account "example" (Example User) on "example-pc",
 # a home folder with a few files, stand-ins for the programs the apps run directly (tests/screenshots/bin/standin), a
-# laptop's sensors and, for the desktop, an Intel Core i9-9900K and its graphics (tests/screenshots/drm: UHD Graphics 630 and a
-# GeForce RTX 2080 Ti, made-up numbers through stand-ins for nvidia-smi and NVML, tests/screenshots/nvml); Settings' pages get theirs from its fixtures (packages/settings/tests/fixtures: system.json, laptop.json,
-# wifi.json, peripherals.json, displays-single.json). Two sandboxes are made, a
-# desktop computer and a laptop (a battery, no fan controller). The icons are Liki, made in the sandbox by this build's liki-build.
+# laptop's sensors and, for the desktop, an Intel Core i9-9900K that is a little busy, its temperature, its one disk
+# (tests/screenshots/hwmon, block) and its graphics (tests/screenshots/drm: UHD Graphics 630 and a GeForce RTX 2080 Ti, made-up
+# numbers through stand-ins for nvidia-smi and NVML, tests/screenshots/nvml); Settings' pages get theirs from its fixtures
+# (packages/settings/tests/fixtures: system.json, laptop.json, wifi.json, peripherals.json, displays-single.json). The apps that are
+# installed are this repository's and the few that APPS names. Each app starts from the same account: what one writes ends with it.
+# Two sandboxes are made, a desktop computer and a laptop (a battery, no fan controller). The icons are Liki, made in the sandbox by
+# this build's liki-build.
 #
 # An app's own tests/screenshots/shots.sh is bash, read by this script after its own list: it defines shots() (`shot NAME desktop
 # app PROGRAM [ARGS...]`, the program from the checkout's target/debug) and sets ACTIONS=(...); a before_app() in it runs in the
@@ -30,8 +33,8 @@
 # YGG_SHOT_FONTS=DIR adds the font files in DIR (the account's own fonts inside), for the Font pages' pictures on a computer
 # that does not have the fonts to choose from installed (Labyrinth's font packages, unpacked).
 #
-# Needs bwrap (bubblewrap), dbus-daemon and busctl; for the fastfetch picture ghostty and fastfetch, for the player VLC's plugins,
-# for the clipboard wl-clipboard, for the colour picker grim. In CI (CI=true,
+# Needs bwrap (bubblewrap), dbus-daemon and busctl; for the clicks by name at-spi2-core and python-dbus, for the fastfetch picture
+# ghostty and fastfetch, for the player VLC's plugins, for the clipboard wl-clipboard, for the color picker grim. In CI (CI=true,
 # already a throw-away container) it runs without bwrap.
 set -euo pipefail
 
@@ -39,6 +42,9 @@ repo=$(cd "$(dirname "$0")/.." && pwd)
 data=$repo/tests/screenshots
 fixtures=$repo/packages/settings/tests/fixtures
 SIZE=1920x1080
+# the files in this computer's /usr/share/applications that the pictures have, when they are there: the dock's apps, and a few of a
+# new installation (a pattern). This repository's own apps are always there
+APPS='(vivaldi-stable|com\.mitchellh\.ghostty|obsidian|spotify|spotify-launcher|steam|btop|vlc|yggdrasil-notes)\.desktop|.*\.list'
 
 # ------------------------------------------------------------------ the pictures
 # shot NAME MACHINE KIND ARGS...
@@ -64,61 +70,63 @@ SIZE=1920x1080
 #   password                         the password box, asked by a made-up installation in Agora
 #   term                             Ghostty, Labyrinth OS's terminal (the system's /usr/bin/ghostty), with Labyrinth's look and
 #                                    bash (tests/screenshots/ghostty); fastfetch shows a made-up system (tests/screenshots/fastfetch)
-# and what to do in the window before the picture, ";" between the steps: `tap X Y` (a click there), `wait S` (seconds), `window X Y
-# W H` (the app's window there, at that size), `draw X Y X Y...` (the button held from the first point through the others) or any
-# compositor control command (`yggdrasil-compositor ctl`, e.g. `type TEXT`); `agents-demo` writes the Agents item's made-up agents
+# and what to do in the window before the picture, ";" between the steps: `press NAME` (a click on the control of that name, as a
+# screen reader has it, wherever it is; `press NAME*`, the first whose name begins so; `press NAME @ PART`, the one in the part of
+# that name; `names` prints them all), `tap X Y` (a click at a place, for what has no name), `hover X Y` (the pointer stays there in
+# the picture; after every other step it goes where nothing reacts to it), `wait S` (seconds), `window X Y W H` (the app's window
+# there, at that size), `draw X Y X Y...` (the button held from the first point through the others) or any compositor control
+# command (`yggdrasil-compositor ctl`, e.g. `type TEXT`); `agents-demo` writes the Agents item's made-up agents. A step that fails
+# makes no picture: the others are made, and the script ends with the names of those that were not
 declare -A ACTIONS=(
-    [settings-shortcuts-keys]="pointer 1404 371; click; wait 1"
-    [settings-cooling-curves]="tap 1408 237"
-    [settings-peripherals-lighting-effect]="tap 1375 416; wait 1; tap 1344 562; wait 2"
-    [settings-network-before-signin]="pointer 1088 600; scroll 250; wait 1; scroll 250; wait 2"
-    [settings-peripherals-lighting-colour]="tap 1427 244; wait 1; tap 1427 334; wait 2"
+    [settings-shortcuts-keys]="press Change Win + Q*; wait 1"
+    [settings-cooling-curves]="press Edit…; wait 1"
+    [settings-peripherals-lighting-effect]="press Effect; wait 1; press Reactive; key escape; wait 2"
+    [settings-network-before-signin]="pointer 1088 600; scroll 300; wait 1; scroll 300; wait 1; scroll 300; wait 2"
+    [settings-peripherals-lighting-colour]="press Match the desktop's color; wait 1; press All devices together; wait 2"
     [settings-displays-connect]="tap 1407 525"
-    [settings-storage-cleanup-ask]="tap 1424 837; wait 2"
-    [settings-storage-cleanup-big]="tap 1412 666; wait 1"
+    [settings-storage-cleanup-ask]="press Clean up; wait 2"
+    [settings-storage-cleanup-big]="press Choose Large old files; wait 1"
     [settings-storage-cleanup-system]="pointer 1100 600; wheel 30; wait 2"
     [settings-lock-screen-designs]="wait 30"
-    [settings-restore-once]="tap 1402 543; wait 2"
+    [settings-restore-once]="press Restart into…; wait 2"
     [lock-screen]="key Left; wait 3"
     [lock-screen-mist]="key Left; wait 3"
     [settings-wallpaper]="wait 30"
     [settings-font]="wait 20"
     [settings-fonts-installed]="wait 20"
-    [taskmanager-processes]="tap 700 503; wait 1"
-    [taskmanager]="wait 3; tap 533 504; wait 5"
-    [taskmanager-disk]="tap 520 360; pointer 960 940; wait 1"
-    [taskmanager-narrow]="window 640 220 640 680; wait 1; tap 700 503; wait 1"
-    [taskmanager-tree]="tap 605 859; wait 1; tap 432 257; wait 1; tap 560 546; wait 1"
-    [events-security]="tap 1100 395; wait 2"
-    [events-problems]="pointer 960 820; wait 1"
+    [taskmanager-processes]="press Spotify (5); wait 1"
+    [taskmanager]="wait 3; press GPU; wait 5"
+    [taskmanager-disk]="press Disk 0 (nvme0n1); wait 1"
+    [taskmanager-narrow]="window 640 220 640 680; wait 1; press Spotify (5); wait 1"
+    [taskmanager-tree]="press Tree; wait 1; press cargo (1410); key Left; wait 1; press spotify (1361); wait 1"
+    [events-security]="press Error, unix_chkpwd: password check failed for user (example); wait 2"
     [minos-privacy-menu]="pointer 900 322; click right; wait 3"
     [calculator]="type 1299*12"
     [calculator-scientific]="window 370 200 1180 680; wait 1; type 1299*12; key return; wait 1; key escape; type sqrt(2)*sin(30)+3^4"
-    [settings-software-update-available]="tap 816 389; wait 2"
-    [settings-software-update-history]="tap 806 531; wait 3; tap 795 264; wait 2"
-    [settings-network-heimdall]="tap 1435 328; wait 4; scroll 200; wait 1; scroll 200; wait 1; scroll 200; wait 1; scroll 150; wait 2"
-    [agents]="agents-demo; wait 70; tap 1605 14; wait 3"
-    [agents-sarina]="agents-demo; wait 70; tap 1605 14; wait 3; tap 1742 92; wait 2"
-    [minos-tags]="pointer 657 392; click right; wait 1; pointer 690 789; wait 1"
-    [minos-convert]="pointer 657 354; click right; wait 1; pointer 700 739; wait 1"
-    [minos-actions]="tap 657 354; key ctrl+shift+p; wait 1; type co; wait 1; key Down; wait 1"
-    [pictures-text]="key t; wait 3; pointer 860 480; press; pointer 900 500; pointer 1100 560; release; wait 1"
+    [settings-software-update-available]="press Available updates; wait 2"
+    [settings-software-update-history]="press Update history; wait 3; press 2026-11-12*; wait 2"
+    [settings-network-heimdall]="press Lantern Hall details; wait 4; pointer 1100 600; scroll 200; wait 1; scroll 200; wait 1; scroll 200; wait 1; scroll 150; wait 2"
+    [agents]="agents-demo; wait 70; press Agents, *; wait 3"
+    [agents-sarina]="agents-demo; wait 70; press Agents, *; wait 3; press Sarina; wait 2"
+    [minos-tags]="pointer 657 392; click right; wait 1; press Tags; wait 1"
+    [minos-convert]="pointer 657 354; click right; wait 1; press Convert to; wait 1"
+    [minos-actions]="press Recipes.md; key ctrl+shift+p; wait 1; type co; wait 1; key Down; wait 1"
+    [pictures-text]="key t; wait 3; draw 860 480 900 500 1100 560; wait 1"
     [minos-go-to-folder]="key ctrl+k; wait 2"
     [minos-go-to-folder-light]="key ctrl+k; wait 2; type doc; wait 1"
-    [minos-top]="tap 657 354"
-    [minos-top-light]="tap 657 354; tap 1224 251; wait 1; tap 1225 322; wait 1"
-    [minos-properties]="tap 657 354; key alt+Return; wait 2"
-    [minos-settings]="tap 461 157; wait 1; tap 483 427; wait 2"
-    [settings-cloud-drives-add]="tap 769 567; wait 2; tap 940 617; wait 1"
-    [settings-cloud-drive-page]="tap 1435 335; wait 2"
-    [settings-report-problem]="wait 2; pointer 1100 600; scroll 400; wait 1; scroll 400; wait 2; tap 1394 758; wait 2; type No sound after the computer wakes up from sleep.; wait 1; tap 773 709; wait 12"
+    [minos-top]="press Recipes.md"
+    [minos-top-light]="press Recipes.md; press Group by; wait 1; press Type; wait 1"
+    [minos-properties]="press Recipes.md; key alt+Return; wait 2"
+    [minos-settings]="press Settings; wait 2"
+    [settings-cloud-drives-add]="press Add a cloud drive; wait 2; press Provider; wait 1"
+    [settings-cloud-drive-page]="press Google Drive details; wait 2"
+    [settings-report-problem]="press Report a problem; wait 2; type A window opened on the wrong screen after I restarted.; wait 1; press Create report; wait 12"
     [taskbar-menu]="pointer 1320 1056; click right; wait 1"
-    [quick-settings-wifi]="tap 1649 750; wait 2"
+    [quick-settings-wifi]="press Wi-Fi networks; wait 2"
     [login-screen]="wait 5"
-    [player]="key Right; key Right; key Right; key space; wait 1; pointer 960 500; pointer-move 10 10"
-    [clipboard]="pointer 300 900; wait 1"
-    [screen-ruler]="pointer 890 610; wait 1"
-    [colour-picker]="pointer 1101 400; pointer-move 14 10; wait 1"
+    [player]="key Right; key Right; key Right; key space; wait 1; hover 970 510"
+    [screen-ruler]="hover 890 610; wait 1"
+    [colour-picker]="hover 1115 410; wait 1"
     [password-box]="wait 1; type example"
     [fastfetch]="wait 2; type fastfetch; key return; wait 3"
 )
@@ -227,7 +235,6 @@ shots() {
     shot taskmanager-disk               desktop app yggdrasil-taskmanager --demo --tab performance
     shot taskmanager-connections        desktop app yggdrasil-taskmanager --demo --tab connections
     shot taskmanager-history            desktop app yggdrasil-taskmanager --demo --tab history
-    # (last: the next window would open as narrow as this one was left)
     shot taskmanager-narrow             desktop app yggdrasil-taskmanager --demo
     shot events                         desktop app yggdrasil-events --demo
     shot events-security                desktop app yggdrasil-events --demo security
@@ -340,21 +347,24 @@ outside() {
         # the desktop's made-up NVIDIA card for the Task Manager (a stand-in libnvidia-ml.so.1)
         (cd "$data/nvml" && cargo build --locked)
     fi
+    # (a sandbox ends with an error when a picture was not made: the other one's and the rest below are done all the same)
     local machine
+    missing=0
     for machine in desktop laptop; do
         shot() { [[ $1 =~ ${only:-.} ]] && [ "$2" = "$machine" ] && echo "$1"; return 0; }
         [ -n "$(shots)" ] || continue
         if [ "${CI:-}" = true ]; then
-            OUT=$out ONLY=$only APP=$from "$0" --inside "$machine"
+            OUT=$out ONLY=$only APP=$from "$0" --inside "$machine" || missing=1
         else
             sandbox "$machine" "$out" "$only" "$from"
         fi
     done
     # the compositor writes quick, large PNGs: the same pixels again, smaller (about half), when Pillow is there
-    shot() { [[ $1 =~ ${only:-.} ]] && echo "$out/$1.png"; return 0; }
+    shot() { [[ $1 =~ ${only:-.} ]] && [ -e "$out/$1.png" ] && echo "$out/$1.png"; return 0; }
     # shellcheck disable=SC2046 # one file name per line, none with a space
     python3 -I -c 'import sys; from PIL import Image
 for f in sys.argv[1:]: Image.open(f).convert("RGB").save(f, optimize=True)' $(shots) 2>/dev/null || true
+    return $missing
 }
 
 # bubblewrap: the host's programs and libraries read-only; a blank /home, /run, /tmp and /dev (so neither the desktop's runtime
@@ -363,6 +373,9 @@ for f in sys.argv[1:]: Image.open(f).convert("RGB").save(f, optimize=True)' $(sh
 sandbox() {
     local machine=$1 out=$2 only=$3 from=$4
     command -v bwrap >/dev/null || { echo "screenshots: needs bwrap (the bubblewrap package)" >&2; exit 2; }
+    # what of the made-up computer is written for each sandbox: kernel files that change, and the cards' folders
+    made=$(mktemp -d)
+    trap 'rm -rf "$made"' EXIT
     local args=(
         --die-with-parent --new-session --unshare-all --hostname example-pc --clearenv
         --ro-bind / / --proc /proc --dev /dev
@@ -375,12 +388,23 @@ sandbox() {
     [ -n "${YGG_SHOT_FONTS:-}" ] && args+=(--ro-bind "$YGG_SHOT_FONTS" /run/ygg/fonts)
     [ -n "$from" ] && args+=(--ro-bind "$from" /run/ygg/app --setenv APP /run/ygg/app)
     for d in /var/tmp /media /mnt /srv /var/lib/AccountsService /sys/class/input; do [ -d "$d" ] && args+=(--tmpfs "$d"); done
-    # this repository's own bar items for the pictures (the Agents item), beside the system's
-    [ -d /usr/share/yggdrasil/integrations ] && args+=(--overlay-src /usr/share/yggdrasil/integrations --overlay-src "$data/integrations"
-        --ro-overlay /usr/share/yggdrasil/integrations)
+    # this repository's own bar items for the pictures (the Agents item), beside the system's (but not an optional app's)
+    if [ -d /usr/share/yggdrasil/integrations ]; then
+        cp -RL /usr/share/yggdrasil/integrations "$made/integrations"
+        rm -f "$made/integrations/authenticator.conf"
+        cp "$data"/integrations/*.conf "$made/integrations/"
+        args+=(--ro-bind "$made/integrations" /usr/share/yggdrasil/integrations)
+    fi
     # the system's Liki (the package's /usr/share/icons/Liki) made again inside from this repository (inside), whether or not this
     # computer has liki-icon-theme installed: the icon folder over a throw-away layer, its Liki an empty folder
     args+=(--overlay-src /usr/share/icons --tmp-overlay /usr/share/icons --tmpfs /usr/share/icons/Liki)
+    # the apps that are installed: the few of this computer's that APPS names, and no others
+    mkdir "$made/applications"
+    for d in /usr/share/applications/*; do
+        if [[ ${d##*/} =~ ^($APPS)$ ]]; then cp -L "$d" "$made/applications/"; fi
+    done
+    args+=(--ro-bind "$made/applications" /usr/share/applications)
+    for d in /usr/local/share/applications /var/lib/flatpak /var/lib/snapd; do [ -d "$d" ] && args+=(--tmpfs "$d"); done
     # no batteries (a wireless mouse's would show its name; Settings' laptop battery comes from its fixture)
     args+=(--tmpfs /sys/class/power_supply)
     if [ "$machine" = laptop ]; then
@@ -392,16 +416,23 @@ sandbox() {
         # 2080 Ti, whose numbers come from the stand-ins for nvidia-smi and NVML: /dev has no NVIDIA nodes, so the real ones
         # find nothing) and an Intel Core i9-9900K. The kernel names a card's folder with colons, 0000:01:00.0, which no file may
         # have on Windows: the repository has underscores there
-        drm=$(mktemp -d)
-        trap 'rm -rf "$drm"' EXIT
-        cp -a "$data/drm/." "$drm"
-        local f
+        local f i drm=$made/drm
+        cp -a "$data/drm" "$drm"
         for f in "$drm"/.pci/*; do mv "$f" "$drm/.pci/$(basename "$f" | tr _ :)"; done
         for f in "$drm"/*/device; do ln -sfn "$(readlink "$f" | tr _ :)" "$f"; done
         args+=(--ro-bind "$drm" /sys/class/drm --ro-bind "$data/proc/cpuinfo" /proc/cpuinfo --ro-bind "$data/proc/uptime" /proc/uptime)
+        # its temperature, its one disk, its sixteen threads at 4.7 GHz, and how busy they are (written inside: load)
+        for i in {0..15}; do mkdir -p "$made/cpu/cpu$i/cpufreq" && echo 4700000 > "$made/cpu/cpu$i/cpufreq/scaling_cur_freq"; done
+        for f in online possible present; do echo 0-15 > "$made/cpu/$f"; done
+        mkdir "$made/load"
+        touch "$made/load/stat" "$made/load/diskstats"
+        args+=(--ro-bind "$data/hwmon" /sys/class/hwmon --ro-bind "$data/block" /sys/block --ro-bind "$made/cpu" /sys/devices/system/cpu
+            --bind "$made/load" /run/ygg/load --ro-bind "$made/load/stat" /proc/stat --ro-bind "$made/load/diskstats" /proc/diskstats)
     fi
-    bwrap "${args[@]}" --setenv PATH /usr/bin --setenv OUT /run/ygg/out --setenv ONLY "$only" --setenv REPO /run/ygg/src \
-        /usr/bin/bash /run/ygg/src/scripts/screenshots.sh --inside "$machine"
+    # (the script is the sandbox's first process: what process 2 starts counts as the kernel's own, and the Task Manager leaves it out)
+    bwrap "${args[@]}" --as-pid-1 --setenv PATH /usr/bin --setenv OUT /run/ygg/out --setenv ONLY "$only" --setenv REPO /run/ygg/src \
+        /usr/bin/bash /run/ygg/src/scripts/screenshots.sh --inside "$machine" || missing=1
+    rm -rf "$made"
 }
 
 # ------------------------------------------------------------------ the inside: compositor, panel, each app, each picture
@@ -430,11 +461,15 @@ inside() {
     local wall
     wall=$(sed -n 's/^wallpaper *= *//p' /usr/share/yggdrasil/integrations/*.conf 2>/dev/null | head -1) || true
     if [ -f "$wall" ]; then echo "$wall" > "$HOME/.config/yggdrasil/wallpaper"; fi
-    # an installed program has the name and the words that this repository's launcher gives it, not the installed package's
+    # every app of this repository is installed (and the one the pictures are of), with the name, words and icon of its own launcher.
+    # Without TryExec: Sarina's asks for a service that is not there
     local launcher
     mkdir -p "$HOME/.local/share/applications"
-    for launcher in "$repo"/packages/*/*.desktop; do
-        if [ -e "/usr/share/applications/${launcher##*/}" ]; then cp "$launcher" "$HOME/.local/share/applications/"; fi
+    for launcher in "$repo"/packages/*/*.desktop "$data"/applications/*.desktop ${APP:+"$APP"/*.desktop}; do
+        # (an app has a window; the others are services that start by themselves)
+        if [ -e "$launcher" ] && grep -q '^StartupWMClass=' "$launcher"; then
+            sed '/^TryExec=/d' "$launcher" > "$HOME/.local/share/applications/${launcher##*/}"
+        fi
     done
     # Liki as a new Labyrinth account has it (its appearance.conf says `icons = Liki`): the package's pack in /usr/share/icons/Liki
     # (in the sandbox only: CI's container keeps its own) and the account's own, the installed apps' logos, made by this build's
@@ -447,7 +482,7 @@ inside() {
     env -u XDG_DATA_HOME -u XDG_CONFIG_HOME "$target/debug/liki-build" > /dev/null
     # programs found by name: the stand-ins, and this build's lock screen for Settings' lock screen previews
     local n
-    for n in snapper systemctl heimdall-strip; do ln -s "$data/bin/standin" "$work/bin/$n"; done
+    for n in snapper systemctl heimdall-strip nmcli lsblk findmnt df; do ln -s "$data/bin/standin" "$work/bin/$n"; done
     # the desktop's GeForce RTX 2080 Ti: nvidia-smi for Fylgja, NVML (only for the Task Manager, LD_LIBRARY_PATH below)
     mkdir -p "$work/lib"
     if [ "$machine" = desktop ]; then
@@ -463,6 +498,8 @@ inside() {
     export YGGDRASIL_AGENTS_SARINA=$work/agents/sarina
     export PATH=$work/bin:/usr/bin XDG_RUNTIME_DIR=$work/run XDG_CURRENT_DESKTOP=Yggdrasil XDG_SESSION_TYPE=wayland
     export LIBGL_ALWAYS_SOFTWARE=1 NO_AT_BRIDGE=1
+    # how full the made-up disk is, for every program that asks (statvfs, tests/screenshots/nvml)
+    if [ -e "$target/debug/libnvml_standin.so" ]; then export LD_PRELOAD=$target/debug/libnvml_standin.so; fi
     unset WAYLAND_DISPLAY DISPLAY HYPRLAND_INSTANCE_SIGNATURE DBUS_SESSION_BUS_ADDRESS
     export DBUS_SYSTEM_BUS_ADDRESS=unix:path=$work/no-system-bus
 
@@ -485,7 +522,20 @@ EOF
     ctl outputs > /dev/null || { cat "$work/compositor.log"; exit 1; }
     local sock
     for sock in "$work"/run/wayland-*; do [[ $sock =~ /wayland-[0-9]+$ ]] && export WAYLAND_DISPLAY=${sock##*/}; done
-    # the idle pointer is never in the picture: screenshots without `pointer` leave it out
+    # the pointer itself is never in the picture (only what it does to what it is on)
+
+    # the made-up computer's load (only the desktop sandbox has the folder)
+    if [ -d /run/ygg/load ]; then
+        load &
+        pids+=($!)
+    fi
+
+    # an accessibility bus, as a desktop session has it, for `press` (nothing asks the apps anything until then)
+    /usr/bin/env ATSPI_DBUS_IMPLEMENTATION=dbus-daemon "$(atspi at-spi-bus-launcher)" --launch-immediately > "$work/atspi.log" 2>&1 &
+    pids+=($!)
+    for i in $(seq 50); do a11y=$(a11y_address) && break; pause 0.1; done
+    AT_SPI_BUS_ADDRESS=${a11y:-} "$(atspi at-spi2-registryd)" > "$work/registry.log" 2>&1 &
+    pids+=($!)
 
     # an empty folder in place of /dev/input (YGGDRASIL_PANEL_INPUT): the panel never reads the computer's mice
     # made-up readings for quick settings (a debug build reads them: what plays, Wi-Fi networks, Bluetooth devices, sound)
@@ -505,18 +555,26 @@ EOF
     local panel
     start_panel env
 
+    # each app starts from the same account: what it writes into its home folder goes to a layer that ends with it. (Not in CI's
+    # container, which has no bubblewrap)
+    local own=()
+    [ "${CI:-}" = true ] || own=(/usr/bin/bwrap --dev-bind / / --overlay-src "$HOME" --tmp-overlay "$HOME" --die-with-parent)
+
+    local failed=()
     shot() {
         local name=$1 m=$2 kind=$3
         shift 3
         local what=${1:-}
         [ "$m" = "$machine" ] && [[ $name =~ ${ONLY:-.} ]] || return 0
         echo "screenshots: $name"
+        aside
         # the style: set before the app starts (the panel follows the file too), back to dark after the picture
         local style=dark
         [[ $name == *-light ]] && style=light
         sed -i "s/^style = .*/style = $style/" "$HOME/.config/yggdrasil/appearance.conf"
         [ $style = dark ] || pause 2
-        local app=''
+        # what the picture starts (all of it is ended after it), what `press` finds its buttons in, and whether it sent notifications
+        local app=() reader=yggdrasil-panel notified=0
         case "$kind" in
         settings)
             # the Windows-style layout as Settings > Appearance > Layout writes it: the panel makes the taskbar, Settings its page
@@ -527,8 +585,9 @@ EOF
             fi
             local env=(YGGDRASIL_SETTINGS_FIXTURE="$fixtures/$2.json")
             [ -n "${3:-}" ] && env+=(YGGDRASIL_SETTINGS_SCROLL="$3")
-            env "${env[@]}" "$target/debug/yggdrasil-settings" "$1" > "$work/$name.log" 2>&1 &
-            app=$! ;;
+            env "${env[@]}" "${own[@]}" "$target/debug/yggdrasil-settings" "$1" > "$work/$name.log" 2>&1 &
+            app+=($!)
+            reader=yggdrasil-settings ;;
         app)
             local prog=$1
             shift
@@ -536,14 +595,16 @@ EOF
             if declare -F before_app > /dev/null; then before_app; fi
             local lib=()
             [ "${prog##*/}" != yggdrasil-taskmanager ] || lib=(LD_LIBRARY_PATH="$work/lib")
-            env "${lib[@]}" "$prog" "$@" > "$work/$name.log" 2>&1 &
-            app=$! ;;
+            env "${lib[@]}" "${own[@]}" "$prog" "$@" > "$work/$name.log" 2>&1 &
+            app+=($!)
+            reader=${prog##*/} ;;
         agora)
             # a sandbox in the sandbox: only this window has the made-up system's integration file and pacman
-            bwrap --dev-bind / / --ro-bind "$data/agora/integrations" /usr/share/yggdrasil/integrations \
-                --setenv PATH "$data/agora/bin:$PATH" --setenv AGORA_PAGE "$1" --die-with-parent \
+            "${own[@]}" --ro-bind "$data/agora/integrations" /usr/share/yggdrasil/integrations \
+                --setenv PATH "$data/agora/bin:$PATH" --setenv AGORA_PAGE "$1" \
                 "$target/debug/agora" > "$work/$name.log" 2>&1 &
-            app=$! ;;
+            app+=($!)
+            reader=agora ;;
         panel)
             case "$1" in
             desktop) notifications ;;
@@ -554,11 +615,11 @@ EOF
                 # the panel looks once, when it starts; only this one has the files of an older version, and an operating system that
                 # says when it was taken
                 stop_panel
-                start_panel bwrap --dev-bind / / --ro-bind "$data/older/integrations" /usr/share/yggdrasil/integrations \
+                start_panel /usr/bin/bwrap --dev-bind / / --ro-bind "$data/older/integrations" /usr/share/yggdrasil/integrations \
                     --setenv YGGDRASIL_OLDER_ROOT "$data/older" --die-with-parent ;;
             fylgja)
-                # the Notifications section lists the desktop picture's notifications (sent here when that picture was not made)
-                if [ "$2" = 3 ] && [ "$notified" = 0 ]; then notifications; pause 10; fi
+                # the Notifications section lists them, once their pop-ups are gone
+                if [ "$2" = 3 ]; then notifications; pause 10; fi
                 panel_call ShowFylgja u "$2" ;;
             taskbar)
                 # Settings > Appearance > Layout, Windows-style, as Settings writes it; unlocked, so its menu offers the edges
@@ -595,9 +656,8 @@ EOF
             fi
             pause 2
             local n=0
-            app=()
             for i in "minos|$HOME/Pictures" "yggdrasil-settings|appearance" "yggdrasil-pictures|$HOME/Pictures/Morning lake.png"; do
-                env YGGDRASIL_SETTINGS_FIXTURE="$fixtures/system.json" "$target/debug/${i%%|*}" "${i#*|}" > "$work/$name-$n.log" 2>&1 &
+                env YGGDRASIL_SETTINGS_FIXTURE="$fixtures/system.json" "${own[@]}" "$target/debug/${i%%|*}" "${i#*|}" > "$work/$name-$n.log" 2>&1 &
                 app+=($!)
                 n=$((n + 1))
                 for _ in $(seq 300); do [ "$(ctl windows | wc -l)" = $n ] && break; pause 0.1; done
@@ -609,45 +669,46 @@ EOF
             grep -qa YGGDRASIL_LOCK_TEST_PASSWORD "$target/test-auth/debug/yggdrasil-lock" || { echo "not a test-auth lock" >&2; return 1; }
             [ -z "$what" ] || echo "design = $what" > "$HOME/.config/yggdrasil/lock.conf"
             YGGDRASIL_LOCK_TEST_PASSWORD=example "$target/test-auth/debug/yggdrasil-lock" > "$work/$name.log" 2>&1 &
-            app=$! ;;
+            app+=($!) ;;
         greeter)
             # as on the login screen: no home folder of an account, no greeter.conf of this computer
             printf 'design = %s\n' "$1" > "$work/greeter.conf"
             env GREETER_CONF="$work/greeter.conf" YGGDRASIL_GREETER_USERS="example:Example User" \
                 "$target/debug/yggdrasil-greeter" > "$work/$name.log" 2>&1 &
-            app=$! ;;
+            app+=($!) ;;
         player)
-            "$target/debug/yggdrasil-player" "$data/films/Evening hills.mp4" > "$work/$name.log" 2>&1 &
-            app=$! ;;
+            "${own[@]}" "$target/debug/yggdrasil-player" "$data/films/Evening hills.mp4" > "$work/$name.log" 2>&1 &
+            app+=($!) ;;
         words)
-            # the words in a picture, with stand-ins for Tesseract and its box
-            ln -sf "$data/bin/standin" "$work/bin/tesseract"
-            ln -sf "$data/bin/standin" "$work/bin/bwrap"
-            "$target/debug/yggdrasil-pictures" "$data/words/Trail sign.jpg" > "$work/$name.log" 2>&1 &
-            app=$! ;;
+            # the words in a picture, with stand-ins for Tesseract and its box (only this window finds them)
+            mkdir -p "$work/words"
+            ln -sf "$data/bin/standin" "$work/words/tesseract"
+            ln -sf "$data/bin/standin" "$work/words/bwrap"
+            env PATH="$work/words:$PATH" "${own[@]}" "$target/debug/yggdrasil-pictures" "$data/words/Trail sign.jpg" > "$work/$name.log" 2>&1 &
+            app+=($!) ;;
         clipboard)
             "$target/debug/yggdrasil-clipboard" daemon > "$work/$name-daemon.log" 2>&1 &
-            local daemon=$!
+            app+=($!)
             pause 2
-            for i in "Rain from 4 pm, take an umbrella" "https://artifextech.sh" "cargo build --locked" "Dentist, Tuesday at 3 pm"; do
+            for i in "Pick up the cake on Saturday" "https://artifextech.sh" "cargo build --locked" "Dentist, Tuesday at 3 PM"; do
                 /usr/bin/wl-copy -- "$i"
                 pause 1
             done
             "$target/debug/yggdrasil-clipboard" > "$work/$name.log" 2>&1 &
-            app=$! ;;
+            app+=($!) ;;
         colorpicker | ruler)
-            local below tool=()
+            local tool=()
             if [ "$kind" = ruler ]; then
                 tool=(--ruler)
-                "$target/debug/yggdrasil-calculator" > "$work/$name-below.log" 2>&1 &
+                "${own[@]}" "$target/debug/yggdrasil-calculator" > "$work/$name-below.log" 2>&1 &
             else
-                "$target/debug/yggdrasil-pictures" "$HOME/Pictures/Evening hills.png" > "$work/$name-below.log" 2>&1 &
+                "${own[@]}" "$target/debug/yggdrasil-pictures" "$HOME/Pictures/Evening hills.png" > "$work/$name-below.log" 2>&1 &
             fi
-            below=$!
+            app+=($!)
             for i in $(seq 300); do [ -n "$(ctl windows)" ] && break; pause 0.1; done
             pause 3
             "$target/debug/yggdrasil-colorpicker" "${tool[@]}" > "$work/$name.log" 2>&1 &
-            app=$!
+            app+=($!)
             for i in $(seq 100); do ctl layers | grep -q yggdrasil-colorpicker && break; pause 0.1; done
             ctl layers | grep -q yggdrasil-colorpicker || { echo "screenshots: $name did not open:"; tail -20 "$work/$name.log"; return 1; } ;;
         password)
@@ -656,7 +717,7 @@ EOF
             local ask
             exec {ask}<> "$work/$name.in"
             "$target/debug/yggdrasil-polkit" --dialog <&"$ask" > "$work/$name.log" 2>&1 &
-            app=$!
+            app+=($!)
             printf '%s\n' '{"t":"begin","kind":"admin","message":"Authentication is required to install, remove, or update software","action_id":"org.yggdrasil.agora.packages","user":"example","program":"/usr/lib/agora/pkg-root","command_line":"/usr/lib/agora/pkg-root 1000 pacman -S -- inkscape"}' \
                 '{"t":"prompt","text":"Password: ","echo":false}' >&"$ask"
             exec {ask}>&- ;;
@@ -669,131 +730,195 @@ EOF
             cp "$data/fastfetch/labyrinth.txt" "$HOME/.config/fastfetch/"
             sed "s|@LOGO@|$HOME/.config/fastfetch/labyrinth.txt|" "$data/fastfetch/config.jsonc" > "$HOME/.config/fastfetch/config.jsonc"
             /usr/bin/ghostty > "$work/$name.log" 2>&1 &
-            app=$! ;;
+            app+=($!) ;;
         esac
         if [ "$kind" = settings ] || [ "$kind" = app ] || [ "$kind" = agora ] || [ "$kind" = term ] ||
-            [[ $kind =~ ^(greeter|player|clipboard|password)$ ]]; then
-            for i in $(seq 300); do [ -n "$(ctl windows)" ] && break; kill -0 "$app" 2>/dev/null || break; pause 0.1; done
+            [[ $kind =~ ^(greeter|player|words|clipboard|password)$ ]]; then
+            for i in $(seq 300); do [ -n "$(ctl windows)" ] && break; kill -0 "${app[-1]}" 2>/dev/null || break; pause 0.1; done
             [ -n "$(ctl windows)" ] || { echo "screenshots: $name opened no window:"; tail -20 "$work/$name.log"; return 1; }
         elif [ "$kind" = lock ]; then
             for i in $(seq 300); do [ "$(ctl lock | head -1)" = locked ] && break; pause 0.1; done
             # it draws once the wallpaper is read and blurred (seconds in a debug build): black until then
             pause 8
         fi
-        local action
+        # (`was`: where the window stood before a `window` step; `moved`: the pointer is somewhere on the screen)
+        local action step words was='' moved=0 missed=''
         IFS=';' read -ra action <<< "${ACTIONS[$name]:-}"
         # the page laid out and its data read before anything is clicked
         [ ${#action[@]} = 0 ] || pause 4
-        for i in "${action[@]}"; do
-            # shellcheck disable=SC2086 # a command and its words
-            set -- $i
+        for step in "${action[@]}"; do
+            read -ra words <<< "$step"
+            set -- "${words[@]}"
             case "${1:-}" in
             '') ;;
             wait) pause "$2" ;;
-            window) ctl place "$(ctl clients | head -1 | cut -f1)" "$2" "$3" "$4" "$5" > /dev/null ;;
-            draw) shift && draw "$@" ;;
+            window)
+                was=$(ctl clients | head -1 | cut -f1,4,5 | tr 'x,\t' ' ')
+                ctl place "${was%% *}" "$2" "$3" "$4" "$5" > /dev/null ;;
+            draw) moved=1 && shift && draw "$@" ;;
             agents-demo) agents_demo ;;
+            press) shift && press "$reader" "$*" ;;
+            names) walk "$reader" --states ;;
             # the pointer is put near and moved there by the virtual mouse (a program sees it arrive), then clicked
-            tap) ctl pointer $(($2 - 14)) $(($3 - 10)) > /dev/null && ctl pointer-move 14 10 > /dev/null && pause 0.3 && ctl click > /dev/null ;;
+            tap) moved=1 && arrive "$2" "$3" && pause 0.3 && ctl click > /dev/null ;;
+            hover) moved=0 && arrive "$2" "$3" ;;
+            pointer) moved=1 && ctl "$@" > /dev/null ;;
             *) ctl "$@" > /dev/null ;;
-            esac || { echo "screenshots: $name: \"$i\" failed" >&2; return 1; }
+            esac || { missed=$step; break; }
             pause 0.5
         done
-        steady "${OUT:?}/$name.png"
-        if [ $style != dark ]; then sed -i "s/^style = .*/style = dark/" "$HOME/.config/yggdrasil/appearance.conf"; fi
-        # back to the plain desktop for the next one
-        case "$kind" in
-        lock)
-            # killing a lock leaves the screen locked: unlock it as a person would
+        if [ -n "$missed" ]; then
+            echo "screenshots: $name: \"${missed# }\" failed, no picture" >&2
+            failed+=("$name")
+        else
+            [ $moved = 0 ] || aside
+            steady "${OUT:?}/$name.png"
+        fi
+
+        # back to the plain desktop for the next one. What the panel itself opened is closed as a person closes it
+        case "$kind $what" in
+        lock*)
+            # killing a lock leaves the screen locked
             ctl type example > /dev/null
             ctl key Return > /dev/null
-            wait "$app" 2>/dev/null || true
+            wait "${app[@]}" 2>/dev/null || true
             rm -f "$HOME/.config/yggdrasil/lock.conf"
             [ "$(ctl lock | head -1)" = unlocked ] || { echo "screenshots: the lock screen did not unlock" >&2; return 1; } ;;
-        settings | app | agora | term | greeter | player | clipboard | colorpicker | ruler | password)
-            [ "$kind" != clipboard ] || kill "$daemon" 2>/dev/null
-            [[ "$kind" != @(colorpicker|ruler) ]] || kill "$below" 2>/dev/null
-            kill "$app" 2>/dev/null; wait "$app" 2>/dev/null || true
-            for i in $(seq 100); do [ -z "$(ctl windows)" ] && break; pause 0.1; done
-            if [[ $name == *-windows* ]]; then
-                sed -i '/^layout =/d' "$HOME/.config/yggdrasil/panel.conf"
-                for i in $(seq 100); do ctl layers | grep -q yggdrasil-dock && break; pause 0.1; done
-                pause 1
-            fi ;;
-        tiled)
-            kill "${app[@]}" 2>/dev/null; wait "${app[@]}" 2>/dev/null || true
-            for i in $(seq 100); do [ -z "$(ctl windows)" ] && break; pause 0.1; done
-            rm -f "$HOME/.config/yggdrasil/workspaces.conf"
-            [ "$what" = macos ] || sed -i '/^layout =/d' "$HOME/.config/yggdrasil/panel.conf"
-            for i in $(seq 100); do ctl layers | grep -q yggdrasil-dock && break; pause 0.1; done
-            pause 1 ;;
-        panel)
-            case "$what" in
-            start) panel_call ToggleStart ;;
-            calendar) panel_call ToggleCalendar ;;
-            older)
-                stop_panel
-                rm -f "$work/run/yggdrasil-older-said"
-                start_panel env ;;
-            fylgja) ctl key escape > /dev/null ;;
-            # back to the macOS-style layout (its menu and start menu go with the taskbar)
-            taskbar)
-                sed -i '/^layout =/d; /^taskbar_/d; /^notify_dnd/d' "$HOME/.config/yggdrasil/panel.conf"
-                for i in $(seq 100); do ctl layers | grep -q yggdrasil-dock && break; pause 0.1; done ;;
-            # a card the picture's own steps opened (an add-on's) is closed again, by a click beside it as a person closes one:
-            # the next picture's click on the bar would otherwise only close it
-            plain) [ -z "${ACTIONS[$name]:-}" ] || { ctl pointer 400 500 > /dev/null && ctl click > /dev/null; } ;;
-            esac
-            pause 1 ;;
+        tiled*) rm -f "$HOME/.config/yggdrasil/workspaces.conf" ;;
+        "panel start") panel_call ToggleStart ;;
+        "panel calendar") panel_call ToggleCalendar ;;
+        "panel fylgja") ctl key escape > /dev/null ;;
+        # a card that a step opened: a click beside it closes it (the next picture's click on the bar would otherwise only do that)
+        "panel plain") [ -z "${ACTIONS[$name]:-}" ] || { ctl pointer 400 500 > /dev/null && ctl click > /dev/null; } ;;
         esac
+        # a window goes back to its own place first: the compositor opens the program's next one where its last one was
+        # shellcheck disable=SC2086 # the window's number, place and size
+        if [ -n "$was" ]; then ctl place $was > /dev/null && pause 0.5; fi
+        # whatever the picture started is ended, whatever it was
+        if [ ${#app[@]} -gt 0 ]; then
+            kill "${app[@]}" 2>/dev/null || true
+            wait "${app[@]}" 2>/dev/null || true
+        fi
+        # the style and the layout of the account (a taskbar's menus go with it)
+        sed -i "s/^style = .*/style = dark/" "$HOME/.config/yggdrasil/appearance.conf"
+        if [ -e "$HOME/.config/yggdrasil/panel.conf" ]; then
+            sed -i '/^layout =/d; /^taskbar_/d; /^notify_dnd/d' "$HOME/.config/yggdrasil/panel.conf"
+        fi
+        # notifications stay in the panel's list, and an older version's notice is its own: a new panel for the next picture
+        if [ "$notified" = 1 ] || [ "$what" = older ]; then
+            stop_panel
+            rm -f "$HOME/.local/state/yggdrasil/notifications.json" "$work/run/yggdrasil-older-said"
+            start_panel env
+        fi
+        for i in $(seq 100); do [ -z "$(ctl windows)" ] && ctl layers | grep -q yggdrasil-dock && break; pause 0.1; done
+        [ -z "$(ctl windows)" ] || { echo "screenshots: $name left a window open: $(ctl windows)" >&2; return 1; }
+        pause 1
     }
     shots
+    [ ${#failed[@]} = 0 ] || { echo "screenshots: not made: ${failed[*]}" >&2; exit 1; }
 }
 
 ctl() { "$target/debug/yggdrasil-compositor" ctl "$@"; }
+# the pointer where nothing reacts to it: under every window and between the tiles, above the taskbar, right of the dock
+aside() { ctl pointer 1500 1027 > /dev/null; }
+# the pointer comes to a place by a step of the virtual mouse, which a program sees as motion
+arrive() { ctl pointer $(($1 - 14)) $(($2 - 10)) > /dev/null && ctl pointer-move 14 10 > /dev/null; }
+
+# at-spi2-core's programs, wherever the system keeps them; the accessibility bus's address
+atspi() {
+    local d
+    for d in /usr/lib /usr/libexec /usr/lib/at-spi2-core; do [ ! -x "$d/$1" ] || { echo "$d/$1"; return; }; done
+    echo "$1"
+}
+session_bus() { /usr/bin/busctl --address="$DBUS_SESSION_BUS_ADDRESS" "$@"; }
+a11y_address() {
+    session_bus call org.a11y.Bus /org/a11y/bus org.a11y.Bus GetAddress 2> /dev/null | sed -n 's/^s "\(.*\)"$/\1/p' | grep .
+}
+# walk PROGRAM [WORDS...]: tests/a11y/walk_atspi.py on that program, again until it is there and has what is asked for. A program
+# describes its window only while a screen reader is there
+walk() {
+    local _ missing=1
+    session_bus set-property org.a11y.Bus /org/a11y/bus org.a11y.Status IsEnabled b true
+    for _ in $(seq 40); do
+        if AT_SPI_BUS_ADDRESS=$(a11y_address) python3 -I "$repo/tests/a11y/walk_atspi.py" "$@" 2> "$work/walk.log"; then
+            missing=0
+            break
+        fi
+        pause 0.25
+    done
+    [ $missing = 0 ] || cat "$work/walk.log" >&2
+    session_bus set-property org.a11y.Bus /org/a11y/bus org.a11y.Status IsEnabled b false
+    return $missing
+}
+# press PROGRAM NAME [@ PART]; "NAME*" is the first one whose name begins so
+press() {
+    local name=${2%% @ *} part=()
+    [ "$name" = "$2" ] || part=("${2##* @ }")
+    if [[ $name == *\* ]]; then
+        name=$(walk "$1" | grep -F -m 1 " \"${name%\*}" | cut -d '"' -f 2) || { echo "nothing begins with ${2%\*}" >&2; return 1; }
+    fi
+    walk "$1" --press "$name" "${part[@]}"
+}
+
 # a line drawn by hand: the virtual mouse's button held from the first point through the others (the last bit of each way is a
-# step of the mouse itself, which a program sees as motion)
+# step of the mouse itself, which a program sees as motion; the pauses are for a program that looks at the button once per frame)
 draw() {
-    ctl pointer "$1" "$2" > /dev/null
+    arrive "$1" "$2"
+    pause 0.3
     ctl press > /dev/null
+    pause 0.3
     shift 2
     while [ $# -gt 1 ]; do
         ctl pointer $(($1 - 1)) "$2" > /dev/null
         ctl pointer-move 1 0 > /dev/null
         shift 2
     done
+    pause 0.3
     ctl release > /dev/null
 }
 # sleep without starting a program (a `sleep` would show in Fylgja's top apps and the Task Manager)
 pause() { read -rt "$1" <> <(:) || true; }
-panel_call() { /usr/bin/busctl --address="$DBUS_SESSION_BUS_ADDRESS" call org.yggdrasil.Panel /Panel org.yggdrasil.Panel "$@" > /dev/null; }
+panel_call() { session_bus call org.yggdrasil.Panel /Panel org.yggdrasil.Panel "$@" > /dev/null; }
 
-# a few made-up notifications for the desktop picture (their pop-ups go after 8 s; the Notification Center keeps them)
-notified=0
-notifications() {
-    local n
-    notified=1
-    for n in "Weather|Rain from 4 pm|Take an umbrella: 80 % chance until the evening." "Agora|Updates installed|12 packages were brought up to date." \
-        "Calendar|Dentist at 3 pm|In 30 minutes"; do
-        IFS='|' read -r app title body <<< "$n"
-        /usr/bin/busctl --address="$DBUS_SESSION_BUS_ADDRESS" call org.freedesktop.Notifications /org/freedesktop/Notifications \
-            org.freedesktop.Notifications Notify "susssasa{sv}i" "$app" 0 "" "$title" "$body" 0 0 8000 > /dev/null
+# the desktop's load in place of this computer's, until the pictures are made: the processor and its disk a little busy. Each file is
+# written over in one piece of the same length, so a reader never finds half of it
+load() {
+    local i p n=0 cpus=('' {0..15}) wave=(9 11 14 12 8 10 15 18 13 9 7 10) busy=() idle=() stat reads=0 writes=0 ms=0
+    for i in {0..16}; do busy[i]=0 idle[i]=0; done
+    while :; do
+        stat=
+        for i in {0..16}; do
+            p=${wave[(n / 8 + i) % 12]}
+            busy[i]=$((busy[i] + p)) idle[i]=$((idle[i] + 100 - p))
+            printf -v stat '%scpu%s %012d 0 0 %012d 0 0 0 0 0 0\n' "$stat" "${cpus[i]}" "${busy[i]}" "${idle[i]}"
+        done
+        p=${wave[n / 8 % 12]} reads=$((reads + p * 90)) writes=$((writes + p * 160)) ms=$((ms + p)) n=$((n + 1))
+        printf '%s' "$stat" 1<> /run/ygg/load/stat
+        printf '259 0 nvme0n1 0 0 %012d 0 0 0 %012d 0 0 %012d 0\n' $reads $writes $ms 1<> /run/ygg/load/diskstats
+        pause 0.25
     done
 }
 
-# a few more for the notification centre (once): two apps' groups with more than their newest, as "+N notifications"
-centre_notified=0
-centre_notifications() {
-    [ "$notified" = 1 ] || notifications
-    [ "$centre_notified" = 0 ] || return 0
-    centre_notified=1
-    local n
-    for n in "Calendar|Team meeting at 4 pm|In 1 hour, room 2" "Agora|Downloads finished|2 apps were installed." \
-        "Calendar|Lunch with the team|Tomorrow at noon" "Agora|Restart to finish|The system was updated."; do
-        IFS='|' read -r app title body <<< "$n"
-        /usr/bin/busctl --address="$DBUS_SESSION_BUS_ADDRESS" call org.freedesktop.Notifications /org/freedesktop/Notifications \
-            org.freedesktop.Notifications Notify "susssasa{sv}i" "$app" 0 "" "$title" "$body" 0 0 8000 > /dev/null
+# made-up notifications, each "APP|ICON|TITLE|TEXT" (their pop-ups go after 8 s; the Notification Center keeps them)
+notify() {
+    local n app icon title body
+    notified=1
+    for n in "$@"; do
+        IFS='|' read -r app icon title body <<< "$n"
+        session_bus call org.freedesktop.Notifications /org/freedesktop/Notifications \
+            org.freedesktop.Notifications Notify "susssasa{sv}i" "$app" 0 "$icon" "$title" "$body" 0 0 8000 > /dev/null
     done
+}
+# a few for the desktop picture, and more for the notification centre: two apps' groups with more than their newest, as
+# "+N notifications"
+notifications() {
+    notify "Weather|weather-showers-symbolic|Rain tomorrow morning|80% chance of rain between 7 and 11 AM." "Agora|agora|Updates installed|12 apps were updated." \
+        "Calendar|x-office-calendar-symbolic|Dentist|Tomorrow at 3 PM"
+}
+centre_notifications() {
+    notifications
+    notify "Calendar|x-office-calendar-symbolic|Team meeting|In 1 hour, room 2" "Agora|agora|Downloads finished|2 apps were installed." \
+        "Calendar|x-office-calendar-symbolic|Lunch with the team|Tomorrow at noon" "Agora|agora|Restart to finish the update|Your computer was updated."
 }
 
 # the Agents item's made-up agents: Claude's limits (a fresh cached reading and a made-up sign-in, so nothing is asked of

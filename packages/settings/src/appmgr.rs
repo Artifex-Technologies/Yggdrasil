@@ -570,7 +570,7 @@ pub fn owner(app: &AppInfo) -> Option<(String, bool)> {
 }
 
 /// Packages Settings will not uninstall, because removing them would break the system: the desktop's own (Yggdrasil, its icons,
-/// Night Light's helper, the greetd login, the portals and sound it runs on), the system's core, and what the operating system
+/// Night light's helper, the greetd login, the portals and sound it runs on), the system's core, and what the operating system
 /// lists in /etc/yggdrasil/protected-packages (one name per line; `name*` covers every package starting with `name`).
 pub fn protected(pkg: &str) -> bool {
     let os_list = std::fs::read_to_string(yggdrasil_conf::dirs::system_config().join("protected-packages")).unwrap_or_default();
@@ -796,7 +796,7 @@ mod tests {
         assert!(super::protected_with("xdg-desktop-portal-gtk", "") && super::protected_with("pipewire", ""));
         assert!(
             !protected("hyprland") && !protected("hyprpolkitagent") && !protected("hyprsunset"),
-            "Hyprland is gone (Night Light is Yggdrasil's own since YGG-219): what is left of it can be removed"
+            "Hyprland is gone (Night light is Yggdrasil's own since YGG-219): what is left of it can be removed"
         );
         assert!(
             !super::protected_with("plasma-desktop", "") && !super::protected_with("kwin", ""),

@@ -14,6 +14,8 @@ How a text that a person sees is written: windows, buttons, notifications, setti
 9. **Sentence case** everywhere: "Restore points", not "Restore Points". Names of our apps keep their capitals.
 10. **American spelling**, and the Oxford comma.
 11. **Put a name from outside in quotation marks only when it could be read as part of the sentence**: Restart into “Before an update”?
+12. **Percent without a space**: "80%", also in what a screen reader says and in notifications.
+13. **Dates as the region writes them**: "Friday, January 1, 2027" and "Jan 1" in the United States and the other places that put the month first, "Friday, 1 January 2027" and "1 Jan" elsewhere. `yggdrasil_conf::dates` has the patterns, so no app writes its own.
 
 ## One word for one thing
 | Write | Not |
@@ -29,6 +31,8 @@ How a text that a person sees is written: windows, buttons, notifications, setti
 | couldn't | failed to, was refused, was not able to |
 | isn't responding | does not answer, is silent |
 | finished | done, over, at its end |
+| connect, disconnect (a cloud drive) | mount, unmount |
+| Refresh | look again, reload |
 | folder | directory |
 | choose, select | pick, mark |
 | screen | output, monitor, display (except "Displays" in Settings) |

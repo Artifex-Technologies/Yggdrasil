@@ -1,6 +1,6 @@
 //! casefan without the hardware (the cases of helpers/python/tests/test_casefan.py, with the same expectations): the speed
 //! for each port (pump floor, curves from both parts, hot), settling, the saved setting, the stop speeds, the Commander Pro
-//! found in a fake hwmon tree, and the service loop (a sensor failure puts every port at 100 %).
+//! found in a fake hwmon tree, and the service loop (a sensor failure puts every port at 100%).
 
 use std::collections::VecDeque;
 
@@ -192,7 +192,7 @@ fn test_average_and_ramp_keep_the_fan_steady() {
     let mut f = Fake::new(cfg(r#"{"ports": {"6": {"role": "fan"}}}"#), temps);
     run(&mut f);
     let all = f.speeds();
-    let speeds = &all[..all.len() - 1]; // everything before the failure's own 100 % (a speed is written only when it changes)
+    let speeds = &all[..all.len() - 1]; // everything before the failure's own 100% (a speed is written only when it changes)
     assert!(speeds.iter().max().unwrap() - speeds.iter().min().unwrap() <= 6, "{speeds:?}");
     assert!(speeds.len() < swing.len() * 8 / 4, "72 readings, only a handful of changes: {speeds:?}");
     let steps: Vec<i64> = speeds.windows(2).map(|w| (w[1] - w[0]).abs()).collect();
@@ -207,7 +207,7 @@ fn test_hot_is_still_immediate() {
     let mut f = Fake::new(cfg(r#"{"ports": {"6": {"role": "fan"}}}"#), temps);
     run(&mut f);
     let w = f.speeds();
-    assert_eq!(w[w.len() - 2], 100, "the hot reading, before the failure's own 100 %");
+    assert_eq!(w[w.len() - 2], 100, "the hot reading, before the failure's own 100%");
     assert!(w[w.len() - 3] < 50);
 }
 
@@ -282,7 +282,7 @@ fn an_unusable_setting_fails_safe() {
         d.files("sys/class/hwmon/hwmon5", &[("name", "corsaircpro"), ("fan1_label", "fan1 4pin"), ("fan1_input", "3846"), ("pwm1", "100")]);
     d.files("etc/yggdrasil", &[("case-fans.json", r#"{"ports": [1]}"#)]);
     assert_eq!(cmd_reset(&c, true), 0);
-    assert_eq!(std::fs::read_to_string(cp.join("pwm1")).unwrap(), "255", "a failed stop still puts the port at 100 %");
+    assert_eq!(std::fs::read_to_string(cp.join("pwm1")).unwrap(), "255", "a failed stop still puts the port at 100%");
     std::fs::write(cp.join("pwm1"), "100").unwrap();
     assert_eq!(cmd_reset(&c, false), 0);
     assert_eq!(std::fs::read_to_string(cp.join("pwm1")).unwrap(), "255", "so does a clean one: which port is the pump is unknown");
@@ -295,6 +295,6 @@ fn writes_round_halves_to_even_as_python() {
     let cp = d.files("hwmon0", &[("pwm1", "")]);
     for (pct, raw) in [(30, "76"), (10, "26"), (70, "178"), (90, "230"), (100, "255"), (0, "0")] {
         set_pct(&c, &cp, "1", pct).unwrap();
-        assert_eq!(std::fs::read_to_string(cp.join("pwm1")).unwrap(), raw, "{pct} %");
+        assert_eq!(std::fs::read_to_string(cp.join("pwm1")).unwrap(), raw, "{pct}%");
     }
 }

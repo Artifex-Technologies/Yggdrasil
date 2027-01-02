@@ -1,5 +1,5 @@
 //! Every package transaction this computer made, from pacman's log (/var/log/pacman.log, readable by everyone): a `pacman
-//! -Syu` in a terminal, Agora's updates and installs, any pacman run. Settings > General > Software Update > Update History shows
+//! -Syu` in a terminal, Agora's updates and installs, any pacman run. Settings > General > Software update > Update history shows
 //! it; it is also what an assistant (Sarina) can read later to tell which update came before a problem, so it is kept here, apart
 //! from any window.
 //!
@@ -28,9 +28,10 @@ pub enum Change {
 }
 
 impl Change {
+    /// As a person reads it (pacman's own word for an update is "upgraded").
     pub fn word(self) -> &'static str {
         match self {
-            Change::Upgraded => "upgraded",
+            Change::Upgraded => "updated",
             Change::Downgraded => "downgraded",
             Change::Installed => "installed",
             Change::Removed => "removed",
@@ -60,7 +61,7 @@ pub struct Transaction {
 }
 
 impl Transaction {
-    /// How many packages changed in each way, for a one-line summary ("12 upgraded, 1 installed").
+    /// How many packages changed in each way, for a one-line summary ("12 updated, 1 installed").
     pub fn counts(&self) -> Vec<(Change, usize)> {
         let all = [Change::Upgraded, Change::Installed, Change::Removed, Change::Downgraded, Change::Reinstalled];
         all.into_iter().map(|c| (c, self.packages.iter().filter(|p| p.change == c).count())).filter(|(_, n)| *n > 0).collect()
@@ -217,6 +218,7 @@ not a log line
         assert_eq!((u.packages[2].change, u.packages[2].old.as_str(), u.packages[2].new.as_str()), (Change::Removed, "0.9-2", ""));
         assert_eq!((u.packages[3].old.as_str(), u.packages[3].new.as_str()), ("1.0-1", "1.0-1"));
         assert_eq!(u.counts(), vec![(Change::Upgraded, 1), (Change::Removed, 1), (Change::Downgraded, 1), (Change::Reinstalled, 1)]);
+        assert_eq!(u.packages[0].change.word(), "updated", "not pacman's word");
         assert_eq!(t[2].outcome, Outcome::Failed);
         assert_eq!(t[2].command, "/usr/bin/pacman -Su --noconfirm");
         assert_eq!((t[3].outcome, t[3].command.as_str()), (Outcome::Unfinished, "pacman -Sy"), "cut off by the next one");

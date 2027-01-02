@@ -1,4 +1,4 @@
-//! Settings > Wi-Fi & Network > Connect before sign-in: Heimdall's heimdall-net-gate (Heimdall's docs/NET_GATE.md and
+//! Settings > Wi-Fi & network > Connect before sign-in: Heimdall's heimdall-net-gate (Heimdall's docs/NET_GATE.md and
 //! docs/CONTRACTS.md). Saved networks are the system's and come up at power-on; with this off, the gate holds networking off
 //! until a person signs in, and again once the last one has signed out.
 //!

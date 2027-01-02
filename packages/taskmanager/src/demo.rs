@@ -164,7 +164,7 @@ fn data() -> Data {
         h.gpus.insert(key.into(), GpuHistory { util: wave(n, middle, swing), ..Default::default() });
     }
     d.links = Some(links(&d));
-    d.record = Some(record(DAY));
+    d.record = Some(record(DAY, record::now()));
     d
 }
 
@@ -206,18 +206,27 @@ fn links(d: &Data) -> Vec<connections::Link> {
     of.into_iter().enumerate().map(one).collect()
 }
 
-const DAY: record::View = record::View { hours: 24, end: None };
+pub const DAY: record::View = record::View { hours: 24, end: None };
 
-/// A made-up day: a quiet night, work, a big build before noon and a game in the evening.
-fn record(view: record::View) -> record::Kept {
-    use record::{Busy, Moment};
-    // 2026-12-31 21:10 where the computer is
+/// The minute of the day, by the clock where the computer is.
+fn minute(at: i64) -> i64 {
     let mut tm: libc::tm = unsafe { std::mem::zeroed() };
-    (tm.tm_year, tm.tm_mon, tm.tm_mday, tm.tm_hour, tm.tm_min, tm.tm_isdst) = (126, 11, 31, 21, 10, -1);
-    let now = unsafe { libc::mktime(&mut tm) };
+    unsafe { libc::localtime_r(&at, &mut tm) };
+    (tm.tm_hour * 60 + tm.tm_min) as i64
+}
+
+/// The last time before `now` at which the build of every morning was busy: 11:40.
+pub fn build(now: i64) -> i64 {
+    now - (minute(now) - (11 * 60 + 40)).rem_euclid(1440) * 60
+}
+
+/// The made-up day up to `now`: a quiet night, work, a big build before noon and a game in the evening.
+pub fn record(view: record::View, now: i64) -> record::Kept {
+    use record::{Busy, Moment};
+    let last = minute(now);
     let one = |i: i64| {
         let at = now - 1440 * 60 + i * 60;
-        let hour = ((21 * 60 + 10 + i) % 1440) as f32 / 60.0;
+        let hour = (last + i).rem_euclid(1440) as f32 / 60.0;
         let wave = |k: f32| ((i as f32 * k).sin() + (i as f32 * k * 2.7).cos()) * 0.5;
         let on = |from: f32, to: f32| if (from..to).contains(&hour) { 1.0 } else { 0.0 };
         let (work, build, game) = (on(7.8, 17.5), on(10.7, 11.9), on(18.6, 20.7));
@@ -267,8 +276,8 @@ fn record(view: record::View) -> record::Kept {
         let gpu_mem = Some((busy.iter().filter_map(|b| b.gpu_mem).sum::<u64>() + mb(300.0), 16 << 30));
         Moment { at, cpu, mem, mem_all: 32 << 30, disk: busy.iter().map(|b| b.disk).sum(), net, gpu, gpu_mem, busy }
     };
-    // (asleep from half past midnight to a quarter past six)
-    let slept = |i: &i64| (200..545).contains(i);
+    // (asleep from half past midnight to a quarter past six, but never just now)
+    let slept = |i: &i64| *i < 1430 && (30..375).contains(&(last + i).rem_euclid(1440));
     let bars = Arc::new(record::Bars::of(view, now, (1..=1440).filter(|i| !slept(i)).map(one)));
     record::Kept { on: true, days: 7, bytes: 3_412_000, view, bars, now, clock_24h: true }
 }
@@ -278,7 +287,7 @@ pub fn look(shared: &Shared) {
     let view = *shared.view.lock().unwrap();
     let kept = &mut shared.data.lock().unwrap().record;
     if kept.as_ref().is_some_and(|k| k.view != view) {
-        *kept = Some(record(view));
+        *kept = Some(record(view, record::now()));
     }
 }
 
@@ -288,7 +297,7 @@ pub fn app(tab: Tab, perf: PerfItem) -> App {
     // (the build before noon)
     app.view = DAY;
     *app.shared.view.lock().unwrap() = DAY;
-    app.moment = app.shared.data.lock().unwrap().record.as_ref().map(|k| k.now - 10 * 3600 + 1800);
+    app.moment = app.shared.data.lock().unwrap().record.as_ref().map(|k| build(k.now));
     app.cpu_info = sys::CpuInfo {
         model: "Sample Processor 8-Core".into(),
         sockets: 1,

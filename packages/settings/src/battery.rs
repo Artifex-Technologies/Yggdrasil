@@ -302,6 +302,31 @@ fn hours(secs: i64) -> String {
     }
 }
 
+/// An app's share at the end of its row: the bar, and the number after it. Where the bar is.
+fn share(ui: &mut egui::Ui, pal: &Palette, percent: u32) -> egui::Rect {
+    // the number has the room of "100%" always, so that the bars stand under one another
+    let cell = vec2(ui::width_of(ui, "100%", 14.0), ui.spacing().interact_size.y);
+    ui.allocate_ui_with_layout(cell, egui::Layout::right_to_left(egui::Align::Center), |ui| {
+        ui.set_min_size(cell);
+        ui.label(RichText::new(format!("{percent}%")).color(pal.dim));
+    });
+    let (bar, _) = ui.allocate_exact_size(vec2(120.0, 6.0), Sense::hover());
+    ui.painter().rect_filled(bar, 3.0, pal.hover);
+    let mut full = bar;
+    full.set_width(bar.width() * percent as f32 / 100.0);
+    ui.painter().rect_filled(full, 3.0, pal.accent);
+    bar
+}
+
+/// A long time in words, to the hour: "92 hours". Less than an hour stays as `hours` says it.
+fn about_hours(secs: i64) -> String {
+    match (secs + 1800) / 3600 {
+        _ if secs < 3600 => hours(secs),
+        1 => "1 hour".into(),
+        h => format!("{h} hours"),
+    }
+}
+
 impl App {
     /// Settings > Battery.
     pub(crate) fn page_battery(&mut self, ui: &mut egui::Ui, pal: &Palette, ctx: &egui::Context) {
@@ -360,7 +385,7 @@ impl App {
         ui::group(ui, pal, Some(&format!("Last {DAYS} days")), |ui| {
             ui.add_space(8.0);
             if info.history.is_empty() {
-                let why = info.note.clone().unwrap_or_else(|| "No history yet. UPower records it as you use the battery.".into());
+                let why = info.note.clone().unwrap_or_else(|| "No history yet. It fills in as you use the battery.".into());
                 ui.label(RichText::new(why).size(12.5).color(pal.dim));
             } else {
                 chart(ui, pal, &days);
@@ -368,14 +393,7 @@ impl App {
             ui.add_space(6.0);
         });
         let total: i64 = days.iter().map(|d| d.on_battery_secs).sum();
-        ui::footnote(
-            ui,
-            pal,
-            &format!(
-                "How much of the battery you used each day while unplugged, with {} on battery in total. UPower keeps this history.",
-                hours(total)
-            ),
-        );
+        ui::footnote(ui, pal, &format!("Battery used each day while unplugged. Total time on battery: {}", about_hours(total)));
 
         // which apps used the processor
         let act = &info.activity;
@@ -422,12 +440,7 @@ impl App {
                     },
                     None,
                     |ui| {
-                        ui.label(RichText::new(format!("{p}%")).color(pal.dim));
-                        let (r, _) = ui.allocate_exact_size(vec2(120.0, 6.0), Sense::hover());
-                        ui.painter().rect_filled(r, 3.0, pal.hover);
-                        let mut f = r;
-                        f.set_width(r.width() * *p as f32 / 100.0);
-                        ui.painter().rect_filled(f, 3.0, pal.accent);
+                        share(ui, pal, *p);
                     },
                 );
             }
@@ -495,7 +508,7 @@ fn chart(ui: &mut egui::Ui, pal: &Palette, days: &[Day]) {
     let p = ui.painter_at(rect.expand(2.0));
     let scale = ui::width_of(ui, "100%", 10.5) + 6.0;
     let plot = Rect::from_min_max(rect.min + vec2(scale.max(34.0), 6.0), rect.max - vec2(0.0, 22.0));
-    // the scale: the largest day rounded up to a multiple of 20 (at least 20 %), so its middle line is a round number too
+    // the scale: the largest day rounded up to a multiple of 20 (at least 20%), so its middle line is a round number too
     let top = days.iter().map(|d| d.used).fold(20.0_f64, f64::max).min(100.0);
     let top = (top / 20.0).ceil() * 20.0;
     for k in 0..=2 {
@@ -529,7 +542,7 @@ fn chart(ui: &mut egui::Ui, pal: &Palette, days: &[Day]) {
 mod tests {
     use super::*;
 
-    /// A made-up history-charge file: charged to 90 % on day 0, used on battery through day 1, plugged in and charged to 80 %
+    /// A made-up history-charge file: charged to 90% on day 0, used on battery through day 1, plugged in and charged to 80%
     /// on day 2, then on battery again.
     const DAT: &str = "\
 86400\t60.000\tcharging
@@ -571,11 +584,28 @@ mod tests {
         let h = parse_history(DAT);
         let days = daily(&h, 266400 + 100, 4, utc_day);
         assert_eq!(days.iter().map(|d| d.day).collect::<Vec<_>>(), [0, 1, 2, 3]);
-        // day 2 also has the 10 % lost while asleep unplugged (counted on the day it is seen), as it is battery used
+        // day 2 also has the 10% lost while asleep unplugged (counted on the day it is seen), as it is battery used
         assert_eq!(days.iter().map(|d| d.used).collect::<Vec<_>>(), [0.0, 10.0, 25.0, 2.0]);
         // day 1: 3600 s between two on-battery samples; the long gap to day 2 (asleep) counts nothing
         assert_eq!(days[1].on_battery_secs, 3600);
         assert_eq!(days[2].on_battery_secs, 3600);
+    }
+
+    #[test]
+    fn the_bars_stand_under_one_another() {
+        let (ctx, pal, mut bars) = (egui::Context::default(), yggdrasil_ui::theme::palette(true), vec![]);
+        ui::headless::frame(&ctx, vec![], |ui| {
+            bars.clear();
+            for p in [100, 43, 7, 1] {
+                ui::row(ui, &pal, false, "App", None, |ui| bars.push(share(ui, &pal, p)));
+            }
+        });
+        assert!(bars.len() == 4 && bars.iter().all(|b| (b.left() - bars[0].left()).abs() < 0.1), "{bars:?}");
+    }
+
+    #[test]
+    fn the_time_on_battery_is_said_in_hours() {
+        assert_eq!([92 * 3600 + 60, 3600, 5400, 1200].map(about_hours), ["92 hours", "1 hour", "2 hours", "20 min"]);
     }
 
     #[test]

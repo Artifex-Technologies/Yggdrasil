@@ -23,6 +23,37 @@ pub struct Choice {
     pub current: String,
 }
 
+impl Choice {
+    /// What the setting is called on the page. CUPS's own words vary with the driver ("2-Sided Printing", "Media Size").
+    pub fn label_words(&self) -> &str {
+        match self.key.as_str() {
+            "PageSize" => "Paper size",
+            "Duplex" | "sides" => "Two-sided printing",
+            "ColorModel" | "print-color-mode" => "Color",
+            "print-quality" | "cupsPrintQuality" => "Print quality",
+            "MediaType" => "Paper type",
+            "InputSlot" => "Paper source",
+            _ => &self.label,
+        }
+    }
+
+    /// A value of it in words. One that is not known here stays as the driver has it; CUPS is always sent its own.
+    pub fn value_words<'a>(&self, value: &'a str) -> &'a str {
+        match (self.key.as_str(), value) {
+            ("Duplex", "None") | ("sides", "one-sided") => "Off",
+            ("Duplex", "DuplexNoTumble") | ("sides", "two-sided-long-edge") => "Flip on long edge",
+            ("Duplex", "DuplexTumble") | ("sides", "two-sided-short-edge") => "Flip on short edge",
+            ("print-color-mode", "color") | ("ColorModel", "RGB") => "Color",
+            ("print-color-mode", "monochrome") | ("ColorModel", "Gray") => "Black and white",
+            ("print-color-mode", "auto") | ("MediaType" | "InputSlot", "Auto") => "Automatic",
+            ("print-quality", "3") => "Draft",
+            ("print-quality", "4") => "Normal",
+            ("print-quality", "5") => "High",
+            _ => value,
+        }
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Printer {
     pub name: String,
@@ -308,6 +339,12 @@ mod tests {
         assert_eq!(o[0].label, "Media Size");
         assert_eq!(o[0].current, "A4");
         assert_eq!(o[1].values, vec!["None", "DuplexNoTumble", "DuplexTumble"]);
+        // in words for a person; what CUPS is sent stays its own
+        assert_eq!((o[0].label_words(), o[1].label_words()), ("Paper size", "Two-sided printing"));
+        let words: Vec<&str> = o[1].values.iter().map(|v| o[1].value_words(v)).collect();
+        assert_eq!(words, ["Off", "Flip on long edge", "Flip on short edge"]);
+        let other = Choice { key: "MediaType".into(), label: "Media".into(), ..Choice::default() };
+        assert_eq!((other.value_words("Glossy"), other.value_words("Auto")), ("Glossy", "Automatic"), "one not known stays");
     }
 
     #[test]

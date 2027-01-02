@@ -17,6 +17,7 @@ pub mod base64;
 pub mod bootscreen;
 pub mod conffile;
 pub mod contrast;
+pub mod dates;
 
 /// Yggdrasil's own session (XDG_CURRENT_DESKTOP names Yggdrasil), rather than another desktop's with Yggdrasil's panel in it:
 /// then nothing else draws the wallpaper, locks the screen or answers the shortcuts.

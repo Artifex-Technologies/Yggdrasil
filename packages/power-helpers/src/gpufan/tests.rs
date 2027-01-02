@@ -158,7 +158,7 @@ fn test_follows_the_curve_settles_and_gives_back() {
     assert_eq!(
         card.speeds(0),
         [30, 45, 75, 67],
-        "up at once; at 73 C it stays at 75 %; at 71 C (3 cooler) it comes down to 67 %, and at 70 C it stays there"
+        "up at once; at 73 C it stays at 75%; at 71 C (3 cooler) it comes down to 67%, and at 70 C it stays there"
     );
     assert_eq!(card.defaults_sorted(), [0, 1], "both fans back to the card at the end");
 }

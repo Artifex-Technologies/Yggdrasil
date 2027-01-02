@@ -47,8 +47,8 @@ packagers' keys, and the building and publishing of packages. They start within 
   updates only when I open it.
 - **A wired network** is never a reason to wait: Heimdall calls each one untrusted until I make it home, and most are home.
 
-`yggdrasil-gametime status` says "Updates are waiting: untrusted network, no VPN" while it is so. Settings > Wi-Fi & Network >
-a saved Wi-Fi network > Untrusted networks > "Updates wait without a VPN" switches it off for all of them, with the
+`yggdrasil-gametime status` says "Updates are waiting: untrusted network, no VPN" while it is so. Settings > Wi-Fi & network >
+a saved Wi-Fi network > Untrusted networks > "Wait for a VPN before updating" switches it off for all of them, with the
 administrator's password (`network = run` in `/etc/yggdrasil/gametime.conf`, written by `yggdrasil-gametime network run`);
 without Heimdall nothing waits for a network, and there is no switch.
 
@@ -69,7 +69,7 @@ never on a timer. What it runs is `rest` in the assistant's integration file ([I
 | `heimdall-lan-scan` | who is on the home network; an intruder doesn't wait for my game to end |
 | `labyrinth-sarina-held` | tells me when a program is broken because Heimdall holds its file |
 | `yggdrasil-weather-warnings` | a tornado or a flash flood does not wait for my game to end; it asks one small question every 10 minutes |
-| `yggdrasil-taskmanager-record` | the Task Manager's record, for whoever switched it on: one look a minute, and what was busy while a game stuttered is what one wants to see later |
+| `yggdrasil-taskmanager-record` | the Task Manager's history, for whoever turned it on: one look a minute, and what was busy while a game stuttered is what one wants to see later |
 | `snapper-timeline` | the hourly restore points: small, and the thing that saves me after a bad change |
 | `sarina-night`, `labyrinth-sarina-reflect` | they already wait for games themselves |
 

@@ -1,4 +1,4 @@
-//! Settings > General > Software Update > Firmware: firmware for the BIOS, Thunderbolt, docks, fingerprint readers, SSDs and
+//! Settings > General > Software update > Firmware: firmware for the BIOS, Thunderbolt, docks, fingerprint readers, SSDs and
 //! other devices, through fwupd (its `fwupdmgr`), from the Linux Vendor Firmware Service (LVFS), where the makers publish it.
 //!
 //! - **Reading** is `fwupdmgr get-updates --json` and `fwupdmgr get-remotes --json`: what fwupd already knows, on this
@@ -545,7 +545,7 @@ impl State {
         });
     }
 
-    /// Software Update > Firmware.
+    /// Software update > Firmware.
     pub fn page(&mut self, ui: &mut egui::Ui, pal: &Palette, ctx: &egui::Context, clock_24h: bool) {
         self.poll();
         if !self.installed {

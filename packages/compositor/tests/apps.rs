@@ -4805,8 +4805,8 @@ fn quick_settings_opens_beside_the_taskbar_with_its_pages() {
     let quick_open = |c: &Compositor| layer(&c.layers(), "yggdrasil-popup").is_some_and(|l| l.size.0 > 0 && l.keyboard == "exclusive");
 
     // the status button, left of the clock at the right end. The clock is as wide as its longer line, the time or the date,
-    // so the button moves with them. From the narrowest clock to the widest ("Wed 12 May", in the CI's DejaVu Sans), 12 or 24
-    // hours, the button always covers x 1452 to 1483; 1467 is the middle. 1490 missed on dates as wide as "Sat 12 Dec".
+    // so the button moves with them. From the narrowest clock to the widest ("Wed May 12", in the CI's DejaVu Sans), 12 or 24
+    // hours, the button always covers x 1452 to 1483; 1467 is the middle. 1490 missed on dates as wide as "Sat Dec 12".
     comp.must("pointer 1467 876");
     comp.must("click left");
     wait_for(&comp, &mut p, 5, "quick settings, with the keyboard", quick_open);
@@ -7722,9 +7722,11 @@ fn a_crowded_bar(screens: &[&str], conf: &str) {
         t.wait(5, "a press on a desktop's pill closes it", |t| !t.popup());
     }
 
-    // (the clock and the countdown have moved the arrow by a few points since that card was looked at)
+    // (the clock and the countdown have moved the arrow by a few points since that card was looked at, and at another place it can be
+    // seen a point narrower or wider)
     let card = card.unwrap();
-    let the_same = |t: &Asked| t.card().is_some_and(|c| (c.1, c.2, c.3) == (card.1, card.2, card.3) && (c.0 - card.0).abs() <= 12);
+    let the_same =
+        |t: &Asked| t.card().is_some_and(|c| (c.1, c.3) == (card.1, card.3) && (c.2 - card.2).abs() <= 1 && (c.0 - card.0).abs() <= 12);
     // the open list has the keyboard: Down goes to the first row, Up from there round to the last, Enter opens its card, which has
     // the keyboard then
     t.click(arrow);

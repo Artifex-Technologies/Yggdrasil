@@ -358,19 +358,6 @@ pub(crate) fn command_bar(
 
 // ---------------------------------------------------------------------------------------------- Properties
 
-/// "1 file", "3,402 files".
-fn plural(n: u64, one: &str) -> String {
-    let digits = n.to_string();
-    let mut grouped = String::new();
-    for (i, c) in digits.chars().enumerate() {
-        if i > 0 && (digits.len() - i).is_multiple_of(3) {
-            grouped.push(',');
-        }
-        grouped.push(c);
-    }
-    format!("{grouped} {one}{}", if n == 1 { "" } else { "s" })
-}
-
 /// The Properties dialog: one item's facts, or for several (or a folder) the total size. Folders are walked on a thread by the
 /// status bar's walker (`foldersize`), so both count the same way: links not followed, and network or cloud drives never walked.
 pub(crate) struct PropsDlg {
@@ -446,7 +433,7 @@ impl PropsDlg {
         };
         // several chosen: the chosen files and folders count too
         let (files, folders) = if several { (files + self.own.0, folders + self.own.1) } else { (files, folders) };
-        format!("{}, {}{more}", plural(files, "file"), plural(folders, "folder"))
+        format!("{}{more}", minos_core::fmt::contents(folders, files))
     }
 
     /// The size line: the total once it is in, "Counting..." before.
@@ -543,14 +530,6 @@ impl PropsDlg {
 mod tests {
     use super::*;
 
-    #[test]
-    fn counts_are_worded_with_their_thousands() {
-        assert_eq!(plural(1, "file"), "1 file");
-        assert_eq!(plural(0, "folder"), "0 folders");
-        assert_eq!(plural(3402, "file"), "3,402 files");
-        assert_eq!(plural(1_234_567, "file"), "1,234,567 files");
-    }
-
     /// YGG-183: a folder's Properties say what is inside it once counted; several chosen count themselves too.
     #[test]
     fn properties_say_what_a_folder_contains() {
@@ -575,11 +554,11 @@ mod tests {
         };
         let mut one = PropsDlg::open(&ctx, vec![d.join("f")]);
         done(&mut one);
-        assert_eq!(one.contains_line(), "2 files, 1 folder");
+        assert_eq!(one.contains_line(), "1 folder, 2 files");
         assert_eq!(one.total, Some((8, false)));
         let mut two = PropsDlg::open(&ctx, vec![d.join("f"), d.join("loose.txt")]);
         done(&mut two);
-        assert_eq!(two.contains_line(), "3 files, 2 folders", "the chosen file and folder count too");
+        assert_eq!(two.contains_line(), "2 folders, 3 files", "the chosen file and folder count too");
         let files = PropsDlg::open(&ctx, vec![d.join("loose.txt")]);
         assert_eq!(files.inside, Some((0, 0)), "a file alone: nothing to walk");
         std::fs::remove_dir_all(&d).unwrap();

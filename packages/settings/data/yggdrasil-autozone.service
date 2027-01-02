@@ -1,5 +1,5 @@
 [Unit]
-Description=Set the time zone from where this computer is (Settings > Date & Time)
+Description=Set the time zone from where this computer is (Settings > Date & time)
 Documentation=file:///usr/share/doc/yggdrasil-settings
 After=network-online.target
 

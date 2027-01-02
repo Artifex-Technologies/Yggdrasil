@@ -481,12 +481,12 @@ enum Action {
     ToggleColumn(ListColumn),
     /// The navigation row's sidebar button.
     ToggleSidebar,
-    /// A cloud drive under Cloud Storage: mount it (and open it once mounted, when the bool says so), or unmount it.
+    /// A cloud drive under Cloud storage: mount it (and open it once mounted, when the bool says so), or unmount it.
     CloudMount(String, bool),
     CloudUnmount(String),
     /// Lists the files that are not in the cloud drive with this label yet.
     ShowWaiting(String),
-    /// Settings > Cloud Storage.
+    /// Settings > Cloud storage.
     ManageCloud,
     /// To a throwaway guest of Limbo's (throwaway.rs).
     ToGuest(PathBuf, throwaway::Way),
@@ -1550,6 +1550,14 @@ fn edges_for_readers<'a>(ui: &egui::Ui, pi: usize, before: (egui::Pos2, usize), 
             node.set_label(format!("Right edge of {name}"));
             node.set_description("Double-click to fit the column to its contents");
         });
+    }
+}
+
+/// A folder by its place alone, as the tabs show it: the icon theme's, or drawn without one.
+pub(crate) fn folder_icon(p: &egui::Painter, pal: &Palette, dir: &Path, rect: Rect) {
+    let name = dir.file_name().map(|n| n.to_string_lossy()).unwrap_or_default();
+    if !sysicon::paint(p, rect, &sysicon::folder_names(&name)) {
+        icons::paint(p, rect, Icon::Folder, pal.folder);
     }
 }
 
@@ -3122,7 +3130,7 @@ struct App {
     ext_hover: Option<(f32, f32)>,
     /// The Properties dialog (YGG-169).
     props: Option<topbar::PropsDlg>,
-    /// Cloud Storage's drives from Settings (YGG-170).
+    /// Cloud storage's drives from Settings (YGG-170).
     cloud_drives: cloudside::CloudDrives,
     /// What slow drives were asked and have not answered (`ask_drive`).
     asked: Vec<Receiver<Then>>,
@@ -3557,7 +3565,7 @@ impl App {
         let c = ctx.clone();
         self.ask_drive(ctx, &format!("Scrubbing {name}"), start, move |app, started| match started {
             Ok((running, draft, input)) => app.watch_scrub(&c, name, input, draft, running),
-            Err(e) => app.status = format!("Couldn't scrub {name}: {e}"),
+            Err(e) => app.status = format!("Couldn't remove the location sounds from {name}: {e}"),
         });
     }
 
@@ -3578,7 +3586,7 @@ impl App {
             c.request_repaint();
         });
         self.scrub_next += 1;
-        self.status = format!("Scrubbing {name}...");
+        self.status = format!("Removing location sounds from {name}...");
         self.scrubs.push(ScrubJob { id: self.scrub_next, name, frac, pid, rx, result: None, stopped: false });
     }
 
@@ -3595,56 +3603,54 @@ impl App {
                     // one that was finished just before Stop is saved, and says so
                     let r = r.map_err(|e| if job.stopped { "Stopped".into() } else { e });
                     status = Some(match &r {
-                        Ok(p) => format!("Scrubbed copy saved: {}", p.file_name().unwrap_or_default().to_string_lossy()),
-                        Err(_) if job.stopped => format!("Stopped scrubbing {}", job.name),
-                        Err(e) => format!("Couldn't scrub {}: {e}", job.name),
+                        Ok(p) => format!("Copy saved without location sounds: {}", p.file_name().unwrap_or_default().to_string_lossy()),
+                        Err(_) if job.stopped => format!("Stopped. No copy of {} was saved", job.name),
+                        Err(e) => format!("Couldn't remove the location sounds from {}: {e}", job.name),
                     });
                     job.result = Some(r);
                 }
             }
             let mut open = true;
-            let shown = smallwin::window(egui::Id::unique(("minos-scrub", job.id)), format!("Scrub location sounds: {}", job.name))
-                .width(360.0)
-                .stays(job.result.is_none())
-                .at(Align2::RIGHT_BOTTOM, vec2(-16.0, -up))
-                .show(ctx, |ui| {
-                    match &job.result {
-                        None => {
-                            let f = job.frac.load(std::sync::atomic::Ordering::Relaxed) as f32 / 1000.0;
-                            yggdrasil_ui::widgets::progress(
-                                ui,
-                                egui::ProgressBar::new(f).text(format!("{:.0}%", f * 100.0)).animate(f == 0.0),
-                            );
-                            ui.add_space(4.0);
-                            ui.label(
-                                RichText::new("Removing aircraft sounds and power line hum. The original won't change")
-                                    .small()
-                                    .color(pal.dim),
-                            );
-                            if smallwin::answers(ui, pal, [smallwin::quiet("Stop", ())]).is_some() && !job.stopped {
-                                job.stopped = true;
-                                // SAFETY: kill(2) on the child we started and have not waited for yet
-                                unsafe { libc::kill(job.pid as libc::pid_t, libc::SIGTERM) };
-                            }
-                        }
-                        Some(Ok(p)) => {
-                            ui.label(RichText::new("Done").strong());
-                            ui.label(format!("Saved as {}", p.file_name().unwrap_or_default().to_string_lossy()));
-                            let line = [smallwin::aside("Show", Some(p.clone())), smallwin::quiet("Close", None)];
-                            if let Some(pressed) = smallwin::answers(ui, pal, line) {
-                                (open, show) = (false, pressed);
-                            }
-                        }
-                        Some(Err(e)) => {
-                            ui.label(RichText::new(if job.stopped { "Stopped" } else { "Failed" }).strong().color(pal.red));
-                            if !job.stopped {
-                                ui.label(e);
-                            }
-                            ui.label(RichText::new("No copy was saved, and the original wasn't changed").small().color(pal.dim));
-                            open = smallwin::answers(ui, pal, [smallwin::quiet("Close", ())]).is_none();
+            let shown = smallwin::window(
+                egui::Id::unique(("minos-scrub", job.id)),
+                format!("{}: {}", privacy::Entry::ScrubSounds.label(), job.name),
+            )
+            .width(360.0)
+            .stays(job.result.is_none())
+            .at(Align2::RIGHT_BOTTOM, vec2(-16.0, -up))
+            .show(ctx, |ui| {
+                match &job.result {
+                    None => {
+                        let f = job.frac.load(std::sync::atomic::Ordering::Relaxed) as f32 / 1000.0;
+                        yggdrasil_ui::widgets::progress(ui, egui::ProgressBar::new(f).text(format!("{:.0}%", f * 100.0)).animate(f == 0.0));
+                        ui.add_space(4.0);
+                        ui.label(
+                            RichText::new("Removing aircraft sounds and power line hum. The original won't change").small().color(pal.dim),
+                        );
+                        if smallwin::answers(ui, pal, [smallwin::quiet("Stop", ())]).is_some() && !job.stopped {
+                            job.stopped = true;
+                            // SAFETY: kill(2) on the child we started and have not waited for yet
+                            unsafe { libc::kill(job.pid as libc::pid_t, libc::SIGTERM) };
                         }
                     }
-                });
+                    Some(Ok(p)) => {
+                        ui.label(RichText::new("Done").strong());
+                        ui.label(format!("Saved as {}", p.file_name().unwrap_or_default().to_string_lossy()));
+                        let line = [smallwin::aside("Show", Some(p.clone())), smallwin::quiet("Close", None)];
+                        if let Some(pressed) = smallwin::answers(ui, pal, line) {
+                            (open, show) = (false, pressed);
+                        }
+                    }
+                    Some(Err(e)) => {
+                        ui.label(RichText::new(if job.stopped { "Stopped" } else { "Failed" }).strong().color(pal.red));
+                        if !job.stopped {
+                            ui.label(e);
+                        }
+                        ui.label(RichText::new("No copy was saved, and the original wasn't changed").small().color(pal.dim));
+                        open = smallwin::answers(ui, pal, [smallwin::quiet("Close", ())]).is_none();
+                    }
+                }
+            });
             if let Some(s) = shown {
                 up += s.response.rect.height() + 8.0;
                 open &= !s.escaped;
@@ -4993,7 +4999,7 @@ impl App {
                             c.request_repaint();
                         };
                         let failed = cloud::download(&paths, |done, total| {
-                            if done < total {
+                            if total > 1 && done < total {
                                 say(format!("Downloading from Proton Drive: {done} of {total} files..."));
                             }
                         });
@@ -5372,14 +5378,14 @@ impl App {
                 }
             }
 
-            // Cloud Storage only with something added under it (no heading, no "Manage" link before that: adding starts in Settings)
+            // Cloud storage only with something added under it (no heading, no "Manage" link before that: adding starts in Settings)
             let proton = "Proton Drive";
             let any_cloud = self.cloud.is_some()
                 || !self.links.is_empty()
                 || !self.cloud_drives.list.is_empty()
                 || self.cloud_drives.not_in(proton).is_some();
             if any_cloud {
-                section_heading(ui, pal, "Cloud Storage");
+                section_heading(ui, pal, "Cloud storage");
             }
             if let Some(c) = &self.cloud {
                 match c.state {
@@ -5447,7 +5453,7 @@ impl App {
                     }
                 });
             }
-            if any_cloud && ui.small_button("Manage cloud drives").on_hover_text("Settings > Cloud Storage").clicked() {
+            if any_cloud && ui.small_button("Manage cloud drives").on_hover_text("Settings > Cloud storage").clicked() {
                 actions.push(Action::ManageCloud);
             }
             self.side_tags(ui, pal, actions);
@@ -5533,7 +5539,7 @@ impl eframe::App for App {
                 self.st.show_hidden = show;
                 self.reload_all();
             }
-            // Settings > Cloud Storage writes its list into the same folder (Proton Drive added or removed there too)
+            // Settings > Cloud storage writes its list into the same folder (Proton Drive added or removed there too)
             self.cloud_drives.reload_list();
             self.proton_added = cloud::proton_added();
             self.read_proton();

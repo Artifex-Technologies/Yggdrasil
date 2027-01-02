@@ -34,7 +34,7 @@ pub struct Fixture {
     #[serde(default)]
     pub cameras: Vec<String>,
     /// Made-up files, by path: a string is the file's text, any other JSON is the file (as JSON). Read instead of the real
-    /// ones where a page says so (Security > Remote-access holds: Heimdall's switch, its records and its unit; Restore points:
+    /// ones where a page says so (Security > Remote access: Heimdall's switch, its records and its unit; Restore points:
     /// Snapper's configuration, and /etc/kernel/cmdline for a system on systemd-boot; Users: /etc/passwd and /etc/group); a path
     /// not listed is missing.
     #[serde(default)]
@@ -48,7 +48,7 @@ pub struct Fixture {
     /// Settings > General > Storage > Storage analyzer: the files on the drive, each with its bytes ("home/example/a.mkv").
     #[serde(default)]
     pub map: Vec<(String, u64)>,
-    /// Settings > Wi-Fi & Network: the network adapters, whose addresses the windows for joining a network show.
+    /// Settings > Wi-Fi & network: the network adapters, whose addresses the windows for joining a network show.
     #[serde(default)]
     pub adapters: Vec<AdapterFixture>,
 }

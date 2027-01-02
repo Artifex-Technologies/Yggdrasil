@@ -20,10 +20,10 @@ settings (new windows and tabs, hidden items, the transparent window) are in Min
   open page's sidebar row returns it to its first level. Each level keeps its own scroll position; a level just opened starts at
   its top. Before this a sub-page's own back button scrolled away with the page (the new level kept the old one's scroll
   offset), so the way back was often out of sight.
-- **Small windows and large text:** the text size is a zoom of the whole window, so at 200 % a window has room for half as
+- **Small windows and large text:** the text size is a zoom of the whole window, so at 200% a window has room for half as
   much. Settings opens as many times larger as its text (`packages/yggdrasil-ui/src/winsize.rs`: `open`; eframe takes that
   down to the screen, the compositor to the room beside the bar and the dock), and its smallest size grows with the text
-  (`keep`), as far as the screen has room: on a 1366 x 768 laptop at 250 % that is 1350 x 627 pixels, all that the bar and the
+  (`keep`), as far as the screen has room: on a 1366 x 768 laptop at 250% that is 1350 x 627 pixels, all that the bar and the
   dock leave. A text size changed while the window is open leaves it as large as it is, unless it is now smaller than the smallest size: then
   it grows to that. A maximized, full screen or snapped window keeps its place, and gets the size when it is a free window again.
   (Opened again, it has the size it was last closed at, as every window on Yggdrasil.)
@@ -36,8 +36,8 @@ settings (new windows and tabs, hidden items, the transparent window) are in Min
   through `ui::over_page`, and nothing else in Settings may put a window over a page (the test below looks for that in the
   sources). In a window lower than 280 points the bar of Free up space is the end of its page, which has no room over it.
   Where the line at the top has no room for the page's whole name, the page begins with it.
-  Test: `src/sizes.rs` lays out every page in windows from 1060 x 720 down to 403 x 176 points (a 1024 x 600 screen at 250 %),
-  in half of a 1366 x 768 and of a 1920 x 1080 screen at 250 % (273 x 257 and 384 x 390 points, where a window put to one side
+  Test: `src/sizes.rs` lays out every page in windows from 1060 x 720 down to 403 x 176 points (a 1024 x 600 screen at 250%),
+  in half of a 1366 x 768 and of a 1920 x 1080 screen at 250% (273 x 257 and 384 x 390 points, where a window put to one side
   goes), and in the small ones of a 1366 x 768 and a 1280 x 800 screen with letters as wide as OpenDyslexic's too (egui's own
   font made 1.7 times larger stands in for it: the font's file is not on every computer; half a screen is tried in the usual font
   only). It fails, with the page, the size and the thing, when something is cut off or outside the window at a side, is cut short
@@ -54,17 +54,17 @@ settings (new windows and tabs, hidden items, the transparent window) are in Min
   Cooling, a mouse's DPI and polling rate, the note with "Set again" on Fonts and an alert's explanation with its link (in both,
   words and a button share one line that wraps, which the test takes for words over a button). A test of the test plants things
   that are out of the window, hidden or without a name, and expects each to be found.
-- **General** is the page Settings opens on: About, Software Update (below; the system's version beside it), Storage (each disk's use, read when the page opens, and Free up space: [The pages](#the-pages)), Date & Time, Keyboard (Peripherals > Keyboard) and
-  Language & Region (`localectl`: the system's language for every account, and a separate format region when there is one).
+- **General** is the page Settings opens on: About, Software update (below; the system's version beside it), Storage (each disk's use, read when the page opens, and Free up space: [The pages](#the-pages)), Date & time, Keyboard (Peripherals > Keyboard) and
+  Language & region (`localectl`: the system's language for every account, and a separate format region when there is one).
   **Weather** (`src/weather_ui.rs`, only while the weather is installed) has the switch "Use your computer's location", the place
   otherwise (the time zone's main city, or one found by its name), the units, where official weather warnings go (only at a place that a service
-  warns for: nowhere, on the card, or also as a notification), and whether the top bar shows the Kp index of the northern lights (off, always, from a
-  level); it asks `yggdrasil-weather place`
-  ([packages/weather](../packages/weather/README.md)). Date & Time says what the weather goes by and leads there.
-  About and Date & Time moved here from the sidebar; the search still finds them, and `yggdrasil-settings about`,
+  warns for: nowhere, on the card, or also as a notification), and whether the top bar shows the Kp index of the northern lights (off, always,
+  or only when it is high); it asks `yggdrasil-weather place`
+  ([packages/weather](../packages/weather/README.md)). Date & time says what the weather goes by and leads there.
+  About and Date & time moved here from the sidebar; the search still finds them, and `yggdrasil-settings about`,
   `datetime`, `storage`, `language` and `weather` open them inside General (the panel's notification about a nearly full drive opens
   `storage`: [NOTIFICATIONS.md](NOTIFICATIONS.md)). A page inside another is marked by `parent()` in main.rs.
-  **Software Update** (`src/sysupdate.rs`; laid out like Windows 11's Windows Update page, drawn in
+  **Software update** (`src/sysupdate.rs`; laid out like Windows 11's Windows Update page, drawn in
   Yggdrasil's look) has a big update icon with a badge (a green check when up to date, an accent dot when updates wait, a
   shield when the assistant approved them), "You're up to date" or "6 updates available" with "Last checked: Today, 21:20"
   (12- or 24-hour as the panel's clock), and Check for updates. When the list is not the update servers' own, the line says why
@@ -111,7 +111,7 @@ settings (new windows and tabs, hidden items, the transparent window) are in Min
     Agora's at its start and every half hour (`yggdrasil_updates::pause`, `~/.local/state/yggdrasil/updates-paused-until`).
     Asking by hand still works, and pacman in a terminal is never held; Game time already holds updates during games.
   - **Update history**: every package transaction in pacman's log (`/var/log/pacman.log`, readable by all), newest first (the
-    newest 300), each opening to the command that ran it and every package upgraded, installed, removed, downgraded or
+    newest 300), each opening to the command that ran it and every package updated, installed, removed, downgraded or
     reinstalled with its versions; a terminal's `pacman -Syu` and Agora's updates alike. The parser is
     `yggdrasil_updates::history`, kept apart from the window so an assistant can use it to tell which update came before a
     problem (the hook for Sarina's update follow-up).
@@ -153,7 +153,7 @@ settings (new windows and tabs, hidden items, the transparent window) are in Min
       fwupd is not installed on the computer I built this on. Tests: parsing it, errors and device problems, release notes,
       the command lines, an update run against a stand-in for fwupdmgr (never the real one) with its progress and outcome,
       and the page drawn headless (it asks before an update; without fwupd it points to Agora).
-  - **Related support > Help with updates**: a few lines on what each part does.
+  - **Help > Help with updates**: a few lines on what each part does.
   **Validated before installing**: Sarina (optional) is to try updates in a Limbo guest before they are installed (her
   limbo-validate, with a profile I write). Not built yet; the hook is `sysupdate::validation`: with no assistant, or one whose
   integration names no `update_verdict` file (docs/INTEGRATIONS.md), nothing is said; with the file, "Not tested yet.
@@ -171,7 +171,7 @@ settings (new windows and tabs, hidden items, the transparent window) are in Min
   open. The apps' share counts the apps open now; apps already closed would need a small record kept in the background,
   which I left out.
 
-- **Wi-Fi & Network** (`src/wifi_ui.rs`): joining goes through `packages/netjoin` (shared with the installer), NetworkManager's
+- **Wi-Fi & network** (`src/wifi_ui.rs`): joining goes through `packages/netjoin` (shared with the installer), NetworkManager's
   AddAndActivateConnection over D-Bus with the password inside the message. A password no WPA or WPA2 network can have (under 8
   bytes, or over 63: a letter with an accent counts as two) is said to be too short or too long at once, and NetworkManager is not
   asked. A refused password is said in the same place, and the desktop's password box does not open for it.
@@ -179,7 +179,7 @@ settings (new windows and tabs, hidden items, the transparent window) are in Min
   hotspot does with a weak mobile signal) is said in plain words (`src/noaddress.rs`): the first time "Joined NAME, but it gave no
   address this time", the second in a row "Joined NAME, but it isn't giving out an address", with the phone's signal to
   check. Other networks ends with
-  **Hidden network…**: the name, the security (None or WPA/WPA2/WPA3 Personal) and the password, for a network that does not
+  **Join hidden network…**: the name, the security (None or WPA/WPA2/WPA3 Personal) and the password, for a network that does not
   broadcast its name (the profile is marked hidden). The join window shows the address the network will see, with a Copy
   button: the adapter's own one, or, while NetworkManager's configuration gives each Wi-Fi network a private address (as
   Labyrinth's Heimdall does), "a private address just for this network" and the choice **Use your computer's real address (for networks
@@ -192,7 +192,7 @@ settings (new windows and tabs, hidden items, the transparent window) are in Min
   computer has never joined", and a click on it asks **Join this network anyway?** first (its password would go to that router). When
   nothing is heard with an address, or the profile remembers none, the row behaves as before. NetworkManager's own auto-join
   does not ask Settings: on Labyrinth, Heimdall's `heimdall-wifi-aps` holds that join (Heimdall's docs/WIFI_TRUST.md).
-  Below a saved Wi-Fi network's Heimdall card, **Updates wait without a VPN** is one switch for every network that is not
+  Below a saved Wi-Fi network's Heimdall card, **Wait for a VPN before updating** is one switch for every network that is not
   trusted ([GAME_TIME.md](GAME_TIME.md), "On an untrusted Wi-Fi network"; `src/netwait_ui.rs`); without Heimdall it is not
   there.
   There is no **Scan again** button: while the list, or a Wi-Fi network's own page (its "Last seen"), is on
@@ -206,7 +206,7 @@ settings (new windows and tabs, hidden items, the transparent window) are in Min
   order, without NetworkManager; the request against a made-up NetworkManager on a private socket.
   **Several connections at once** (`src/multilink_ui.rs`, shown when Heimdall's `heimdall-multilink-git` is
   installed; Heimdall/docs/MULTILINK.md) has its own page under the lists. It has the switch, every connection with its role
-  (**Use**, **Backup only**, **Off**), and under **Limits** a largest share of new connections (none, 25, 50 or 75 %) and a
+  (**Use**, **Backup only**, **Off**), and under **Limits** a largest share of new connections (none, 25, 50 or 75%) and a
   data cap in MB per day or month. While the feature is on, each connection's line shows its speed now and its share of new
   connections, and the top line shows the combined speed. Notes under the cards say when it helps and when it does not: the
   connections must reach the internet by different ways (Wi-Fi and Ethernet from one router do not), one download over one
@@ -224,7 +224,7 @@ settings (new windows and tabs, hidden items, the transparent window) are in Min
   none once the last person has signed out. Settings reads `heimdall-net-gate get` and changes it with
   `pkexec /usr/bin/heimdall-net-gate set yes|no`, so the change asks for the administrator's password; switching it off
   takes effect at the next sign-out, switching it on at once.
-  A saved network's Heimdall group (`src/wifitrust.rs`) also has **This network is** (Home router, Mesh,
+  A saved network's Heimdall group (`src/wifitrust.rs`) also has **Network type** (Home router, Mesh,
   Phone hotspot, Travel / hotel, Other) under the trust level and the discoverable switch, with what Heimdall makes of the
   choice under it. It is read with `heimdall-wifi-guard kind --uuid UUID` when the page opens and set with `pkexec
   /usr/bin/heimdall-wifi-guard kind KIND --uuid UUID` (polkit's default: the administrator's password), then read again. On an
@@ -254,7 +254,7 @@ settings (new windows and tabs, hidden items, the transparent window) are in Min
   type comes up in yggdrasil-polkit, BlueZ's agent); then the game controllers as before. The search is a BlueZ discovery
   session on a D-Bus connection of the page's own, read every two seconds and dropped when the page is left (BlueZ ends a
   client's discovery when its connection closes, so it stops even if Settings is killed). The "Searching" mark stands still:
-  a turning one redrew the whole window several times a second (15 % of a core with software drawing).
+  a turning one redrew the whole window several times a second (15% of a core with software drawing).
 
 - **VPN** (`src/vpn.rs`, under Connections): NetworkManager's VPN and WireGuard connections with a switch each (`nmcli
   connection up/down`) and their state; Tailscale when it is installed, its state and a switch (`tailscale up` / `down`,
@@ -326,18 +326,18 @@ settings (new windows and tabs, hidden items, the transparent window) are in Min
   and keeps any other key; Heimdall's guard follows it by itself; Minos and Agora read it when they need it
   (`yggdrasil-ui/src/privacy_prefs.rs`). A made-up system (the screenshots' fixture) shows every switch on and changes nothing.
 
-- **Remote-access holds** (`src/holds_ui.rs`): a group of its own at the end of Security, for Heimdall's
+- **Remote access** (`src/holds_ui.rs`): a group of its own at the end of Security, for Heimdall's
   holds (Heimdall's docs/REMOTE_ACCESS.md, "Phase 4: holds"). With holds on, a critical alert about a remote-access tool I
   have not approved (AnyDesk, TeamViewer, Sunshine, Tailscale, a tunnel such as ngrok, and the rest of Heimdall's list), or
   about a command-and-control implant, makes Heimdall hold the tool: its services stopped and disabled, its connections
-  cut, its program moved into quarantine. Nothing is deleted.
-  - **The switch**, "Hold unapproved remote-access tools", off by default. Turning it on first says plainly what a hold does
+  cut, its program moved into quarantine. Nothing is deleted. On the page a tool that is held is called blocked.
+  - **The switch**, "Block remote access tools you haven't approved", off by default. Turning it on first says plainly what a hold does
     and that the tools I use must be approved first (`sudo heimdalld remote approve ID`; `heimdalld remote list` shows the
     IDs), with Turn on and Cancel. Turn on runs `pkexec /usr/bin/heimdalld respond on` (argv, no shell): one password box,
     with the message of Heimdall's own polkit action (`org.heimdall.respond`: changing whether Heimdall holds remote-access
     tools I have not approved, or releasing a hold), and Heimdall enables and starts `heimdall-respond.path` itself where it
     does not run. Off runs `heimdalld respond off`; what is held stays held. When the switch is on but the unit does not
-    run, a row says nothing new will be held and offers Start, which runs `heimdalld respond on` again.
+    run, a row says that nothing new is blocked and offers Start, which runs `heimdalld respond on` again.
   - **Each hold**: the tool, its kind, when it was held, why (the alert), and each step in plain words: the service stopped
     and disabled (and how it was before), the connections and listening sockets cut (they cannot be put back), the program
     moved into quarantine (its mode and owner) or not moved, with the error of a step that failed. Holds still in place come
@@ -625,7 +625,7 @@ settings (new windows and tabs, hidden items, the transparent window) are in Min
 
 ## The pages
 
-- **The list** (as on a tablet): a card at the top with Default Apps ("Manage default apps", no longer in the
+- **The list** (as on a tablet): a card at the top with Default apps ("Choose which apps open your files and links", no longer in the
   sidebar; `yggdrasil-settings default` still opens it, inside Apps), Optional software and Minos (they were tabs), then a
   search field and every visible desktop entry A to Z, a card per letter. It can also be sorted by Usage (how often it was
   opened from here) or Size (its folders under ~/.config, ~/.cache, ~/.local/share, ~/.var/app). System tools (settings panels, Avahi, ...) are hidden
@@ -635,22 +635,22 @@ settings (new windows and tabs, hidden items, the transparent window) are in Min
   status, storage with Clear cache and Clear data (the latter lists the folders and asks for the password; of Minos it leaves
   the files that still wait to go into a cloud drive, and says so), the privacy sandbox, Remove.
 - **Optional software** is a row on the card at the top, its own page.
-- **Cloud Storage** (Personal in the sidebar; `yggdrasil-settings cloudstorage`; Minos's sidebar and its settings window open
-  it): every cloud drive as a row with its kind, its folder and its state ("Mounted", "Not mounted", an error) and an (i), as
-  the Wi-Fi list has. The row or its (i) opens the drive's own page (the header shows "Cloud Storage › its name"): its kind, its
-  folder with Open in Minos, its state (with the reason, when files keep it off), Mount / Unmount and "Mount at sign-in" (rclone
+- **Cloud storage** (Personal in the sidebar; `yggdrasil-settings cloudstorage`; Minos's sidebar and its settings window open
+  it): every cloud drive as a row with its kind, its folder and its state ("Connected", "Not connected", an error) and an (i), as
+  the Wi-Fi list has. The row or its (i) opens the drive's own page (the header shows "Cloud storage › its name"): its kind, its
+  folder with Open in Minos, its state (with the reason, when files keep it off), Connect / Disconnect and "Connect at sign-in" (rclone
   remotes), and Remove (asks first, and says how many files are not in the cloud yet and where they go; removes the rclone sign-in
   and the mount service, never files in the cloud). Each drive is changed by itself: its page and the list say what is under way,
   and meanwhile the other drives and Add can be used. A mount that is under way can be stopped there. In Minos's sidebar a mounted
-  drive shows how full it is as its row's bar (red past 90 %), and its hover text says "5.0 GB used of 15.0 GB" (YGG-182). That figure
+  drive shows how full it is as its row's bar (red past 90%), and its hover text says "5.0 GB used of 15.0 GB" (YGG-182). That figure
   is `rclone about REMOTE: --json`, asked on a thread of its own at most every five minutes a drive and never on a frame. A
-  service without quotas shows only what is used, and no bar. **Add a cloud drive**: "What to add" is a drop-down of
+  service without quotas shows only what is used, and no bar. **Add a cloud drive**: "Provider" is a drop-down of
   Proton Drive, Google Drive, OneDrive, Dropbox, Box, WebDAV / Nextcloud, S3, an existing rclone remote, or a folder a sync app
   keeps. The sign-in is the provider's own through rclone: the browser for Google Drive, OneDrive, Dropbox and Box (what rclone
   prints is shown on the page), rclone's own questions in a terminal for the others. The folder for a new drive is looked at on a
   thread, so one on a network share that does not answer holds up nothing. Without rclone the page says so and shows
-  the install command (an offer); the providers, rclone's remotes and Mounting are not there, so the drop-down has a sync
-  app's folder alone. The drives appear in Minos under Cloud Storage. Code: `src/clouddrives_ui.rs` and packages/clouddrives
+  the install command (an offer); the providers, rclone's remotes and the Connection group are not there, so the drop-down has a sync
+  app's folder alone. The drives appear in Minos under Cloud storage. Code: `src/clouddrives_ui.rs` and packages/clouddrives
   ([README](../packages/clouddrives/README.md)).
 - **Free up space** (General > Storage; `yggdrasil-settings storage:cleanup`): what can go and how much room it takes, in three
   groups, each kind a row with a tick, its size and View or Choose. **Quick cleanup** is what programs make again by themselves:
@@ -751,7 +751,7 @@ settings (new windows and tabs, hidden items, the transparent window) are in Min
   orientation or mode asks "Keep these display settings?" and is put back after 15 s unless kept; a thread of Settings' own
   waits for the answer, so the change is put back even when Settings is on the screen that went black. **Identify** has the
   panel show each display's number large in its middle for 3 s. With one display there is no box: its settings show at once,
-  without Disconnect. While a display is scaled above 100 %, **Older apps (X11)** has a switch for how those are drawn: sharply, at
+  without Disconnect. While a display is scaled above 100%, **Older apps (X11)** has a switch for how those are drawn: sharply, at
   the display's own resolution (as it comes), or enlarged with the desktop, all in their usual size but soft (`stretch = true` in
   xwayland.conf, [COMPOSITOR.md](COMPOSITOR.md)); it holds at once, though a program that is open may have to be
   opened again to get its right size. **Drawing** has a switch for Yggdrasil's own apps: drawn by the processor instead of the graphics
@@ -883,14 +883,14 @@ settings (new windows and tabs, hidden items, the transparent window) are in Min
     off the window's thread; a colour is sent once it has stayed put for 0.4 s; the daemon is never started by asking (a row
     offers "Start" when it is installed but not running). `src/razer.rs`.
   - **Other makers:** a row that opens Solaar (Logitech), ckb-next (Corsair) or Piper when installed, for what the page does not do yet (receivers, macros, button mapping). No lighting app is offered: lighting is set on this page;
-    with none of them and no OpenRazer, one line points to Agora > Devices.
+    with none of them and no OpenRazer, one line points to Agora > Play > Gaming gear.
   - **Tests:** the OpenRazer client against a made-up daemon on a peer-to-peer D-Bus socket pair (devices, zones and effects
     from introspection, every change reaching the right method, a daemon that hangs giving up at the time limit); the
     input.conf form and its writer (temporary folders only; `packages/wm`); the compositor taking the file at its start and
     when Settings applies it (`packages/compositor/tests/input.rs`, headless). The screenshots are made-up devices
     (`tests/fixtures/peripherals.json`) on Yggdrasil's headless compositor.
   - **Cost** (release build on the headless compositor, Mesa's software renderer, three runs each, before and after): the
-    window shows after 0.154-0.174 s and 0.164 s; idle 0.9-1.1 % and 0.9-1.0 % of a core on the Keyboard page; 148-149 MB and
+    window shows after 0.154-0.174 s and 0.164 s; idle 0.9-1.1% and 0.9-1.0% of a core on the Keyboard page; 148-149 MB and
     151 MB resident (115-116 MB and 117-118 MB proportional), the extra being the layout list and the bigger page. The program
     is 0.6 MB larger. No new libraries (zbus was there for Wi-Fi).
 
@@ -908,19 +908,19 @@ About only when switched on, have no picture.
 | --- | --- |
 | **Accessibility**: text and pointer size, high contrast, colour filters, zoom, reduce motion, calm mode, mono audio, sticky, slow, bounce and mouse keys. | ![Settings > Accessibility](../assets/screenshots/settings-accessibility.png) |
 | **General**: the page Settings opens on. | ![Settings > General](../assets/screenshots/settings-general.png) |
-| **General > Software Update**: 6 made-up updates, More options (`system.json`). | ![Settings > General > Software Update](../assets/screenshots/settings-software-update.png) |
-| **General > Software Update > Available updates**: grouped, with versions, sizes and repositories. | ![Settings > Software Update > Available updates](../assets/screenshots/settings-software-update-available.png) |
-| **General > Software Update > Update history**: pacman's log (made up), one transaction open. | ![Settings > Software Update > Update history](../assets/screenshots/settings-software-update-history.png) |
+| **General > Software update**: 6 made-up updates, More options (`system.json`). | ![Settings > General > Software update](../assets/screenshots/settings-software-update.png) |
+| **General > Software update > Available updates**: grouped, with versions, sizes and repositories. | ![Settings > Software update > Available updates](../assets/screenshots/settings-software-update-available.png) |
+| **General > Software update > Update history**: pacman's log (made up), one transaction open. | ![Settings > Software update > Update history](../assets/screenshots/settings-software-update-history.png) |
 | **General > Storage**: each disk's use (`system.json`'s made-up disks). | ![Settings > General > Storage](../assets/screenshots/settings-storage.png) |
 | **General > Storage > Free up space**: what can go, with its size; an open app is left out (`system.json`'s made-up list). | ![Settings > General > Storage > Free up space](../assets/screenshots/settings-storage-cleanup.png) |
 | **General > Storage > Free up space > Large old files**: each file is ticked on its own. | ![Settings > Free up space, large old files](../assets/screenshots/settings-storage-cleanup-big.png) |
 | **General > Storage > Free up space**, further down: the system files, which ask for the password, and past cleanups. | ![Settings > Free up space, the system files](../assets/screenshots/settings-storage-cleanup-system.png) |
 | **General > Storage > Free up space, Clean up**: the question, with everything that goes. | ![Settings > Free up space, the question](../assets/screenshots/settings-storage-cleanup-ask.png) |
-| **General > Language & Region**: the system's language, a separate region for dates and times. | ![Settings > General > Language & Region](../assets/screenshots/settings-language.png) |
+| **General > Language & region**: the system's language, a separate region for dates and times. | ![Settings > General > Language & region](../assets/screenshots/settings-language.png) |
 | **General > Weather** (only with the weather installed): whether it follows this computer's location, the place, the units, official warnings, and the Kp index in the top bar. | ![Settings > General > Weather](../assets/screenshots/settings-weather.png) |
-| **Wi-Fi & Network**: the network in use, Known networks and Other networks (`wifi.json`). | ![Settings > Wi-Fi & Network](../assets/screenshots/settings-network.png) |
-| **Wi-Fi & Network, further down**: Previously connected networks, Several connections at once, Connect before sign-in. | ![Settings > Wi-Fi & Network, Connect before sign-in](../assets/screenshots/settings-network-before-signin.png) |
-| **Wi-Fi & Network > a network**: the Heimdall group, with the discoverable switch and "This network is", and the switch for updates that wait on untrusted networks (`wifi.json`). | ![Settings > Wi-Fi & Network > Lantern Hall](../assets/screenshots/settings-network-heimdall.png) |
+| **Wi-Fi & network**: the network in use, Known networks and Other networks (`wifi.json`). | ![Settings > Wi-Fi & network](../assets/screenshots/settings-network.png) |
+| **Wi-Fi & network, further down**: Previously connected networks, Several connections at once, Connect before sign-in. | ![Settings > Wi-Fi & network, Connect before sign-in](../assets/screenshots/settings-network-before-signin.png) |
+| **Wi-Fi & network > a network**: the Heimdall group, with the discoverable switch and "Network type", and the switch for updates that wait on untrusted networks (`wifi.json`). | ![Settings > Wi-Fi & network > Lantern Hall](../assets/screenshots/settings-network-heimdall.png) |
 | **Bluetooth**: My devices (Connected / Not connected, an (i) each), Other devices found nearby, a game controller. | ![Settings > Bluetooth](../assets/screenshots/settings-bluetooth.png) |
 | **VPN**: a VPN and a WireGuard connection, Tailscale. | ![Settings > VPN](../assets/screenshots/settings-vpn.png) |
 | **VPN > Add VPN configuration**: WireGuard from a file or pasted. | ![Settings > VPN > Add VPN configuration](../assets/screenshots/settings-vpn-add.png) |
@@ -951,33 +951,33 @@ About only when switched on, have no picture.
 | **Appearance > Fonts**, further down: the installed fonts as cards, each with a sample, and the search box. | ![Settings > Appearance > Fonts, the installed fonts](../assets/screenshots/settings-fonts-installed.png) |
 | **Appearance > Wallpaper**: the lock screen and the desktop previewed side by side, the wallpapers below (the one in use marked), then the folders and the slideshow. | ![Settings > Appearance > Wallpaper](../assets/screenshots/settings-wallpaper.png) |
 | **Appearance > Lock screen**: the designs with their previews. | ![Settings > Appearance > Lock screen](../assets/screenshots/settings-lock-screen-designs.png) |
-| **Cloud Storage**: the cloud drives Minos lists, each with its state and an (i) to its own page (`system.json`'s made-up drives). | ![Settings > Cloud Storage](../assets/screenshots/settings-cloud-drives.png) |
-| **Cloud Storage, a drive's page** (its (i)): type, folder, status, Mount / Unmount, Mount at sign-in, Remove. | ![Settings > Cloud Storage > a drive](../assets/screenshots/settings-cloud-drive-page.png) |
-| **Cloud Storage, adding one**: What to add (a drop-down), the name and the folder it is mounted at. | ![Settings > Cloud Storage, adding a drive](../assets/screenshots/settings-cloud-drives-add.png) |
-| **Apps**: Default Apps and Optional software on a card at the top, then every installed app A to Z under its letter, with a search. | ![Settings > Apps](../assets/screenshots/settings-apps-list.png) |
-| **Apps > Default Apps**: what opens each kind of file. | ![Settings > Apps > Default Apps](../assets/screenshots/settings-default-apps.png) |
+| **Cloud storage**: the cloud drives Minos lists, each with its state and an (i) to its own page (`system.json`'s made-up drives). | ![Settings > Cloud storage](../assets/screenshots/settings-cloud-drives.png) |
+| **Cloud storage, a drive's page** (its (i)): type, folder, status, Connect / Disconnect, Connect at sign-in, Remove. | ![Settings > Cloud storage > a drive](../assets/screenshots/settings-cloud-drive-page.png) |
+| **Cloud storage, adding one**: the provider (a drop-down), the name and the folder on this computer. | ![Settings > Cloud storage, adding a drive](../assets/screenshots/settings-cloud-drives-add.png) |
+| **Apps**: Default apps and Optional software on a card at the top, then every installed app A to Z under its letter, with a search. | ![Settings > Apps](../assets/screenshots/settings-apps-list.png) |
+| **Apps > Default apps**: what opens each kind of file. | ![Settings > Apps > Default apps](../assets/screenshots/settings-default-apps.png) |
 | **Games**: graphics cards, game fixes, frame generation per game. | ![Settings > Games](../assets/screenshots/settings-games.png) |
-| **Security**: the security monitor, the password logs, the distress password, Limbo, the private microphone, Heimdall's remote-access holds. | ![Settings > Security](../assets/screenshots/settings-security.png) |
+| **Security**: the security monitor, the sign-in activity, the distress password, Limbo, the private microphone, Heimdall's blocking of remote access tools. | ![Settings > Security](../assets/screenshots/settings-security.png) |
 | **Security > Privacy**: the private microphone and the privacy pack's four switches. | ![Settings > Security > Privacy](../assets/screenshots/settings-security-privacy.png) |
 | **Security > Distress password**: it opens only after your account password. | ![Settings > Security > Distress password](../assets/screenshots/settings-distress-open.png) |
 | **Security > Distress password, the settings**: the password, and how many times within how long. | ![Settings > Security > Distress password, the settings](../assets/screenshots/settings-distress.png) |
-| **Security > Distress password, the two sections**: Section 1, and Section 2 that asks for your password again. | ![Settings > Security > Distress password, the two sections](../assets/screenshots/settings-distress-sections.png) |
-| **Security > Distress password, saving Section 2**: the warning, and your password once more. | ![Settings > Security > Distress password, saving Section 2](../assets/screenshots/settings-distress-warning.png) |
+| **Security > Distress password, what it does**: when it is entered, and what else happens, which asks for your password again to be saved. | ![Settings > Security > Distress password, what it does](../assets/screenshots/settings-distress-sections.png) |
+| **Security > Distress password, saving it**: the warning, and your password once more. | ![Settings > Security > Distress password, saving it](../assets/screenshots/settings-distress-warning.png) |
 | **Firewall** (only with ufw installed): on or off. | ![Settings > Firewall](../assets/screenshots/settings-firewall.png) |
 | **Sarina** (under System): the operating system's assistant, from its integration. | ![Settings > Sarina](../assets/screenshots/settings-assistant.png) |
 | **Users**: two accounts, the keyring. | ![Settings > Users](../assets/screenshots/settings-users.png) |
 | **Tools** (under System): the system's tools in one place, as Windows Tools has them (Task Manager, Event Viewer), each listed only when it is installed and opened in a window of its own. | ![Settings > Tools](../assets/screenshots/settings-tools.png) |
-| **Restore points** (only with Snapper set up for the system disk): Snapper's restore points, and how to go back to one. **Start once…** is beside those that the operating system can start at the next start and only then, to look at one before going back to it. | ![Settings > Restore points](../assets/screenshots/settings-restore.png) |
-| **Restore points, the question before it**: which one comes up, what will be gone afterwards, and what is kept. | ![Settings > Restore points, Start once](../assets/screenshots/settings-restore-once.png) |
-| **Date & Time**: the time zone, set automatically or by hand: click your part of the map, or search the short list (about 80 friendly zones by UTC offset). | ![Settings > Date & Time](../assets/screenshots/settings-date-time.png) |
-| **Date & Time, light style**: the chosen zone in the highlight colour, orange unless the OS's branding names another. | ![Settings > Date & Time, light](../assets/screenshots/settings-date-time-light.png) |
+| **Restore points** (only with Snapper set up for the system disk): Snapper's restore points, and how to go back to one. **Restart into…** is beside those that the operating system can start at the next start and only then, to look at one before going back to it. | ![Settings > Restore points](../assets/screenshots/settings-restore.png) |
+| **Restore points, the question before it**: which one comes up, what will be gone afterwards, and what is kept. | ![Settings > Restore points, Restart into](../assets/screenshots/settings-restore-once.png) |
+| **Date & time**: the time zone, set automatically or by hand: click your part of the map, or search the short list (about 80 friendly zones by UTC offset). | ![Settings > Date & time](../assets/screenshots/settings-date-time.png) |
+| **Date & time, light style**: the chosen zone in the highlight colour, orange unless the OS's branding names another. | ![Settings > Date & time, light](../assets/screenshots/settings-date-time-light.png) |
 | **About**: the operating system, the computer and its parts. | ![Settings > About](../assets/screenshots/settings-about.png) |
 
 ## How it works
 
 - **Nothing drawn while nothing changes** (`src/refresh.rs`): egui draws a whole new picture each time the window wakes, and on
   a compositor that draws with the GPU each picture is a buffer to compose. So the pages that follow changes made elsewhere
-  (About, Displays, Sound, Appearance, Firewall, Date & Time, Security, VPN, Power; Battery every 30 s, Bluetooth's
+  (About, Displays, Sound, Appearance, Firewall, Date & time, Security, VPN, Power; Battery every 30 s, Bluetooth's
   controllers every 5 s, the app list every 4 s) are read again on a thread of their own, and the window wakes only when what
   was read differs from what the page shows; the reads stop while something is dragged or typed and while the window is in
   the background. The settings folder is watched with inotify (the text size, reduced motion, the style and the accent wake it
@@ -986,9 +986,9 @@ About only when switched on, have no picture.
   window is in front. Measured in the compositor's test machine (`packages/compositor/tests/drm-vm.sh`, OpenGL ES on virgl,
   60 s idle with the panel and Settings on General): the compositor about 1 ms of processor time, as with the panel alone, and
   Settings itself none. Headless (Mesa in software, 30 s on General): no new
-  pictures and 0.001 % of a core in Settings. The thread that waits for dragged files (yggdrasil-ui's `dnd.rs`, in Minos too)
+  pictures and 0.001% of a core in Settings. The thread that waits for dragged files (yggdrasil-ui's `dnd.rs`, in Minos too)
   sleeps until the compositor says something: with nothing going on it is not woken once in 20 s. Until 2026-12-24 it looked
-  66 times a second, 0.18 % of a core in a debug build. It ends before the window does, also in the middle of a drag
+  66 times a second, 0.18% of a core in a debug build. It ends before the window does, also in the middle of a drag
   (`tests/dnd.rs` in the compositor).
 - **SIGTERM, SIGINT and SIGHUP** (`src/quit.rs`) close the window as its close button does, and the
   single-instance socket goes with it (a forced end after 3 s if the window cannot draw any more); Settings unblocks them
@@ -1040,30 +1040,30 @@ About only when switched on, have no picture.
     - Each card is headed by its port. Its first line is a text box with the person's own name for what is plugged in
       (up to 60 characters; "Graphics card pump", "Top exhaust"), with the speed now on the right. Type makes the port a
       pump or a fan, because no two computers are wired alike.
-    - A pump gets one slider, 60-100 %.
+    - A pump gets one slider, 60-100%.
     - A fan gets Quiet, Balanced (casefan's default) or Cool, or Custom: its own processor and graphics card curves, dragged
       in the same editor as the graphics card's fan curve (`src/curve.rs`, shared).
-    - A fan with no speed signal is never set below 35 %, because it cannot be seen stopping.
-    - **Follows:** a fan can run on another fan's curves, so one setting drives both (`"follow": "5"` in the setting; casefan
+    - A fan with no speed signal is never set below 35%, because it cannot be seen stopping.
+    - **Same curves as:** a fan can run on another fan's curves, so one setting drives both (`"follow": "5"` in the setting; casefan
       copies the leader's curves in when it loads it). Both run at the same percent, each at its own share of its top speed.
       Only a fan that follows nobody can be followed (no chains, no loops), and a pump never follows. A fan with no speed
-      signal following curves that go below 35 % gets a warning.
+      signal following curves that go below 35% gets a warning.
     - Connected ports the setting leaves alone are listed, with "Control as a fan".
     - Apply sends the whole setting to `pkexec casefan set -` on stdin (policy `org.yggdrasil.casefan.set`), which cleans it,
       saves it and restarts the service. The page reads `casefan get` every 3 s only while it is open.
 
     ![Settings > Power > Cooling, a fan's curves](../assets/screenshots/settings-cooling-curves.png)
 
-  - Each connected port has a role: a pump keeps one speed, never below 60 %; a fan follows two curves, one for the processor's
+  - Each connected port has a role: a pump keeps one speed, never below 60%; a fan follows two curves, one for the processor's
     package temperature and one for the graphics card's, and runs at whichever asks for more.
-  - At 92 °C on the processor or 83 °C on the card every port runs at 100 %. A temperature it cannot read puts every port at
-    100 % and ends the service, which systemd starts again.
-  - After a clean stop, fans go to 60 % and the pump to 100 %; after a crash (`SERVICE_RESULT` not success), everything goes to
-    100 %. The Commander Pro keeps the last speed it was given until it loses power; it does not go back to its own stored
+  - At 92 °C on the processor or 83 °C on the card every port runs at 100%. A temperature it cannot read puts every port at
+    100% and ends the service, which systemd starts again.
+  - After a clean stop, fans go to 60% and the pump to 100%; after a crash (`SERVICE_RESULT` not success), everything goes to
+    100%. The Commander Pro keeps the last speed it was given until it loses power; it does not go back to its own stored
     curves by itself.
   - Setting: `/etc/yggdrasil/case-fans.json`. Rust (below). Tests: `packages/power-helpers/src/casefan/tests.rs`.
   - On the owner's PC: port 1 is the graphics card's pump (about 3,830 RPM whatever it is set to), port 6 the 3,000 RPM Noctua
-    exhaust, and port 5 the 80mm Noctua over the cables and RAM, which reports no speed (its own curves, never below 35 %).
+    exhaust, and port 5 the 80mm Noctua over the cables and RAM, which reports no speed (its own curves, never below 35%).
 - **Security > Limbo** (`src/limbo_ui.rs`; `yggdrasil-settings security:limbo`): Limbo's sandboxes, written against
   Limbo's protocol (Limbo `docs/SETTINGS_PAGE.md`, "Protocol") through the `limbo` command, so the page never speaks HTTP.
   - Shown without a password (`limbo settings show --json` over `user.sock`, for members of `limbo-users`): Limbo's version,
@@ -1139,7 +1139,7 @@ About only when switched on, have no picture.
   - **Dry run:** every command takes `--dry-run` (each write is printed as `dry run: ...`, nothing is written: no sysfs, MSR,
     NVML set call, file, systemctl or logger), and with it `--root DIR` (every system path under DIR, the card from
     DIR/nvml.json: no hardware at all) and `--steps N` (N rounds of a service's loop on a virtual clock).
-  - **Failures:** a setting whose "ports" is not an object is a failure for casefan: every port at 100 %, after a clean stop
+  - **Failures:** a setting whose "ports" is not an object is a failure for casefan: every port at 100%, after a clean stop
     too, since which port is the pump cannot be told. An unexpected error is one "helper: message" line, exit code 1. An
     infinite number from nvidia-smi counts as no answer, like "[N/A]".
   - **Tests:** `cargo test` in `packages/power-helpers` (fake hwmon trees, a fake card, stand-in MSRs, powerlimit's hold).
@@ -1166,19 +1166,19 @@ About only when switched on, have no picture.
     restarts each of the four units that still runs its old helper process, so an upgraded system moves into the one service
     at once instead of at its next restart.
   - **Each part's safety stays its own:** a part's loop that fails makes its old ExecStopPost's stop on its thread (casefan:
-    every port 100 %; gpufan: fans back to the card) and starts again after its old RestartSec, up to its old start limit
+    every port 100%; gpufan: fans back to the card) and starts again after its old RestartSec, up to its old start limit
     (casefan and gpufan 10 in 120 s; then it stays at its failure stop and its unit is stopped, so `is-active` says so); the
     other parts go on. A panic is caught on the part's thread, which makes its failure stop; every other part makes its
     failure stop too and the service ends with exit code 1. If casefan's loop stops moving for 20 s (stuck in NVML or a
-    driver), the supervisor, which never calls NVML, puts every Commander Pro port at 100 % through sysfs and ends the
+    driver), the supervisor, which never calls NVML, puts every Commander Pro port at 100% through sysfs and ends the
     service with exit code 1. Whatever way the service ends, ExecStopPost (`power stopped`) makes the stop of each part still
     switched on from a new process, and systemd starts the service again after 5 s. Without NVML, casefan cannot read the
-    card, so its ports go to 100 % as before, while tune and powerlimit go on.
+    card, so its ports go to 100% as before, while tune and powerlimit go on.
   - **Tests:** the supervisor's rules (switching parts on and off, clean stops, restarts, isolation, a stalled part) have their
     own tests (`src/power/tests.rs`); the merged service's dry run prints each line with its `[part]`.
   - **Memory** (dry runs on a sample of my PC with the real card loaded, `--real-card`): the merged service 29.6 MB resident
     (24.0 MB proportional), six threads; on their own tune 29.1, casefan 28.7, gpufan 28.8 and powerlimit 2.7 MB, 89.2 MB
-    together. CPU is about 0.1 % of a core for all four.
+    together. CPU is about 0.1% of a core for all four.
 - **Graphics card unlock** (`/usr/lib/yggdrasil/gpuunlock`; how to use it: Labyrinth OS's
   [GPU_UNLOCK.md, "How to use it"](https://github.com/Artifex-Technologies/Labyrinth_OS/blob/main/docs/GPU_UNLOCK.md#how-to-use-it)): a "Tensor-rate unlock"
   row under the Graphics card row, only with Developer options on and only for a card listed exactly (device, board, VBIOS, driver series)
@@ -1248,12 +1248,12 @@ The three pieces are Labyrinth OS's (`packages/tools`, `appnet_ask.rs`, in its r
 
 - Flatpak apps: a Flatpak that uses the older window system (X11) can still look at the windows of other X11 programs; its page
   does not say so. Its other permissions (files, devices, sockets) are not shown.
-- Software Update: the updates count as validated only when an assistant writes the `update_verdict` file (docs/INTEGRATIONS.md);
+- Software update: the updates count as validated only when an assistant writes the `update_verdict` file (docs/INTEGRATIONS.md);
   there are no advanced options (check automatically, update source, AUR updates).
 - Firmware: one device at a time, always its newest release (fwupd's choice); no downgrades, no other branches, no LVFS
   testing remote and no reports to LVFS from the page (fwupdmgr in a terminal does those). Not tried against a real fwupd:
   the page was built from fwupd's source and tested with fixtures.
-- The network kind ("This network is") is your choice only: Heimdall's suggestion is not shown, and a new network that cannot
+- The **Network type** is your choice only: Heimdall's suggestion is not shown, and a new network that cannot
   be classified is not asked about.
 - Graphics card unlock: it cannot be armed on a computer that starts through systemd-boot (its one-try start is an entry in
   GRUB's boot menu).

@@ -314,18 +314,19 @@ and Storage itself for another drive; a click on the notification does the same.
   sign-in, its button, and no pop-up at the next sign-in.
 
 ## In an older version
-When the computer was started into a restore point, from the boot menu or with **Start once…** in Settings > Restore points, nothing
+When the computer was started into a restore point, from the boot menu or with **Restart into…** in Settings > Restore points, nothing
 else on the screen says so. So the panel does after the sign-in (`packages/panel/src/older.rs`): "You're using a restore point", the
-day it is from, that apps installed and system settings changed there will be lost at the restart, and that my personal files are
-kept. Where the home folder is part of the layer in memory, it begins with the files saved there being lost too. "The next restart
-takes you back to your normal system." is said only where the boot loader makes that certain.
+day it is from, that my files are kept, and that changes to apps and system settings are lost when I restart. Where the home folder is
+part of the layer in memory, it begins with that: everything is lost then, my files too. That the restart goes "into your normal system"
+is said only where the boot loader makes that certain. All of it fits on the pop-up, whatever the font and the text size
+(`older::the_notice_is_never_cut_off` measures it).
 - It stays on screen until it is answered, and comes once in a session. **Restart** is the start menu's, with its countdown.
   **Later** closes it. A click beside the buttons does nothing. Settings > Restore points says the same as the notice.
 - The notice comes from the panel of the older version. A restore point from before this version of Yggdrasil has none that knows of
   it, so there it does not come, and Settings there does not say it either.
 - The list of notifications is in the home folder, which the normal system has too. A notice left there goes when the panel starts.
 - The day is written as my region writes it. Where the operating system does not say when the restore point was taken
-  ([INTEGRATIONS.md](INTEGRATIONS.md), "recovery"), it says "This is an earlier version of your system."
+  ([INTEGRATIONS.md](INTEGRATIONS.md), "recovery"), the notice leaves it out.
 
 ![The notice in an older version](../assets/screenshots/older-version.png)
 

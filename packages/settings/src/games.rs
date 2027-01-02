@@ -102,7 +102,7 @@ pub fn parse_fixes(json: &str) -> Option<Vec<Fix>> {
 pub fn fix_state(f: &Fix) -> &'static str {
     match f.state.as_str() {
         "applied" => "Applied",
-        "start once" => "Start the game once first so Proton can create its folders",
+        "start once" => "Start the game once, then come back to apply it",
         "no screen" => "Couldn't read the screen size",
         _ => "Not applied",
     }
@@ -393,8 +393,7 @@ impl State {
             ui.label(
                 RichText::new(
                     "To run a game on a specific card, open the game's Properties > Launch options in Steam and paste that card's launch \
-                     option (for example, yggdrasil-gpu-run 2 %command%). The picture reaches your screen through the card the screen is \
-                     plugged into.",
+                     option (for example, yggdrasil-gpu-run 2 %command%). You don't need to plug your screen into that card.",
                 )
                 .color(pal.dim)
                 .size(12.5),
@@ -405,7 +404,7 @@ impl State {
             let mut run: Option<(&'static str, String)> = None;
             ui::group(ui, pal, Some("Game fixes"), |ui| {
                 for (i, f) in info.fixes.iter().enumerate() {
-                    let sub = format!("{}. {}\n{}{}{}", f.title, fix_state(f), f.about, if f.tip.is_empty() { "" } else { "\n" }, f.tip);
+                    let sub = format!("{} · {}\n{}{}{}", f.title, fix_state(f), f.about, if f.tip.is_empty() { "" } else { "\n" }, f.tip);
                     ui::row(ui, pal, i == 0, &f.name, Some(&sub), |ui| {
                         if !f.launch.is_empty() {
                             let option = fix_launch(&f.launch, info.framegen);

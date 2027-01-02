@@ -42,7 +42,7 @@ use yggdrasil_conf::needs::Need;
 use yggdrasil_conf::size::human_size;
 use yggdrasil_netjoin::join::{REFUSED, TOO_SHORT};
 use yggdrasil_ui::theme::{self, Palette};
-use yggdrasil_ui::{chrome, focus, widgets};
+use yggdrasil_ui::{chrome, focus, smallwin, widgets};
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
 enum Page {
@@ -118,13 +118,27 @@ fn for_laptops(e: &serde_json::Value) -> bool {
     !rules.is_empty() && rules.iter().all(|r| r["battery"] == true || r["tablet_switch"] == true)
 }
 
-/// What is said of a browser or an optional part: its note, and without a connection that it needs one when it does.
-fn note_of(note: &str, here: bool, online: bool) -> String {
+/// What marks a browser or an optional part that cannot be had without a connection, on a page with some that can.
+const NEEDS_INTERNET: &str = "Needs internet";
+
+/// Offline, what the Browsers and the optional parts' page say once, above the rows: nothing when this medium carries all of them
+/// (`here`), and which ones it is about when it carries some.
+fn offline_note(here: &[bool]) -> Option<String> {
+    let which = match (here.contains(&false), here.contains(&true)) {
+        (false, _) => return None,
+        (true, false) => "these".to_string(),
+        (true, true) => format!("the ones marked “{NEEDS_INTERNET}”"),
+    };
+    Some(format!("You're offline. Connect to the internet to install {which} now, or get them from Agora later."))
+}
+
+/// What is said of a browser or an optional part: its note, with the mark when it is one of those that `offline_note` is about.
+fn note_of(note: &str, marked: bool) -> String {
     let stop = if note.is_empty() || note.ends_with(['.', '!', '?', ')']) { "" } else { "." };
-    if here || online {
-        note.to_string()
+    if marked {
+        format!("{note}{stop} {NEEDS_INTERNET}").trim_start().to_string()
     } else {
-        format!("{note}{stop} Needs an internet connection. You're offline.").trim_start().to_string()
+        note.to_string()
     }
 }
 
@@ -331,7 +345,7 @@ fn run_install(
     let mut child = match child {
         Ok(c) => c,
         Err(e) => {
-            let why = format!("the installer couldn't start: {e}");
+            let why = format!("the installer couldn't start. The system said: {e}");
             note(why.clone());
             let _ = tx.send(Report::Error(why));
             let _ = tx.send(Report::Exited);
@@ -453,12 +467,12 @@ fn follow_helper(
 /// line on standard error.
 fn stopped_why(status: &std::io::Result<std::process::ExitStatus>, stderr: &[String]) -> String {
     if let Some(p) = install_log::panic_message(stderr) {
-        return format!("the installer stopped unexpectedly: {p}");
+        return format!("the installer stopped unexpectedly. It said: {p}");
     }
     match status {
         Ok(s) if s.code() == Some(126) || s.code() == Some(127) => "administrator permission wasn't given".into(),
         Ok(s) => match stderr.iter().rev().map(|l| l.trim()).find(|l| !l.is_empty()) {
-            Some(last) => format!("the installer stopped ({s}): {last}"),
+            Some(last) => format!("the installer stopped ({s}). It said: {last}"),
             None => format!("the installer stopped and didn't say why ({s})"),
         },
         Err(e) => e.to_string(),
@@ -547,6 +561,18 @@ fn merge_probe(d: &mut Disk, read: &[partitions::Part]) {
     }
 }
 
+/// The room around a button's words: as in the small windows of yggdrasil-ui (`smallwin`).
+const PADDING: egui::Vec2 = vec2(10.0, 4.0);
+
+/// For a row that begins with something lower than a button: as tall as one from the start, so that all of it stands level (egui puts
+/// each part at the middle of the height it knows of by then).
+fn level(ui: &mut egui::Ui) {
+    ui.set_min_height(ui.text_style_height(&egui::TextStyle::Button) + 2.0 * ui.spacing().button_padding.y);
+}
+
+/// Between what stands beside Back and that button: room for the ring around it.
+const BESIDE_BACK: f32 = 16.0;
+
 const PASSWORDS_DIFFER: &str = "The passwords don't match";
 
 /// The text fields whose text is checked: what is wrong with one shows under it (`App::field_note`).
@@ -583,6 +609,47 @@ fn os_settings() -> install_system::conf::Os {
 fn secure_boot_here(asked: bool, root: &str, host: &install_system::install::Host) -> Option<secure_boot::Here> {
     let path = std::path::Path::new;
     asked.then(|| secure_boot::Here::read(path(root), path(&host.efi), path(&host.tpm)))
+}
+
+/// What stopped the install program, for a person, and the words of the program that failed, when there are some (the log has all
+/// of it): "couldn't copy the system. unsquashfs said: WORDS" is told apart there, and "mkfs.btrfs -f failed: WORDS" or
+/// "unexpected: WORDS" says nothing to a person, so the step under way is named instead (`step`, its number, of how many, its name).
+/// On several disks the message ends with the one where it stopped, which stays with the reason.
+fn reason(error: &str, step: &(usize, usize, String)) -> (String, Option<String>) {
+    let (said, on) = match error.rfind(" (on /dev/").filter(|_| error.ends_with(')')) {
+        Some(at) => error.split_at(at),
+        None => (error, ""),
+    };
+    let named = || match step {
+        (0, ..) => "Something went wrong".to_string(),
+        (n, of, name) => format!("Something went wrong at step {n} of {of}, “{name}”"),
+    };
+    let (why, words) = if let Some(at) = said.find(" said: ").and_then(|end| said[..end].rfind(". ")) {
+        let words = &said[at + 2..];
+        (said[..at].to_string(), Some(words.strip_prefix("It said: ").unwrap_or(words)))
+    } else if let Some((program, _)) = said.split_once(" failed: ") {
+        (program.rsplit_once(": ").map_or_else(named, |(why, _)| why.to_string()), Some(said))
+    } else if let Some(words) = said.strip_prefix("unexpected: ") {
+        (named(), Some(words))
+    } else {
+        (said.to_string(), None)
+    };
+    let words = words.map(str::trim).filter(|w| !w.is_empty()).map(str::to_string);
+    (full_sentence(&format!("{why}{on}")), words)
+}
+
+/// `sentence`, and a period at its end.
+fn full_sentence(text: &str) -> String {
+    let stop = if text.ends_with(['.', '!', '?']) { "" } else { "." };
+    format!("{}{stop}", sentence(text))
+}
+
+/// A `reason` in red, and under it what the program itself said, small: to be looked up, or copied.
+fn reason_ui(ui: &mut egui::Ui, pal: &Palette, (why, words): &(String, Option<String>)) {
+    ui.add(egui::Label::new(RichText::new(why).color(pal.red)).wrap().selectable(true));
+    if let Some(words) = words {
+        ui.add(egui::Label::new(RichText::new(format!("Details: {words}")).size(12.5).color(pal.dim)).wrap().selectable(true));
+    }
 }
 
 /// A message of the install program's ("that account name is taken by the system") as the window writes it, from a capital.
@@ -715,22 +782,18 @@ fn run_lines(cmd: &str, args: &[&str]) -> Vec<String> {
         .unwrap_or_default()
 }
 
-/// What the disk's password is for: the whole disk, or what is encrypted with it, as OWN are kept with a password of their own.
-fn password_note(whole_disk: bool, own: &[String]) -> String {
-    let (part, but) = match own {
-        _ if whole_disk => ("the disk", String::new()),
-        [] => ("the encrypted partitions", String::new()),
-        [one] => ("the newly encrypted partitions", format!(" {one} keeps its own password. Anyone who knows that password can read it.")),
-        some => (
-            "the newly encrypted partitions",
-            format!(" {} keep their own passwords. Anyone who knows those passwords can read them.", listed(some)),
-        ),
+/// What is said of the encryption's password, as OWN are kept with a password of their own.
+fn password_note(own: &[String]) -> String {
+    let own = match own {
+        [] => String::new(),
+        [one] => format!(" {one} keeps its own password."),
+        some => format!(" {} keep their own passwords.", listed(some)),
     };
-    format!(
-        "Nobody can read {part} without this password, even if they have your computer. You'll enter it every time your computer \
-             starts. If you forget it, your data can't be recovered.{but}"
-    )
+    format!("You'll enter this password every time your computer starts. If you forget it, your data can't be recovered.{own}")
 }
+
+/// The same place while encryption is off.
+const NOT_ENCRYPTED: &str = "Without this, anyone who has your computer can read your files.";
 
 /// What an encrypted install says of the mount points OPEN, whose partitions it keeps.
 fn kept_open(open: &[String]) -> String {
@@ -755,18 +818,14 @@ fn boot_layout_note(loader: Loader, layout: &str, variant: &str) -> Option<Strin
     ))
 }
 
-/// How the new system and Windows start once it is installed beside Windows, whose EFI partition is `esp`: GRUB's menu offers
-/// both at each start; systemd-boot's menu is hidden (Windows is in it), on a boot partition of its own (YGG-443).
-fn beside_windows_start(loader: Loader, os: &str, esp: &str) -> String {
+/// How the new system and Windows start once it is installed beside Windows: GRUB's menu offers both at each start; systemd-boot's menu
+/// is hidden (Windows is in it), on a boot partition of its own (YGG-443).
+fn beside_windows_start(loader: Loader, os: &str) -> String {
     match loader {
-        Loader::Grub => format!(
-            "Its boot menu goes on Windows' EFI partition ({esp}), next to Windows' own, and lets you choose {os} or Windows each time \
-             your computer starts."
-        ),
-        Loader::SystemdBoot => format!(
-            "A 1 GB boot partition is created for {os}'s startup files, and its boot loader goes on Windows' EFI partition ({esp}), \
-             next to Windows' own. To choose Windows, hold the space bar while your computer starts."
-        ),
+        Loader::Grub => format!("Each time your computer starts, you can choose {os} or Windows."),
+        Loader::SystemdBoot => {
+            "A 1 GB boot partition is created, too. To choose Windows, hold the space bar while your computer starts.".into()
+        }
     }
 }
 
@@ -1003,7 +1062,7 @@ struct App {
     close_anyway: bool,
     /// Steps 1 to 7 are done (READY).
     ready: bool,
-    /// The Disk page's "Erase and start copying" question is on screen.
+    /// The Disk page's question before the disk work is on screen.
     confirm_erase: bool,
     step: (usize, usize, String),
     /// The step the install program last said how much of is done, and how much (`bar`).
@@ -1246,7 +1305,7 @@ impl App {
             self.reserved_logins = ["sarina", "heimdall"].iter().map(|s| s.to_string()).collect();
         }
         if self.extras.is_empty() {
-            self.set_extras(parse_extras(r#"{"title":"AI and security","intro":"Optional. Both can be added or removed later in Agora.","extras":[{"id":"sarina","name":"Sarina","note":"Your local AI assistant","chosen":true},{"id":"heimdall","name":"Heimdall","note":"Watches this computer for attacks"}]}"#, &|_| false, &Hardware::default(), ""));
+            self.set_extras(parse_extras(r#"{"title":"AI and security","intro":"Optional. Both can be added or removed later in Agora.","extras":[{"id":"sarina","name":"Sarina","note":"Your local AI assistant","chosen":true},{"id":"heimdall","name":"Heimdall","note":"Watches your computer for attacks"}]}"#, &|_| false, &Hardware::default(), ""));
         }
         if self.browsers.is_empty() {
             self.set_browsers(parse_browsers(r#"{"browsers":[{"id":"vivaldi","name":"Vivaldi","note":"Chromium-based, very customizable","chosen":true},{"id":"firefox","name":"Firefox","note":"Mozilla's browser"},{"id":"librewolf","name":"LibreWolf","note":"Firefox, hardened for privacy"}]}"#, &|_| false));
@@ -1320,11 +1379,16 @@ impl App {
             // Install was clicked before all updates were there, and the person waits for them
             "summary-updates" | "summary-updates-waiting" => (7, &["READY", "UPDATES 46 80 310000000 744000000"]),
             // Install was clicked, and a browser is fetched
-            "installing" => (8, &["INFO installing vivaldi (from the internet)"]),
+            "installing" => (8, &["INFO downloading and installing vivaldi"]),
             "done" => (10, &["DONE 0"]),
-            "failed" => {
-                (5, &["INFO copied 40%", "ERROR couldn't copy the system: Write on output file failed because No space left on device"])
-            }
+            "failed" => (
+                5,
+                &[
+                    "INFO copied 40%",
+                    "ERROR couldn't copy the system: there isn't enough free space on the disk. unsquashfs said: Write on output file \
+                     failed because No space left on device",
+                ],
+            ),
             _ => return,
         };
         self.started = true;
@@ -1763,7 +1827,7 @@ impl App {
         self.browsers.iter().find(|b| b.id == id).map(|b| b.name.clone()).unwrap_or_else(|| id.to_string())
     }
 
-    /// "Look again": another disk under the chosen one's name starts over, as a disk just clicked does (by hand, `load_disks` does it).
+    /// Refresh: another disk under the chosen one's name starts over, as a disk just clicked does (by hand, `load_disks` does it).
     /// Not after an install that may have changed the disk itself.
     fn look_again(&mut self) {
         let before = self.chosen_disk().cloned();
@@ -1817,7 +1881,7 @@ impl App {
         let mut all = layout.describe(&self.disks);
         for ((_, lines), (d, m)) in all.iter_mut().zip(layout.used(&self.disks)) {
             let first = match (self.way, self.beside()) {
-                (Way::Beside, Some(partitions::Beside::Fits { size, after, .. })) => Some(partitions::beside_line(&self.os, size, after)),
+                (Way::Beside, Some(partitions::Beside::Fits { size, .. })) => Some(partitions::beside_line(&self.os, size)),
                 (Way::Beside, Some(partitions::Beside::Shrink { from, to, size, .. })) => {
                     Some(partitions::shrink_line(&self.os, from, to, size))
                 }
@@ -1940,7 +2004,7 @@ impl App {
         Some(match partitions::beside(d.size, &d.parts, self.min_bytes, self.shrink_to, self.boot_loader) {
             partitions::Beside::TooSmall { largest, needs, refused: None } => {
                 let failed = self.probe_failed.as_ref().filter(|(disk, _)| *disk == d.path);
-                let refused = failed.map(|(_, why)| format!("Couldn't check Windows' C: drive ({why})"));
+                let refused = failed.map(|(_, why)| format!("Couldn't check the Windows C: drive ({why})"));
                 partitions::Beside::TooSmall { largest, needs, refused }
             }
             b => b,
@@ -1956,7 +2020,7 @@ impl App {
     fn probing_for(&self) -> &'static str {
         let shrinkable = self.chosen_disk().is_some_and(|d| partitions::windows_ntfs(&d.parts).is_some());
         match self.beside() {
-            Some(partitions::Beside::TooSmall { .. }) if shrinkable => "Checking if Windows' C: drive can be shrunk to make room",
+            Some(partitions::Beside::TooSmall { .. }) if shrinkable => "Checking if the Windows C: drive can be shrunk to make room",
             _ => "Checking if Windows is on this disk",
         }
     }
@@ -2033,14 +2097,12 @@ impl App {
             Page::Disk => {
                 if self.disk.is_none() {
                     Some("Choose a disk".into())
-                } else if !self.mode_chosen && self.windows_on_disk() {
-                    Some("Choose how to install: alongside Windows, erase the disk, or choose partitions".into())
                 } else if !self.mode_chosen {
-                    Some("Choose how to install: erase the disk, or choose partitions".into())
+                    Some("Choose how to install".into())
                 } else if self.way == Way::Beside && self.disk.as_ref().is_some_and(|d| self.probing(d)) {
                     Some(self.probing_for().into())
-                } else if let (Way::Beside, Some(partitions::Beside::TooSmall { needs, .. })) = (self.way, self.beside()) {
-                    Some(partitions::too_small_line(needs))
+                } else if let (Way::Beside, Some(partitions::Beside::TooSmall { .. })) = (self.way, self.beside()) {
+                    Some("Not enough free space".into())
                 } else if self.way == Way::Beside && !self.windows_on_disk() {
                     Some("Windows isn't on this disk. Choose how to install".into())
                 } else if self.way == Way::Erase && self.chosen_disk().is_some_and(|d| !d.big_enough) {
@@ -2211,14 +2273,10 @@ impl App {
     /// is on the disk, erase, or partitions by hand); encryption. With BitLocker on any disk, the note to have Windows' recovery
     /// key saved first; with Windows on the chosen disk and too little free space beside it, how to make room in Windows.
     fn disk_page(&mut self, ui: &mut egui::Ui, pal: &Palette) {
-        heading(
-            ui,
-            pal,
-            "Where to install",
-            "Choose a disk, then how to install: alongside Windows if it's on the disk, erase everything, or choose partitions yourself.",
-        );
+        heading(ui, pal, "Where to install", "Choose a disk and how to install.");
         if let Some(problem) = &self.disk_problem {
-            ui.add(egui::Label::new(RichText::new(format!("Can't start installing: {problem}")).color(pal.red)).wrap());
+            let (why, words) = reason(problem, &(0, 0, String::new()));
+            reason_ui(ui, pal, &(format!("Couldn't start installing. {why}"), words));
             ui.add_space(8.0);
         }
         if let Some(lost) = &self.disk_lost {
@@ -2269,7 +2327,7 @@ impl App {
             }
         }
         // not while the disk check runs: its answer is about the disks as they were listed
-        let again = steady(ui, "again", |ui| ui.add_enabled(self.disk_check.is_none(), egui::Button::new("Look again")));
+        let again = steady(ui, "again", |ui| ui.add_enabled(self.disk_check.is_none(), egui::Button::new("Refresh")));
         self.keyboard.take(Stop::First, &again);
         if again.clicked() {
             self.look_again();
@@ -2285,7 +2343,7 @@ impl App {
             let beside = self.beside();
             // what installing beside Windows would do, or why it cannot yet (and why Windows' C: cannot be shrunk for it)
             let beside_what = match &beside {
-                Some(partitions::Beside::Fits { size, after, .. }) => partitions::beside_line(&self.os, *size, *after),
+                Some(partitions::Beside::Fits { size, .. }) => partitions::beside_line(&self.os, *size),
                 Some(partitions::Beside::Shrink { from, to, size, .. }) => partitions::shrink_line(&self.os, *from, *to, *size),
                 Some(partitions::Beside::TooSmall { needs, largest, refused }) => {
                     let mut what = format!(
@@ -2294,7 +2352,7 @@ impl App {
                         partitions::less_than(*largest, *needs)
                     );
                     if self.probing(&d.path) {
-                        what.push_str(". Checking if Windows' C: drive can be shrunk to make room");
+                        what.push_str(". Checking if the Windows C: drive can be shrunk to make room");
                     } else if let Some(why) = refused {
                         what.push_str(&format!(". {why}"));
                     }
@@ -2325,32 +2383,21 @@ impl App {
             });
             // something on the disk: nothing is chosen for the person
             if !self.mode_chosen {
-                let choose = if beside.is_some() {
-                    "Install alongside Windows to keep it, erase it, or choose partitions yourself."
+                let keep = if beside.is_some() {
+                    ""
                 } else if d.table.is_empty() {
-                    "It doesn't have a partition table, so none of that can be kept. Erase it, or choose another disk."
+                    " It doesn't have a partition table, so you can't keep any of that."
                 } else {
-                    "Erase it, or choose partitions to keep what's on it and install alongside it."
+                    " To keep what's on it, choose partitions."
                 };
-                ui.add(
-                    egui::Label::new(
-                        RichText::new(format!("This disk contains {}. {choose}", partitions::contents(&d.holds()))).color(pal.amber),
-                    )
-                    .wrap(),
-                );
+                let said = format!("This disk contains {}.{keep}", listed(&partitions::contained(&d.holds())));
+                ui.add(egui::Label::new(RichText::new(said).color(pal.amber)).wrap());
             }
-            // beside Windows: where it goes, and where its boot menu goes
-            if let (Way::Beside, true, Some(partitions::Beside::Fits { size, after, .. })) = (self.way, self.mode_chosen, &beside) {
-                let esp = d.parts.iter().find(|p| p.efi).map(|p| p.path.clone()).unwrap_or_default();
+            // beside Windows: where it goes, and how the two start
+            if let (Way::Beside, true, Some(partitions::Beside::Fits { size, .. })) = (self.way, self.mode_chosen, &beside) {
                 ui.add_space(6.0);
-                ui.add(
-                    egui::Label::new(format!(
-                        "{}. {}",
-                        partitions::beside_line(&self.os, *size, *after),
-                        beside_windows_start(self.boot_loader, &self.os, &esp)
-                    ))
-                    .wrap(),
-                );
+                let line = partitions::beside_line(&self.os, *size);
+                ui.add(egui::Label::new(format!("{line}. {}", beside_windows_start(self.boot_loader, &self.os))).wrap());
             }
             // Windows shrunk to make room (YGG-309): how much room, chosen on a slider, and what that does
             if let (Way::Beside, true, Some(partitions::Beside::Shrink { windows, from, to, size, least, most, .. })) =
@@ -2382,8 +2429,8 @@ impl App {
                 let shown = self.manual.shown();
                 let failed = self.probe_failed.as_ref().filter(|(disk, _)| *disk == shown);
                 let unread = match failed {
-                    Some((_, why)) => Some(format!("Couldn't check Windows' C: drive, so it can't be shrunk ({why})")),
-                    None => self.probing(shown).then(|| "Checking if Windows' C: drive can be shrunk…".into()),
+                    Some((_, why)) => Some(format!("Couldn't check the Windows C: drive, so it can't be shrunk ({why})")),
+                    None => self.probing(shown).then(|| "Checking if the Windows C: drive can be shrunk…".into()),
                 };
                 partitions::ui(ui, pal, &mut self.manual, &self.disks, unread.as_deref(), &self.on_root, self.encrypt);
                 if let Some((needs_all, unplugged)) = self.needs_all_disks() {
@@ -2396,7 +2443,8 @@ impl App {
         let what = if self.way == Way::Erase { "Encrypt the disk (recommended)" } else { "Encrypt the system's partitions (recommended)" };
         steady(ui, "encrypt", |ui| ui.checkbox(&mut self.encrypt, what));
         let own = self.layout().map(|l| l.with_own_password(&self.disks)).unwrap_or_default();
-        ui.label(RichText::new(password_note(self.way == Way::Erase, &own)).color(pal.dim));
+        let said = if self.encrypt { password_note(&own) } else { NOT_ENCRYPTED.into() };
+        ui.label(RichText::new(said).color(pal.dim));
         let open = self.left_open();
         if !open.is_empty() {
             // (without the advice to format it, which would erase the files it is kept for)
@@ -2443,13 +2491,12 @@ impl App {
     ) {
         const GIB: u64 = 1 << 30;
         let used = d.parts.iter().find(|p| p.path == windows).and_then(|p| p.ntfs.as_ref()).map_or(0, |n| n.used.max(0) as u64);
-        let esp = d.parts.iter().find(|p| p.efi).map(|p| p.path.clone()).unwrap_or_default();
         let line = partitions::shrink_line(&self.os, from, to, size);
         ui.add_space(6.0);
         ui.add(
             egui::Label::new(format!(
-                "There isn't enough free space next to Windows, so Windows' C: drive ({windows}, {}, {} used) is shrunk to make room. \
-                 Windows keeps its files, and at least 20 GB or 10% of the drive stays free.",
+                "There isn't enough free space, so the Windows C: drive ({windows}, {}, {} used) will be made smaller. Your Windows files \
+                 are kept, and at least 20 GB or 10% of the drive stays free.",
                 human_size(from),
                 human_size(used)
             ))
@@ -2464,11 +2511,9 @@ impl App {
         if gib != before {
             self.shrink_to = Some(gib * GIB);
         }
-        ui.label(
-            RichText::new(format!("{} for {}, from {} to {}", whole_gb(size), self.os, whole_gb(least), whole_gb(most))).color(pal.dim),
-        );
+        ui.label(RichText::new(format!("Choose between {} and {}", whole_gb(least), whole_gb(most))).color(pal.dim));
         ui.add_space(6.0);
-        ui.add(egui::Label::new(format!("{line}. {}", beside_windows_start(self.boot_loader, &self.os, &esp))).wrap());
+        ui.add(egui::Label::new(format!("{line}. {}", beside_windows_start(self.boot_loader, &self.os))).wrap());
     }
 
     fn plan(&self) -> serde_json::Value {
@@ -2595,79 +2640,74 @@ impl App {
         let (made, made_now, onto, loader_goes, unfinished) = match self.boot_loader {
             Loader::Grub => (
                 "the new partition is created",
-                "The new partition is created now",
+                "The new partition is created right away",
                 "it",
-                "Its boot menu goes on Windows' EFI partition, next to Windows' own",
+                "The boot menu goes on the EFI partition that Windows uses, next to Windows' own",
                 "the new partition",
             ),
             Loader::SystemdBoot => (
                 "a 1 GB boot partition and the new partition are created",
-                "A 1 GB boot partition and the new partition are created now",
+                "A 1 GB boot partition and the new partition are created right away",
                 "them",
-                "Its boot loader goes on Windows' EFI partition, next to Windows' own, when you click Install",
+                "The boot loader goes on the EFI partition that Windows uses, next to Windows' own, when you click Install",
                 "the new partitions",
             ),
         };
         // Windows shrunk by hand (YGG-314)
         let shrink = if self.manual.shrinks(&self.disks) {
-            "Windows' partition is checked again and shrunk first. If ntfsresize finds a problem, installation stops and nothing on its disk changes. "
+            "The Windows partition is checked again and shrunk first. If there's a problem, installation stops and nothing on its disk changes. "
         } else {
             ""
         };
-        let (these, the_disk, onto_it) = if several { ("these disks", "the disks", "them") } else { (&disk[..], "the disk", "it") };
+        let (these, the_disk, onto_it) = if several { ("These disks", "the disks", "them") } else { ("The disk", "the disk", "it") };
         let (title, body) = match (self.way, self.beside()) {
             (Way::Beside, Some(partitions::Beside::Shrink { from, to, size, .. })) => (
                 format!("Shrink Windows and install alongside it on {disk}?"),
                 format!(
-                    "{}. Windows' partition is checked again and shrunk now. If ntfsresize finds a problem, installation stops and \
-                         nothing on the disk changes. Otherwise, {made}, and {} is copied to {onto} while you answer the \
+                    "{}. The Windows partition is checked again first. If there's a problem, installation stops and nothing on the \
+                         disk changes. Otherwise, {made}, and {} is copied to {onto} while you answer the \
                          remaining questions. {loader_goes}. If you close the installer after this, Windows stays shrunk and \
                          {unfinished} won't be finished.",
                     partitions::shrink_line(&self.os, from, to, size),
                     self.os
                 ),
             ),
-            (Way::Beside, Some(partitions::Beside::Fits { size, after, .. })) => (
-                format!("Install alongside Windows on {disk} and start copying?"),
+            (Way::Beside, Some(partitions::Beside::Fits { size, .. })) => (
+                format!("Install alongside Windows on {disk}?"),
                 format!(
                     "{}. {made_now}, and {} is copied to {onto} while you answer the remaining questions. {loader_goes}. If you \
                          close the installer after this, {unfinished} won't be finished, and Windows stays as it is.",
-                    partitions::beside_line(&self.os, size, after),
+                    partitions::beside_line(&self.os, size),
                     self.os
                 ),
             ),
             (Way::Manual, _) => (
                 if several {
-                    format!("Change {} disks and start copying?", used.len())
+                    format!("Change {} disks and install {}?", used.len(), self.os)
                 } else {
-                    "Change the disk and start copying?".to_string()
+                    format!("Change the disk and install {}?", self.os)
                 },
                 format!(
-                    "{shrink}The changes to {these} are made now, and everything on deleted or formatted partitions is lost. {} is \
+                    "{shrink}{these} will be changed right away, and everything on deleted or formatted partitions will be lost. {} is \
                          copied to {onto_it} while you answer the remaining questions. If you close the installer after this, the \
                          changes to {the_disk} stay.",
                     self.os
                 ),
             ),
             _ => (
-                format!("Erase {disk} and start copying?"),
+                format!("Erase {disk} and install {}?", self.os),
                 format!(
-                    "Everything on it is erased now, and {} is copied to it while you answer the remaining questions. If you close \
-                         the installer after this, the disk stays erased.",
+                    "This erases everything on the disk right away, and you can't undo it. {} is copied to it while you answer the \
+                         remaining questions.",
                     self.os
                 ),
             ),
         };
         let body = format!("{body} {FIXED_AFTER_THIS}");
-        let (mut go, mut cancel) = (false, false);
-        let id = egui::Id::unique("erase-question");
-        let modal = egui::Modal::new(id).area(egui::Modal::default_area(id).accessible_name(title.clone()));
-        let shown = modal.show(ctx, |ui| {
-            yggdrasil_ui::theme::edges(ui);
+        let mut answer = None;
+        let shown = question(ctx, "erase-question", &title).show(ctx, |ui| {
             // (BitLocker's note is long: the dialog is wider for it)
-            question_text(ui, if bitlocker { 640.0 } else { 440.0 }, |ui| {
-                ui.label(RichText::new(&title).size(18.0).strong());
-                ui.add_space(6.0);
+            question_text(ui, if bitlocker { 640.0 } else { 440.0 }, &title, |ui| {
                 for (disk, lines) in &what {
                     ui.add(egui::Label::new(RichText::new(disk).color(pal.text)).wrap());
                     for line in lines {
@@ -2689,35 +2729,23 @@ impl App {
                     note_panel(ui, pal, BATTERY_NOTE);
                 }
             });
-            // right-aligned, Cancel on the left and added first (Tab order is the order widgets are added): the row's width
-            // from the last frame (the two buttons' smallest widths before that)
-            let width_id = ui.scope_id().with("buttons-width");
-            let width = ui.ctx().data(|d| d.get_temp::<f32>(width_id)).unwrap_or(90.0 + ui.spacing().item_spacing.x + 180.0);
-            ui.horizontal(|ui| {
-                ui.add_space((ui.available_width() - width).max(0.0));
-                let shrinks = matches!(self.beside(), Some(partitions::Beside::Shrink { .. }));
-                let label = match self.way {
-                    Way::Beside if shrinks => "Shrink Windows and start copying",
-                    Way::Beside => "Install and start copying",
-                    Way::Manual => "Change and start copying",
-                    Way::Erase => "Erase and start copying",
-                };
-                let c = ui.add(egui::Button::new("Cancel").min_size(vec2(90.0, 34.0)));
-                self.keyboard.take(Stop::Answer, &c);
-                let g = ui.add(
-                    egui::Button::new(RichText::new(label).color(pal.on(pal.red_fill))).fill(pal.red_fill).min_size(vec2(180.0, 34.0)),
-                );
-                (cancel, go) = (c.clicked(), g.clicked());
-                ui.ctx().data_mut(|d| d.insert_temp(width_id, g.rect.right() - c.rect.left()));
-            });
+            let shrinks = matches!(self.beside(), Some(partitions::Beside::Shrink { .. }));
+            let yes = match self.way {
+                Way::Beside if shrinks => "Shrink Windows and install",
+                Way::Beside => "Install alongside Windows",
+                Way::Manual => "Change and install",
+                Way::Erase => "Erase and install",
+            };
+            let cancel = smallwin::quiet("Cancel", false).focus(self.keyboard.answers(ui.ctx()));
+            answer = smallwin::answers(ui, pal, [cancel, smallwin::dangerous(yes, true)]);
         });
-        if go {
+        if answer == Some(true) {
             self.confirm_erase = false;
             self.start_disk_phase(ctx);
             if let Some(next) = self.next_page(Page::Disk) {
                 self.page = next;
             }
-        } else if cancel || shown.should_close() {
+        } else if answer.is_some() || shown.should_close() {
             self.confirm_erase = false;
         }
     }
@@ -2764,55 +2792,44 @@ impl App {
         let waiting = ask == updates::Ask::Waiting;
         let title = if waiting { "Waiting for updates" } else { "Wait for updates?" };
         let left = self.updates.left(std::time::Instant::now());
-        let (mut wait, mut now, mut back) = (false, false, false);
-        let id = egui::Id::unique("updates-question");
-        let modal = egui::Modal::new(id).area(egui::Modal::default_area(id).accessible_name(title));
-        let shown = modal.show(ctx, |ui| {
-            yggdrasil_ui::theme::edges(ui);
-            question_text(ui, 460.0, |ui| {
-                ui.label(RichText::new(title).size(18.0).strong());
-                ui.add_space(8.0);
+        #[derive(Clone, Copy, PartialEq)]
+        enum Answer {
+            Back,
+            Wait,
+            Now,
+        }
+        let mut answer = None;
+        let shown = question(ctx, "updates-question", title).show(ctx, |ui| {
+            question_text(ui, 440.0, title, |ui| {
                 if waiting {
-                    // the part still missing shows on the question's own dark ground, too
-                    ui.visuals_mut().extreme_bg_color = pal.border;
                     yggdrasil_ui::widgets::progress(ui, egui::ProgressBar::new(self.updates.share()).fill(pal.accent))
                         .accessible_name("Updates");
                     ui.add_space(6.0);
                     ui.add(egui::Label::new(&left).wrap());
                     ui.add(egui::Label::new(RichText::new("Installation continues on its own when they're ready.").color(pal.dim)).wrap());
                 } else {
-                    let text = format!(
-                        "Updates released since this installer was made are still downloading. {left} If you don't wait, {} is \
-                         installed without them, and you update it after the first start.",
-                        self.os
-                    );
+                    let text =
+                        format!("The latest updates aren't ready yet. {left} If you don't wait, you can install them after you restart.");
                     ui.add(egui::Label::new(text).wrap());
                 }
             });
-            // one below the other: the second one's text is long, and the window can be narrow
-            let answer = |ui: &mut egui::Ui, button: egui::Button| {
-                let r = ui.add_sized(vec2(ui.available_width(), 34.0), button);
-                ui.add_space(6.0);
-                r
-            };
             // the keyboard is at the answer that skips nothing
-            let first = if waiting {
-                egui::Button::new("Back to Summary")
+            let focus = self.keyboard.answers(ui.ctx());
+            let now = smallwin::quiet("Install now and update later", Answer::Now);
+            let line = if waiting {
+                [smallwin::quiet("Back", Answer::Back).focus(focus), now]
             } else {
-                egui::Button::new(RichText::new("Wait for updates").color(pal.on_accent())).fill(pal.accent)
+                [now, smallwin::main("Wait for updates", Answer::Wait).focus(focus)]
             };
-            let first = answer(ui, first);
-            self.keyboard.take(Stop::Answer, &first);
-            (wait, back) = (first.clicked() && !waiting, first.clicked() && waiting);
-            now = answer(ui, egui::Button::new("Install now and update later")).clicked();
+            answer = smallwin::answers(ui, pal, line);
         });
-        if wait {
+        if answer == Some(Answer::Wait) {
             self.updates.ask = Some(updates::Ask::Waiting);
-        } else if now {
+        } else if answer == Some(Answer::Now) {
             self.updates.ask = None;
             self.updates.left_out = true;
             self.start_install();
-        } else if back || shown.should_close() {
+        } else if answer == Some(Answer::Back) || shown.should_close() {
             self.updates.ask = None;
         }
         ctx.request_repaint_after(std::time::Duration::from_secs(1));
@@ -3006,9 +3023,19 @@ impl App {
         });
     }
 
-    /// The Installing page: the progress, the notes, and when the install stopped, why (selectable, to be copied) and "Save
-    /// the log".
+    /// The Installing page: the progress and the notes. When the install stopped, that instead, why (selectable, to be copied), what
+    /// became of the disk, and "Save the log".
     fn installing_page(&mut self, ui: &mut egui::Ui, pal: &Palette) {
+        if let Some(e) = &self.failed {
+            title(ui, pal, &format!("Couldn't install {}", self.os));
+            ui.add_space(12.0);
+            reason_ui(ui, pal, &reason(e, &self.step));
+            ui.add_space(6.0);
+            ui.add(egui::Label::new(failure_note(self.way, self.step.0, self.disks_used().len() > 1)).wrap());
+            self.notes(ui, pal);
+            self.save_log_ui(ui, pal);
+            return;
+        }
         heading(ui, pal, "Installing", "This takes a few minutes. Keep your computer on.");
         let (n, total, text) = self.step.clone();
         let done = egui::ProgressBar::new(bar(n, total, self.progress));
@@ -3017,18 +3044,9 @@ impl App {
         ui.add_space(6.0);
         ui.label(if total > 0 { format!("{text} ({n} of {total})") } else { "Starting...".into() });
         if !self.doing.is_empty() {
-            ui.label(RichText::new(&self.doing).color(pal.dim));
-        }
-        if let Some(e) = &self.failed {
-            ui.add_space(12.0);
-            ui.label(RichText::new("The installation stopped").color(pal.red).strong());
-            ui.add(egui::Label::new(RichText::new(e).color(pal.red)).selectable(true));
-            ui.add(egui::Label::new(RichText::new(failure_note(self.way, self.step.0, self.disks_used().len() > 1)).color(pal.dim)).wrap());
+            ui.label(RichText::new(sentence(&self.doing)).color(pal.dim));
         }
         self.notes(ui, pal);
-        if self.failed.is_some() {
-            self.save_log_ui(ui, pal);
-        }
     }
 
     /// What Restart now on the Done page runs; nothing in `--demo` (YGG-277).
@@ -3040,7 +3058,7 @@ impl App {
 
     /// The Done page: the notes, and "Save the log".
     fn done_page(&mut self, ui: &mut egui::Ui, pal: &Palette) {
-        heading(ui, pal, "All done", &format!("{} is installed. Remove the USB stick and restart.", self.os));
+        heading(ui, pal, &format!("{} is installed", self.os), "Remove the USB stick and restart your computer.");
         if let Some(why) = self.not_restarted.lock().ok().and_then(|w| w.clone()) {
             ui.add(egui::Label::new(RichText::new(why).color(pal.amber)).wrap());
         }
@@ -3161,8 +3179,8 @@ impl App {
             CloseAsk::Ask => (
                 "Stop installing?",
                 format!(
-                    "{doing} Stopping now leaves {the_disk} half-written: {half}. If the system is being copied, installation stops \
-                         right away. Otherwise, it stops at the end of the current step. Then this window closes."
+                    "{doing} Stopping now leaves {the_disk} half-written: {half}. It may take a moment to stop, and then this \
+                         window closes."
                 ),
             ),
             CloseAsk::CannotStop => (
@@ -3191,68 +3209,47 @@ impl App {
             CloseAsk::Stopping => (
                 "Stopping installation",
                 if self.failed.is_some() {
-                    "Installation stopped. This window closes once the disk is unmounted.".to_string()
+                    "Installation stopped. This window closes in a moment.".to_string()
                 } else {
-                    format!("{doing} It's stopping now. This window closes once the disk is unmounted.")
+                    format!("{doing} It's stopping now, and then this window closes.")
                 },
             ),
         };
-        let (mut keep, mut stop, mut anyway) = (false, false, false);
-        let id = egui::Id::unique("close-question");
-        let modal = egui::Modal::new(id).area(egui::Modal::default_area(id).accessible_name(title));
-        let shown = modal.show(ctx, |ui| {
-            yggdrasil_ui::theme::edges(ui);
-            question_text(ui, 460.0, |ui| {
-                ui.label(RichText::new(title).size(18.0).strong());
-                ui.add_space(8.0);
+        #[derive(Clone, Copy, PartialEq)]
+        enum Answer {
+            Keep,
+            Stop,
+            Anyway,
+        }
+        let mut answer = None;
+        let shown = question(ctx, "close-question", title).show(ctx, |ui| {
+            question_text(ui, 440.0, title, |ui| {
                 ui.add(egui::Label::new(RichText::new(&body).color(if ask == CloseAsk::Ask { pal.amber } else { pal.text })).wrap());
-            });
-            match ask {
-                CloseAsk::Stopping if waited_too_long => {
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        anyway = ui.add(egui::Button::new("Close anyway").min_size(vec2(140.0, 34.0))).clicked();
-                        ui.spinner();
-                    });
-                }
-                CloseAsk::Stopping => {
+                if ask == CloseAsk::Stopping {
+                    ui.add_space(8.0);
                     ui.spinner();
                 }
-                CloseAsk::CannotStop => {
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        let k = ui.add(egui::Button::new("Keep installing").min_size(vec2(140.0, 34.0)));
-                        self.keyboard.take(Stop::Answer, &k);
-                        keep = k.clicked();
-                    });
-                }
+            });
+            let keep = smallwin::quiet("Keep installing", Answer::Keep);
+            let line = match ask {
+                CloseAsk::Stopping if waited_too_long => vec![smallwin::quiet("Close anyway", Answer::Anyway)],
+                CloseAsk::Stopping => return,
+                CloseAsk::CannotStop => vec![keep.focus(self.keyboard.answers(ui.ctx()))],
                 CloseAsk::Ask => {
-                    // right-aligned, Keep installing added first (Tab order is the order widgets are added): the row's width
-                    // from the last frame
-                    let width_id = ui.scope_id().with("buttons-width");
-                    let width = ui.ctx().data(|d| d.get_temp::<f32>(width_id)).unwrap_or(140.0 + ui.spacing().item_spacing.x + 140.0);
-                    ui.horizontal(|ui| {
-                        ui.add_space((ui.available_width() - width).max(0.0));
-                        let k = ui.add(egui::Button::new("Keep installing").min_size(vec2(140.0, 34.0)));
-                        self.keyboard.take(Stop::Answer, &k);
-                        let s = ui.add(
-                            egui::Button::new(RichText::new("Stop and close").color(pal.on(pal.red_fill)))
-                                .fill(pal.red_fill)
-                                .min_size(vec2(140.0, 34.0)),
-                        );
-                        (keep, stop) = (k.clicked(), s.clicked());
-                        ui.ctx().data_mut(|d| d.insert_temp(width_id, s.rect.right() - k.rect.left()));
-                    });
+                    vec![keep.focus(self.keyboard.answers(ui.ctx())), smallwin::dangerous("Stop and close", Answer::Stop)]
                 }
-            }
+            };
+            answer = smallwin::answers(ui, pal, line);
         });
         // Escape or a click beside it keeps installing; only Close anyway closes the stopping note
         let dismissed = ask != CloseAsk::Stopping && shown.should_close();
-        if anyway {
+        if answer == Some(Answer::Anyway) {
             self.note("the install program had not ended: the window was closed anyway, the program left running".into());
             self.close_anyway = true;
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-        } else if stop {
+        } else if answer == Some(Answer::Stop) {
             self.stop_install();
-        } else if keep || dismissed {
+        } else if answer == Some(Answer::Keep) || dismissed {
             self.close_ask = None;
         }
     }
@@ -3298,15 +3295,13 @@ impl App {
     }
 }
 
-/// The Summary's rows that the disk part was started from (what the Disk page's confirmation sent), marked "set": Back stops at
+/// The Summary's rows that the disk part was started from (what the Disk page's confirmation sent), marked "Locked": Back stops at
 /// the Disk page, so they cannot be changed any more.
 const SET_ROWS: [&str; 8] = ["Language", "Keyboard", "Time zone", "Disk", "Disks", "Encryption", "Layout", "Font"];
 
 /// The erase question's last sentence: the pages up to and including the Disk page are what the disk part of the install is made
 /// from, so Back stops there; the Summary marks their rows.
-const FIXED_AFTER_THIS: &str =
-    "After this, you can't change the language, look, keyboard, time zone, or disk. You can still change your account and everything \
-     after it.";
+const FIXED_AFTER_THIS: &str = "After this, you won't be able to change the language, appearance, keyboard, time zone, or disk.";
 
 /// What the failure page says about the disk: step 1 only checks; step 2 is where the install program begins to change it, so a
 /// stop in step 2 may have come before or after the first change, and a stop after it leaves a disk without a working new
@@ -3323,11 +3318,11 @@ fn failure_note(way: Way, step: usize, several: bool) -> &'static str {
              complete. Go back to choose the partitions again, or open the installer again."
         }
         (2, Way::Manual) => {
-            "The disk may already have been changed (the changes on the Summary page may have started), and the new system isn't \
+            "The disk may already have been changed, and the new system isn't \
              complete. Go back to choose the partitions again, or open the installer again."
         }
         (2, Way::Beside) => {
-            "The disk may already have been changed (the changes on the Summary page may have started), and the new system isn't \
+            "The disk may already have been changed, and the new system isn't \
              complete. Go back to try again, or open the installer again."
         }
         (_, Way::Erase) => {
@@ -3339,11 +3334,11 @@ fn failure_note(way: Way, step: usize, several: bool) -> &'static str {
              installer again."
         }
         (_, Way::Manual) => {
-            "The disk was already changed (the changes on the Summary page had started), and the new system isn't complete. Go back to \
+            "The disk was already changed, and the new system isn't complete. Go back to \
              choose the partitions again, or open the installer again."
         }
         (_, Way::Beside) => {
-            "The disk was already changed (the changes on the Summary page had started), and the new system isn't complete. Go back to \
+            "The disk was already changed, and the new system isn't complete. Go back to \
              try again, or open the installer again."
         }
     }
@@ -3385,32 +3380,40 @@ fn bitlocker_note(ui: &mut egui::Ui, pal: &Palette) {
 /// A note in amber on a panel of its own (the BitLocker note, how to make room in Windows, the note on the battery).
 fn note_panel(ui: &mut egui::Ui, pal: &Palette, text: &str) {
     egui::Frame::new().fill(pal.field).corner_radius(CornerRadius::same(8)).inner_margin(Margin::same(10)).show(ui, |ui| {
-        ui.set_max_width(ui.available_width().min(620.0));
+        ui.set_width(ui.available_width().min(780.0));
         ui.add(egui::Label::new(RichText::new(text).color(pal.amber)).wrap());
     });
 }
 
-/// What a question over the page says, above its buttons: `width` wide, or as wide as the window has room for. Longer than the
-/// window it scrolls (Page Up and Down do it too), so the buttons are always in sight. Its own part of the dialog: a note that
+/// A question over the page, named after its `title` for a screen reader: it looks like every small window inside one of our apps.
+fn question(ctx: &egui::Context, id: &str, title: &str) -> egui::Modal {
+    let id = egui::Id::unique(id);
+    let frame = smallwin::frame(&ctx.global_style()).inner_margin(smallwin::MARGIN);
+    egui::Modal::new(id).area(egui::Modal::default_area(id).accessible_name(title)).frame(frame)
+}
+
+/// What a question over the page says, above its answers: `width` wide, or as wide as the window has room for. Longer than the
+/// window it scrolls (Page Up and Down do it too), so the answers are always in sight. Its own part of the dialog: a note that
 /// comes or goes in it does not take the keyboard away from them (egui tells them apart by their place among the others).
-fn question_text(ui: &mut egui::Ui, width: f32, text: impl FnOnce(&mut egui::Ui)) {
-    // the window's edges, and the buttons
-    let room = ui.ctx().content_rect().size() - vec2(40.0, 40.0 + 14.0 + 34.0);
+fn question_text(ui: &mut egui::Ui, width: f32, title: &str, text: impl FnOnce(&mut egui::Ui)) {
+    // (what `room` keeps free for a small window's title is the text's here)
+    let room = smallwin::room(ui.ctx()) - vec2(0.0, smallwin::ANSWERS);
     ui.set_width(width.min(room.x));
     always_show_scroll_bars(ui);
     egui::ScrollArea::vertical().max_height(room.y).show(ui, |ui| {
+        ui.add(egui::Label::new(RichText::new(title).size(16.0).strong()).wrap());
+        ui.add_space(6.0);
         text(ui);
         focus::follow(ui);
     });
-    ui.add_space(14.0);
+}
+
+/// The Summary's quiet line when the check of the medium failed (YGG-294).
+fn medium_problem_line(why: &str) -> String {
+    format!("Couldn't check the USB stick. {} Installation continues without the check.", reason(why, &(0, 0, String::new())).0)
 }
 
 /// The command for the check of the medium: the installer integration's program, when it says `check_medium = yes`.
-/// The Summary's quiet line when the check of the medium failed (YGG-294).
-fn medium_problem_line(why: &str) -> String {
-    format!("Couldn't check the USB stick ({why}). Installation continues without the check.")
-}
-
 fn medium_check_command(installer: Option<&yggdrasil_conf::integrations::Integration>) -> Option<Vec<String>> {
     installer.filter(|i| i.get("check_medium") == Some("yes")).and_then(|i| i.command("command"))
 }
@@ -3495,11 +3498,23 @@ fn font_page(
     out
 }
 
-fn heading(ui: &mut egui::Ui, pal: &Palette, title: &str, sub: &str) {
-    ui.label(RichText::new(title).size(24.0).family(yggdrasil_ui::fonts::bold()).color(pal.text));
+fn title(ui: &mut egui::Ui, pal: &Palette, text: &str) {
+    ui.label(RichText::new(text).size(24.0).family(yggdrasil_ui::fonts::bold()).color(pal.text));
+}
+
+fn heading(ui: &mut egui::Ui, pal: &Palette, name: &str, sub: &str) {
+    title(ui, pal, name);
     ui.add_space(2.0);
     ui.label(RichText::new(sub).color(pal.dim));
     ui.add_space(14.0);
+}
+
+/// What is said once above the rows of a page while the computer is offline (`offline_note`).
+fn offline_line(ui: &mut egui::Ui, pal: &Palette, note: Option<&str>) {
+    if let Some(note) = note {
+        ui.add(egui::Label::new(RichText::new(note).color(pal.amber)).wrap());
+        ui.add_space(8.0);
+    }
 }
 
 /// The scroll bars of `ui`'s page and lists, seen whenever there is more than fits, beside the content (YGG-278): egui's own show
@@ -3724,6 +3739,7 @@ impl App {
         egui::CentralPanel::default()
             .frame(egui::Frame::new().fill(pal.bg).inner_margin(Margin { left: 28, right: 12, top: 8, bottom: 18 }))
             .show(ui, |ui| {
+                ui.spacing_mut().button_padding = PADDING;
                 ui.horizontal(|ui| {
                     // (as high as the window's buttons, so what stands before them is in the middle too)
                     ui.set_min_height(30.0);
@@ -3778,6 +3794,7 @@ impl App {
                                     .inner_margin(Margin::same(10))
                                     .show(ui, |ui| {
                                         ui.horizontal_wrapped(|ui| {
+                                            level(ui);
                                             ui.label("A Wi-Fi adapter was plugged in.");
                                             if ui
                                                 .add(
@@ -3804,8 +3821,10 @@ impl App {
                                         ui,
                                         &pal,
                                         &format!("Welcome to {}", self.os),
-                                        "This installs it on your computer's disk. It takes a few \
-                                                                               minutes, and nothing is sent anywhere.",
+                                        &format!(
+                                            "{} will be installed on your computer. It takes a few minutes, and nothing is sent anywhere.",
+                                            self.os
+                                        ),
                                     );
                                     if self.command.is_none() && !self.demo {
                                         ui.label(
@@ -3814,7 +3833,7 @@ impl App {
                                         );
                                     }
                                     if let Some(problem) = &self.computer_problem {
-                                        ui.add(egui::Label::new(RichText::new(sentence(problem)).color(pal.red)).wrap());
+                                        reason_ui(ui, &pal, &reason(problem, &(0, 0, String::new())));
                                         ui.add_space(8.0);
                                     }
                                     self.language_ui(ui, &pal, (body_h - 190.0).max(120.0));
@@ -3960,9 +3979,11 @@ impl App {
                                     );
                                     let mut toggle = None;
                                     let mut make_default = None;
-                                    let online = self.net.online();
+                                    let here: Vec<bool> = self.browsers.iter().map(|b| b.here).collect();
+                                    let offline = offline_note(&here).filter(|_| !self.net.online());
+                                    offline_line(ui, &pal, offline.as_deref());
                                     for b in &self.browsers {
-                                        let note = note_of(&b.note, b.here, online);
+                                        let note = note_of(&b.note, offline.is_some() && !b.here && here.contains(&true));
                                         let on = self.chosen_browsers.contains(&b.id);
                                         // (steady: the "Default browser" lines come and go with what is chosen)
                                         steady(ui, &b.id, |ui| {
@@ -4010,26 +4031,30 @@ impl App {
                                     ui.add_space(8.0);
                                     if self.chosen_browsers.is_empty() {
                                         ui.label(RichText::new("No browser selected. You can get one from Agora later.").color(pal.amber));
-                                    } else {
-                                        ui.label(
-                                            RichText::new(
-                                                "Browsers that aren't included with the installer are downloaded during \
-                                                    installation, which needs an internet connection. If one can't be downloaded, you \
-                                                    can get it from Agora later.",
-                                            )
-                                            .color(pal.dim),
+                                    } else if offline.is_none() && here.contains(&false) {
+                                        let which = if here.contains(&true) {
+                                            "Browsers that aren't included with the installer"
+                                        } else {
+                                            "Browsers"
+                                        };
+                                        let said = format!(
+                                            "{which} are downloaded during installation. If one can't be downloaded, you can get it from \
+                                             Agora later."
                                         );
+                                        ui.add(egui::Label::new(RichText::new(said).color(pal.dim)).wrap());
                                     }
                                 }
                                 Page::Extras => {
                                     heading(ui, &pal, &self.extras_title.clone(), &self.extras_intro.clone());
                                     let mut toggle = None;
                                     let mut group = "";
-                                    let online = self.net.online();
                                     // (its own copy: a click on the page changes the choices)
                                     let offered: Vec<Extra> = self.offered().into_iter().cloned().collect();
+                                    let here: Vec<bool> = offered.iter().map(|e| e.here).collect();
+                                    let offline = offline_note(&here).filter(|_| !self.net.online());
+                                    offline_line(ui, &pal, offline.as_deref());
                                     for e in &offered {
-                                        let note = note_of(&e.note, e.here, online);
+                                        let note = note_of(&e.note, offline.is_some() && !e.here && here.contains(&true));
                                         if e.group != group {
                                             group = &e.group;
                                             if !group.is_empty() {
@@ -4065,9 +4090,8 @@ impl App {
                                     heading(
                             ui,
                             &pal,
-                            "Ready to install",
-                            "Check your choices. The disk is prepared and the system is copied while you do. You can't change the rows \
-                             marked “set” anymore.",
+                            "Summary",
+                            "Check your choices. Installation has already started, so you can't change the rows marked “Locked”.",
                         );
                                     if self.on_battery {
                                         note_panel(ui, &pal, BATTERY_NOTE);
@@ -4077,16 +4101,16 @@ impl App {
                                     let used = self.disks_used();
                                     let how = match self.way {
                                         Way::Erase => "erased",
-                                        Way::Beside => "alongside Windows, below",
-                                        Way::Manual => "partitions chosen below",
+                                        Way::Beside => "alongside Windows",
+                                        Way::Manual => "partitions you chose",
                                     };
                                     let disks: Vec<String> =
-                                        used.iter().map(|d| format!("{} ({}): {}", disk_name(d), how, describe_disk(d))).collect();
+                                        used.iter().map(|d| format!("{}, {how}", disk_among(d, &self.disks))).collect();
                                     let open = self.left_open();
                                     let encryption = match (self.encrypt, &open[..]) {
-                                        (false, _) => "off".to_string(),
-                                        (true, []) => "on".to_string(),
-                                        (true, _) => format!("on; {}", kept_open(&open)),
+                                        (false, _) => "Off".to_string(),
+                                        (true, []) => "On".to_string(),
+                                        (true, _) => format!("On. {}", kept_open(&open)),
                                     };
                                     let graphics = self.graphics.lock().map(|g| g.clone()).unwrap_or_default();
                                     let rows = [
@@ -4113,7 +4137,7 @@ impl App {
                                             if self.browsers.is_empty() {
                                                 String::new()
                                             } else if self.chosen_browsers.is_empty() {
-                                                "none".to_string()
+                                                "None".to_string()
                                             } else {
                                                 self.chosen_browsers
                                                     .iter()
@@ -4132,13 +4156,13 @@ impl App {
                                     let extras: Vec<&str> = self.offered_chosen().iter().map(|e| e.name.as_str()).collect();
                                     let extras_row = match extras[..] {
                                         [] if self.offered().is_empty() => String::new(),
-                                        [] => "none".to_string(),
+                                        [] => "None".to_string(),
                                         _ => extras.join(", "),
                                     };
                                     let extras_title = self.extras_title.clone();
                                     let rows: Vec<(&str, String)> =
                                         rows.into_iter().chain(std::iter::once((extras_title.as_str(), extras_row))).collect();
-                                    // (a long value wraps: beside it are its name and "set")
+                                    // (a long value wraps: beside it are its name and "Locked")
                                     let widest = (ui.available_width() - 210.0).max(120.0);
                                     egui::Grid::new("summary").num_columns(3).max_col_width(widest).spacing(vec2(24.0, 8.0)).show(
                                         ui,
@@ -4147,7 +4171,7 @@ impl App {
                                                 ui.label(RichText::new(k).color(pal.dim));
                                                 ui.label(v);
                                                 if SET_ROWS.contains(&k) {
-                                                    ui.label(RichText::new("set").color(pal.dim));
+                                                    ui.label(RichText::new("Locked").color(pal.dim));
                                                 }
                                                 ui.end_row();
                                             }
@@ -4306,6 +4330,7 @@ impl App {
                                 }
                             }
                             let missing_now = missing.is_some();
+                            ui.add_space(BESIDE_BACK - ui.spacing().item_spacing.x);
                             // (in a narrow window its end is cut off, not its beginning)
                             let beside =
                                 |ui: &mut egui::Ui, text: String| ui.add(egui::Label::new(RichText::new(text).color(pal.dim)).truncate());
@@ -4320,7 +4345,7 @@ impl App {
                             if self.started && !missing_now {
                                 let (n, total, text) = self.step.clone();
                                 let line = if self.ready {
-                                    "The system is copied. Click Install to finish".to_string()
+                                    "Ready. Click Install to finish.".to_string()
                                 } else if total > 0 {
                                     format!("{text} ({n} of {total})")
                                 } else {
@@ -4473,11 +4498,11 @@ fn install_running() -> Option<Option<u32>> {
 
 /// An install program still runs while no installer window is open (YGG-299): the window that started it was killed, and the
 /// program goes on until it has finished or stopped and unmounted the disk. A second install on the same disk meanwhile would
-/// write over it, so this window says so instead of starting; Look again (`look`) says when it has ended.
+/// write over it, so this window says so instead of starting; Refresh (`look`) says when it has ended.
 struct StillInstalling {
     pid: Option<u32>,
     look: fn() -> Option<Option<u32>>,
-    /// Look again found it ended.
+    /// Refresh found it ended.
     ended: bool,
     keyboard: Keyboard,
 }
@@ -4491,18 +4516,16 @@ impl StillInstalling {
             "It isn't running anymore. Close this window and open the installer again.".to_string()
         } else {
             format!(
-                "An installation from an earlier installer window is still working on the disk{which}. It keeps running without its \
-                 window and ends on its own, once it has finished or stopped and unmounted the disk. Wait for it to end, then open the \
-                 installer again. Restarting your computer stops it and leaves the disk half-written."
+                "Its window was closed, but it's still working on the disk{which}. Wait until it's finished, then open the installer \
+                 again. If you restart your computer now, the disk is left half-written."
             )
         };
         ui.add(egui::Label::new(RichText::new(text).color(pal.text)).wrap());
         ui.add_space(16.0);
         ui.horizontal(|ui| {
             if !self.ended {
-                let again = ui.add(
-                    egui::Button::new(RichText::new("Look again").color(pal.on_accent())).fill(pal.accent).min_size(vec2(110.0, 34.0)),
-                );
+                let again =
+                    ui.add(egui::Button::new(RichText::new("Refresh").color(pal.on_accent())).fill(pal.accent).min_size(vec2(110.0, 34.0)));
                 self.keyboard.take(Stop::First, &again);
                 if again.clicked() {
                     match (self.look)() {
@@ -4612,15 +4635,30 @@ mod tests {
             window_says(app).iter().any(|t| t == what)
         };
         assert!(!app.net.online());
-        assert!(
-            says(&mut app, Page::Browsers, "Fast") && says(&mut app, Page::Browsers, "Free. Needs an internet connection. You're offline.")
+        assert!(says(&mut app, Page::Browsers, "Fast") && says(&mut app, Page::Browsers, "Free. Needs internet"));
+        assert!(says(&mut app, Page::Extras, "On it") && says(&mut app, Page::Extras, "Not on it. Needs internet"));
+        // what to do about it is said once, above them
+        let some = offline_note(&[true, false]).unwrap();
+        assert_eq!(
+            some,
+            "You're offline. Connect to the internet to install the ones marked “Needs internet” now, or get them from Agora later."
         );
+        for page in [Page::Browsers, Page::Extras] {
+            app.page = page;
+            let said = window_says(&mut app);
+            assert_eq!(said.iter().filter(|t| t.contains("offline")).collect::<Vec<_>>(), [&some], "{page:?}");
+        }
+        // with none of them on the medium no row needs the mark
+        app.browsers.iter_mut().for_each(|b| b.here = false);
+        app.page = Page::Browsers;
+        let said = window_says(&mut app);
         assert!(
-            says(&mut app, Page::Extras, "On it")
-                && says(&mut app, Page::Extras, "Not on it. Needs an internet connection. You're offline.")
+            said.contains(&"You're offline. Connect to the internet to install these now, or get them from Agora later.".into()),
+            "{said:?}"
         );
-        assert_eq!(note_of("Free.", false, true), "Free.", "online nothing is added");
-        assert_eq!(note_of("", false, false), "Needs an internet connection. You're offline.");
+        assert!(!said.iter().any(|t| t.contains(NEEDS_INTERNET)), "{said:?}");
+        assert_eq!(offline_note(&[true, true]), None, "all of them are on it");
+        assert_eq!((note_of("Free.", false), note_of("", true)), ("Free.".into(), "Needs internet".into()));
     }
 
     #[test]
@@ -5191,7 +5229,7 @@ mod tests {
         assert!(!app.confirm_erase, "a refused check does not ask the question");
         assert_eq!(app.disk_problem.as_deref(), Some("the system image on this USB stick is damaged: write the ISO to the stick again"));
         let said = window_says(&mut app);
-        assert!(said.iter().any(|t| t.starts_with("Can't start installing: the system image on this USB stick is damaged")), "{said:?}");
+        assert!(said.iter().any(|t| t.starts_with("Couldn't start installing. The system image on this USB stick is damaged")), "{said:?}");
         // what it was given: the first part, as the Disk page's confirmation sends it
         let sent: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(dir.join("disk.in")).unwrap()).unwrap();
         assert_eq!(sent["stage"], "disk");
@@ -5282,7 +5320,7 @@ mod tests {
     }
 
     /// The Summary is only reached once the Disk page was confirmed (YGG-271), and `--demo summary` shows that state: the rows the
-    /// disk part was started from say "set", the account's and the later ones do not, no box has to be ticked (the erase question
+    /// disk part was started from say "Locked", the account's and the later ones do not, no box has to be ticked (the erase question
     /// was the confirmation), and the page no longer says that nothing has been changed.
     #[test]
     fn the_summary_marks_the_rows_the_disk_step_fixed() {
@@ -5293,17 +5331,20 @@ mod tests {
             assert!(app.missing(Page::Summary).is_none(), "{demo}: nothing to tick");
             assert!(app.prev_page(Page::Summary).is_some_and(|p| p > Page::Disk), "{demo}: Back stays after the Disk page");
             let said = window_says(&mut app);
-            assert!(said.iter().any(|t| t.contains("You can't change the rows marked “set” anymore")), "{demo}: {said:?}");
+            assert!(
+                said.iter().any(|t| t.contains("Installation has already started, so you can't change the rows marked “Locked”")),
+                "{demo}: {said:?}"
+            );
             assert!(!said.iter().any(|t| t.contains("Nothing has been changed yet") || t.contains("I understand")), "{demo}: {said:?}");
-            // each row is its name, its value and, for the fixed ones, "set"
+            // each row is its name, its value and, for the fixed ones, "Locked"
             let after = |name: &str| {
                 said.iter().position(|t| t == name).map(|i| said[i + 2].clone()).unwrap_or_else(|| panic!("{demo}: {name} in {said:?}"))
             };
             for fixed in ["Language", "Keyboard", "Time zone", "Disk", "Encryption"] {
-                assert_eq!(after(fixed), "set", "{demo}: {fixed}");
+                assert_eq!(after(fixed), "Locked", "{demo}: {fixed}");
             }
             for open in ["Account", "Computer name"] {
-                assert_ne!(after(open), "set", "{demo}: {open}");
+                assert_ne!(after(open), "Locked", "{demo}: {open}");
             }
         }
     }
@@ -5330,7 +5371,7 @@ mod tests {
         put("plugged-in", "BAT0", &[("type", "Battery"), ("status", "Charging")]);
         put("mouse", "hidpp_battery_0", &[("type", "Battery"), ("scope", "Device"), ("status", "Discharging")]);
         std::fs::create_dir_all(root.join("desktop")).unwrap();
-        for (page, button) in [("summary", "Install"), ("disk-erase", "Erase and start copying")] {
+        for (page, button) in [("summary", "Install"), ("disk-erase", "Erase and install")] {
             put("laptop", "AC", &[("type", "Mains"), ("online", "0")]);
             // the page as an install shows it: the sample one, the computer read from the folder
             let shown_on = |computer: &str| {
@@ -5398,7 +5439,7 @@ mod tests {
                     let named = |n: &egui::accesskit::Node| n.value().or(n.label()).is_some_and(|t| t.starts_with(text));
                     tree.nodes.iter().filter(|(_, n)| named(n)).find_map(|(_, n)| n.bounds()).unwrap_or_else(|| panic!("{text}"))
                 };
-                let (title, last) = (bounds("Install alongside Windows on"), bounds("Install and start copying"));
+                let (title, last) = (bounds("Install alongside Windows on "), bounds("Install alongside Windows"));
                 let place =
                     egui::Rect::from_min_max(egui::pos2(title.x0 as f32, title.y0 as f32), egui::pos2(last.x1 as f32, last.y1 as f32));
                 let focus = tree.nodes.iter().find(|(id, _)| *id == tree.focus).and_then(|(_, n)| n.label().map(str::to_string));
@@ -5509,13 +5550,13 @@ mod tests {
         let mut before = 0.0;
         for (line, at, says) in [
             ("STEP 7 10 900 Creating the startup image", 0.65, ""),
-            ("INFO the images are made", 0.65, "the images are made"),
-            ("PROGRESS 8 0.0000", 0.65, "the images are made"),
+            ("INFO the images are made", 0.65, "The images are made"),
+            ("PROGRESS 8 0.0000", 0.65, "The images are made"),
             ("STEP 8 10 1000 Setting up your account and apps", 0.70, "Setting up your account and apps (8 of 10)"),
-            ("PROGRESS 8 5.0000 setting up browsers", 0.705, "setting up browsers"),
-            ("INFO installing firefox (from the internet)", 0.705, "installing firefox (from the internet)"),
-            ("PROGRESS 8 40.0000 downloading firefox, still working (1 min 20 s)", 0.74, "downloading firefox, still working (1 min 20 s)"),
-            ("PROGRESS 8 99.9000 installing firefox (1 of 1)", 0.7999, "installing firefox (1 of 1)"),
+            ("PROGRESS 8 5.0000 setting up browsers", 0.705, "Setting up browsers"),
+            ("INFO downloading and installing firefox", 0.705, "Downloading and installing firefox"),
+            ("PROGRESS 8 40.0000 downloading firefox, still working (1 min 20 s)", 0.74, "Downloading firefox, still working (1 min 20 s)"),
+            ("PROGRESS 8 99.9000 installing firefox (1 of 1)", 0.7999, "Installing firefox (1 of 1)"),
             ("STEP 9 10 90000 Installing the boot menu", 0.85, "Installing the boot menu (9 of 10)"),
         ] {
             tx.send(parse_report(line).unwrap()).unwrap();
@@ -5533,7 +5574,7 @@ mod tests {
         }
         app.poll();
         let said = page_says(&mut app, App::installing_page);
-        assert!(said.iter().any(|(_, t)| t == "The installation stopped"), "{said:?}");
+        assert!(said.iter().any(|(_, t)| t == "The disk is full."), "{said:?}");
         assert!(!said.iter().any(|(_, t)| t.contains("still working")), "{said:?}");
         assert_eq!(bar(0, 0, (0, 0.0)), 0.0, "before the first step");
     }
@@ -5677,12 +5718,7 @@ mod tests {
                 assert_eq!(app.missing(Page::Disk), None);
             } else {
                 assert!(!app.mode_chosen, "{path}: nothing chosen for the person");
-                let how = if app.windows_on_disk() {
-                    "Choose how to install: alongside Windows, erase the disk, or choose partitions"
-                } else {
-                    "Choose how to install: erase the disk, or choose partitions"
-                };
-                assert_eq!(app.missing(Page::Disk).as_deref(), Some(how), "{path}");
+                assert_eq!(app.missing(Page::Disk).as_deref(), Some("Choose how to install"), "{path}");
                 app.choose_way(Way::Erase);
                 assert!(app.mode_chosen && app.way == Way::Erase);
                 assert_eq!(app.missing(Page::Disk), None, "{path}: erasing it, chosen");
@@ -5882,8 +5918,7 @@ mod tests {
         app.demo("disk-beside-shrink");
         app.min_bytes = 30 * GIB;
         let line = format!(
-            "Windows' C: drive shrinks from 925 GB to 600 GB, {} uses the 325 GB this frees up, and Windows checks its disk the next \
-             time it starts",
+            "The Windows C: drive goes from 925 GB to 600 GB, and {} gets 325 GB. Windows will check its disk the next time it starts",
             app.os
         );
         assert_eq!(app.missing(Page::Disk), None);
@@ -5910,13 +5945,13 @@ mod tests {
         assert_eq!(slider.description(), Some(line.as_str()));
         let beside = nodes.iter().find(|(_, n)| n.label() == Some("Install alongside Windows")).unwrap();
         assert_eq!(beside.1.description(), Some(line.as_str()));
-        assert!(window_says(&mut app).iter().any(|t| t.starts_with(&format!("{line}. Its boot menu goes on Windows' EFI partition"))));
+        assert!(window_says(&mut app).iter().any(|t| t.starts_with(&format!("{line}. Each time your computer starts, "))));
         // the question before the disk work
         app.confirm_erase = true;
         let said = question_says(&mut app);
         assert!(said.iter().any(|t| t == "Shrink Windows and install alongside it on Sample NVMe 1TB (932 GB)?"), "{said:?}");
-        assert!(said.iter().any(|t| t.starts_with(&format!("{line}. Windows' partition is checked again and shrunk now"))), "{said:?}");
-        assert!(said.iter().any(|t| t == "Shrink Windows and start copying"), "{said:?}");
+        assert!(said.iter().any(|t| t.starts_with(&format!("{line}. The Windows partition is checked again first"))), "{said:?}");
+        assert!(said.iter().any(|t| t == "Shrink Windows and install"), "{said:?}");
         // the Summary, first among the changes to the disk
         let mut app = App::new();
         app.demo("summary-beside-shrink");
@@ -5929,7 +5964,7 @@ mod tests {
         assert!(window_says(&mut app).iter().any(|t| t.starts_with("Windows will check its disk the next time it starts")));
         // a smaller room chosen: Windows keeps more
         app.shrink_to = Some(100 * GIB);
-        assert!(app.disk_changes()[0].1[0].starts_with("Windows' C: drive shrinks from 925 GB to 825 GB"), "{:?}", app.disk_changes());
+        assert!(app.disk_changes()[0].1[0].starts_with("The Windows C: drive goes from 925 GB to 825 GB"), "{:?}", app.disk_changes());
     }
 
     /// YGG-309: the shrink is offered for an unencrypted Windows without enough free space only once root read its C:
@@ -5960,7 +5995,7 @@ mod tests {
         app.probe_failed = Some(("/dev/nvme0n1".into(), "administrator permission wasn't given".into()));
         assert_eq!(app.probe_wanted(), None);
         let Some(partitions::Beside::TooSmall { refused: Some(why), .. }) = app.beside() else { panic!() };
-        assert_eq!(why, "Couldn't check Windows' C: drive (administrator permission wasn't given)");
+        assert_eq!(why, "Couldn't check the Windows C: drive (administrator permission wasn't given)");
         // BitLocker: nothing root could read, the steps in Windows only
         let mut app = App::new();
         app.demo("disk-bitlocker");
@@ -5985,21 +6020,18 @@ mod tests {
             beside.1.description(),
             Some(
                 format!(
-                    "Needs 30 GB of free space in one piece. The largest on this disk is 5.0 GB. Can't shrink Windows' C: drive \
+                    "Needs 30 GB of free space in one piece. The largest on this disk is 5.0 GB. Can't shrink the Windows C: drive \
                          right now: {reason}"
                 )
                 .as_str()
             )
         );
-        let panel = partitions::refused_hint(&format!("Can't shrink Windows' C: drive right now: {reason}"), 30 * GIB, 5 * GIB);
+        let panel = partitions::refused_hint(&format!("Can't shrink the Windows C: drive right now: {reason}"), 30 * GIB, 5 * GIB);
         let said = page_says(&mut app, App::disk_page);
         assert!(said.iter().any(|(_, t)| *t == panel), "{said:?}");
         assert_eq!(panel.matches("turn off Fast Startup").count(), 1, "{panel}");
         assert!(!said.iter().any(|(r, _)| *r == Role::Slider));
-        assert_eq!(
-            app.missing(Page::Disk).as_deref(),
-            Some("Installing alongside Windows needs 30 GB of free space. Make room in Windows first")
-        );
+        assert_eq!(app.missing(Page::Disk).as_deref(), Some("Not enough free space"));
         assert_eq!(app.plan()["mode"], "none");
     }
 
@@ -6010,7 +6042,7 @@ mod tests {
         let says = |app: &mut App, words: &str| page_says(app, App::disk_page).iter().any(|(_, t)| t.contains(words));
         let mut app = App::new();
         app.demo("disk-manual-shrink");
-        let line = "Windows' C: drive shrinks from 925 GB to 600 GB, and Windows checks its disk the next time it starts";
+        let line = "The Windows C: drive goes from 925 GB to 600 GB. Windows will check its disk the next time it starts";
         assert!(says(&mut app, line));
         let d = app.chosen_disk().unwrap().clone();
         let c = d.parts[2].clone();
@@ -6026,7 +6058,7 @@ mod tests {
         let asked = window_says(&mut app);
         assert!(
             asked.contains(&format!("•  {line}"))
-                && asked.iter().any(|t| t.starts_with("Windows' partition is checked again and shrunk first")),
+                && asked.iter().any(|t| t.starts_with("The Windows partition is checked again and shrunk first")),
             "{asked:?}"
         );
         assert!(page_says(&mut app, App::done_page).iter().any(|(_, t)| t.starts_with("Windows will check its disk")));
@@ -6040,11 +6072,11 @@ mod tests {
         assert!(!says(&mut app, "Shrink Windows"));
         app.probe_failed = Some(("/dev/nvme0n1".into(), "administrator permission wasn't given".into()));
         assert_eq!(app.probe_wanted(), None);
-        assert!(says(&mut app, "Couldn't check Windows' C: drive, so it can't be shrunk (administrator permission wasn't given)"));
+        assert!(says(&mut app, "Couldn't check the Windows C: drive, so it can't be shrunk (administrator permission wasn't given)"));
         let hibernated = install_system::ntfs::Refusal::Hibernated.words();
         let mut ntfs = install_system::ntfs::Ntfs { used: 100 << 30, min: 0, windows: true, refused: Some(hibernated.clone()) };
         app.disks[0].parts[2].ntfs = Some(ntfs.clone());
-        assert!(says(&mut app, &format!("Can't shrink Windows' C: drive right now: {hibernated}")) && !says(&mut app, "Shrink Windows"));
+        assert!(says(&mut app, &format!("Can't shrink the Windows C: drive right now: {hibernated}")) && !says(&mut app, "Shrink Windows"));
         ntfs.refused = None;
         app.disks[0].parts[2].ntfs = Some(ntfs);
         assert!(says(&mut app, "Shrink Windows"));
@@ -6246,13 +6278,13 @@ mod tests {
         app.disks = vec![d.clone()];
         app.choose_disk("/dev/sda");
         app.choose_way(Way::Beside);
-        let Some(partitions::Beside::Fits { size, after, .. }) = app.beside() else { panic!("{:?}", app.beside()) };
-        assert_eq!((size, after), (400 * GIB, false));
+        let Some(partitions::Beside::Fits { size, .. }) = app.beside() else { panic!("{:?}", app.beside()) };
+        assert_eq!(size, 400 * GIB);
         assert_eq!(app.plan()["create"][0]["start"], serde_json::json!(317 * MIB));
         assert_eq!(app.missing(Page::Disk), None);
         assert_eq!(
             app.disk_changes()[0].1[0],
-            format!("{} uses the 400 GB of free space before Windows. Windows and its files are kept", app.os)
+            format!("{} will use the 400 GB of free space. Windows and your files stay as they are", app.os)
         );
     }
 
@@ -6288,20 +6320,18 @@ mod tests {
         assert_eq!(install_system::install::manual_fits(&read, &[as_root_reads(&d)], Loader::SystemdBoot).unwrap(), None);
         let said = window_says(&mut app);
         assert!(
-            said.iter().any(|t| t.ends_with(&format!(
-                "A 1 GB boot partition is created for {}'s startup files, and its boot loader goes on Windows' EFI partition \
-                 (/dev/nvme0n1p1), next to Windows' own. To choose Windows, hold the space bar while your computer starts.",
-                app.os
-            ))),
+            said.iter()
+                .any(|t| t
+                    .ends_with("A 1 GB boot partition is created, too. To choose Windows, hold the space bar while your computer starts.")),
             "{said:?}"
         );
-        assert!(!said.iter().any(|t| t.contains("each time your computer starts")), "{said:?}");
+        assert!(!said.iter().any(|t| t.contains("Each time your computer starts, you can")), "{said:?}");
         // the question before the disk work: two partitions, and Windows' EFI partition only at the Install click
         app.confirm_erase = true;
         let said = question_says(&mut app);
         assert!(
             said.iter().any(|t| t.contains(&format!(
-                "A 1 GB boot partition and the new partition are created now, and {} is copied to them while you answer the remaining questions. Its boot loader goes on Windows' EFI partition, next to Windows' own, when you click Install. If you close the installer after this, the new partitions won't be finished, and Windows stays as it is.",
+                "A 1 GB boot partition and the new partition are created right away, and {} is copied to them while you answer the remaining questions. The boot loader goes on the EFI partition that Windows uses, next to Windows' own, when you click Install. If you close the installer after this, the new partitions won't be finished, and Windows stays as it is.",
                 app.os
             ))),
             "{said:?}"
@@ -6314,34 +6344,32 @@ mod tests {
     fn beside_windows_the_page_the_question_and_the_summary_say_what_happens() {
         let mut app = App::new();
         app.demo("disk-beside");
-        let line = format!("{} uses the 530 GB of free space after Windows. Windows and its files are kept", app.os);
+        let line = format!("{} will use the 530 GB of free space. Windows and your files stay as they are", app.os);
         let said = window_says(&mut app);
-        assert!(said.iter().any(|t| t.starts_with(&line) && t.contains("Windows' EFI partition (/dev/nvme0n1p1)")), "{said:?}");
+        assert!(
+            said.iter().any(|t| *t == format!("{line}. Each time your computer starts, you can choose {} or Windows.", app.os)),
+            "{said:?}"
+        );
         assert!(!said.iter().any(|t| t.contains("Shrink Volume")), "room enough: no hint");
         // the question before the disk work
         app.confirm_erase = true;
         let said = question_says(&mut app);
-        assert!(said.iter().any(|t| t == "Install alongside Windows on Sample NVMe 1TB (932 GB) and start copying?"), "{said:?}");
+        assert!(said.iter().any(|t| t == "Install alongside Windows on Sample NVMe 1TB (932 GB)?"), "{said:?}");
         assert!(said.iter().any(|t| t.starts_with(&line)), "{said:?}");
-        assert!(said.iter().any(|t| t == "Install and start copying"), "{said:?}");
+        assert!(said.iter().any(|t| t == "Install alongside Windows"), "{said:?}");
         assert!(!said.iter().any(|t| t.contains("erased") || t.contains("Erase")), "nothing is erased: {said:?}");
         // the Summary
         let mut app = App::new();
         app.demo("summary-beside");
         let said = window_says(&mut app);
-        assert!(
-            said.iter().any(|t| t
-                == "Sample NVMe 1TB, 932 GB (alongside Windows, below): /dev/nvme0n1 · NVMe · Windows (NTFS 400 \
-                                          GB), Recovery, EFI"),
-            "{said:?}"
-        );
+        assert!(said.iter().any(|t| t == "Sample NVMe 1TB, 932 GB, alongside Windows"), "{said:?}");
         let bullets: Vec<&String> = said.iter().filter(|t| t.starts_with("•")).collect();
         assert_eq!(
             bullets,
             [
                 &format!("•  {line}"),
                 &"•  /dev/nvme0n1p1 as /boot/efi, kept as it is".to_string(),
-                &"•  new 530 GB partition as /, formatted as btrfs".to_string()
+                &"•  New 530 GB partition as /, formatted as btrfs".to_string()
             ],
             "{said:?}"
         );
@@ -6363,10 +6391,7 @@ mod tests {
             let shown = page_says(&mut app, App::disk_page).iter().any(|(_, t)| *t == hint);
             assert_eq!(shown, full, "{page}");
             if page == "disk-beside-full" {
-                assert_eq!(
-                    app.missing(Page::Disk).as_deref(),
-                    Some("Installing alongside Windows needs 30 GB of free space. Make room in Windows first")
-                );
+                assert_eq!(app.missing(Page::Disk).as_deref(), Some("Not enough free space"));
                 assert_eq!(app.plan()["mode"], "none", "never a plan that erases");
                 let said = page_says(&mut app, App::disk_page);
                 assert!(said.iter().any(|(r, t)| *r == Role::RadioButton && t == "Install alongside Windows"), "still offered");
@@ -6382,10 +6407,10 @@ mod tests {
         }
         assert_eq!(
             partitions::make_room_hint(30 * GIB, 5 * GIB),
-            "Make room in Windows first. The largest free space on this disk is 5.0 GB, and installing alongside Windows needs 30 GB in \
-             one piece. In Windows, turn off Fast Startup (Control Panel > Power Options > Choose what the power buttons do) and \
-             hibernation (powercfg /h off, as an administrator), so Windows closes its disk completely. Then open Disk Management, \
-             right-click C:, choose Shrink Volume, and enter at least 30800 MB. Then start from this USB stick again."
+            "You need 30 GB of free space in one piece, and the largest on this disk is 5.0 GB. To make room, start \
+             Windows and turn off Fast Startup (Control Panel > Power Options > Choose what the power buttons do) and hibernation \
+             (powercfg /h off, as an administrator). Then open Disk Management, right-click C:, choose Shrink Volume, and enter at \
+             least 30800 MB. Then start from this USB stick again."
         );
     }
 
@@ -6432,7 +6457,8 @@ mod tests {
         };
         let dialogs: Vec<_> = tree.nodes.iter().filter(|(_, n)| n.role() == Role::Dialog).collect();
         assert_eq!(dialogs.len(), 1, "one dialog");
-        assert_eq!(dialogs[0].1.label(), Some("Erase Sample NVMe 1TB (932 GB) and start copying?"), "named after its question");
+        let question = format!("Erase Sample NVMe 1TB (932 GB) and install {}?", os_name());
+        assert_eq!(dialogs[0].1.label(), Some(question.as_str()), "named after its question");
         let says: Vec<String> = tree.nodes.iter().filter_map(|(_, n)| n.value().or(n.label()).map(str::to_string)).collect();
         assert!(says.iter().any(|t| t == "/dev/nvme0n1 · NVMe · Windows (NTFS 400 GB), Recovery, EFI"), "{says:?}");
         let tab =
@@ -6442,7 +6468,7 @@ mod tests {
         assert_eq!(label(&tree.nodes, tree.focus).as_deref(), Some("Cancel"), "the first Tab");
         frame(&mut app, vec![tab]);
         let tree = frame(&mut app, vec![]);
-        assert_eq!(label(&tree.nodes, tree.focus).as_deref(), Some("Erase and start copying"), "the second");
+        assert_eq!(label(&tree.nodes, tree.focus).as_deref(), Some("Erase and install"), "the second");
         assert!(app.confirm_erase && !app.started, "nothing was pressed");
     }
 
@@ -6500,7 +6526,7 @@ mod tests {
     }
 
     /// No disk found (YGG-275): the page names the AHCI switch and the step Windows needs before it, and the way out of Safe
-    /// Mode again; "Look again" stays. Not when the list could not be read at all (another fault), and not with a disk listed.
+    /// Mode again; "Refresh" stays. Not when the list could not be read at all (another fault), and not with a disk listed.
     #[test]
     fn no_disk_found_names_the_ahci_switch_and_what_windows_needs_first() {
         let note = |said: &[(egui::accesskit::Role, String)]| said.iter().any(|(_, t)| t == NO_DISK_NOTE);
@@ -6510,7 +6536,7 @@ mod tests {
         let said = page_says(&mut app, App::disk_page);
         assert!(said.iter().any(|(_, t)| t == "No disks found"), "{said:?}");
         assert!(note(&said), "{said:?}");
-        assert!(said.iter().any(|(role, t)| *role == egui::accesskit::Role::Button && t == "Look again"), "{said:?}");
+        assert!(said.iter().any(|(role, t)| *role == egui::accesskit::Role::Button && t == "Refresh"), "{said:?}");
         let (set, switch, unset) = (
             NO_DISK_NOTE.find("bcdedit /set {current} safeboot minimal").expect("the step before"),
             NO_DISK_NOTE.find("switch to AHCI").expect("the switch"),
@@ -6610,17 +6636,24 @@ mod tests {
     #[test]
     fn the_sample_install_pages_are_what_a_real_install_shows() {
         let step = |n: usize| format!("STEP {n} 10 0 {}", install_system::install::STEPS[n - 1]);
-        let no_space = "couldn't copy the system: Write on output file failed because No space left on device";
+        let no_space = "couldn't copy the system: there isn't enough free space on the disk. unsquashfs said: Write on output file \
+                        failed because No space left on device";
+        let installed = format!("{} is installed", os_name());
         for (page, lines, says, footer) in [
             ("summary-started", vec![step(5), "INFO copied 40%".into()], "Copying the system (5 of 10)", "Install"),
             (
                 "installing",
-                vec![step(7), "READY".into(), step(8), "INFO installing vivaldi (from the internet)".into()],
+                vec![step(7), "READY".into(), step(8), "INFO downloading and installing vivaldi".into()],
                 "Setting up your account and apps (8 of 10)",
                 "",
             ),
-            ("done", vec![step(10), "DONE 81234".into()], "All done", "Restart now"),
-            ("failed", vec![step(5), "INFO copied 40%".into(), format!("ERROR {no_space}")], no_space, "Back"),
+            ("done", vec![step(10), "DONE 81234".into()], installed.as_str(), "Restart now"),
+            (
+                "failed",
+                vec![step(5), "INFO copied 40%".into(), format!("ERROR {no_space}")],
+                "Couldn't copy the system: there isn't enough free space on the disk.",
+                "Back",
+            ),
         ] {
             let mut demo = App::new();
             demo.demo(page);
@@ -6706,7 +6739,7 @@ mod tests {
             .map(|(_, n)| (n.label().map(str::to_string), n.toggled(), n.is_disabled(), n.description().map(str::to_string)))
             .collect();
         let erase = format!("{} uses the whole disk. Everything on it is erased", app.os);
-        let beside = format!("{} uses the 530 GB of free space after Windows. Windows and its files are kept", app.os);
+        let beside = format!("{} will use the 530 GB of free space. Windows and your files stay as they are", app.os);
         assert_eq!(
             radios,
             [
@@ -6743,7 +6776,7 @@ mod tests {
         let mut app = App::new();
         app.demo("disk");
         let why = |app: &App| next_waits_for(app.missing(Page::Disk).as_deref(), None, false);
-        assert_eq!(why(&app).as_deref(), Some("Choose how to install: alongside Windows, erase the disk, or choose partitions"));
+        assert_eq!(why(&app).as_deref(), Some("Choose how to install"));
         app.choose_way(Way::Erase);
         assert_eq!(why(&app), None, "the demo's disk page is complete once a way is chosen");
         assert_eq!(next_waits_for(None, Some("Checking the network…"), false).as_deref(), Some("Checking the network…"));
@@ -6920,10 +6953,9 @@ mod tests {
         let small = said("disk", 30);
         assert!(small.iter().any(|t| t == "Sample SSD 512GB, 29.8 GB"), "{small:?}");
         assert!(small.iter().any(|t| t.ends_with(". Too small. At least 30 GB is needed")), "{small:?}");
-        let line = describe_disk(&demo_disks()[0]);
-        assert!(said("disk", 30).contains(&line));
+        assert!(said("disk", 30).contains(&describe_disk(&demo_disks()[0])));
         let summary = said("summary", 30);
-        assert!(summary.contains(&format!("Sample NVMe 1TB, 932 GB (partitions chosen below): {line}")), "{summary:?}");
+        assert!(summary.contains(&"Sample NVMe 1TB, 932 GB, partitions you chose".to_string()), "{summary:?}");
     }
 
     /// The Appearance page's two lists of fonts are two groups to screen readers (YGG-305), each with one card checked.
@@ -7257,7 +7289,7 @@ mod tests {
             ("disk-two", Some(true)),
             ("summary-two", Some(true)),
             ("disk-manual-full", Some(true)),
-            ("disk-beside-full", Some(true)),
+            ("disk-beside-full", Some(false)),
             ("disk-beside-shrink", Some(true)),
             ("disk-beside-refused", Some(true)),
             ("disk-bitlocker", Some(true)),
@@ -7311,9 +7343,9 @@ mod tests {
             (Way::Erase, 3, "The disk was already erased. What was on it is gone"),
             (Way::Erase, 7, "The disk was already erased"),
             (Way::Beside, 1, "Nothing on the disk was changed"),
-            (Way::Manual, 2, "The disk may already have been changed (the changes on the Summary page"),
-            (Way::Beside, 3, "The disk was already changed (the changes on the Summary page"),
-            (Way::Manual, 5, "The disk was already changed (the changes on the Summary page"),
+            (Way::Manual, 2, "The disk may already have been changed, and the new system isn't complete"),
+            (Way::Beside, 3, "The disk was already changed, and the new system isn't complete"),
+            (Way::Manual, 5, "The disk was already changed, and the new system isn't complete"),
         ] {
             app.way = way;
             app.step = (step, 10, "A step".into());
@@ -7323,6 +7355,67 @@ mod tests {
                 assert!(!said.iter().any(|(_, t)| t.contains("Nothing on the disk was changed")), "{said:?}");
             }
         }
+    }
+
+    /// Every shape in which the install program says why it stopped, as the window shows it: a sentence of its own for a person, and a
+    /// program's words apart from it. What no person could read is the step's name instead.
+    #[test]
+    fn why_it_stopped_is_a_sentence_and_a_programs_words_are_its_details() {
+        let step = (4, 10, "Formatting the partitions".to_string());
+        let at_step = "Something went wrong at step 4 of 10, “Formatting the partitions”";
+        for (error, why, details) in [
+            ("the disk is full", "The disk is full.", None),
+            (
+                "something on /dev/sda is in use (mounted). Close it first",
+                "Something on /dev/sda is in use (mounted). Close it first.",
+                None,
+            ),
+            (
+                "couldn't copy the system. unsquashfs said: read_block: bad. Giving up",
+                "Couldn't copy the system.",
+                Some("unsquashfs said: read_block: bad. Giving up"),
+            ),
+            (
+                "couldn't copy the system: the USB stick may be damaged. Write the ISO to the stick again. unsquashfs said: x",
+                "Couldn't copy the system: the USB stick may be damaged. Write the ISO to the stick again.",
+                Some("unsquashfs said: x"),
+            ),
+            ("mkfs.btrfs -f /dev/sda2 failed: no space", &format!("{at_step}."), Some("mkfs.btrfs -f /dev/sda2 failed: no space")),
+            (
+                "the new system can't start after its last checks: bootctl failed: x",
+                "The new system can't start after its last checks.",
+                Some("the new system can't start after its last checks: bootctl failed: x"),
+            ),
+            (
+                "mkfs.ext4 /dev/sdb1 failed: x (on /dev/sdb; /dev/sda was changed already)",
+                &format!("{at_step} (on /dev/sdb; /dev/sda was changed already)."),
+                Some("mkfs.ext4 /dev/sdb1 failed: x"),
+            ),
+            ("unexpected: No such file or directory", &format!("{at_step}."), Some("No such file or directory")),
+            (
+                "the installer stopped (exit status: 1). It said: disk on fire",
+                "The installer stopped (exit status: 1).",
+                Some("disk on fire"),
+            ),
+        ] {
+            assert_eq!(reason(error, &step), (why.to_string(), details.map(str::to_string)), "{error}");
+        }
+        assert_eq!(reason("unexpected: x", &Default::default()).0, "Something went wrong.", "before the first step");
+    }
+
+    /// The failure page has one heading and does not go on promising an install under it.
+    #[test]
+    fn the_failure_page_says_it_once() {
+        let mut app = App::new();
+        app.demo("failed");
+        let said = window_says(&mut app);
+        let heading = format!("Couldn't install {}", app.os);
+        assert_eq!(
+            said.iter().filter(|t| t.contains("Couldn't install") || t.contains("nstalling")).collect::<Vec<_>>(),
+            [&heading],
+            "{said:?}"
+        );
+        assert!(!said.iter().any(|t| t.contains("takes a few minutes") || t.contains("of 10)")), "{said:?}");
     }
 
     /// An install program that prints the plan it was given, passwords and all (YGG-295): none of them is in the saved log, nor one
@@ -7398,12 +7491,14 @@ mod tests {
         run_install(&argv, &plan, None, &tx, &app.install_log, &|_| {});
         app.reports = Some(rx);
         app.poll();
-        let why = "the installer stopped unexpectedly: index out of bounds: the len is 0 but the index is 0 (src/install.rs:120:9)";
+        let why =
+            "the installer stopped unexpectedly. It said: index out of bounds: the len is 0 but the index is 0 (src/install.rs:120:9)";
         assert_eq!(app.failed.as_deref(), Some(why));
         assert_eq!(app.step, (1, 10, "Checking your computer".into()));
         let said = page_says(&mut app, App::installing_page);
-        let at = said.iter().position(|(_, t)| t == "The installation stopped").expect("the failure is shown");
-        assert_eq!(said[at + 1].1, why, "{said:?}");
+        let at = said.iter().position(|(_, t)| *t == format!("Couldn't install {}", app.os)).expect("the failure is shown");
+        assert_eq!(said[at + 1].1, "The installer stopped unexpectedly.", "{said:?}");
+        assert_eq!(said[at + 2].1, format!("Details: {}", why.split_once("It said: ").unwrap().1), "{said:?}");
         assert!(said.contains(&(Role::Button, "Save the log".into())), "{said:?}");
         // it stopped in step 1: nothing on the disk was touched
         assert!(said.iter().any(|(_, t)| t.starts_with("Nothing on the disk was changed")), "{said:?}");
@@ -7472,13 +7567,13 @@ mod tests {
         );
         assert_eq!(
             stopped_why(&status(1), &["".into(), "  disk on fire  ".into(), "".into()]),
-            "the installer stopped (exit status: 1): disk on fire"
+            "the installer stopped (exit status: 1). It said: disk on fire"
         );
         assert_eq!(stopped_why(&status(1), &[]), "the installer stopped and didn't say why (exit status: 1)");
         // a program that cannot be started
         let (tx, rx) = channel();
         run_install(&["/nonexistent/install-program".to_string()], "", None, &tx, &app.install_log, &|_| {});
-        assert!(matches!(rx.try_recv(), Ok(Report::Error(e)) if e.starts_with("the installer couldn't start: ")));
+        assert!(matches!(rx.try_recv(), Ok(Report::Error(e)) if e.starts_with("the installer couldn't start. The system said: ")));
     }
 
     fn key(key: egui::Key) -> egui::Event {
@@ -7719,7 +7814,7 @@ mod tests {
             assert!(std::time::Instant::now() < until, "the check ended");
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
-        let why = "the installer stopped (exit status: 1): cannot read /run/archiso/bootmnt: Input/output error";
+        let why = "the installer stopped (exit status: 1). It said: cannot read /run/archiso/bootmnt: Input/output error";
         assert_eq!(app.medium_problem.lock().unwrap().as_deref(), Some(why));
         let text = app.install_log.lock().unwrap().text();
         for line in [
@@ -7732,7 +7827,10 @@ mod tests {
         }
         let says = window_says(&mut app);
         assert!(says.contains(&medium_problem_line(why)), "{says:?}");
-        assert!(medium_problem_line(why).starts_with("Couldn't check the USB stick (the installer stopped"));
+        assert!(
+            medium_problem_line(why).starts_with("Couldn't check the USB stick. The installer stopped (exit status: 1). "),
+            "no details: the log has them"
+        );
         // its own ERROR line is the reason when it says one
         let mut app = App::new();
         app.run_medium_check(&["sh".into(), "-c".into(), "echo 'ERROR the check needs administrator permission'; exit 1".into()]);
@@ -7823,7 +7921,7 @@ mod tests {
     }
 
     /// YGG-299: an install program still running without a window (its window was killed): a new installer says so instead of
-    /// starting, with its process id; Look again finds it still there, or ended; Close closes.
+    /// starting, with its process id; Refresh finds it still there, or ended; Close closes.
     #[test]
     fn an_install_still_running_is_said_instead_of_starting() {
         let pal = theme::palette(true);
@@ -7840,7 +7938,7 @@ mod tests {
         let mut w = StillInstalling { pid: Some(4242), look: || Some(Some(4243)), ended: false, keyboard: Keyboard::opened() };
         let (says, _) = frame(&ctx, &mut w, vec![]);
         assert!(says.contains(&"An installation is still running".to_string()), "{says:?}");
-        assert!(says.iter().any(|t| t.contains("still working on the disk (process 4242)") && t.contains("Wait for it to end")));
+        assert!(says.iter().any(|t| t.contains("still working on the disk (process 4242)") && t.contains("Wait until it's finished")));
         frame(&ctx, &mut w, vec![key(egui::Key::Enter)]);
         let (says, _) = frame(&ctx, &mut w, vec![]);
         assert!(says.iter().any(|t| t.contains("(process 4243)")), "looked again: {says:?}");
@@ -7851,7 +7949,7 @@ mod tests {
         frame(&ctx, &mut w, vec![key(egui::Key::Enter)]);
         let (says, _) = frame(&ctx, &mut w, vec![]);
         assert!(says.iter().any(|t| t.starts_with("It isn't running anymore")), "{says:?}");
-        assert!(!says.contains(&"Look again".to_string()));
+        assert!(!says.contains(&"Refresh".to_string()));
         let (_, commands) = frame(&ctx, &mut w, vec![key(egui::Key::Enter)]);
         assert!(commands.contains(&egui::ViewportCommand::Close), "Close");
         // the lock as the install program holds it, read as the window reads it
@@ -7910,7 +8008,10 @@ mod tests {
             let what = format!("{before:?}, {then:?}");
             if let Some((answer, line)) = then {
                 let says = window_says(&mut app);
-                assert!(says.iter().any(|t| t == "Wait for updates?") && says.iter().any(|t| t.contains("414 MB of 710 MB")), "{says:?}");
+                assert!(
+                    says.iter().any(|t| t == "Wait for updates?") && says.iter().any(|t| t.contains("414 MB left to download")),
+                    "{says:?}"
+                );
                 assert_eq!(app.page, Page::Summary, "{what}");
                 if answer == wait {
                     app.updates.ask = Some(updates::Ask::Waiting);
@@ -7926,7 +8027,7 @@ mod tests {
             say(&mut app, "DONE 1");
             if sent {
                 let says = window_says(&mut app).join("\n");
-                assert_eq!(done.is_some(), says.contains("get them after the first start"), "{what}: {says}");
+                assert_eq!(done.is_some(), says.contains("install them after you restart"), "{what}: {says}");
                 assert!(done.is_none_or(|d| says.contains(d)), "{what}: {says}");
             }
             app.rest_to = None;
@@ -8008,7 +8109,7 @@ mod tests {
             let asked = window_says(&mut app);
             let has = |words: &str| asked.iter().any(|t| t.contains(words));
             for words in [
-                "Change 2 disks and start copying?",
+                &format!("Change 2 disks and install {}?", os_name()),
                 "Sample SSD 512GB, 477 GB: /dev/sda",
                 "Sample NVMe 1TB, 932 GB: /dev/nvme0n1",
                 "as /, formatted as btrfs",
@@ -8057,23 +8158,14 @@ mod tests {
         let note = "/home is kept as it is and isn't encrypted";
         let said = window_says(&mut app);
         assert!(said.contains(&format!("{note}. Anyone who has the disk can read it.")));
-        assert!(said.iter().any(|t| t.starts_with("Nobody can read the encrypted partitions without this password, ")), "{said:?}");
+        assert!(said.iter().any(|t| *t == password_note(&[])), "{said:?}");
         // (one that is encrypted keeps its own password, which opens it)
         app.disks[0].parts[1].fstype = "crypto_LUKS".into();
         let said = window_says(&mut app);
-        let note_on_it = "Nobody can read the newly encrypted partitions without this password, ";
-        assert!(
-            said.iter().any(|t| t.starts_with(note_on_it)
-                && t.ends_with(
-                    "/home keeps its own password. Anyone who knows that password can \
-                                                                   read it."
-                )),
-            "{said:?}"
-        );
+        assert!(said.contains(&format!("{} /home keeps its own password.", password_note(&[]))), "{said:?}");
         assert!(!said.iter().any(|t| t.contains("n't encrypted")), "{said:?}");
         app.disks[0].parts[1].fstype = "ext4".into();
-        assert!(password_note(false, &["/home".into(), "/srv".into()])
-            .ends_with("/home and /srv keep their own passwords. Anyone who knows those passwords can read them."));
+        assert!(password_note(&["/home".into(), "/srv".into()]).ends_with(" /home and /srv keep their own passwords."));
         keep(&mut app, &[(1, "/home"), (2, "swap")]);
         let both = "/home and swap are kept as they are and aren't encrypted. Anyone who has the disk can read them.";
         assert!(window_says(&mut app).contains(&both.to_string()));
@@ -8082,9 +8174,9 @@ mod tests {
         let mut app = App::new();
         app.demo("summary-two");
         let said = window_says(&mut app);
-        assert!(said.contains(&"on".to_string()) && said.contains(&"Changes to the disks".to_string()), "{said:?}");
+        assert!(said.contains(&"On".to_string()) && said.contains(&"Changes to the disks".to_string()), "{said:?}");
         keep(&mut app, &[(1, "/home")]);
-        assert!(window_says(&mut app).contains(&format!("on; {note}")));
+        assert!(window_says(&mut app).contains(&format!("On. {note}")));
         let mut app = App::new();
         app.demo("disk-manual");
         assert!(app.left_open().is_empty());
@@ -8142,7 +8234,7 @@ mod tests {
         app.look_again();
     }
 
-    /// "Look again" once another disk has the name of the one that partitions were chosen on: they are gone, and the page says so.
+    /// "Refresh" once another disk has the name of the one that partitions were chosen on: they are gone, and the page says so.
     #[test]
     fn choices_do_not_move_to_another_disk_of_the_same_name() {
         let mut app = App::new();
@@ -8196,7 +8288,7 @@ mod tests {
         assert!(window_says(&mut app).iter().any(|t| t.contains("New partition table")));
     }
 
-    /// An empty disk, for which Erase was chosen by itself, and a full one in its place after "Look again": nothing is chosen for it.
+    /// An empty disk, for which Erase was chosen by itself, and a full one in its place after "Refresh": nothing is chosen for it.
     #[test]
     fn a_way_to_install_does_not_move_to_another_disk_of_the_same_name() {
         let mut app = App::new();
@@ -8238,10 +8330,10 @@ mod tests {
         let photos = partitions::Part { fstype: "ext4".into(), label: "Photos".into(), ..app.disks[0].parts.last().unwrap().clone() };
         (app.disks[1].table, app.disks[1].parts) = ("gpt".into(), vec![photos]);
         let with_a_table = says(&mut app);
-        assert!(with_a_table.ends_with("choose partitions to keep what's on it and install alongside it."), "{with_a_table}");
+        assert!(with_a_table.ends_with(". To keep what's on it, choose partitions."), "{with_a_table}");
         app.disks[1].parts.clear();
         (app.disks[1].table, app.disks[1].fstype) = (String::new(), "crypto_LUKS".into());
-        assert!(says(&mut app).ends_with("none of that can be kept. Erase it, or choose another disk."), "{}", says(&mut app));
+        assert!(says(&mut app).ends_with(". It doesn't have a partition table, so you can't keep any of that."), "{}", says(&mut app));
     }
 
     /// Step 1 refused the install because another disk has the name of the chosen one: Back says so, and Erase is not chosen for it.
@@ -8297,14 +8389,14 @@ mod tests {
             app.demo("disk-two");
             let refuses = "cat > /dev/null; sleep 0.2; echo 'ERROR /dev/nvme0n1 is in use'";
             app.run_disk_check(&ctx, ["sh", "-c", refuses].map(str::to_string).to_vec());
-            assert!(!page_enabled(&mut app, "Look again"));
+            assert!(!page_enabled(&mut app, "Refresh"));
             if changed {
                 app.manual.show("/dev/sda");
                 app.manual.here().uses.clear();
             }
             wait_for_checks(&mut app);
             assert_eq!(app.disk_problem.is_some(), !changed);
-            assert!(page_enabled(&mut app, "Look again"));
+            assert!(page_enabled(&mut app, "Refresh"));
         }
     }
 

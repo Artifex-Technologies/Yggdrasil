@@ -1,4 +1,4 @@
-//! Wi-Fi & Network, laid out as a phone's Wi-Fi settings: the Wi-Fi switch with the network this computer is on under it,
+//! Wi-Fi & network, laid out as a phone's Wi-Fi settings: the Wi-Fi switch with the network this computer is on under it,
 //! then Known Networks (saved ones in range) and Other Networks (the rest in range), each with a padlock, signal bars and an
 //! (i). The (i) opens the network's own page: for any network, what it broadcasts (read from the kernel's last scan without
 //! sending anything: yggdrasil-wifiscan); for a saved one also what NetworkManager keeps and its settings; for the connected
@@ -68,8 +68,8 @@ pub(crate) fn history(n: &sys::Network) -> Vec<&netconf::Profile> {
     list
 }
 
-/// Under a network not heard in the last scan (faded in the list until it is forgotten, two minutes on).
-const NOT_HEARD: &str = "Not seen in the last scan";
+/// Under a network that the last scan did not hear (faded in the list until it is forgotten, two minutes on).
+const NOT_HEARD: &str = "Not in range";
 /// A saved network's name heard only from routers it was never joined through (YGG-221): a café or a neighbour that uses the
 /// same name, not this network.
 const STRANGER: &str = "Same name, but from a router your computer has never joined";
@@ -170,7 +170,7 @@ pub(crate) fn password_window(ctx: &egui::Context, pal: &Palette, r: &mut Reques
 /// each network a private address, the choice of this computer's real one instead.
 pub(crate) fn address_choice(ui: &mut egui::Ui, pal: &Palette, r: &mut Request, n: &sys::Network) {
     if n.private_wifi {
-        ui.checkbox(&mut r.real_address, "Use your computer's real address (for networks that reserve or allow specific addresses)");
+        ui::tick(ui, pal, &mut r.real_address, "Use your computer's real address (for networks that reserve or allow specific addresses)");
     }
     let seen = yggdrasil_netjoin::mac::seen_by_network(&n.addresses, n.private_wifi, r.real_address);
     let many = seen.len() > 1;
@@ -393,7 +393,7 @@ impl App {
                     }
                 }
                 // one that hides its name is joined by its name: typed here, with its security and password
-                if ui::nav_row(ui, pal, false, "Hidden network…", Some("Join a network that doesn't broadcast its name"), |_| {}) {
+                if ui::nav_row(ui, pal, false, "Join hidden network…", None, |_| {}) {
                     join_hidden = true;
                 }
             });
@@ -954,7 +954,9 @@ impl App {
                 });
                 first = false;
             }
-            ui::row(ui, pal, first, wifitrust::DISC_TITLE, Some(wifitrust::DISC_ABOUT), |ui| match t.disc {
+            let home = format!("{}. {}", wifitrust::DISC_ABOUT, wifitrust::DISC_HOME);
+            let about = if t.disc == Ok(wifitrust::Disc::Home) { &home } else { wifitrust::DISC_ABOUT };
+            ui::row(ui, pal, first, wifitrust::DISC_TITLE, Some(about), |ui| match t.disc {
                 Ok(d) => {
                     let mut on = d != wifitrust::Disc::Off;
                     let free = !busy && d != wifitrust::Disc::Home;
@@ -996,11 +998,7 @@ impl App {
                         });
                 });
             });
-            foot = match t.disc {
-                Ok(wifitrust::Disc::Home) => Some("Always on for home networks."),
-                Err(m) => Some(m.note()),
-                Ok(_) => None,
-            };
+            foot = t.disc.err().map(|m| m.note());
         });
         if let Some(f) = foot {
             ui::footnote(ui, pal, f);
@@ -1244,7 +1242,7 @@ fn air_sections(ui: &mut egui::Ui, pal: &Palette, n: &sys::Network, a: &scan::Ne
                 pal,
                 &mut first,
                 "Load",
-                &format!("{} devices · channel busy {busy} %", l.stations),
+                &format!("{} devices · channel busy {busy}%", l.stations),
                 Some("For the access point described here"),
             );
         }

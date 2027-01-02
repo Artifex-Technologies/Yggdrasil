@@ -427,7 +427,7 @@ pub mod tests {
 
     pub fn model(conf: PanelConf, addons: Vec<View>, trays: usize) -> Model {
         let mut m = crate::quick::tests_model();
-        (m.clock, m.date) = ("22:34".into(), "Wed 23 Dec".into());
+        (m.clock, m.date) = ("22:34".into(), "Wed Dec 23".into());
         (m.conf, m.addons) = (conf, addons);
         m.pinned = ["mail", "files", "music", "photos", "maps", "notes"].map(String::from).to_vec();
         *m.apps = m.pinned.iter().map(|id| crate::apps::App { id: id.clone(), name: id.clone(), ..Default::default() }).collect();

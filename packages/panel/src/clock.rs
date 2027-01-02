@@ -12,6 +12,8 @@
 
 use std::os::fd::{AsFd, OwnedFd};
 
+use yggdrasil_conf::dates;
+
 use rustix::time::{Itimerspec, TimerfdClockId, TimerfdFlags, TimerfdTimerFlags, Timespec};
 
 pub struct Clock {
@@ -49,13 +51,16 @@ pub struct Shown {
 
 impl Shown {
     /// At `t` (seconds since 1970), in the time zone as it is now: 24 hours ("16:41", "16:41:23") or 12 with AM/PM, and the date
-    /// with the day of the week ("Sun 19 Dec").
+    /// with the day of the week, as the region writes it ("Sat Dec 19" or "Sat 19 Dec").
     pub fn at(t: i64, h24: bool) -> Shown {
-        let tm = local(t);
+        Shown::of(&local(t), h24, dates::bar())
+    }
+
+    fn of(tm: &libc::tm, h24: bool, date: &str) -> Shown {
         Shown {
-            clock: strftime(&tm, if h24 { c"%H:%M" } else { c"%-I:%M %p" }),
-            secs: strftime(&tm, if h24 { c"%H:%M:%S" } else { c"%-I:%M %p" }),
-            date: strftime(&tm, c"%a %-d %b"),
+            clock: strftime(tm, if h24 { c"%H:%M" } else { c"%-I:%M %p" }),
+            secs: strftime(tm, if h24 { c"%H:%M:%S" } else { c"%-I:%M %p" }),
+            date: strftime(tm, &std::ffi::CString::new(date).unwrap_or_default()),
             today: (tm.tm_year + 1900, (tm.tm_mon + 1) as u32, tm.tm_mday as u32),
         }
     }
@@ -205,6 +210,16 @@ mod tests {
         assert_eq!(s.secs.len(), 8, "hh:mm:ss: {}", s.secs);
         assert!(s.secs.starts_with(&s.clock) && s.secs.ends_with(":23"), "{} {}", s.clock, s.secs);
         assert!(!s.date.is_empty());
+    }
+
+    /// The bar writes the date as the region does.
+    #[test]
+    fn the_date_has_the_month_first_or_the_day() {
+        // (noon in most places: the same day)
+        let tm = local(1_798_804_800);
+        let date = |pattern| Shown::of(&tm, true, pattern).date;
+        assert_eq!((date("%a %b %-d"), date("%a %-d %b")), ("Fri Jan 1".into(), "Fri 1 Jan".into()));
+        assert_eq!(Shown::at(1_798_804_800, true).date, if dates::month_first() { "Fri Jan 1" } else { "Fri 1 Jan" });
     }
 
     /// The timer, armed for the next second and read with `now` as the bar reads it: it fires on the second, and the time read

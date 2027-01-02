@@ -1,6 +1,6 @@
 //! The Windows-style layout's quick settings (YGG-20): the flyout the taskbar's status button opens, beside the taskbar on any
 //! edge. Over it the card of what is playing (while something plays); in it the tiles (Wi-Fi and Bluetooth, each with a page of
-//! its own behind its arrow, airplane mode, accessibility, energy saver, Night Light, dark mode; six to a page, more behind the
+//! its own behind its arrow, airplane mode, accessibility, energy saver, Night light, dark mode; six to a page, more behind the
 //! dots), the brightness and the volume (its arrow opens the Sound output page), and the battery and a way to Settings at its
 //! foot. The Wi-Fi, Bluetooth and Sound output pages have a back arrow. Anything this computer does not have (no Wi-Fi or
 //! Bluetooth adapter, no backlight, no radio switch, no power profiles, no battery) is left out, never greyed out.
@@ -295,11 +295,11 @@ pub fn fixture_media() -> Option<crate::media::Media> {
     Some(crate::media::Media { title: text("title"), artist: text("artist"), playing, ..Default::default() })
 }
 
-/// Fylgja's Stats from the fixture (`fixture`): its "Top apps" (`"top_apps": [[PROGRAM, CPU %, RAM MB], ...]`) and its number
-/// of processes (`"procs": N`), each None when the fixture names none.
-pub fn fixture_stats() -> (Option<Vec<crate::stats::TopApp>>, Option<u32>) {
-    let Some(f) = fixture() else { return (None, None) };
-    let apps = f.get("top_apps").and_then(|v| v.as_array()).map(|list| {
+/// Fylgja's "Top apps" from the fixture (`fixture`, `"top_apps": [[PROGRAM, CPU %, RAM MB], ...]`); None when it names none.
+pub fn fixture_top_apps() -> Option<Vec<crate::stats::TopApp>> {
+    let f = fixture()?;
+    let list = f.get("top_apps")?.as_array()?;
+    Some(
         list.iter()
             .filter_map(|a| {
                 Some(crate::stats::TopApp {
@@ -308,9 +308,8 @@ pub fn fixture_stats() -> (Option<Vec<crate::stats::TopApp>>, Option<u32>) {
                     rss_mb: a.get(2)?.as_u64()?,
                 })
             })
-            .collect()
-    });
-    (apps, f.get("procs").and_then(|v| v.as_u64()).map(|n| n as u32))
+            .collect(),
+    )
 }
 
 /// A drive's (free, total) bytes from the fixture (`"space": {MOUNT POINT: [FREE, TOTAL]}`). Some whenever there is a fixture, so
@@ -475,7 +474,7 @@ fn tiles(m: &Model) -> Vec<Tile> {
         act: FAct::Quick(QAct::Calm),
         more: None,
     });
-    v.push(Tile { icon: "night-light-symbolic", label: "Night Light".into(), on: snap.night, act: FAct::Night, more: None });
+    v.push(Tile { icon: "night-light-symbolic", label: "Night light".into(), on: snap.night, act: FAct::Night, more: None });
     v.push(Tile { icon: "weather-clear-night-symbolic", label: "Dark mode".into(), on: m.dark, act: FAct::Dark, more: None });
     v
 }
@@ -604,7 +603,7 @@ pub fn paint(pix: &mut Pixmap, s: f32, m: &Model, st: &QState, pointer: (f32, f3
         let art = (x + PAD, y + (MEDIA_H - 58.0) / 2.0);
         match &*m.fylgja.art {
             Some(a) => paint::draw_pixmap(pix, a, (art.0 * s) as i32, (art.1 * s) as i32),
-            None => paint::fill_rounded(pix, art.0 * s, art.1 * s, 58.0 * s, 58.0 * s, 8.0 * s, p.tile),
+            None => crate::fylgja::no_cover(pix, s, icons, (art.0, art.1, 58.0, 58.0), p.tile, p.dim),
         }
         let tx = art.0 + 58.0 + 14.0;
         let room = (x + CARD_W - PAD - tx) * s;
@@ -1007,7 +1006,7 @@ pub fn reader_words(a: &FAct, m: &Model) -> Option<(String, String)> {
     Some(match a {
         FAct::Wifi => radio("Wi-Fi", &snap.wifi, "connected to")?,
         FAct::Bt => radio("Bluetooth", &snap.bt, "connected to")?,
-        FAct::Night => (format!("Night Light, {}", on(snap.night)), String::new()),
+        FAct::Night => (format!("Night light, {}", on(snap.night)), String::new()),
         FAct::Dark => (format!("Dark mode, {}", on(m.dark)), String::new()),
         FAct::TaskManager => ("Open Task Manager".into(), "Closes Fylgja".into()),
         FAct::Mute => {
@@ -1192,14 +1191,14 @@ mod tests {
     fn the_tiles_are_what_the_computer_has() {
         let mut m = model();
         let labels = |m: &Model| tiles(m).into_iter().map(|t| t.label).collect::<Vec<_>>();
-        assert_eq!(labels(&m), ["Accessibility", "Calm mode", "Night Light", "Dark mode"]);
+        assert_eq!(labels(&m), ["Accessibility", "Calm mode", "Night light", "Dark mode"]);
         m.fylgja.snap.wifi = Some((true, "Home".into()));
         m.fylgja.snap.bt = Some((false, String::new()));
         m.fylgja.quick.airplane = Some(false);
         m.fylgja.quick.saver = Some(true);
         assert_eq!(
             labels(&m),
-            ["Home", "Bluetooth", "Airplane mode", "Accessibility", "Power saver", "Calm mode", "Night Light", "Dark mode"]
+            ["Home", "Bluetooth", "Airplane mode", "Accessibility", "Power saver", "Calm mode", "Night light", "Dark mode"]
         );
         assert_eq!(tiles(&m).len().div_ceil(PER_PAGE), 2, "the seventh and eighth on a second page");
         let t = tiles(&m);
@@ -1210,6 +1209,18 @@ mod tests {
             m.conf.calm = calm;
             assert!(tiles(&m)[5].on, "{calm:?}");
         }
+    }
+
+    /// A song without a cover has two notes in its place, in the middle of the tile, not an empty tile (YGG-856).
+    #[test]
+    fn a_song_without_a_cover_shows_notes() {
+        let (mut icons, mut notes) = (Icons::none(), Pixmap::new(26, 26).unwrap());
+        notes.fill(resvg::tiny_skia::Color::WHITE);
+        icons.put("audio-x-generic-symbolic#ffffff", 26, notes);
+        let mut pix = Pixmap::new(80, 80).unwrap();
+        crate::fylgja::no_cover(&mut pix, 1.0, &mut icons, (11.0, 11.0, 58.0, 58.0), (0, 0, 0, 255), (255, 255, 255, 255));
+        let lit = (0..80 * 80).map(|i| (i % 80, i / 80)).filter(|&(x, y)| pix.pixel(x, y).is_some_and(|p| p.red() > 127));
+        assert!(lit.eq((27..53).flat_map(|y| (27..53).map(move |x| (x, y)))), "26 x 26 in the middle of 58 x 58");
     }
 
     /// The brightness only with a backlight; the pages as tall as their rows.

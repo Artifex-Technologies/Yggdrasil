@@ -5,8 +5,8 @@ After=yggdrasil-power.service
 
 [Service]
 # a switch: yggdrasil-power runs `casefan run`'s loop while this is active. Its start returns once the service has the part;
-# its stop once the part made its clean stop (fans 60 %, the pump 100 %). If the loop fails, the part makes its failure stop
-# (everything 100 %) and starts again 5 s later, at most 10 times in 120 s. `casefan set` restarts this unit: a clean stop,
+# its stop once the part made its clean stop (fans 60%, the pump 100%). If the loop fails, the part makes its failure stop
+# (everything 100%) and starts again 5 s later, at most 10 times in 120 s. `casefan set` restarts this unit: a clean stop,
 # then a fresh read of the setting; no other part is touched.
 Type=oneshot
 RemainAfterExit=yes

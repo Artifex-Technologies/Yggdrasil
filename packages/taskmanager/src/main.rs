@@ -484,6 +484,11 @@ fn duration(secs: f64) -> String {
     }
 }
 
+/// "1 process", "3 processes".
+fn count(n: usize, one: &str, many: &str) -> String {
+    format!("{n} {}", if n == 1 { one } else { many })
+}
+
 fn degrees(celsius: f32) -> String {
     format!("{celsius:.0} °C")
 }
@@ -1077,8 +1082,8 @@ impl App {
         }
         if matches!(act, Act::DeleteRecord) {
             self.confirm = Some(Confirm {
-                title: "Delete the record?".into(),
-                text: "You won't be able to look up what was busy before now. If the record is on, it starts over.".into(),
+                title: "Delete history?".into(),
+                text: "You won't be able to see which apps were busy before now. If history is on, it starts over.".into(),
                 act,
                 seen,
             });
@@ -1089,7 +1094,7 @@ impl App {
                 let days = busy::days(days);
                 self.confirm = Some(Confirm {
                     title: format!("Delete everything older than {days}?"),
-                    text: "The record will only go back that far from now on.".into(),
+                    text: "History will only go back that far from now on.".into(),
                     act,
                     seen,
                 });
@@ -1142,7 +1147,7 @@ impl App {
             Act::Record(on) => {
                 let verb = if on { "enable" } else { "disable" };
                 let args = ["--user", verb, "--now", record::UNIT].map(String::from).into();
-                let fail = if on { "Couldn't turn on the record." } else { "Couldn't turn off the record." };
+                let fail = if on { "Couldn't turn on history." } else { "Couldn't turn off history." };
                 self.spawn_checked("systemctl", args, fail.into());
             }
             Act::RecordDays(days) => {
@@ -1154,7 +1159,7 @@ impl App {
             }
             Act::DeleteRecord => {
                 if let Err(e) = record::delete(&record::folder()) {
-                    self.say(format!("Couldn't delete the record: {e}"));
+                    self.say(format!("Couldn't delete history: {e}"));
                 }
                 self.moment = None;
                 self.refresh();
@@ -2236,7 +2241,8 @@ impl App {
                 }
                 table::said(resp, &format!("{} ({})", p.name, p.pid), at == Some(i), open[i], || {
                     let uses = uses(p.cpu, p.mem, p.disk, p.net, gpu_util(p), pg.and_then(|g| g.dedicated));
-                    format!("{}, {}, {uses}, {} threads, priority {}, {}", p.state_text(), p.user, p.threads, priority(p.nice), p.cmd)
+                    let threads = count(p.threads as usize, "thread", "threads");
+                    format!("{}, {}, {uses}, {threads}, priority {}, {}", p.state_text(), p.user, priority(p.nice), p.cmd)
                 });
                 if resp.clicked() {
                     (self.sel_pid, self.sel_child) = (Some(p.pid), false);
@@ -2473,7 +2479,7 @@ impl App {
                     cell_text(ui, pal, cells[3], &mb(g.mem), true, Some(pal.dim));
                     cell_text(ui, pal, cells[4], &g.pids.len().to_string(), true, Some(pal.dim));
                     table::said(resp, &g.name, at == Some(i), None, || {
-                        format!("CPU {:.1}%, memory {}, {} processes", g.cpu, mb(g.mem), g.pids.len())
+                        format!("CPU {:.1}%, memory {}, {}", g.cpu, mb(g.mem), count(g.pids.len(), "process", "processes"))
                     });
                     return;
                 }
@@ -2496,7 +2502,7 @@ impl App {
                 cell_text(ui, pal, cells[3], &mb(mem), true, None);
                 cell_text(ui, pal, cells[4], &mine.len().to_string(), true, None);
                 table::said(resp, &who, at == Some(i), None, || {
-                    format!("{state}, CPU {cpu:.1}%, memory {}, {} processes", mb(mem), mine.len())
+                    format!("{state}, CPU {cpu:.1}%, memory {}, {}", mb(mem), count(mine.len(), "process", "processes"))
                 });
             },
         );

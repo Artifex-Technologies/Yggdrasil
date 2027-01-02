@@ -151,8 +151,8 @@ fn a_failed_copy_from_an_unchecked_stick_says_it_may_be_damaged() {
         f.fail.push(vec!["unsquashfs".into()]);
         assert_eq!(live.run(&mut f, &[], &plan().dumps()), 1, "{:?}", f.out);
         let error = f.out.last().unwrap();
-        assert!(error.starts_with("ERROR couldn't copy the system: "), "{error}");
-        assert!(error.ends_with("unsquashfs: failed (made up)"), "the details last: {error}");
+        assert!(error.starts_with("ERROR couldn't copy the system"), "{error}");
+        assert!(error.ends_with(" unsquashfs said: unsquashfs: failed (made up)"), "the details last: {error}");
         assert_eq!(error.contains("the USB stick may be damaged"), damaged, "{verdict:?}: {error}");
         assert_eq!(error.contains("too little") || error.contains("free memory"), memory, "{verdict:?}: {error}");
         if damaged {
@@ -160,5 +160,22 @@ fn a_failed_copy_from_an_unchecked_stick_says_it_may_be_damaged() {
             assert!(error.contains("checksum"), "how to check it: {error}");
         }
         assert!(f.calls.iter().any(|(a, _)| a[..2] == ["umount", "-R"]), "unmounted");
+    }
+}
+
+/// A full disk is no fault of the stick's: the error says so, also when the stick was not checked.
+#[test]
+fn a_copy_that_fills_the_disk_says_so() {
+    for verdict in [None, Some("good\n")] {
+        let live = Live::new();
+        if let Some(v) = verdict {
+            live.dir.write("run-install/medium", v);
+        }
+        let mut f = live.fake();
+        let said = "Write on output file failed because No space left on device";
+        f.fail_saying.push((vec!["unsquashfs".into()], "", said));
+        assert_eq!(live.run(&mut f, &[], &plan().dumps()), 1, "{:?}", f.out);
+        let error = format!("ERROR couldn't copy the system: there isn't enough free space on the disk. unsquashfs said: {said}");
+        assert_eq!(f.out.last(), Some(&error), "{verdict:?}");
     }
 }

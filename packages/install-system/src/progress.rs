@@ -126,7 +126,7 @@ impl Program {
             Program::Unsquashfs => {
                 let n: u32 = line.parse().ok().filter(|n| *n <= 100 && *n % 5 == 0)?;
                 let at = |n: u32| f64::from(n.min(100)) / 100.0;
-                Some((at(n), at(n + 5), format!("setting up the system without the updates ({n} % copied)")))
+                Some((at(n), at(n + 5), format!("setting up the system without the updates ({n}% copied)")))
             }
             Program::Pacman(p) => p.heard(line),
             Program::Flatpak(begun) => {
@@ -379,7 +379,7 @@ installing firefox...
     fn a_second_copy_of_the_system() {
         let said = lines("unsquashfs -f -percentage -d /mnt /airootfs.sfs", "0\n3\n50\nParallel unsquashfs: 8 processors\n100\n");
         assert_eq!(said.iter().map(|(at, _)| *at).collect::<Vec<_>>(), [0.0, 50.0, 100.0]);
-        assert_eq!(said[1].1, "setting up the system without the updates (50 % copied)");
+        assert_eq!(said[1].1, "setting up the system without the updates (50% copied)");
     }
 
     /// Eight packages removed one at a time, one of them kept (its program fails at once): each moves the bar by about as much,

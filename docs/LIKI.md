@@ -31,7 +31,7 @@ LykanOS uses the same package; nothing in Liki is Labyrinth-specific.
 
 ## System icons (symbolic)
 
-Liki also carries the small line icons the panel, Fylgja and Settings draw (volume, Wi-Fi strength, a phone sharing its connection, Bluetooth, brightness, battery, timer, airplane mode, power, media keys), and those that other programs ask for by their usual names (a new tab, undo, bold, a printer, a folder): GTK 4 looks in the chosen pack and in hicolor only, and shows a broken picture for a name that neither has. They are in `packages/liki/share/symbolic`, most taken from Lucide (ISC, see THIRD_PARTY_NOTICES.md) and named like the freedesktop symbolic icons.
+Liki also carries the small line icons the panel, Fylgja and Settings draw (volume, Wi-Fi strength, a phone sharing its connection, Bluetooth, brightness, battery, timer, airplane mode, power, media keys), and those that other programs ask for by their usual names (a new tab, undo, bold, a printer, a folder): GTK 4 looks in the chosen pack and in hicolor only, and shows a broken picture for a name that neither has. They are in `packages/liki/share/symbolic`, most taken from Lucide (ISC, see THIRD_PARTY_NOTICES.md) and named like the freedesktop symbolic icons. The one for accessibility is my own: the figure in a ring, as Settings shows it.
 
 They are filled shapes in `currentColor`, so a program tints them to the theme. A drawing of lines does not do: GTK fills every path of a symbolic icon, and the information sign becomes a disc. `packages/liki/examples/outline.rs` makes the shapes of such a drawing:
 

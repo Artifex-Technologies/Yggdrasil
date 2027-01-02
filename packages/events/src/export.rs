@@ -47,7 +47,7 @@ pub fn render(entries: &[&Entry], format: Format, log: &str, tz: &TimeZone) -> S
 
 /// A line each: the time, the level, the source and the message; a message's further lines indented under it.
 pub fn text(entries: &[&Entry], log: &str, tz: &TimeZone) -> String {
-    let mut out = format!("# Event Viewer: {log}, {} entries\n", entries.len());
+    let mut out = format!("# Event Viewer: {log}, {}\n", crate::entries(entries.len()));
     for e in entries.iter().rev() {
         let mut lines = e.message.lines();
         let first = lines.next().unwrap_or("");

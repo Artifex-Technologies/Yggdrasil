@@ -138,8 +138,8 @@ fn common_details(p: &Path, meta: Option<&std::fs::Metadata>, kind_label: &str) 
     d
 }
 
-/// (original width, original height, scaled width, scaled height, RGBA pixels, format name)
-type Decoded = (u32, u32, u32, u32, Vec<u8>, String);
+/// (original width, original height, scaled width, scaled height, RGBA pixels, format by its contents)
+type Decoded = (u32, u32, u32, u32, Vec<u8>, Option<image::ImageFormat>);
 
 /// Of the small pictures that are made side by side, one with more than this many bytes of pixels is made alone.
 const LARGE_PIXEL_BYTES: u64 = 96 * 1024 * 1024;
@@ -166,7 +166,7 @@ fn decode_reader<R: std::io::BufRead + std::io::Seek>(r: R, max_px: u32) -> Resu
 fn decode_reader_told<R: std::io::BufRead + std::io::Seek>(r: R, max_px: u32, told: impl FnOnce(u64)) -> Result<Decoded, String> {
     use image::ImageDecoder;
     let reader = image::ImageReader::new(r).with_guessed_format().map_err(|e| e.to_string())?;
-    let format = reader.format().map(|f| format!("{f:?}")).unwrap_or_default();
+    let format = reader.format();
     let mut decoder = reader.into_decoder().map_err(|e| e.to_string())?;
     if decoder.total_bytes() > MAX_PIXEL_BYTES {
         return Err("it has too many pixels".into());
@@ -317,10 +317,11 @@ pub fn build(path: &Path, max_px: u32, stop: &Progress) -> PreviewData {
                 Body::Message("Too large to preview".into())
             } else {
                 match decode_scaled(ImageSource::Path(path), max_px) {
-                    Ok((w, h, sw, sh, px, fmt)) => {
+                    Ok((w, h, sw, sh, px, format)) => {
                         details.insert(1, ("Dimensions".into(), format!("{w} \u{00D7} {h}")));
-                        if !fmt.is_empty() {
-                            details.insert(2, ("Format".into(), fmt));
+                        // (the name says the format already, unless it has another one's ending)
+                        if let Some(f) = format.filter(|f| image::ImageFormat::from_path(path).ok() != Some(*f)) {
+                            details.insert(2, ("Format".into(), format!("{f:?}").to_uppercase()));
                         }
                         Body::Image { width: sw, height: sh, rgba: px }
                     }
@@ -376,7 +377,7 @@ pub fn build(path: &Path, max_px: u32, stop: &Progress) -> PreviewData {
         }
         Kind::Archive => return build_archive(path, &title, stop),
         Kind::Folder => {
-            let (mut dirs, mut files) = (0usize, 0usize);
+            let (mut dirs, mut files) = (0u64, 0u64);
             let mut names = Vec::new();
             if let Ok(rd) = std::fs::read_dir(path) {
                 for e in rd.flatten().take(5000) {
@@ -392,7 +393,7 @@ pub fn build(path: &Path, max_px: u32, stop: &Progress) -> PreviewData {
                 }
             }
             names.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.to_lowercase().cmp(&b.1.to_lowercase())));
-            details.push(("Contains".into(), format!("{dirs} folders, {files} files")));
+            details.push(("Contains".into(), crate::fmt::contents(dirs, files)));
             Body::Lines(names.into_iter().take(14).map(|(d, n)| if d { format!("{n}/") } else { n }).collect())
         }
         Kind::Other => Body::None,
@@ -411,9 +412,9 @@ fn build_archive(arc: &Path, title: &str, stop: &Progress) -> PreviewData {
     }
     let body = match archive::list_until(arc, stop) {
         Ok(list) => {
-            let files = list.iter().filter(|e| !e.is_dir).count();
+            let files = crate::fmt::count(list.iter().filter(|e| !e.is_dir).count() as u64, "file");
             let total: u64 = list.iter().filter(|e| !e.is_dir).map(|e| e.size).sum();
-            details.push(("Contains".into(), format!("{files} files, {} extracted", listing::human_size(total))));
+            details.push(("Contains".into(), format!("{files}, {} extracted", listing::human_size(total))));
             let tops = archive::top_level_names(&list);
             let mut lines: Vec<String> = tops.iter().take(14).cloned().collect();
             if tops.len() > 14 {
@@ -462,7 +463,7 @@ pub fn summarize(paths: &[PathBuf]) -> PreviewData {
     }
     PreviewData {
         title: format!("{} items selected", paths.len()),
-        subtitle: format!("{dirs} folders, {files} files"),
+        subtitle: crate::fmt::contents(dirs, files),
         details: vec![("Total size".into(), listing::human_size(bytes)), ("Folders".into(), "Not included in the total size".into())],
         body: Body::None,
     }
@@ -530,6 +531,11 @@ mod tests {
         }
         assert!(p.details.iter().any(|(k, v)| k == "Dimensions" && v == "1200 \u{00D7} 600"), "{:?}", p.details);
         assert_eq!(p.title, "big.png");
+        // the format is told only of a file whose name says another one
+        assert!(!p.details.iter().any(|(k, _)| k == "Format"), "{:?}", p.details);
+        std::fs::write(d.join("other.jpg"), png(4, 4)).unwrap();
+        let other = build(&d.join("other.jpg"), 256).details;
+        assert!(other.iter().any(|(k, v)| k == "Format" && v == "PNG"), "{other:?}");
         // a small image is not enlarged
         std::fs::write(d.join("small.png"), png(40, 20)).unwrap();
         assert!(matches!(build(&d.join("small.png"), 256).body, Body::Image { width: 40, height: 20, .. }));
@@ -587,7 +593,7 @@ mod tests {
         std::fs::write(d.join("a.txt"), "x").unwrap();
         std::fs::write(d.join("b.txt"), "x").unwrap();
         let p = build(&d, 128);
-        assert!(p.details.iter().any(|(k, v)| k == "Contains" && v == "1 folders, 2 files"), "{:?}", p.details);
+        assert!(p.details.iter().any(|(k, v)| k == "Contains" && v == "1 folder, 2 files"), "{:?}", p.details);
         match p.body {
             Body::Lines(l) => assert_eq!(l, vec!["sub/", "a.txt", "b.txt"]),
             other => panic!("{other:?}"),
@@ -642,7 +648,7 @@ mod tests {
         std::fs::create_dir_all(d.join("f")).unwrap();
         let s = summarize(&[d.join("a"), d.join("f")]);
         assert_eq!(s.title, "2 items selected");
-        assert_eq!(s.subtitle, "1 folders, 1 files");
+        assert_eq!(s.subtitle, "1 folder, 1 file");
         assert!(s.details.iter().any(|(_, v)| v == "2.0 KB"));
     }
 

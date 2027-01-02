@@ -307,8 +307,8 @@ fn note(map: &Map) -> String {
 
 fn share(bytes: u64, all: u64) -> String {
     match bytes as f64 * 100.0 / all.max(1) as f64 {
-        p if p < 1.0 => "under 1 %".into(),
-        p => format!("{p:.0} %"),
+        p if p < 1.0 => "under 1%".into(),
+        p => format!("{p:.0}%"),
     }
 }
 
@@ -523,9 +523,9 @@ mod tests {
     fn a_click_on_a_block_goes_into_the_folder_and_back_goes_up() {
         let mut r = Rig::new(Source::MadeUp(example()), disk("/", 100 * GB));
         let texts = r.frame(vec![]);
-        assert!(has(&texts, "100 GB used") && has(&texts, "70.0 GB · 70 %"));
+        assert!(has(&texts, "100 GB used") && has(&texts, "70.0 GB · 70%"));
         // what is used and was not found has its block, on the first level only
-        assert!(has(&texts, "Not counted") && has(&texts, "2.0 GB · 2 %"));
+        assert!(has(&texts, "Not counted") && has(&texts, "2.0 GB · 2%"));
         assert!(has(&texts, "MKV files") && has(&texts, "60.0 GB"));
         // the first "home" is in the picture, the second in the list
         let block = ui::headless::at(&texts, "home");

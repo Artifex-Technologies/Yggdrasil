@@ -1,4 +1,4 @@
-//! Wi-Fi & Network > Devices: who is on this network, from the security monitor's device list (the `security` integration:
+//! Wi-Fi & network > Devices: who is on this network, from the security monitor's device list (the `security` integration:
 //! `GET /v1/lan/devices` on its `api`, and `devices_scan` to look again now; docs/INTEGRATIONS.md). Settings shows the list,
 //! lets the owner rename a device (kept here, per user), say what it is when the list's guess is wrong (kept by the monitor:
 //! the integration's `devices_kind`, run through pkexec with the hardware address and the kind, comes back as `owner_kind`)

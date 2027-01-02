@@ -100,6 +100,28 @@ mod tests {
         assert_eq!(done(look(None, vec![], false)), [""; 0]);
     }
 
+    /// All of it is on the pop-up, in the panel's normal and largest text and in each of the fonts Settings offers that is installed,
+    /// whatever is known of the restore point (YGG-856).
+    #[test]
+    fn the_notice_is_never_cut_off() {
+        use crate::paint::{text_width, Face, Fonts};
+        let Some(own) = Fonts::load() else { return };
+        // (the panel falls back to another font where one is missing: that is the same test again)
+        let named = |f: &yggdrasil_conf::fonts::Choice| {
+            Some(Fonts { regular: Face::load(f.family, false)?, bold: Face::load(&format!("{}:bold", f.family), true)?, id: 0 })
+        };
+        let all: Vec<Fonts> = yggdrasil_conf::fonts::SANS.iter().filter_map(named).chain([own]).collect();
+        for (taken, home_stays, normal_next) in [(true, true, true), (true, true, false), (false, true, true), (true, false, true)] {
+            let n = notice(&Older { taken: taken.then_some(1_798_484_709), home_stays, normal_next });
+            for (font, zoom) in all.iter().flat_map(|f| [(f, 1.0), (f, yggdrasil_conf::PANEL_ZOOM_MAX)]) {
+                let (title, text) = notify::toast_words(&n, notify::TOAST_LINES, font);
+                assert_eq!((title.join(" "), text.join(" ")), (n.summary.clone(), n.body.clone()), "all of it, in {text:?}");
+                let room = (notify::TOAST_RIGHT - notify::TOAST_LEFT) * zoom;
+                assert!(text.iter().all(|line| text_width(&font.regular, 12.0 * zoom, line) <= room + 1.0), "{zoom}: {text:?}");
+            }
+        }
+    }
+
     #[test]
     fn the_notice_says_what_settings_says_and_waits_for_its_answer() {
         let n = notice(&is().unwrap());

@@ -213,10 +213,11 @@ struct Shown<'a> {
 
 impl Shown<'_> {
     fn port(&self) -> String {
-        let here = if self.called { ", here" } else { "" };
-        match usual(self.port) {
-            "" => format!("{}{here}", self.port),
-            what => format!("{} ({what}){here}", self.port),
+        match (usual(self.port), self.called) {
+            ("", false) => self.port.to_string(),
+            ("", true) => format!("{} (incoming)", self.port),
+            (what, false) => format!("{} ({what})", self.port),
+            (what, true) => format!("{} ({what}, incoming)", self.port),
         }
     }
 
@@ -226,6 +227,16 @@ impl Shown<'_> {
         } else {
             "UDP"
         }
+    }
+}
+
+/// The name of a program that Linux tells nothing about but its account, `me` being one's own. (Those below 1000 are no person's.)
+fn whose(uid: u32, me: u32, user: &str) -> String {
+    match uid {
+        0 => "System app".into(),
+        _ if uid == me => "One of your apps".into(),
+        1..1000 => format!("System app ({user})"),
+        _ => format!("App of another user ({user})"),
     }
 }
 
@@ -241,7 +252,7 @@ fn shown<'a>(
     let name = match (group, l.pid.and_then(|pid| data.procs.iter().find(|p| p.pid == pid))) {
         (Some(g), _) => g.name.clone(),
         (_, Some(p)) => p.name.clone(),
-        _ => format!("An app run by {}", user(l.uid)),
+        _ => whose(l.uid, unsafe { libc::getuid() }, &user(l.uid)),
     };
     let place = match (l.state, reach(l.own.ip())) {
         (State::Waiting, Reach::Here) => "Your computer only".to_string(),
@@ -293,7 +304,7 @@ enum Line<'a> {
 }
 
 const PLACE_TIP: &str = "The address at the other end. For an open port, this is who can reach it, unless a firewall blocks them.";
-const PORT_TIP: &str = "What the connection is for. \"here\" means the other end connected to this port on your computer.";
+const PORT_TIP: &str = "What the connection is for. \"incoming\" means the other end connected to this port on your computer.";
 const BYTES_TIP: &str = "Since the connection opened. Linux doesn't count this for UDP.";
 
 impl App {
@@ -534,9 +545,9 @@ mod tests {
         let of = |l: &Link, open: &[u16]| {
             let open = open.iter().copied().collect();
             let s = shown(l, &open, &data, &HashMap::new(), &|_| "root".into());
-            (s.name.clone(), s.place.clone(), s.port())
+            (s.place.clone(), s.port())
         };
-        let place = |l: &Link| of(l, &[]).1;
+        let place = |l: &Link| of(l, &[]).0;
         assert_eq!(place(&link(1, State::Waiting, "127.0.0.1:631", "0.0.0.0:0")), "Your computer only");
         assert_eq!(place(&link(1, State::Waiting, "[::]:22", "[::]:0")), "The network");
         assert_eq!(place(&link(1, State::Waiting, "192.0.2.7:22", "0.0.0.0:0")), "The network, at 192.0.2.7");
@@ -545,10 +556,14 @@ mod tests {
         assert_eq!(place(&link(1, State::Connected, "10.0.0.2:5000", "10.0.0.9:22")), "10.0.0.9 (private network)");
         assert_eq!(place(&link(1, State::Connected, "192.0.2.7:5000", "203.0.113.9:443")), "203.0.113.9");
         let l = link(1, State::Connected, "192.0.2.7:5000", "203.0.113.9:443");
-        assert_eq!(of(&l, &[22]), ("An app run by root".into(), "203.0.113.9".into(), "443 (HTTPS)".into()));
+        assert_eq!(of(&l, &[22]), ("203.0.113.9".into(), "443 (HTTPS)".into()));
         // the other end called: its own port says nothing
         let l = link(1, State::Connected, "192.0.2.7:22", "203.0.113.9:51544");
-        assert_eq!((of(&l, &[22]).2, of(&l, &[]).2), ("22 (SSH), here".into(), "51544".into()));
+        assert_eq!((of(&l, &[22]).1, of(&l, &[]).1), ("22 (SSH, incoming)".into(), "51544".into()));
+        let l = link(1, State::Connected, "192.0.2.7:22000", "203.0.113.9:51544");
+        assert_eq!(of(&l, &[22000]).1, "22000 (incoming)");
+        let names = [(0, "root"), (1000, "me"), (1001, "sam"), (972, "avahi")].map(|(uid, user)| whose(uid, 1000, user));
+        assert_eq!(names, ["System app", "One of your apps", "App of another user (sam)", "System app (avahi)"]);
         for (ip, own) in [("100.64.0.1", true), ("100.128.0.1", false), ("fe80::1", true), ("fd00::1", true), ("2001:db8::1", false)] {
             assert_eq!(private(ip.parse().unwrap()), own, "{ip}");
         }

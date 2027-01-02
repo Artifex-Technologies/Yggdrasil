@@ -241,7 +241,7 @@ menu_checks() { # menu_checks STYLE PINS
     # typed from there, it goes to the search
     for k in t e s t space a p p; do ctl key "$k" > /dev/null; done
     check "$1: what was typed is found" tree_until row Results "$own"
-    check "$1: the search says what Enter opens" in_menu 'entry "Search apps" - Enter opens Test App.*'
+    check "$1: the search says what Enter opens" tree_until in_menu 'entry "Search apps" - Enter opens Test App.*'
     walk --press "Test App" "Results"
     check "$1: a reader's click opens it" started
     check "$1: and the menu closes too" closed
@@ -326,8 +326,8 @@ bus call org.yggdrasil.Panel /Panel org.yggdrasil.Panel ShowFylgja u 0 > /dev/nu
 controls() { under 'panel "Fylgja, Controls"' "$1"; }
 check "Fylgja's Controls: a tile with its state" tree_until controls 'button "Wi-Fi, on, connected to Example Home" - Turns Wi-Fi off actions=click'
 check "the volume" controls 'slider "Volume, 64%"'
-walk --press "Night Light temperature"
-temperature() { grep -qE "^      slider \"Night Light temperature, [0-9]+ kelvin\"" "$W/tree"; }
+walk --press "Night light temperature"
+temperature() { grep -qE "^      slider \"Night light temperature, [0-9]+ kelvin\"" "$W/tree"; }
 check "a reader's click opens what is behind an arrow" tree_until temperature
 echo "What a screen reader finds of Fylgja's Controls:"
 sed -n '/^    panel "Fylgja, Controls"/,/^    [^ p]/p' "$W/tree"

@@ -207,6 +207,7 @@ fn colours_and_names_are_kept_and_renamed() {
     assert_eq!(reg.tags.len(), 7);
     assert_eq!(reg.tags.iter().map(|x| x.colour.unwrap()).collect::<Vec<_>>(), Colour::ALL);
     assert_eq!(reg.colour("red"), Some(Colour::Red));
+    assert_eq!(reg.tags.last().unwrap().name, "Gray", "as the other texts spell it");
     assert!(!t.dir().exists(), "reading makes no file");
 
     assert_eq!(t.create("Work", Some(Colour::Blue)).unwrap(), "Work");

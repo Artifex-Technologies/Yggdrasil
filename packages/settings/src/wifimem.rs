@@ -1,4 +1,4 @@
-//! Wi-Fi & Network: what Settings remembers between visits, for a network's own page. NetworkManager keeps its leases where
+//! Wi-Fi & network: what Settings remembers between visits, for a network's own page. NetworkManager keeps its leases where
 //! only the system can read them, and the kernel forgets an access point half a minute after it was last heard, so Settings
 //! notes for itself:
 //! - each network's last lease (address, subnet, router, DNS) while it is connected, for its page when it is not;

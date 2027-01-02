@@ -482,9 +482,9 @@ pub fn now_monotonic() -> f64 {
 /// Why a part was asked to stop.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Why {
-    /// switched off, or the service stopping as asked: the part's clean stop (casefan: fans 60 %, the pump 100 %)
+    /// switched off, or the service stopping as asked: the part's clean stop (casefan: fans 60%, the pump 100%)
     Clean,
-    /// the service going down on a failure (a part panicked, a loop stalled): the part's failure stop (every port 100 %)
+    /// the service going down on a failure (a part panicked, a loop stalled): the part's failure stop (every port 100%)
     Failure,
 }
 

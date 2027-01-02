@@ -1,5 +1,7 @@
 //! Month grids for the date popover. Weeks start on Sunday, like the picture it follows.
 
+use yggdrasil_conf::dates;
+
 pub const MONTHS: [&str; 12] =
     ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
 pub const DAYS: [&str; 7] = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
@@ -47,15 +49,27 @@ pub fn grid(y: i32, m: u32) -> [[(u32, bool); 7]; 6] {
     g
 }
 
-/// "Sunday, December 19, 2026"; with `short`, "Sunday, Dec 19, 2026" (12-hour times are longer, so the month gives way).
+/// "Saturday, December 19, 2026"; with `short`, "Saturday, Dec 19, 2026" (12-hour times are longer, so the month gives way).
 pub fn full_date(y: i32, m: u32, d: u32, short: bool) -> String {
     let month = MONTHS[(m - 1) as usize];
-    format!("{}, {} {}, {}", DAYS[weekday(y, m, d) as usize], if short { &month[..3] } else { month }, d, y)
+    written(dates::month_first(), DAYS[weekday(y, m, d) as usize], if short { &month[..3] } else { month }, d, Some(y))
 }
 
-/// "Sunday, December 19": the notification centre's calendar card, as Windows 11 heads it (the year is with the month below).
+/// "Saturday, December 19": the notification centre's calendar card, as Windows 11 heads it (the year is with the month below).
 pub fn day_title(y: i32, m: u32, d: u32) -> String {
-    format!("{}, {} {}", DAYS[weekday(y, m, d) as usize], MONTHS[(m - 1) as usize], d)
+    written(dates::month_first(), DAYS[weekday(y, m, d) as usize], MONTHS[(m - 1) as usize], d, None)
+}
+
+/// "Sat, Dec 19", with the year when it is `with_year`: for a line in a list.
+pub fn short_day((y, m, d): (i32, u32, u32), with_year: bool) -> String {
+    let (day, month) = (&DAYS[weekday(y, m, d) as usize][..3], &MONTHS[(m - 1) as usize][..3]);
+    written(dates::month_first(), day, month, d, with_year.then_some(y))
+}
+
+/// "Saturday, December 19, 2026", or "Saturday, 19 December 2026" where the day comes first.
+fn written(month_first: bool, weekday: &str, month: &str, d: u32, year: Option<i32>) -> String {
+    let (day, comma) = if month_first { (format!("{month} {d}"), ",") } else { (format!("{d} {month}"), "") };
+    format!("{weekday}, {day}{}", year.map(|y| format!("{comma} {y}")).unwrap_or_default())
 }
 
 #[cfg(test)]
@@ -98,9 +112,12 @@ mod tests {
 
     #[test]
     fn full_date_reads_like_the_header() {
-        assert_eq!(full_date(2020, 11, 6, false), "Friday, November 6, 2020");
-        assert_eq!(full_date(1993, 12, 19, false), "Sunday, December 19, 1993");
-        assert_eq!(full_date(1993, 12, 19, true), "Sunday, Dec 19, 1993");
-        assert_eq!(day_title(2026, 12, 4), "Friday, December 4");
+        let words = |first| [written(first, "Friday", "November", 6, Some(2020)), written(first, "Friday", "December", 4, None)];
+        assert_eq!(words(true), ["Friday, November 6, 2020", "Friday, December 4"]);
+        assert_eq!(words(false), ["Friday, 6 November 2020", "Friday, 4 December"]);
+        let here = |month: &str, d, year| written(dates::month_first(), "Sunday", month, d, year);
+        assert_eq!(full_date(1993, 12, 19, false), here("December", 19, Some(1993)));
+        assert_eq!(full_date(1993, 12, 19, true), here("Dec", 19, Some(1993)));
+        assert_eq!(day_title(2026, 12, 6), here("December", 6, None));
     }
 }

@@ -592,7 +592,7 @@ struct Said {
     room: f32,
     /// There is room for a second line under it, which comes first.
     two: bool,
-    /// With nothing to say it says what the keys do.
+    /// With nothing to say it says what the keys do: on the lock screen alone.
     help: bool,
 }
 
@@ -667,7 +667,7 @@ fn typed(pix: &mut Pixmap, s: &Scene, p: &Place) {
     let Some(said) = &p.said else { return };
     field(pix, s, &p.ink, p.field);
     let help = said.help && s.message.is_empty();
-    let text = if help { "Press Enter to sign in, Escape to clear" } else { s.message };
+    let text = if help { "Press Enter to unlock, Escape to clear" } else { s.message };
     if text.is_empty() {
         return;
     }
@@ -1802,16 +1802,20 @@ fn now() -> libc::tm {
     }
 }
 
-/// The time ("14:05") and date ("Friday, 16 October 2026") in the user's locale and time zone.
+/// The time ("14:05") and the date as the region writes it ("Friday, October 16, 2026" or "Friday, 16 October 2026"), in the user's
+/// time zone.
 pub fn clock_text() -> (String, String) {
-    let tm = now();
+    clock_words(&now(), yggdrasil_conf::dates::long())
+}
+
+fn clock_words(tm: &libc::tm, date: &str) -> (String, String) {
     let fmt = |f: &std::ffi::CStr| -> String {
         let mut buf = [0u8; 96];
         // SAFETY: strftime writes no more than it is given room for
-        let n = unsafe { libc::strftime(buf.as_mut_ptr() as *mut libc::c_char, buf.len(), f.as_ptr(), &tm) };
+        let n = unsafe { libc::strftime(buf.as_mut_ptr() as *mut libc::c_char, buf.len(), f.as_ptr(), tm) };
         String::from_utf8_lossy(&buf[..n]).into_owned()
     };
-    (fmt(c"%H:%M"), fmt(c"%A, %-d %B %Y"))
+    (fmt(c"%H:%M"), fmt(&std::ffi::CString::new(date).unwrap_or_default()))
 }
 
 pub fn current_hour() -> u32 {
@@ -2026,7 +2030,7 @@ mod tests {
             message: "Wrong password",
             hint: false,
             time: "23:58".into(),
-            date: "Wednesday, 30 September 2026".into(),
+            date: "Wednesday, September 30, 2026".into(),
             greeting: "Good afternoon,".into(),
             wall: None,
             blurred: None,
@@ -2355,6 +2359,33 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// The lock screen unlocks, and the login screen signs in: what Mist says under its field is the lock's. (YGG-856)
+    #[test]
+    fn the_lock_says_that_enter_unlocks() {
+        use crate::readable::tests::PLACES;
+        let Some(fonts) = Fonts::load() else { return };
+        let words = |power: &[PowerButton]| {
+            PLACES.set(Some(vec![]));
+            paint(Design::Mist, &mut Pixmap::new(1280, 720).unwrap(), &Scene { message: "", power, ..usual(&fonts, Look::default()) });
+            PLACES.take().unwrap().into_iter().map(|(text, ..)| text).filter(|text| text.contains("Enter")).collect::<Vec<_>>()
+        };
+        assert_eq!(words(&[]), ["Press Enter to unlock, Escape to clear"]);
+        assert_eq!(words(&POWER), [""; 0]);
+    }
+
+    /// Both ways a region writes the date, and the clock takes the one of this region.
+    #[test]
+    fn the_date_is_written_as_the_region_does() {
+        // SAFETY: tm is plain numbers, all of them set or zero
+        let mut tm: libc::tm = unsafe { std::mem::zeroed() };
+        (tm.tm_year, tm.tm_mon, tm.tm_mday, tm.tm_wday, tm.tm_hour, tm.tm_min) = (127, 0, 1, 5, 14, 5);
+        let said = |date| clock_words(&tm, date);
+        assert_eq!(said("%A, %B %-d, %Y"), ("14:05".into(), "Friday, January 1, 2027".into()));
+        assert_eq!(said("%A, %-d %B %Y").1, "Friday, 1 January 2027");
+        let (date, comma) = (clock_text().1, if yggdrasil_conf::dates::month_first() { 2 } else { 1 });
+        assert_eq!(date.matches(',').count(), comma, "{date}");
     }
 
     /// Mist, on the lock and on the login screen: the field, its button and the message stay in the picture, apart from each other and from

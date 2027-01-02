@@ -5627,7 +5627,7 @@ impl State {
         true
     }
 
-    /// Delete in the notification centre's list: the notification the keyboard is on goes, or on "+N notifications" all of that app's.
+    /// Delete in the notification centre's list: the notification the keyboard is on goes, or on "N more notifications" all of that app's.
     /// A question is answered, not put away unread. The keyboard goes on to what is there then.
     fn centre_delete(&mut self, at: Instant) -> bool {
         use notify::{NAct, On};

@@ -20,8 +20,8 @@ pub fn group(ui: &mut egui::Ui, pal: &Palette, title: Option<&str>, add: impl Fn
         .corner_radius(CornerRadius::same(12))
         .inner_margin(Margin::symmetric(14, 6))
         .show(ui, |ui| {
-            // Fill the column but never more: the frame's own margin and stroke come on top.
-            ui.set_width((ui.available_width() - 2.0).max(0.0));
+            // as wide as the page, as the buttons above the cards are (egui has taken the frame's margin and line off already)
+            ui.set_width(ui.available_width().max(0.0));
             add(ui);
         });
 }
@@ -50,6 +50,15 @@ pub fn row(ui: &mut egui::Ui, pal: &Palette, first: bool, title: &str, subtitle:
         subtitle,
         |ui| ui.name_inputs(title, control),
     );
+}
+
+/// A row with a command to copy: what it does, and under that the command on a line of its own in the code font.
+pub fn command_row(ui: &mut egui::Ui, pal: &Palette, does: &str, command: &str) {
+    let text = |ui: &mut egui::Ui| {
+        ui.add(egui::Label::new(RichText::new(does).size(14.0)).wrap());
+        ui.add(egui::Label::new(RichText::new(command).monospace().size(12.5).color(pal.dim)).wrap());
+    };
+    row_with(ui, pal, false, text, None, |_| {});
 }
 
 /// To screen readers, `resp` (a row's click target, or its clicked title) is a button named `name` that opens a page, with
@@ -375,7 +384,7 @@ pub fn segmented(ui: &mut egui::Ui, pal: &Palette, options: &[&str], selected: u
     let font = egui::TextStyle::Button.resolve(ui.style());
     let width = |o: &&str| {
         let words = ui.painter().layout_no_wrap(o.to_string(), font.clone(), pal.text).size().x;
-        (words + 2.0 * ui.spacing().button_padding.x).max(70.0) + GAP
+        (words + 2.0 * PADDING.x).max(70.0) + GAP
     };
     let widths: Vec<f32> = options.iter().map(width).collect();
     own_line(ui, widths.iter().sum::<f32>() + 6.0);
@@ -388,6 +397,7 @@ pub fn segmented(ui: &mut egui::Ui, pal: &Palette, options: &[&str], selected: u
             .fill(if sel { pal.accent } else { Color32::TRANSPARENT })
             .corner_radius(CornerRadius::same(7))
             .min_size(vec2(70.0, 26.0));
+        ui.spacing_mut().button_padding.x = PADDING.x;
         let resp = ui.add(b);
         // one of a set to screen readers: a radio button, checked when chosen
         resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::RadioButton, true, sel, *o));
@@ -617,6 +627,31 @@ where
     line
 }
 
+/// Around the words of a button, as in the small windows (yggdrasil-ui's `smallwin`): they never touch its edge.
+const PADDING: egui::Vec2 = vec2(10.0, 4.0);
+
+/// The buttons and drop-downs of a page have that room at the sides of their words. (Their height stays.)
+pub fn roomy(ui: &mut egui::Ui) {
+    ui.spacing_mut().button_padding.x = PADDING.x;
+}
+
+/// Adds a button of ours, with that room on every side.
+fn add_button(ui: &mut egui::Ui, enabled: bool, button: egui::Button) -> egui::Response {
+    let was = std::mem::replace(&mut ui.spacing_mut().button_padding, PADDING);
+    let resp = ui.add_enabled(enabled, button);
+    ui.spacing_mut().button_padding = was;
+    resp
+}
+
+/// A box to tick, with `words` after it. It has a line around it: without a tick it is as dark as the card it stands on.
+pub fn tick(ui: &mut egui::Ui, pal: &Palette, on: &mut bool, words: &str) -> egui::Response {
+    let line = &mut ui.visuals_mut().widgets.inactive.bg_stroke;
+    let was = std::mem::replace(line, Stroke::new(1.0, pal.dim));
+    let resp = ui.checkbox(on, words);
+    ui.visuals_mut().widgets.inactive.bg_stroke = was;
+    resp
+}
+
 /// A button's word, in the middle of it. (A button places it as the things around it are placed: in a column at its left.)
 fn in_the_middle(word: RichText) -> egui::Atom<'static> {
     word.atom_grow(true)
@@ -624,12 +659,8 @@ fn in_the_middle(word: RichText) -> egui::Atom<'static> {
 
 /// A flat button in the accent colour, for the main action of a row.
 pub fn action(ui: &mut egui::Ui, pal: &Palette, label: &str) -> egui::Response {
-    ui.add(
-        egui::Button::new(in_the_middle(RichText::new(label).color(pal.on_accent())))
-            .fill(pal.accent)
-            .corner_radius(CornerRadius::same(8))
-            .min_size(vec2(80.0, 28.0)),
-    )
+    let button = egui::Button::new(in_the_middle(RichText::new(label).color(pal.on_accent())));
+    add_button(ui, true, button.fill(pal.accent).corner_radius(CornerRadius::same(8)).min_size(vec2(80.0, 28.0)))
 }
 
 /// An icon-only button in a row: a hover plate, the shape, and a tooltip.
@@ -663,7 +694,7 @@ pub fn quiet(ui: &mut egui::Ui, pal: &Palette, label: &str) -> egui::Response {
 /// The same, only `enabled` at times.
 pub fn quiet_if(ui: &mut egui::Ui, pal: &Palette, label: &str, enabled: bool) -> egui::Response {
     let button = egui::Button::new(in_the_middle(RichText::new(label)));
-    ui.add_enabled(enabled, button.fill(pal.hover).corner_radius(CornerRadius::same(8)).min_size(vec2(80.0, 28.0)))
+    add_button(ui, enabled, button.fill(pal.hover).corner_radius(CornerRadius::same(8)).min_size(vec2(80.0, 28.0)))
 }
 
 /// A button with `words` on it that opens a menu, whose items are in `add`. To screen readers it is named `name`, and has a menu.
@@ -686,9 +717,9 @@ pub fn long_names(ui: &mut egui::Ui) {
     ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
 }
 
-/// A 0–100 % slider with a visible track and an accent fill up to the handle.
+/// A 0–100% slider with a visible track and an accent fill up to the handle.
 pub fn slider(ui: &mut egui::Ui, pal: &Palette, value: &mut f32) -> egui::Response {
-    slider_range(ui, pal, value, 0.0..=100.0, " %")
+    slider_range(ui, pal, value, 0.0..=100.0, "%")
 }
 
 /// A slider's line is filled with the accent, and egui marks the number in its box with the same colour: the number stands out
@@ -707,7 +738,7 @@ pub fn slider_range(
     suffix: &str,
 ) -> egui::Response {
     ui.scope(|ui| {
-        ui.spacing_mut().slider_width = (ui.available_width() * 0.55).clamp(120.0, 260.0);
+        ui.spacing_mut().slider_width = (ui.available_width() * 0.5).clamp(100.0, 260.0);
         let v = &mut ui.style_mut().visuals;
         v.widgets.inactive.bg_fill = pal.hover;
         v.widgets.inactive.fg_stroke = Stroke::new(1.0, pal.text);
@@ -975,7 +1006,8 @@ pub mod headless {
 mod tests {
     use super::*;
 
-    /// A short word stands in the middle of its button in a column as in a row, and a long one makes the button as wide as it did.
+    /// A short word stands in the middle of its button in a column as in a row, and a long one makes the button wider: it has the
+    /// same room at both sides.
     #[test]
     fn a_button_has_its_word_in_the_middle() {
         let (ctx, pal) = (egui::Context::default(), yggdrasil_ui::theme::palette(true));
@@ -986,15 +1018,53 @@ mod tests {
                 rects.clear();
                 rects.push(button(ui, &pal, "Use").rect);
                 rects.push(button(ui, &pal, long).rect);
-                rects.push(ui.add(egui::Button::new(long)).rect);
                 ui.horizontal(|ui| rects.push(button(ui, &pal, "Use").rect));
             });
-            assert_eq!((rects.len(), texts.len()), (4, 4));
+            assert_eq!((rects.len(), texts.len()), (3, 3));
             for (r, (word, at)) in rects.iter().zip(&texts) {
                 assert!((r.center() - at.center()).length() < 1.5, "{word}: {at:?} in {r:?}");
             }
-            assert!(rects[0].width() >= 80.0 && (rects[1].width() - rects[2].width()).abs() < 0.5, "{rects:?}");
+            let room = rects[1].width() - texts[1].1.width();
+            assert!(rects[0].width() >= 80.0 && room >= 18.0, "{room}: {rects:?}");
         }
+    }
+
+    /// A box without a tick is as dark as its card, so it has a line around it.
+    #[test]
+    fn a_box_to_tick_has_a_line_around_it() {
+        let (ctx, pal, mut on, mut at) = (egui::Context::default(), yggdrasil_ui::theme::palette(true), false, egui::Rect::NOTHING);
+        let out = ctx.run_ui(Default::default(), |ui| at = tick(ui, &pal, &mut on, "Show system tools").rect);
+        let boxes = out.shapes.iter().filter_map(|s| if let egui::Shape::Rect(r) = &s.shape { Some(r) } else { None });
+        let mut boxes = boxes.filter(|r| at.contains_rect(r.rect) && r.rect.width() < 20.0);
+        let line = boxes.any(|r| r.stroke.width >= 1.0 && r.stroke.color == pal.dim);
+        out.drop_without_applying_deltas();
+        assert!(line, "{at:?}");
+    }
+
+    /// A card goes as far as the page does, as the buttons above the cards do.
+    #[test]
+    fn a_card_is_as_wide_as_the_page() {
+        let (ctx, pal, mut ends) = (egui::Context::default(), yggdrasil_ui::theme::palette(true), (0.0, 0.0));
+        headless::frame(&ctx, vec![], |ui| {
+            let page = ui.max_rect().right();
+            group(ui, &pal, None, |ui| drop(ui.label("x")));
+            ends = (page, ui.min_rect().right());
+        });
+        assert!((ends.0 - ends.1).abs() < 0.1, "{ends:?}");
+    }
+
+    /// A command can be told from the words around it: it has its own line, in the code font.
+    #[test]
+    fn a_command_has_a_line_of_its_own_in_the_code_font() {
+        let (ctx, pal) = (egui::Context::default(), yggdrasil_ui::theme::palette(true));
+        let (does, command) = ("See the restore points and their numbers", "run0 labyrinth-rollback list");
+        let out = ctx.run_ui(Default::default(), |ui| command_row(ui, &pal, does, command));
+        let words = out.shapes.iter().filter_map(|s| if let egui::Shape::Text(t) = &s.shape { Some(t) } else { None });
+        let words: Vec<_> =
+            words.map(|t| (t.galley.text().to_string(), t.pos.y, t.galley.job.sections[0].format.font_id.family.clone())).collect();
+        out.drop_without_applying_deltas();
+        assert_eq!(words.iter().map(|w| w.0.as_str()).collect::<Vec<_>>(), [does, command]);
+        assert!(words[1].1 > words[0].1 && words[1].2 == egui::FontFamily::Monospace, "{words:?}");
     }
 
     /// The picker's field: a code typed in any form people write one is the colour; a code that is none changes nothing and

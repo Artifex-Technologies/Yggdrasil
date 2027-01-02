@@ -567,6 +567,24 @@ fn recent_searches_are_in_sight_on_a_page_that_was_scrolled() {
     assert!(rig.words().iter().any(|w| w.0 == "Add source"), "{:?}", rig.words());
 }
 
+/// The line that says who reviewed an app stands apart from the buttons under it, at every width and with a wide font.
+#[test]
+fn the_buttons_of_an_app_stand_apart_from_the_line_above_them() {
+    for (wide, width) in [(false, 1180.0), (true, 1180.0), (false, 590.0), (true, 590.0)] {
+        for at in [0, 3] {
+            let mut app = agora();
+            app.page = Page::Detail(at);
+            let mut rig = Rig::new(app, 1.0, wide);
+            rig.size = vec2(width, TALL);
+            let controls = rig.rest();
+            let line = rig.words().into_iter().find(|w| w.0.starts_with("Reviewed by ")).expect("who reviewed it").1;
+            let button = controls.iter().find(|c| c.1.starts_with("Reinstall ")).expect("a button").2;
+            let gap = button.top() - line.bottom();
+            assert!((8.0..60.0).contains(&gap), "app {at}, {width} wide, wide font {wide}: {gap}");
+        }
+    }
+}
+
 /// An added source's own words are as long as it likes: one of its apps does not take the page from the others, nor its category from
 /// the other tiles.
 #[test]

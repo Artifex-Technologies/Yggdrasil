@@ -78,7 +78,7 @@ pub fn page(ui: &mut egui::Ui, pal: &Palette) -> Result<(), String> {
     ui::group(ui, pal, None, |ui| {
         for (n, t) in tools.iter().enumerate() {
             ui::row(ui, pal, n == 0, t.title, Some(t.what), |ui| {
-                if ui::quiet(ui, pal, "Open").on_hover_text(format!("Opens {} in its own window", t.title)).clicked() {
+                if ui::quiet(ui, pal, "Open").clicked() {
                     result = open(t.program);
                 }
             });

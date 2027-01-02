@@ -24,10 +24,10 @@ depends=('gcc-libs' 'yggdrasil-spell' 'libxkbcommon' 'wayland' 'vulkan-icd-loade
          'networkmanager' 'bluez-utils' 'libpulse' 'power-profiles-daemon' 'pciutils' 'polkit'
          'ttf-atkinson-hyperlegible' 'ttf-atkinson-hyperlegible-next' 'ttf-atkinson-hyperlegible-mono' 'ttf-lexend'
          'otf-opendyslexic' 'otf-opendyslexic-mono' 'rclone' 'fuse3' 'vulkan-tools'
-         # Software Update asks the servers with it (packages/updates)
+         # Software update asks the servers with it (packages/updates)
          'fakeroot')
 optdepends=('ufw: firewall page'
-            'hwdata: Wi-Fi & Network: who made each access point (the IEEE list, read offline; pciutils brings it too)'
+            'hwdata: Wi-Fi & network: who made each access point (the IEEE list, read offline; pciutils brings it too)'
             "cuda: the graphics card unlock's correctness check and benchmark (gpuunlock bench)"
             'pacman-contrib: Storage > Free up space: old packages (paccache)'
             'snapper: General > Restore points, and the old ones in Free up space'
@@ -78,7 +78,7 @@ check() {
   # faked: nothing on the system is touched
   cd "$_helpers"
   cargo test --release --locked --target-dir "$srcdir/target"
-  # Wi-Fi & Network's reader of what networks broadcast (built into Settings): its parsers on random and damaged input
+  # Wi-Fi & network's reader of what networks broadcast (built into Settings): its parsers on random and damaged input
   cd "$_wifiscan"
   cargo test --release --locked --target-dir "$srcdir/target"
   # joining a Wi-Fi network (shared with the installer): a made-up NetworkManager on a private socket pair, nmcli's lists
@@ -130,7 +130,7 @@ package() {
   # off until chosen; turning it on or off changes /etc/pam.d/sudo through pkexec with an administrator's password each time
   install -Dm755 "$srcdir/target/release/fingerprint" "$pkgdir/usr/lib/yggdrasil/fingerprint"
   install -Dm644 "$_laptop/data/org.yggdrasil.fingerprint.policy" "$pkgdir/usr/share/polkit-1/actions/org.yggdrasil.fingerprint.policy"
-  # Date & Time > "Set time zone automatically": the helper, its user timer (off until the switch enables it) and the polkit
+  # Date & time > "Set time zone automatically": the helper, its user timer (off until the switch enables it) and the polkit
   # rule that lets a signed-in administrator set the time zone without a password (approved by the owner, 2026-11-13)
   install -Dm755 "$srcdir/target/release/autozone" "$pkgdir/usr/lib/yggdrasil/autozone"
   install -Dm644 "$_src/data/yggdrasil-autozone.service" "$pkgdir/usr/lib/systemd/user/yggdrasil-autozone.service"

@@ -118,3 +118,26 @@ fn a_problem_opens_and_gives_the_keyboard_back() {
     w.press(Key::Escape);
     assert_eq!((w.at(), w.app.problems_selected()), (at, id));
 }
+
+/// What there is no room for ends in dots, in the logs and among the problems, also in a narrow window: nothing is cut in a letter.
+#[test]
+fn long_lines_end_in_dots() {
+    for log in [Log::Security, Log::Problems] {
+        let mut w = open(log.clone());
+        for size in [vec2(1180.0, 760.0), vec2(760.0, 560.0)] {
+            let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)), ..Default::default() };
+            let mut draw = || w.ctx.clone().run_ui(input.clone(), |ui| eframe::App::ui(&mut w.app, ui, &mut eframe::Frame::_new_kittest()));
+            draw().textures_delta.clear();
+            let out = draw();
+            let all = yggdrasil_ui::testing::paints(&out.shapes);
+            let cut: Vec<_> = all.iter().filter(|p| p.words.is_some() && p.rect.right() > p.clip.right() + 1.0).map(|p| &p.words).collect();
+            assert!(cut.is_empty(), "{log:?} {size}: {cut:?}");
+            assert!(all.iter().any(|p| p.cut_short), "{log:?} {size}: a line that is too long is among them");
+        }
+    }
+}
+
+#[test]
+fn one_entry_is_not_called_entries() {
+    assert_eq!([0, 1, 12].map(entries), ["0 entries", "1 entry", "12 entries"]);
+}

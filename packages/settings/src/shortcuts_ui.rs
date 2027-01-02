@@ -273,7 +273,7 @@ impl State {
         }
         ui::beside(ui, |ui| {
             ui::field(ui, pal, &mut self.query, "Search shortcuts", 304.0, false).accessible_name("Search shortcuts");
-            ui.label(RichText::new("Win + / shows them all on a card").color(pal.dim));
+            ui.label(RichText::new("Press Win + / to see them all").color(pal.dim));
         });
         let lines = self.lines.clone().unwrap_or_default();
         if let Some(e) = &self.error {

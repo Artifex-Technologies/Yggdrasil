@@ -1,4 +1,4 @@
-//! Settings > Security > Remote-access holds: Heimdall's holds on a remote-access tool I have not approved (Heimdall's
+//! Settings > Security > Remote access: Heimdall's holds on a remote-access tool I have not approved (Heimdall's
 //! docs/REMOTE_ACCESS.md, "Phase 4: holds (HEI-14)", and its docs/CONTRACTS.md, "Remote-access holds"). Off unless switched
 //! on; on, a critical alert about such a tool, or about a command-and-control implant, makes Heimdall's root unit stop and
 //! disable the tool's system services, pause a copy of it started outside any service or running as a user service, cut its
@@ -24,6 +24,7 @@ use std::process::{Command, Stdio};
 use std::sync::mpsc::{channel, Receiver, Sender};
 
 use eframe::egui::{self, RichText};
+use yggdrasil_ui::smallwin;
 use yggdrasil_ui::theme::Palette;
 
 use crate::security::{ago, parse_time, plain_text};
@@ -43,22 +44,22 @@ const UNIT_DIRS: [&str; 2] = ["/usr/lib/systemd/system", "/etc/systemd/system"];
 /// (Heimdall's docs/CONTRACTS.md, "Remote-access holds"), so without it the Heimdall is older than that.
 pub const POLICY: &str = "/usr/share/polkit-1/actions/org.heimdall.respond.policy";
 
-pub const TITLE: &str = "Remote-access holds";
-pub const SWITCH_TITLE: &str = "Hold unapproved remote-access tools";
-pub const SWITCH_ABOUT: &str = "When there's a critical alert about a remote-access tool you haven't approved, or an implant, Heimdall \
+pub const TITLE: &str = "Remote access";
+pub const SWITCH_TITLE: &str = "Block remote access tools you haven't approved";
+pub const SWITCH_ABOUT: &str = "When there's a critical alert about a remote access tool you haven't approved, or about malware that lets someone control your computer, Heimdall \
                                 stops its services, pauses any copy started outside them, cuts its connections, and moves its program to \
                                 quarantine. Nothing is deleted";
 /// Said before holds are turned on.
-pub const CONFIRM: &str = "When Heimdall raises a critical alert about a remote-access tool you haven't approved (AnyDesk, TeamViewer, \
-                           RustDesk, Sunshine, Tailscale, a tunnel such as ngrok, and the others in its list), or about a \
-                           command-and-control implant, it holds the tool right away. Its services are stopped and disabled, any copy \
-                           started outside them (from a terminal, for example) is paused, its connections are cut, and its program is \
-                           moved to quarantine. Nothing is deleted, and Release on this page restores what was stopped, paused, and moved.";
-pub const APPROVE_FIRST: &str = "Approve the tools you use yourself first, or they'll be held too. In a terminal, run sudo heimdalld \
-                                 remote approve ID (heimdalld remote list shows each tool's ID). An implant can never be approved.";
+pub const CONFIRM: &str = "When there's a critical alert about a remote access tool you haven't approved (such as AnyDesk, TeamViewer, \
+                           RustDesk, Sunshine, Tailscale, or ngrok), or about malware that lets someone control your computer, \
+                           Heimdall blocks it right away. It stops and disables its services, pauses any copy started outside them \
+                           (from a terminal, for example), cuts its connections, and moves its program to quarantine. Nothing is \
+                           deleted, and Release on this page restores what was stopped, paused, and moved.";
+pub const APPROVE_FIRST: &str = "Approve the tools you use yourself first, or they'll be blocked too. In a terminal, run sudo heimdalld \
+                                 remote approve ID (heimdalld remote list shows each tool's ID). Malware can never be approved.";
 /// Said under the group.
-pub const FOOTNOTE: &str = "Tools you approve are never held. To approve one, run sudo heimdalld remote approve ID (heimdalld remote list \
-                            shows the IDs). Approving a held tool doesn't release it. You also get a notification for each hold.";
+pub const FOOTNOTE: &str = "Tools you approve are never blocked. To approve one, run sudo heimdalld remote approve ID (heimdalld remote list \
+                            shows the IDs). Approving a blocked tool doesn't release it. You also get a notification each time a tool is blocked.";
 /// The most released holds listed (the newest); `heimdalld respond list` shows them all.
 const RELEASED_SHOWN: usize = 5;
 
@@ -254,16 +255,17 @@ pub fn load() -> State {
 
 /// When there is nothing to switch, an old Heimdall: the row's title and line.
 pub fn unavailable(st: &State) -> Option<(&'static str, &'static str)> {
-    (!st.has_holds).then_some(("This version of Heimdall is too old for holds", "Update Heimdall to use them"))
+    (!st.has_holds).then_some(("This version of Heimdall can't block remote access tools", "Update Heimdall to use this"))
 }
 
 /// A tool's kind as Heimdall's catalog names it, in words.
 pub fn kind_words(kind: &str) -> String {
     match kind {
-        "remote-desktop" => "remote desktop".into(),
-        "mesh-vpn" => "mesh VPN".into(),
-        "rmm" => "remote management agent".into(),
-        "c2" => "command-and-control implant".into(),
+        "remote-desktop" => "Remote desktop".into(),
+        "mesh-vpn" => "Mesh VPN".into(),
+        "tunnel" => "Tunnel".into(),
+        "rmm" => "Remote management".into(),
+        "c2" => "Remote control malware".into(),
         other => plain_text(other, 40),
     }
 }
@@ -272,7 +274,7 @@ pub fn kind_words(kind: &str) -> String {
 pub fn hold_title(h: &Hold) -> String {
     let name = plain_text(if h.name.is_empty() { &h.provider } else { &h.name }, 80);
     if name.is_empty() {
-        format!("Hold {}", plain_text(&h.id, 20))
+        format!("Unknown tool ({})", plain_text(&h.id, 20))
     } else {
         name
     }
@@ -322,9 +324,9 @@ pub fn step_text(s: &Step) -> String {
 pub fn hold_lines(h: &Hold, now: i64) -> String {
     let when = |t: i64| if t > 0 { ago(t, now) } else { "at an unknown time".into() };
     let state = match h.status.as_str() {
-        "released" => format!("held {}, released {}", when(h.held), when(h.released)),
-        "holding" => format!("being held since {}", when(h.held)),
-        _ => format!("held {}", when(h.held)),
+        "released" => format!("Blocked {}, released {}", when(h.held), when(h.released)),
+        "holding" => format!("Being blocked since {}", when(h.held)),
+        _ => format!("Blocked {}", when(h.held)),
     };
     let mut first = vec![];
     if !h.kind.is_empty() {
@@ -449,25 +451,22 @@ pub fn release_outcome(which: &str, r: &Ran) -> Outcome {
     if let Some(o) = not_allowed(r.code) {
         return o;
     }
-    let which_hold = if which == "all" { "every hold".to_string() } else { format!("hold {which}") };
     let (ok, text) = match r.code {
-        Some(0) if which == "all" => {
-            (true, "Released. What the holds stopped and disabled is running again, and the programs are back.".into())
-        }
-        Some(0) => (true, format!("Hold {which} is released. What it stopped and disabled is running again, and its program is back.")),
+        Some(0) if which == "all" => (true, "Released. Everything that was stopped is running again, and the programs are back.".into()),
+        Some(0) => (true, "Released. What was stopped is running again, and the program is back.".into()),
         Some(1) => {
             let why = first_line(&r.err);
             let why = if why.is_empty() { String::new() } else { format!(" ({why})") };
             (
                 false,
                 format!(
-                    "Not fully released. A step of {which_hold} couldn't be undone, so it stays held{why}. Release it again to retry the \
-                     rest."
+                    "Not fully released. A step couldn't be undone, so the tool stays blocked{why}. Release it again to retry \
+                     the rest."
                 ),
             )
         }
         Some(2) if which == "all" => (false, format!("Heimdall didn't accept the release: {}", first_line(&r.err))),
-        Some(2) => (false, format!("Heimdall no longer has hold {which}. It was released or removed in the meantime.")),
+        Some(2) => (false, "Heimdall doesn't block this tool anymore. It was released or removed in the meantime.".into()),
         Some(c) => (false, format!("Couldn't run the release (exit code {c}): {}", first_line(&r.err))),
         None => (false, "The release was stopped before it finished. Release again to finish it.".into()),
     };
@@ -477,17 +476,17 @@ pub fn release_outcome(which: &str, r: &Ran) -> Outcome {
 /// Switches holds on or off.
 pub fn set_switch(root: &Root, on: bool) -> Outcome {
     let said = if on {
-        "Holds are on. Heimdall holds an unapproved remote-access tool as soon as it raises a critical alert about it."
+        "Turned on. Heimdall blocks a remote access tool you haven't approved as soon as there's a critical alert about it."
     } else {
-        "Holds are off. Heimdall now only alerts you. Anything already held stays held until you release it."
+        "Turned off. Heimdall now only alerts you. Tools that are already blocked stay blocked until you release them."
     };
     // (Heimdall's first error line says which part failed, its unit or the switch)
-    respond(root, on, said, if on { "Couldn't turn on holds" } else { "Couldn't turn off holds" })
+    respond(root, on, said, if on { "Couldn't turn this on" } else { "Couldn't turn this off" })
 }
 
 /// Starts the unit that holds (while holds are on and it does not run).
 pub fn start_unit(root: &Root) -> Outcome {
-    respond(root, true, "Heimdall's service for holds is running.", "Couldn't start Heimdall's service for holds")
+    respond(root, true, "Heimdall's blocking service is running.", "Couldn't start Heimdall's blocking service")
 }
 
 fn respond(root: &Root, on: bool, done: &str, failed: &str) -> Outcome {
@@ -503,7 +502,7 @@ fn respond(root: &Root, on: bool, done: &str, failed: &str) -> Outcome {
 /// Releases a hold (or "all").
 pub fn release(root: &Root, which: &str) -> Outcome {
     let Some(step) = release_step(which) else {
-        return Outcome { ok: false, text: format!("\"{}\" isn't a hold.", plain_text(which, 20)), lines: vec![] };
+        return Outcome { ok: false, text: format!("\"{}\" isn't a blocked tool.", plain_text(which, 20)), lines: vec![] };
     };
     match root.run(&step) {
         Ok(r) => release_outcome(which, &r),
@@ -581,7 +580,7 @@ impl Panel {
             }
         }
         let Some(st) = self.state.clone() else {
-            ui::group(ui, pal, Some(TITLE), |ui| ui::row(ui, pal, true, "Loading holds…", None, |_| {}));
+            ui::group(ui, pal, Some(TITLE), |ui| ui::row(ui, pal, true, "Loading…", None, |_| {}));
             return;
         };
         // Heimdall went while the page was open: nothing of it is drawn
@@ -618,8 +617,8 @@ impl Panel {
                     ui,
                     pal,
                     false,
-                    "Not holding: Heimdall's service for holds isn't running",
-                    Some("This is turned on, but nothing new will be held until heimdall-respond.path is running"),
+                    "Nothing new is blocked, because Heimdall's blocking service isn't running",
+                    Some("Start it to block remote access tools again (heimdall-respond.path)"),
                     |ui| {
                         if ui.add_enabled(!busy, egui::Button::new("Start")).clicked() {
                             want = Some(Want::Start);
@@ -628,7 +627,7 @@ impl Panel {
                 );
             }
             if let Some(e) = &st.records_error {
-                ui::row(ui, pal, false, "Couldn't read the holds", Some(&plain_text(e, 200)), |_| {});
+                ui::row(ui, pal, false, "Couldn't read the list of blocked tools", Some(&plain_text(e, 200)), |_| {});
             }
             let (list, hidden) = shown(&st.holds);
             if list.is_empty() && st.records_error.is_none() {
@@ -636,8 +635,8 @@ impl Panel {
                     ui,
                     pal,
                     false,
-                    "Nothing is held",
-                    Some("Holds appear here with what was stopped, paused, cut, and moved, and a button to release them"),
+                    "Nothing is blocked",
+                    Some("Blocked tools appear here with what was done, and a button to release them"),
                     |_| {},
                 );
             }
@@ -650,19 +649,25 @@ impl Panel {
                 });
             }
             if list.iter().filter(|h| !h.is_released()).count() > 1 {
-                ui::row(ui, pal, false, "Release all holds", Some("Restores what each hold stopped, disabled, paused, and moved"), |ui| {
-                    if ui.add_enabled(!busy, egui::Button::new("Release all")).clicked() {
-                        want = Some(Want::Release("all".into()));
-                    }
-                });
-            }
-            if hidden > 0 {
-                let s = if hidden == 1 { "" } else { "s" };
                 ui::row(
                     ui,
                     pal,
                     false,
-                    &format!("{hidden} older released hold{s}"),
+                    "Release all blocked tools",
+                    Some("Restores everything that was stopped, disabled, paused, and moved"),
+                    |ui| {
+                        if ui.add_enabled(!busy, egui::Button::new("Release all")).clicked() {
+                            want = Some(Want::Release("all".into()));
+                        }
+                    },
+                );
+            }
+            if hidden > 0 {
+                ui::row(
+                    ui,
+                    pal,
+                    false,
+                    &format!("{hidden} more, released earlier"),
                     Some("To see them all, run heimdalld respond list"),
                     |_| {},
                 );
@@ -673,7 +678,7 @@ impl Panel {
             self.outcome = None;
         }
         if self.confirming {
-            ui::group(ui, pal, Some("Turn on remote-access holds?"), |ui| {
+            ui::group(ui, pal, Some("Block remote access tools you haven't approved?"), |ui| {
                 ui.add_space(6.0);
                 ui.add(egui::Label::new(RichText::new(CONFIRM).size(12.5)).wrap());
                 ui.add_space(6.0);
@@ -682,15 +687,13 @@ impl Panel {
                 let password = "You'll be asked for your password.";
                 ui.add(egui::Label::new(RichText::new(password).size(12.5).color(pal.dim)).wrap());
                 ui.add_space(6.0);
-                ui.horizontal(|ui| {
-                    if ui.add_enabled_ui(!busy, |ui| ui::action(ui, pal, "Turn on")).inner.clicked() {
-                        self.confirming = false;
-                        want = Some(Want::Switch(true));
-                    }
-                    if ui::quiet(ui, pal, "Cancel").clicked() {
-                        self.confirming = false;
-                    }
-                });
+                let answer = smallwin::answers(ui, pal, [smallwin::quiet("Cancel", false), smallwin::main("Turn on", true).on(!busy)]);
+                if answer.is_some() {
+                    self.confirming = false;
+                }
+                if answer == Some(true) {
+                    want = Some(Want::Switch(true));
+                }
                 ui.add_space(6.0);
             });
         }
@@ -836,18 +839,18 @@ mod tests {
         let now = h[2].held + 2 * 3600;
         let lines = hold_lines(&h[2], now);
         let mut l = lines.lines();
-        assert_eq!(l.next(), Some("remote desktop · held 2 h ago"));
+        assert_eq!(l.next(), Some("Remote desktop · Blocked 2 h ago"));
         assert_eq!(l.next(), Some("Why: AnyDesk is installed and running, and it is not approved"));
         assert_eq!(l.clone().count(), 3, "a line per step");
         assert!(l.all(|s| s.starts_with("• ")));
         assert_eq!(hold_title(&h[2]), "AnyDesk");
         let released = hold_lines(&h[0], h[0].released + 86_400 * 2);
-        assert!(released.starts_with("tunnel · held 2 d ago, released 2 d ago"), "{released}");
+        assert!(released.starts_with("Tunnel · Blocked 2 days ago, released 2 days ago"), "{released}");
         let holding = Hold { status: "holding".into(), held: now - 60, ..Hold::default() };
-        assert_eq!(hold_lines(&holding, now), "being held since 1 min ago");
+        assert_eq!(hold_lines(&holding, now), "Being blocked since 1 min ago");
         assert_eq!(hold_title(&Hold { provider: "frp".into(), ..Hold::default() }), "frp");
-        assert_eq!(hold_title(&Hold { id: "9".into(), ..Hold::default() }), "Hold 9");
-        assert_eq!(kind_words("c2"), "command-and-control implant");
+        assert_eq!(hold_title(&Hold { id: "9".into(), ..Hold::default() }), "Unknown tool (9)");
+        assert_eq!(kind_words("c2"), "Remote control malware");
     }
 
     #[test]
@@ -878,7 +881,10 @@ mod tests {
 
     #[test]
     fn without_heimdall_or_its_holds_nothing_is_offered() {
-        assert_eq!(unavailable(&State { heimdall: true, ..State::default() }).unwrap().0, "This version of Heimdall is too old for holds");
+        assert_eq!(
+            unavailable(&State { heimdall: true, ..State::default() }).unwrap().0,
+            "This version of Heimdall can't block remote access tools"
+        );
         assert_eq!(unavailable(&State { heimdall: true, has_holds: true, ..State::default() }), None);
     }
 
@@ -902,18 +908,21 @@ mod tests {
     fn a_release_says_what_its_exit_code_means() {
         let ran = |code: Option<i32>, out: &str, err: &str| Ran { code, out: out.into(), err: err.into() };
         let ok = release_outcome("3", &ran(Some(0), "anydesk.service: enabled and started again\n\nreleased hold 3: AnyDesk\n", ""));
-        assert!(ok.ok && ok.text.starts_with("Hold 3 is released"));
+        assert!(ok.ok && ok.text.starts_with("Released. What was stopped"));
         assert_eq!(ok.lines, ["anydesk.service: enabled and started again", "released hold 3: AnyDesk"]);
         assert!(release_outcome("all", &ran(Some(0), "nothing is held\n", "")).text.starts_with("Released."));
         let partly = release_outcome("2", &ran(Some(1), "", "heimdalld respond: /opt/x: a file is there now\n"));
         assert!(!partly.ok);
         assert_eq!(
             partly.text,
-            "Not fully released. A step of hold 2 couldn't be undone, so it stays held (heimdalld respond: /opt/x: a file is there now). \
+            "Not fully released. A step couldn't be undone, so the tool stays blocked (heimdalld respond: /opt/x: a file is there now). \
              Release it again to retry the rest."
         );
         let gone = release_outcome("9", &ran(Some(2), "", "heimdalld respond: no hold \"9\"\n"));
-        assert_eq!((gone.ok, gone.text.as_str()), (false, "Heimdall no longer has hold 9. It was released or removed in the meantime."));
+        assert_eq!(
+            (gone.ok, gone.text.as_str()),
+            (false, "Heimdall doesn't block this tool anymore. It was released or removed in the meantime.")
+        );
         assert_eq!(release_outcome("3", &ran(Some(126), "", "")), Outcome::default(), "the password box closed: nothing to say");
         assert_eq!(
             release_outcome("3", &ran(Some(127), "", "")).text,
@@ -946,7 +955,7 @@ mod tests {
 
     #[test]
     fn turning_on_and_off_runs_heimdalld_respond_through_pkexec_once() {
-        for (on, word, said) in [(true, "on", "Holds are on"), (false, "off", "Holds are off")] {
+        for (on, word, said) in [(true, "on", "Turned on"), (false, "off", "Turned off")] {
             let (dir, root) = stand_in(word, &[0]);
             let o = set_switch(&root, on);
             assert!(o.ok && o.text.starts_with(said), "{o:?}");
@@ -959,8 +968,8 @@ mod tests {
     fn a_switch_that_fails_says_why() {
         // its first error line is said (on: the unit or the switch, nothing changed)
         let (dir, root) = stand_in("own-fails", &[1]);
-        assert_eq!(set_switch(&root, true).text, "Couldn't turn on holds: stand-in says no");
-        assert_eq!(set_switch(&root, false).text, "Couldn't turn off holds: stand-in says no");
+        assert_eq!(set_switch(&root, true).text, "Couldn't turn this on: stand-in says no");
+        assert_eq!(set_switch(&root, false).text, "Couldn't turn this off: stand-in says no");
         assert_eq!(calls(&dir).matches("--\n").count(), 2, "one call each");
         std::fs::remove_dir_all(&dir).unwrap();
         let (dir, root) = stand_in("own-closed", &[126]);
@@ -1021,14 +1030,16 @@ mod tests {
         let ctx = egui::Context::default();
         let state = State { heimdall: true, has_holds: true, on: true, unit_running: true, holds: records(), ..State::default() };
         let texts = draw(&mut panel(state.clone()), &ctx, vec![]);
-        for t in [TITLE, SWITCH_TITLE, "AnyDesk", "ngrok", "Cloudflare Tunnel (released)", "Release all holds", "Release all", FOOTNOTE] {
+        for t in
+            [TITLE, SWITCH_TITLE, "AnyDesk", "ngrok", "Cloudflare Tunnel (released)", "Release all blocked tools", "Release all", FOOTNOTE]
+        {
             assert!(texts.iter().any(|x| x == t), "{t:?} not drawn: {texts:?}");
         }
         assert_eq!(texts.iter().filter(|t| *t == "Release").count(), 2, "one per hold still held");
-        assert!(!texts.iter().any(|t| t.starts_with("Not holding")), "the unit runs");
+        assert!(!texts.iter().any(|t| t.starts_with("Nothing new is blocked")), "the unit runs");
         // on, but the unit that holds does not run: said, with Start it
         let texts = draw(&mut panel(State { unit_running: false, ..state }), &ctx, vec![]);
-        assert!(texts.iter().any(|t| t == "Not holding: Heimdall's service for holds isn't running") && texts.iter().any(|t| t == "Start"));
+        assert!(texts.iter().any(|t| t.starts_with("Nothing new is blocked")) && texts.iter().any(|t| t == "Start"));
     }
 
     #[test]
@@ -1036,7 +1047,7 @@ mod tests {
         let ctx = egui::Context::default();
         let mut p = panel(State { heimdall: true, has_holds: true, unit_running: true, ..State::default() });
         let texts = draw(&mut p, &ctx, vec![]);
-        assert!(texts.iter().any(|t| t == "Nothing is held"));
+        assert!(texts.iter().any(|t| t == "Nothing is blocked"));
         assert!(!texts.iter().any(|t| t == CONFIRM));
         p.confirming = true;
         let drawn = ui::headless::frame(&ctx, vec![], |ui| {
@@ -1072,7 +1083,7 @@ mod tests {
         assert_eq!(draw(&mut panel(State::default()), &ctx, vec![]), Vec::<String>::new(), "not even its title");
         // an old Heimdall: installed, without the holds or their switch, which it says
         let texts = draw(&mut panel(State { heimdall: true, ..State::default() }), &ctx, vec![]);
-        assert!(texts.iter().any(|t| t == "This version of Heimdall is too old for holds"), "{texts:?}");
+        assert!(texts.iter().any(|t| t == "This version of Heimdall can't block remote access tools"), "{texts:?}");
         assert!(!texts.iter().any(|t| t == SWITCH_TITLE || t == "Release"), "{texts:?}");
     }
 }

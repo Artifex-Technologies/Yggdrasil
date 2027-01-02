@@ -436,7 +436,7 @@ impl Catalog {
         items.truncate(n);
         let mut s = items.join(", ");
         if more > 0 {
-            s.push_str(&format!(" and {more} more"));
+            s.push_str(&format!("{} and {more} more", if items.len() > 1 { "," } else { "" }));
         }
         s
     }
@@ -623,7 +623,7 @@ pub(crate) mod tests {
     #[test]
     fn a_row_lists_its_cities_or_countries() {
         let c = sample();
-        assert_eq!(c.row_detail(1, c.groups[1].members[0], 2), "Denver, Edmonton and 1 more");
+        assert_eq!(c.row_detail(1, c.groups[1].members[0], 2), "Denver, Edmonton, and 1 more");
         assert_eq!(c.row_detail(1, c.index("America/Boise").unwrap(), 5), "Boise, Denver, Edmonton", "the found city first");
         let k = c.groups.iter().position(|g| g.name == "Kathmandu").unwrap();
         assert_eq!(c.row_detail(k, c.groups[k].members[0], 3), "Nepal");

@@ -38,7 +38,7 @@ pub enum Answer {
     Close,
     /// The folder of this file is to be opened.
     Open(PathBuf),
-    /// Settings > Cloud Storage.
+    /// Settings > Cloud storage.
     Manage,
 }
 
@@ -166,8 +166,8 @@ impl WaitList {
                         note(
                             ui,
                             &format!(
-                                "To stop an upload without losing the file, unmount {label} in Settings > Cloud Storage. Then you can \
-                                     stop it here."
+                                "To stop an upload without losing the file, disconnect {label} in Settings > Cloud storage. Then you \
+                                     can stop it here."
                             ),
                         );
                     }
@@ -179,7 +179,7 @@ impl WaitList {
                 None => {}
             }
             let again: Vec<PathBuf> = list.iter().flat_map(|l| &l.uploads).filter(|u| u.retry).map(|u| u.name.clone()).collect();
-            let settings = smallwin::aside("Cloud Storage settings", Some(Answer::Manage));
+            let settings = smallwin::aside("Cloud storage settings", Some(Answer::Manage));
             let close = smallwin::quiet("Close", Some(Answer::Close)).focus(std::mem::take(&mut self.fresh) || crate::stop::free(ctx));
             let all = (again.len() > 1).then(|| smallwin::main("Retry all", None).on(self.doing.is_none()));
             match smallwin::answers(ui, pal, [settings, close].into_iter().chain(all)) {
@@ -323,7 +323,7 @@ fn summary(l: &List, label: &str) -> String {
     if l.silent {
         out += &format!(" {label} isn't reporting what it still has to upload.");
     } else if !l.on {
-        out += &format!(" {label} is off. {} be uploaded when it's on.", if n == 1 { "It'll" } else { "They'll" });
+        out += &format!(" {label} is disconnected. {} be uploaded when it's connected again.", if n == 1 { "It'll" } else { "They'll" });
     }
     out.trim_start().into()
 }
@@ -422,13 +422,13 @@ mod tests {
         );
         assert_eq!(s.focus, "Close");
         assert!(s.says("3 files are only on your computer so far. 2 failed."), "{:?}", s.parts);
-        assert!(s.says("To stop an upload without losing the file, unmount Work"), "{:?}", s.parts);
+        assert!(s.says("To stop an upload without losing the file, disconnect Work"), "{:?}", s.parts);
         let mut buttons = s.buttons();
         buttons.sort();
         // what cannot be done is not there, and not there greyed out either
         let can = [
             "Close",
-            "Cloud Storage settings",
+            "Cloud storage settings",
             "Open the folder of b.txt",
             "Retry a.txt",
             "Retry all",
@@ -472,7 +472,7 @@ mod tests {
     fn the_keyboard_stays_where_it_is_when_the_list_changes() {
         let file = |name: &str| upload(name, State::Failed(Cause::Full), At::File(format!("/nowhere/{name}").into()));
         let first = || upload("a.txt", State::Failed(Cause::Full), At::Queue(1));
-        for at in ["Stop uploading c.txt", "c.txt, ", "Cloud Storage settings", "Close"] {
+        for at in ["Stop uploading c.txt", "c.txt, ", "Cloud storage settings", "Close"] {
             let mut s = Shown::new(true, vec![first(), file("b.txt"), file("c.txt")]);
             s.to(at);
             // without the first file, the note about it, and "Retry" on the last one
@@ -493,12 +493,17 @@ mod tests {
             (true, false, 0, "Nothing is waiting for Work."),
             (true, true, 0, "Work isn't reporting what it still has to upload."),
             (true, false, 1, "1 file is only on your computer so far."),
-            (false, false, 1, "1 file is only on your computer so far. Work is off. It'll be uploaded when it's on."),
-            (false, false, 2, "2 files are only on your computer so far. Work is off. They'll be uploaded when it's on."),
+            (false, false, 1, "1 file is only on your computer so far. Work is disconnected. It'll be uploaded when it's connected again."),
+            (
+                false,
+                false,
+                2,
+                "2 files are only on your computer so far. Work is disconnected. They'll be uploaded when it's connected again.",
+            ),
         ] {
             assert_eq!(summary(&List { on, silent, uploads: waits(n) }, "Work"), want);
         }
         let s = Shown::new(false, waits(1));
-        assert!(s.says("Waiting for the drive") && !s.says("unmount Work") && !s.buttons().iter().any(|b| b.starts_with("Retry")));
+        assert!(s.says("Waiting for the drive") && !s.says("disconnect Work") && !s.buttons().iter().any(|b| b.starts_with("Retry")));
     }
 }

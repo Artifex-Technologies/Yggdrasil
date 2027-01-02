@@ -3,10 +3,11 @@
 //! the page is open and is wiped when it closes.
 
 use crate::ui;
-use eframe::egui::{self, vec2, RichText};
+use eframe::egui::{self, RichText};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::sync::mpsc::{channel, Receiver};
+use yggdrasil_ui::smallwin;
 use yggdrasil_ui::theme::Palette;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -61,7 +62,7 @@ pub struct State {
     /// Turning it on asks "are you sure" and the password.
     confirming_enable: bool,
     enable_pw: String,
-    /// Saving section 2 asks again.
+    /// Saving with an extra asks again.
     confirming_save: bool,
     second_pw: String,
     plan: Option<Vec<String>>,
@@ -263,23 +264,21 @@ impl State {
                 ui.add_space(6.0);
                 ui::field(ui, pal, &mut self.enable_pw, "Your account password", 260.0, true).accessible_name("Your account password");
                 ui.add_space(6.0);
-                ui.horizontal(|ui| {
-                    if ui::action(ui, pal, "Turn on").clicked() {
-                        // Checked for real by the helper at Save; here it must at least match the password that opened the page.
-                        if Some(&self.enable_pw) == self.unlocked.as_ref() {
-                            self.cfg.enabled = true;
-                            self.confirming_enable = false;
-                            wipe(&mut self.enable_pw);
-                            self.message.clear();
-                        } else {
-                            self.message = "Incorrect password".into();
-                        }
+                match smallwin::answers(ui, pal, [smallwin::quiet("Cancel", false), smallwin::main("Turn on", true)]) {
+                    // Checked for real by the helper at Save; here it must at least match the password that opened the page.
+                    Some(true) if Some(&self.enable_pw) == self.unlocked.as_ref() => {
+                        self.cfg.enabled = true;
+                        self.confirming_enable = false;
+                        wipe(&mut self.enable_pw);
+                        self.message.clear();
                     }
-                    if ui::quiet(ui, pal, "Cancel").clicked() {
+                    Some(true) => self.message = "Incorrect password".into(),
+                    Some(false) => {
                         self.confirming_enable = false;
                         wipe(&mut self.enable_pw);
                     }
-                });
+                    None => {}
+                }
                 ui.add_space(6.0);
             });
         }
@@ -293,49 +292,37 @@ impl State {
         let has_extra = self.cfg.enabled && self.cfg.extra != "none";
         if self.confirming_save {
             ui.add_space(8.0);
-            ui::group(ui, pal, Some("Save section 2?"), |ui| {
+            ui::group(ui, pal, Some("Save these changes?"), |ui| {
                 ui.add_space(6.0);
                 ui.label(RichText::new(self.warning()).size(13.0).color(pal.red));
                 ui.add_space(6.0);
                 ui::field(ui, pal, &mut self.second_pw, "Your account password again", 260.0, true)
                     .accessible_name("Your account password");
                 ui.add_space(6.0);
-                ui.horizontal(|ui| {
-                    if ui
-                        .add_enabled(
-                            !self.busy && !self.second_pw.is_empty(),
-                            egui::Button::new(RichText::new("I understand. Save").color(pal.on(pal.red_fill))).fill(pal.red_fill),
-                        )
-                        .clicked()
-                    {
-                        self.send_save();
-                    }
-                    if ui::quiet(ui, pal, "Cancel").clicked() {
+                let save = smallwin::dangerous("Save", true).on(!self.busy && !self.second_pw.is_empty());
+                match smallwin::answers(ui, pal, [smallwin::quiet("Cancel", false), save]) {
+                    Some(true) => self.send_save(),
+                    Some(false) => {
                         self.confirming_save = false;
                         wipe(&mut self.second_pw);
                     }
-                });
+                    None => {}
+                }
                 ui.add_space(6.0);
             });
         } else if self.unlocked.is_some() && !self.confirming_enable {
             ui.add_space(10.0);
             ui.horizontal(|ui| {
-                if ui
-                    .add_enabled(
-                        dirty && !self.busy,
-                        egui::Button::new(RichText::new("Save").color(pal.on_accent())).fill(pal.accent).min_size(vec2(90.0, 30.0)),
-                    )
-                    .clicked()
-                {
+                if ui.add_enabled_ui(dirty && !self.busy, |ui| ui::action(ui, pal, "Save")).inner.clicked() {
                     if has_extra && self.cfg.extra == FACTORY_RESET {
-                        self.message = "Choose something else in Section 2 first. Factory reset is no longer available".into();
+                        self.message = "Factory reset is no longer available. Choose something else first".into();
                     } else if has_extra {
                         self.confirming_save = true;
                     } else {
                         self.send_save();
                     }
                 }
-                if ui.add_enabled(dirty, egui::Button::new("Discard changes").min_size(vec2(90.0, 30.0))).clicked() {
+                if ui::quiet_if(ui, pal, "Discard changes", dirty).clicked() {
                     self.cfg = self.saved.clone();
                     self.commands_text = self.cfg.commands.join("\n");
                     self.valid = 0;
@@ -390,12 +377,8 @@ impl State {
             ui.label(RichText::new("Enter your account password to open this page.").size(13.0));
             ui.add_space(6.0);
             let r = ui::field(ui, pal, &mut self.gate, "Your account password", 260.0, true).accessible_name("Your account password");
-            let go = ui
-                .add_enabled(
-                    !self.busy && !self.gate.is_empty(),
-                    egui::Button::new(RichText::new("Open").color(pal.on_accent())).fill(pal.accent).min_size(vec2(90.0, 30.0)),
-                )
-                .clicked()
+            let open = !self.busy && !self.gate.is_empty();
+            let go = ui.add_enabled_ui(open, |ui| ui::action(ui, pal, "Open")).inner.clicked()
                 || (r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) && !self.gate.is_empty());
             if go && !self.busy {
                 let req = json!({"password": self.gate});
@@ -452,7 +435,7 @@ impl State {
                         self.cfg.count = v as u32;
                     }
                 });
-                ui::row(ui, pal, false, "Within", Some("Seconds"), |ui| {
+                ui::row(ui, pal, false, "Time limit", None, |ui| {
                     let mut v = self.cfg.window_secs as f32;
                     if ui::slider_range(ui, pal, &mut v, 10.0..=600.0, " s").changed() {
                         self.cfg.window_secs = v as u32;
@@ -480,7 +463,7 @@ impl State {
             });
         });
         ui.add_space(8.0);
-        ui::group(ui, pal, Some("Section 1 · Saving needs no extra password"), |ui| {
+        ui::group(ui, pal, Some("When you enter it"), |ui| {
             let mut pick = if self.cfg.silent_login {
                 1
             } else if self.cfg.decoy {
@@ -518,12 +501,12 @@ impl State {
                     |_| {},
                 );
             }
-            ui::row(ui, pal, false, "Also use in terminals and other password prompts", Some("Works in sudo, su, the login screen, and administrator prompts. Needs the system's password module. Only a silent login lets you in. The other choices still run, but the prompt says the password was wrong"), |ui| {
+            ui::row(ui, pal, false, "Also use in terminals and other password prompts", Some("Works with sudo, su, the login screen, and administrator prompts. With Silent login, you're let in. With the other choices, the prompt says the password is wrong, but they still run"), |ui| {
                 ui::switch(ui, pal, &mut self.cfg.in_prompts);
             });
         });
         ui.add_space(8.0);
-        ui::group(ui, pal, Some("Section 2 · Saving asks for your password again"), |ui| {
+        ui::group(ui, pal, Some("What else happens"), |ui| {
             let cur = EXTRAS.iter().position(|(k, _)| *k == self.cfg.extra);
             let shown = cur.map_or("Factory reset", |i| EXTRAS[i].1);
             ui::row(
@@ -531,7 +514,7 @@ impl State {
                 pal,
                 true,
                 "Also do this",
-                Some("Works with Section 1 or on its own. If you chose Nothing above, this is all it does"),
+                Some("Happens in addition to the choice above. You'll need your password again to save it"),
                 |ui| {
                     egui::ComboBox::from_id_salt("distress-extra").selected_text(shown).show_ui(ui, |ui| {
                         for (i, (k, l)) in EXTRAS.iter().enumerate() {
@@ -622,17 +605,51 @@ impl State {
                 ui::row(ui, pal, true, "Nothing yet", Some("Changes and each time it's used are listed here"), |_| {});
             }
             for (i, e) in self.events.iter().take(30).enumerate() {
-                let d = e["detail"].as_str().unwrap_or("");
-                ui::row(
-                    ui,
-                    pal,
-                    i == 0,
-                    d,
-                    Some(&format!("{} · {}", e["kind"].as_str().unwrap_or(""), crate::security::ago(e["time"].as_i64().unwrap_or(0), now))),
-                    |_| {},
-                );
+                let (what, outcome) = event_words(e["kind"].as_str().unwrap_or(""), e["detail"].as_str().unwrap_or(""));
+                let when = crate::security::ago(e["time"].as_i64().unwrap_or(0), now);
+                let sub = if outcome.is_empty() { when } else { format!("{outcome} · {when}") };
+                ui::row(ui, pal, i == 0, &what, Some(&sub), |_| {});
             }
         });
+    }
+}
+
+/// A line of the helper's log in words: what happened, and how it went (empty: there is nothing to add). The helper writes
+/// "done: STEP" and "failed: STEP" for each step. A line that is not known here stays as it is.
+fn event_words(kind: &str, detail: &str) -> (String, &'static str) {
+    if let Some(rest) = detail.strip_prefix("the distress password was used for ").filter(|_| kind == "fired") {
+        return match rest.strip_suffix(" at a password prompt") {
+            Some(account) => (format!("{account} used the distress password at a password prompt"), ""),
+            None => (format!("{rest} used the distress password"), ""),
+        };
+    }
+    if let Some(rest) = detail.strip_prefix("distress password ").filter(|_| kind == "saved") {
+        let (state, extra) = rest.split_once(" (extra: ").unwrap_or((rest, ""));
+        let saved = match state {
+            "on" => "Distress password turned on or changed",
+            "off" => "Distress password turned off",
+            _ => return (detail.into(), ""),
+        };
+        let extra = match extra.trim_end_matches(')') {
+            _ if state == "off" => "",
+            "Commands" => "Runs your commands",
+            "WipeKeys" => "Erases the disk encryption keys",
+            "WipeSystem" => "Wipes the whole system",
+            "FactoryReset" => "Factory reset",
+            _ => "",
+        };
+        return (saved.into(), extra);
+    }
+    if let Some(why) = detail.strip_prefix("could not change the PAM setup: ") {
+        return (format!("Couldn't change how password prompts work: {why}"), "");
+    }
+    if detail.starts_with("the decoy session is not available") {
+        return ("Couldn't open the decoy session. It isn't available on your computer".into(), "");
+    }
+    match (detail.strip_prefix("done: "), detail.strip_prefix("failed: ")) {
+        (Some(step), _) => (step.into(), "Done"),
+        (_, Some(step)) => (step.into(), "Couldn't be done"),
+        _ => (detail.into(), ""),
     }
 }
 
@@ -640,6 +657,45 @@ impl State {
 mod tests {
     use super::*;
     use ui::headless;
+
+    #[test]
+    fn the_history_is_written_in_words() {
+        let words = |kind, detail| event_words(kind, detail);
+        let used = "the distress password was used for demo";
+        assert_eq!(words("fired", used), ("demo used the distress password".into(), ""));
+        let prompt = format!("{used} at a password prompt");
+        assert_eq!(words("fired", &prompt), ("demo used the distress password at a password prompt".into(), ""));
+        let on = words("saved", "distress password on (extra: WipeKeys)");
+        assert_eq!(on, ("Distress password turned on or changed".into(), "Erases the disk encryption keys"));
+        assert_eq!(words("saved", "distress password on (extra: None)").1, "");
+        assert_eq!(words("saved", "distress password off (extra: WipeKeys)"), ("Distress password turned off".into(), ""));
+        assert_eq!(words("action", "done: Power off"), ("Power off".into(), "Done"));
+        assert_eq!(words("decoy", "failed: Lock the account"), ("Lock the account".into(), "Couldn't be done"));
+        assert_eq!(words("new", "something else"), ("something else".into(), ""), "not known here");
+
+        let mut st = State::demo(true);
+        let ctx = egui::Context::default();
+        frame(&ctx, &mut st, vec![]);
+        let texts = frame(&ctx, &mut st, vec![]);
+        for raw in ["fired", "WipeKeys", "extra:", "Section"] {
+            assert!(!texts.iter().any(|(t, _)| t.contains(raw)), "{raw}: {texts:?}");
+        }
+        for said in ["3 days ago", "Erases the disk encryption keys · 9 days ago", "When you enter it", "What else happens"] {
+            assert!(texts.iter().any(|(t, _)| t == said), "{said}: {texts:?}");
+        }
+    }
+
+    /// The two answers of the question are one line: the same height, the one that saves last, and "Save" is its word.
+    #[test]
+    fn the_answers_of_the_question_stand_on_one_line() {
+        let ctx = egui::Context::default();
+        let mut st = State::demo(true);
+        frame(&ctx, &mut st, vec![]);
+        let texts = frame(&ctx, &mut st, vec![]);
+        let at = |word: &str| texts.iter().find(|(t, _)| t == word).unwrap_or_else(|| panic!("no {word}: {texts:?}")).1;
+        let (cancel, save) = (at("Cancel"), at("Save"));
+        assert!((cancel.center().y - save.center().y).abs() < 0.6 && cancel.right() + 28.0 <= save.left(), "{cancel:?} {save:?}");
+    }
 
     fn frame(ctx: &egui::Context, st: &mut State, events: Vec<egui::Event>) -> Vec<(String, egui::Rect)> {
         headless::frame(ctx, events, |ui| {

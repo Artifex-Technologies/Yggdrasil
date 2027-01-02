@@ -15,11 +15,11 @@ use std::time::{Duration, Instant};
 pub use image::{imageops as turn, GrayImage};
 use image::{imageops::invert, Luma};
 
-/// How many times its size a part of a screen at 100 % is read at.
+/// How many times its size a part of a screen at 100% is read at.
 const LARGER: f64 = 3.0;
 /// Room around the part, in the enlarged picture: letters at the very edge are read better with it.
 const MARGIN: u32 = 30;
-/// The largest picture tesseract is given (a 4K screen at 100 % is read at 2.7 times its size), and its own limit for a side.
+/// The largest picture tesseract is given (a 4K screen at 100% is read at 2.7 times its size), and its own limit for a side.
 const MOST_PIXELS: f64 = 60e6;
 const LONGEST_SIDE: f64 = 32_000.0;
 /// At most this many languages at once: each makes the reading slower and a little less sure.
@@ -558,7 +558,7 @@ mod tests {
             (img.width() - 60, img.height() - 60)
         };
         assert_eq!(size(100, 40, 1.0), (300, 120));
-        assert_eq!(size(100, 40, 1.5), (200, 80), "on a screen at 150 %");
+        assert_eq!(size(100, 40, 1.5), (200, 80), "on a screen at 150%");
         assert_eq!(size(100, 40, 4.0), (100, 40), "never smaller than it is");
         assert_eq!(size(16_000, 2, 1.0), (32_000, 4), "tesseract refuses a longer side");
         assert_eq!(size(1, 1, 1.0), (3, 3));

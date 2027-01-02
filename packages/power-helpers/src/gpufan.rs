@@ -21,7 +21,7 @@ Commands:
   gpufan run                                         as the root service yggdrasil-gpufan: keep the fans on the setting
   gpufan reset                                       give the fans back to the card (root; the service does it when it stops)
 
-Safety: never below the card's own minimum; at HOT_C or more the fans run at 100 % whatever the setting; if the temperature
+Safety: never below the card's own minimum; at HOT_C or more the fans run at 100% whatever the setting; if the temperature
 cannot be read the fans go back to the card and the service ends with an error (systemd starts it again); whenever the service
 stops, also after a crash (ExecStopPost), the fans go back to the card. Nothing here touches clocks or power.
 
@@ -159,7 +159,7 @@ pub fn curve_at(pts: &[[i64; 2]], t: i64) -> i64 {
     crate::casefan::curve_at(pts, t)
 }
 
-/// The speed the setting asks for at t degrees, never below the card's minimum, always 100 % when hot.
+/// The speed the setting asks for at t degrees, never below the card's minimum, always 100% when hot.
 pub fn target(cfg: &Cfg, t: i64, lo: i64) -> i64 {
     if t >= HOT_C {
         return 100;

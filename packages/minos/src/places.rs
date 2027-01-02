@@ -43,9 +43,9 @@ pub fn proton_drive_candidates() -> Vec<PathBuf> {
     vec![home.join("ProtonDrive"), home.join("Proton Drive")]
 }
 
-/// Proton Drive's row under Cloud Storage, when it has one: only once Proton Drive was added (`added`: signed in, or in Settings'
+/// Proton Drive's row under Cloud storage, when it has one: only once Proton Drive was added (`added`: signed in, or in Settings'
 /// cloud drive list; `MINOS_PROTON_DRIVE` is listed too) or its folder holds a synced copy. Not added, it is not listed at all,
-/// and with nothing else added Cloud Storage is not shown either; Proton Drive is added in Settings > Cloud Storage.
+/// and with nothing else added Cloud storage is not shown either; Proton Drive is added in Settings > Cloud storage.
 pub fn proton_drive(added: bool) -> Option<CloudPlace> {
     let named = std::env::var_os("MINOS_PROTON_DRIVE").is_some_and(|p| !p.is_empty());
     proton_place(proton_drive_candidates(), added, added || named, &mountinfo())
@@ -235,7 +235,7 @@ pub fn filter_drives(raw: Vec<RawDisk>) -> Vec<Drive> {
         } else if windows_style {
             let shown = m.trim_end_matches('/');
             if vol.is_empty() {
-                format!("Local Disk ({shown}\\)")
+                format!("Local disk ({shown}\\)")
             } else {
                 format!("{vol} ({shown}\\)")
             }
@@ -342,7 +342,7 @@ pub struct Disk {
 }
 
 impl Disk {
-    /// The name shown for the drive, as Windows does: the volume label, else "USB Drive" or "Local Disk".
+    /// The name shown for the drive, as Windows does: the volume label, else "USB Drive" or "Local disk".
     pub fn display_name(&self) -> String {
         // the label of a partition with files on it (not swap, not one to start from), the mounted one first
         let named = |p: &&Partition| !p.volume.is_empty() && p.fs != "swap" && !p.starts;
@@ -352,7 +352,7 @@ impl Disk {
         if self.removable {
             "USB Drive".into()
         } else {
-            "Local Disk".into()
+            "Local disk".into()
         }
     }
 
@@ -859,7 +859,7 @@ mod tests {
     fn windows_style_labels_match_eden() {
         let d = filter_drives(vec![raw("OS", "C:\\", "NTFS", 100), raw("", "E:\\", "NTFS", 100)]);
         assert_eq!(d[0].label, "OS (C:\\)");
-        assert_eq!(d[1].label, "Local Disk (E:\\)");
+        assert_eq!(d[1].label, "Local disk (E:\\)");
     }
 
     #[test]
@@ -885,12 +885,12 @@ mod tests {
         let system =
             |label: &str| format!(r#"{{"name":"vda2","type":"part","fstype":"btrfs","label":{label},"mountpoints":["/","/home"]}}"#);
         let disk = |parts: &[String]| format!(r#"{{"name":"vda","type":"disk","children":[{}]}}"#, parts.join(","));
-        assert_eq!(shown(&disk(&[efi(r#""/boot""#), system("null")])), "Local Disk");
+        assert_eq!(shown(&disk(&[efi(r#""/boot""#), system("null")])), "Local disk");
         assert_eq!(shown(&disk(&[efi(r#""/boot""#), system(r#""Labyrinth""#)])), "Labyrinth");
         assert_eq!(shown(&disk(&[efi("null"), system(r#""Labyrinth""#).replace(r#""/","/home""#, "null")])), "Labyrinth");
         // told by where it is mounted alone, on a computer whose lsblk names no type
         let boot = r#"{"name":"vda1","type":"part","fstype":"ext4","label":"BOOT","mountpoints":["/boot"]}"#;
-        assert_eq!(shown(&disk(&[boot.into(), system("null")])), "Local Disk");
+        assert_eq!(shown(&disk(&[boot.into(), system("null")])), "Local disk");
         // a stick to install from: the other one, or none
         let stick = |parts: &str| format!(r#"{{"name":"sdb","type":"disk","tran":"usb","children":[{parts}]}}"#);
         let old = r#"{"name":"sdb2","type":"part","fstype":"vfat","label":"ARCHISO_EFI","parttype":"0xef","mountpoints":[null]}"#;
@@ -926,7 +926,7 @@ mod mount_tests {
     fn proton_drive_is_listed_only_once_added_or_synced() {
         let d = std::env::temp_dir().join(format!("minos-pd-added-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
-        // never added, no folder: no row (and Cloud Storage has nothing from it)
+        // never added, no folder: no row (and Cloud storage has nothing from it)
         assert!(proton_place(vec![d.clone()], false, false, "").is_none());
         // added (signed in or in Settings' list) but not mounted: the row to connect it
         assert_eq!(proton_place(vec![d.clone()], true, true, "").unwrap().state, CloudState::NotMounted);

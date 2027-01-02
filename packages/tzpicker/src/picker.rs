@@ -364,25 +364,22 @@ impl Picker {
         let mut picked = None;
         ui.set_width(size.x);
         let light = pal.bg.r() > 128;
-        let search = egui::Frame::new()
+        // (the frame is the field's own: the ring is around all of it, and a click on its edge writes in it, too)
+        let frame = egui::Frame::new()
             .fill(if light { Color32::WHITE } else { pal.strip })
             .stroke(Stroke::new(1.0, pal.border))
-            .corner_radius(CornerRadius::same(10))
-            .inner_margin(egui::Margin::symmetric(10, 7))
-            .show(ui, |ui| {
-                // as tall as its text inside this frame (egui gives a text field a button's height at least since 0.37)
-                ui.spacing_mut().interact_size.y = 0.0;
-                ui.add_enabled(
-                    opts.enabled,
-                    egui::TextEdit::singleline(&mut self.search)
-                        .id(self.id.with("tz-search"))
-                        .hint_text("City, country, or offset (UTC-07)")
-                        .desired_width(size.x - 22.0)
-                        .frame(egui::Frame::NONE),
-                )
-                .accessible_name("Search time zones")
-            });
-        let (search, search_h) = (search.inner, search.response.rect.height());
+            .corner_radius(CornerRadius::same(10));
+        let search = ui
+            .add_enabled(
+                opts.enabled,
+                egui::TextEdit::singleline(&mut self.search)
+                    .id(self.id.with("tz-search"))
+                    .hint_text("City, country, or offset (UTC-07)")
+                    .desired_width(size.x)
+                    .frame(frame.inner_margin(egui::Margin::symmetric(10, 7))),
+            )
+            .accessible_name("Search time zones");
+        let search_h = search.rect.height();
         if std::mem::take(&mut self.keyboard) {
             search.request_focus();
         }
@@ -650,6 +647,34 @@ mod tests {
         }
         touch.dedup();
         assert!(touch.is_empty(), "{touch:?}");
+    }
+
+    /// The search field is as wide as its frame and the list below it, and its words keep away from the edge of both (the
+    /// field was the text alone once, and the ring around it cut through the letters).
+    #[test]
+    fn the_words_in_the_search_field_keep_away_from_its_edge() {
+        let pal = yggdrasil_ui::theme::palette(true);
+        for (size, typed) in [(vec2(1100.0, 700.0), ""), (vec2(1100.0, 700.0), "denver"), (vec2(620.0, 520.0), "")] {
+            let ctx = egui::Context::default();
+            let mut picker = Picker::new(Arc::new(crate::catalog::tests::sample()));
+            picker.search = typed.into();
+            let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, size)), ..Default::default() };
+            let out = ctx.run_ui(input, |ui| _ = picker.show(ui, &pal, "America/Denver", Options::default()));
+            let field = ctx.read_response(picker.id.with("tz-search")).expect("the field").rect;
+            let words = if typed.is_empty() { "City, country, or offset (UTC-07)" } else { typed };
+            let text = out.shapes.iter().find_map(|s| match &s.shape {
+                egui::Shape::Text(t) if t.galley.text() == words => Some(t.visual_bounding_rect()),
+                _ => None,
+            });
+            let framed = out.shapes.iter().any(|s| {
+                matches!(&s.shape, egui::Shape::Rect(r) if r.rect.expand(1.5).contains_rect(field)
+                && field.expand(1.5).contains_rect(r.rect) && r.stroke.width > 0.0)
+            });
+            out.drop_without_applying_deltas();
+            let text = text.expect("the words");
+            assert!(framed, "{size:?}: the frame is around {field:?}");
+            assert!(field.shrink2(vec2(9.0, 5.0)).contains_rect(text), "{size:?}: {text:?} in {field:?}");
+        }
     }
 
     /// The picker with the keyboard alone (YGG-283): the search field has it, Enter picks the first zone found and goes to its

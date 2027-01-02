@@ -348,7 +348,7 @@ impl Panel {
                 now.mem_max.max(1.0),
                 " MHz",
             );
-            readout::metric(ui, pal, false, "Load", &format!("{:.0} %", now.load), "", &h, |s| s.load, 0.0, 100.0, " %");
+            readout::metric(ui, pal, false, "Load", &format!("{:.0}%", now.load), "", &h, |s| s.load, 0.0, 100.0, "%");
             readout::metric(
                 ui,
                 pal,
@@ -362,7 +362,7 @@ impl Panel {
                 gib(now.vram_total).max(1.0),
                 " GB",
             );
-            readout::metric(ui, pal, false, "Fans", &format!("{:.0} %", now.fan), "", &h, |s| s.fan, 0.0, 100.0, " %");
+            readout::metric(ui, pal, false, "Fans", &format!("{:.0}%", now.fan), "", &h, |s| s.fan, 0.0, 100.0, "%");
             let why = reasons(now.reasons);
             let (text, hot) = match now.reasons {
                 0 => ("Nothing is limiting the clocks".to_string(), false),
@@ -503,9 +503,9 @@ impl Panel {
                 _ => 0,
             };
             let sub = match f.mode.as_str() {
-                "fixed" => format!("Held at {} % by Yggdrasil", f.fixed.max(f.min)),
+                "fixed" => format!("Held at {}% by Yggdrasil", f.fixed.max(f.min)),
                 "curve" => match now {
-                    Some(s) => format!("Following your curve: {:.0} % at {:.0} °C", s.fan, s.temp),
+                    Some(s) => format!("Following your curve: {:.0}% at {:.0} °C", s.fan, s.temp),
                     None => "Following your curve".to_string(),
                 },
                 _ => "The card controls its own fans (default)".to_string(),
@@ -523,8 +523,8 @@ impl Panel {
             });
             if f.mode == "fixed" {
                 let mut v = f.fixed.max(f.min) as f32;
-                readout::slider_row(ui, pal, false, "Speed", &format!("From {} % (the card's minimum) to 100 %", f.min), |ui| {
-                    let r = ui::slider_range(ui, pal, &mut v, f.min as f32..=100.0, " %");
+                readout::slider_row(ui, pal, false, "Speed", &format!("From {}% (the card's minimum) to 100%", f.min), |ui| {
+                    let r = ui::slider_range(ui, pal, &mut v, f.min as f32..=100.0, "%");
                     if !self.busy && (r.drag_stopped() || (r.changed() && !r.dragged())) && v as i64 != f.fixed {
                         change = Some(format!("fixed={}", v as i64));
                     }
@@ -549,7 +549,7 @@ impl Panel {
         });
         ui.label(
             RichText::new(format!(
-                "The fans never go below {} %, and they run at full speed at {} °C or more. If Yggdrasil's fan control stops or fails, the \
+                "The fans never go below {}%, and they run at full speed at {} °C or more. If Yggdrasil's fan control stops or fails, the \
                  card takes over again. You'll be asked for your password to change this.",
                 f.min, f.hot
             ))

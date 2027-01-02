@@ -4752,7 +4752,10 @@ fn a_stopped_encrypted_systemd_boot_install_forgets_the_install_key() {
     f.fail.push(vec!["cryptsetup".into(), "luksRemoveKey".into()]);
     assert_eq!(live.run(&mut f, &[], &encrypted(&plan().dumps())), 1);
     assert!(
-        f.out.contains(&"ERROR couldn't remove the installer's own key from the encrypted disk /dev/vdz2: failed (made up)".to_string()),
+        f.out.contains(
+            &"ERROR couldn't remove the installer's own key from the encrypted disk /dev/vdz2. cryptsetup said: failed (made up)"
+                .to_string()
+        ),
         "{:?}",
         f.out
     );
@@ -5102,7 +5105,7 @@ fn step_8_moves_at_least_every_ten_seconds() {
         others[..others.len() - 1],
         [
             "INFO removing browsers you didn't choose: vivaldi",
-            "INFO installing firefox (from the internet)",
+            "INFO downloading and installing firefox",
             "INFO package lists: the medium's",
             "INFO making the package keyring",
             "SAID pacman -S failed (exit code 1)",

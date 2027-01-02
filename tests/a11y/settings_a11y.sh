@@ -8,10 +8,10 @@
 # bus of its own switched on before Settings starts, as when Orca already runs; then the tree is read from the registry's
 # desktop down (walk_atspi.py, with each control's state). It checks that the registry lists Settings with its window named
 # after its title, the search field by its name, the sidebar's pages as toggle buttons (General, the page shown first and
-# pressed, and Wi-Fi & Network), the first page's title and its rows, a row that opens a page as a button named by its title,
+# pressed, and Wi-Fi & network), the first page's title and its rows, a row that opens a page as a button named by its title,
 # the window's own buttons, that no control on the pages visited is left without a name, that a reader's click on Wi-Fi &
-# Network and on a page's row opens that page, and that an on/off switch is a toggle button named after its row whose state
-# a reader's click flips; that Date & Time's search, zoom buttons and time zones are named, the zone in use
+# network and on a page's row opens that page, and that an on/off switch is a toggle button named after its row whose state
+# a reader's click flips; that Date & time's search, zoom buttons and time zones are named, the zone in use
 # selected; that Appearance's layouts are radio buttons named after them, macOS-style checked, and that a
 # reader's click on Windows-style chooses it (the test's own panel.conf) and brings the Taskbar page in place of Top bar and
 # dock, whose edges, alignment (Left and Centre on a bottom taskbar), lock and auto-hide are named with their states; that
@@ -156,7 +156,7 @@ walk_until() {
     return 1
 }
 for _ in $(seq 100); do
-    walk --states > "$W/tree" 2> "$W/walk.log" && grep -q '"Wi-Fi & Network"' "$W/tree" && break
+    walk --states > "$W/tree" 2> "$W/walk.log" && grep -q '"Wi-Fi & network"' "$W/tree" && break
     sleep 0.2
 done
 echo "What a screen reader finds of Settings (the first 40 lines):"
@@ -172,9 +172,9 @@ check() { # check WHAT COMMAND...: "ok" when the command succeeds, else "FAIL"
 check "the registry lists Settings, with its window named after its title" grep -qxF '  frame "Settings"' "$W/tree"
 check "the search field, by its name" grep -qE '^ +entry "Search settings"' "$W/tree"
 check "the sidebar's first page, shown first" grep -qxE ' +toggle button "General" \[pressed\] actions=click' "$W/tree"
-check "the sidebar's Wi-Fi & Network page" grep -qxE ' +toggle button "Wi-Fi & Network" actions=click' "$W/tree"
+check "the sidebar's Wi-Fi & network page" grep -qxE ' +toggle button "Wi-Fi & network" actions=click' "$W/tree"
 check "the first page's title" grep -qxE ' +label "General"' "$W/tree"
-check "the first page's rows" grep -qxE ' +label "Software Update"' "$W/tree"
+check "the first page's rows" grep -qxE ' +label "Software update"' "$W/tree"
 check "a row that opens a page, a button named by its title" grep -qxE ' +button "About"( - .*)? actions=click' "$W/tree"
 check "the window's close button" grep -qxE ' +button "Close"( - Close)? actions=click' "$W/tree"
 # a control a reader can click but not name: a node with an action and an empty name (a scroll bar's is empty everywhere)
@@ -185,10 +185,10 @@ unnamed() {
 }
 check "no control without a name on the first page" unnamed "$W/tree"
 # a reader's click on a sidebar row is the same as one with the mouse: the page opens
-walk --press "Wi-Fi & Network" 2>> "$W/walk.log"
-walk_until "$W/tree2" ' +label "Wi-Fi & Network"'
-check "a reader's click on Wi-Fi & Network opens that page" grep -qxE ' +label "Wi-Fi & Network"' "$W/tree2"
-check "no control without a name on Wi-Fi & Network" unnamed "$W/tree2"
+walk --press "Wi-Fi & network" 2>> "$W/walk.log"
+walk_until "$W/tree2" ' +label "Wi-Fi & network"'
+check "a reader's click on Wi-Fi & network opens that page" grep -qxE ' +label "Wi-Fi & network"' "$W/tree2"
+check "no control without a name on Wi-Fi & network" unnamed "$W/tree2"
 # the same with a row of a page that opens another: General's About
 walk --press "General" 2>> "$W/walk.log"
 walk_until "$W/tree3" ' +button "About"( - .*)? actions=click'
@@ -196,12 +196,12 @@ walk --press "About" 2>> "$W/walk.log"
 walk_until "$W/tree3" ' +label "General  ›  About"'
 check "a reader's click on a page's row opens that page" grep -qxE ' +label "General  ›  About"' "$W/tree3"
 check "no control without a name on About" unnamed "$W/tree3"
-# Date & Time: the shared time-zone picker's search, zoom buttons and list
+# Date & time: the shared time-zone picker's search, zoom buttons and list
 walk --press "General" 2>> "$W/walk.log"
-walk_until "$W/dates" ' +button "Date & Time"( - .*)? actions=click'
-walk --press "Date & Time" 2>> "$W/walk.log"
+walk_until "$W/dates" ' +button "Date & time"( - .*)? actions=click'
+walk --press "Date & time" 2>> "$W/walk.log"
 walk_until "$W/dates" ' +entry "Search time zones"( - .*)?( actions=.*)?'
-check "Date & Time's search over the time zones, named" grep -qxE ' +entry "Search time zones" actions=click' "$W/dates"
+check "Date & time's search over the time zones, named" grep -qxE ' +entry "Search time zones" actions=click' "$W/dates"
 check "its Zoom in" grep -qxE ' +button "Zoom in" actions=click' "$W/dates"
 check "its Zoom out, off at the whole world" grep -qxE ' +button "Zoom out"' "$W/dates"
 check "the zones, a list" grep -qxE ' +list box "Time zones"' "$W/dates"
@@ -209,7 +209,7 @@ check "a zone, an item named after it, its offset, cities and time the descripti
     grep -qxE ' +list item "Eastern Time [^"]*" - UTC-0[45]:00 · .*New York.* · [0-9]+:[0-9]+ \[selected\] actions=click' "$W/dates"
 one_zone() { [ "$(grep -cE '^ +list item .*\[selected\]' "$1")" = 1 ]; }
 check "and no other" one_zone "$W/dates"
-check "no control without a name on Date & Time" unnamed "$W/dates"
+check "no control without a name on Date & time" unnamed "$W/dates"
 # an on/off switch: a toggle button named after its row, pressed when on; a reader's click flips it (High contrast: the
 # test's own settings file only, the debug build changes nothing else)
 walk --press "Accessibility" 2>> "$W/walk.log"
@@ -249,8 +249,8 @@ check "no control without a name on Taskbar" unnamed "$W/tree8"
 walk_until "$W/tree9" ' +check box "Trash" - .*'
 check "Free up space, opened by its name" grep -qxE ' +label "General  ›  Storage  ›  Free up space"' "$W/tree9"
 check "a kind that makes itself again, a check box with its size, checked" \
-    grep -qxE ' +check box "Picture previews" - Created again when you open a folder [0-9.]+ K?B \[checked\] actions=click' "$W/tree9"
-check "the trash, not checked" grep -qxE ' +check box "Trash" - 1 item, from December 3, 2025 [0-9.]+ K?B actions=click' "$W/tree9"
+    grep -qxE ' +check box "Picture previews" - Recreated when you open a folder [0-9.]+ K?B \[checked\] actions=click' "$W/tree9"
+check "the trash, not checked" grep -qxE ' +check box "Trash" - 1 item, from Dec 3, 2025 [0-9.]+ K?B actions=click' "$W/tree9"
 check "what is gained, and the button" grep -qxE ' +button "Clean up"( - .*)? actions=click' "$W/tree9"
 check "no control without a name on Free up space" unnamed "$W/tree9"
 walk --press "Trash" 2>> "$W/walk.log"
@@ -259,7 +259,7 @@ check "a reader's click checks it, and it says so" grep -qxE ' +check box "Trash
 walk --press "Choose Trash" 2>> "$W/walk.log"
 walk_until "$W/tree11" ' +check box "Draft.odt" - .*'
 check "its list, a check box for each thing" \
-    grep -qxE ' +check box "Draft.odt" - Moved to the trash on December 3, 2025 [0-9.]+ K?B \[checked\] actions=click' "$W/tree11"
+    grep -qxE ' +check box "Draft.odt" - Moved to the trash on Dec 3, 2025 [0-9.]+ K?B \[checked\] actions=click' "$W/tree11"
 check "no control without a name in the list" unnamed "$W/tree11"
 untouched() { [ -f "$W/home/.cache/thumbnails/large/a.png" ] && [ -f "$W/home/.local/share/Trash/files/Draft.odt" ]; }
 check "nothing was cleaned up" untouched

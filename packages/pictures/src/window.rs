@@ -2,7 +2,7 @@
 
 use crate::draw::{icon_button, Icon, Tiles};
 use crate::reader::{Picture, Reading};
-use crate::text::{Finding, Reader, Text, Way};
+use crate::text::{self, Finding, Reader, Text, Way};
 use crate::view::{View, STEP};
 use crate::{folder, picker};
 use eframe::egui::{
@@ -934,12 +934,7 @@ fn button(ui: &mut egui::Ui, pal: &Palette, asks: &mut Vec<Do>, (icon, name, hin
 
 /// What can be done with the words, over the upper edge of the picture.
 fn card(ui: &mut egui::Ui, pal: &Palette, rect: Rect, t: &Text, asks: &mut Vec<Do>) {
-    let (n, of) = (t.count(), t.len());
-    let says = match (n, of) {
-        (0, 1) => "1 word".to_string(),
-        (0, _) => format!("{of} words"),
-        _ => format!("{n} of {of} words"),
-    };
+    let says = text::counted(t.count(), t.len());
     let size = vec2(330.0_f32.min(rect.width() - 24.0), 44.0);
     let r = Rect::from_min_size(pos2(rect.center().x - size.x / 2.0, rect.top() + 12.0), size);
     // (a click beside its buttons is not one on the picture under it)
@@ -958,7 +953,7 @@ fn card(ui: &mut egui::Ui, pal: &Palette, rect: Rect, t: &Text, asks: &mut Vec<D
             if ui.add(egui::Button::new("Done").min_size(vec2(56.0, 30.0))).clicked() {
                 asks.push(Do::Text);
             }
-            let copy = if n > 0 { "Copy" } else { "Copy all" };
+            let copy = if t.count() > 0 { "Copy" } else { "Copy all" };
             let b = egui::Button::new(RichText::new(copy).color(pal.on_accent())).fill(pal.accent).min_size(vec2(72.0, 30.0));
             if ui.add(b).on_hover_text("Ctrl+C").clicked() {
                 asks.push(Do::Copy);

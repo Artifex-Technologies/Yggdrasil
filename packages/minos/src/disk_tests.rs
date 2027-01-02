@@ -916,10 +916,10 @@ fn escape_closes_what_opens_over_the_files() {
         let (tx, rx) = std::sync::mpsc::channel();
         let (frac, name) = (Default::default(), "memo.wav".into());
         w.app.scrubs.push(crate::ScrubJob { id: 1, name, frac, pid: 0, rx, result: None, stopped: false });
-        w.until("the job", |w| named(w, "Scrub location sounds"));
+        w.until("the job", |w| named(w, "Remove location sounds"));
         w.press(egui::Key::Escape);
         w.draw(vec![]);
-        assert!(!named(&w, "Properties: ") && named(&w, "Scrub location sounds"));
+        assert!(!named(&w, "Properties: ") && named(&w, "Remove location sounds"));
         tx.send(Err("made up".into())).unwrap();
         w.until("it ended", |w| w.app.scrubs[0].result.is_some());
         w.press(egui::Key::Escape);
@@ -1244,13 +1244,13 @@ fn a_cloud_drive_that_stays_off_says_why() {
         rest_on(&mut w, "work");
         w.until("its row says why", |w| w.says("Google Drive: ~/Cloud/work is not empty."));
         w.click("work", 1);
-        w.until("so does Mount", |w| w.says("Couldn't mount work: ~/Cloud/work is not empty."));
+        w.until("so does Connect", |w| w.says("Couldn't connect work: ~/Cloud/work is not empty."));
         // the person emptied the folder and mounted it by hand
         cloud_is_on(d, "work", &work);
         // right after a click no tooltip shows
         std::thread::sleep(Duration::from_millis(200));
         rest_on(&mut w, "Places");
         rest_on(&mut w, "work");
-        w.until("it is on", |w| w.says("Google Drive: Mounted"));
+        w.until("it is on", |w| w.says("Google Drive: Connected"));
     });
 }

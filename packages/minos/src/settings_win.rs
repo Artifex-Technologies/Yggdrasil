@@ -104,7 +104,7 @@ impl SettingsWin {
                     ui.label("Opacity");
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         let mut v = c.minos_opacity.clamp(MINOS_OPACITY_MIN, 100);
-                        if ui.add(egui::Slider::new(&mut v, MINOS_OPACITY_MIN..=100).trailing_fill(true).suffix(" %")).changed() {
+                        if ui.add(egui::Slider::new(&mut v, MINOS_OPACITY_MIN..=100).trailing_fill(true).suffix("%")).changed() {
                             c.minos_opacity = v;
                             changed = true;
                         }
@@ -112,8 +112,8 @@ impl SettingsWin {
                 });
             });
 
-            heading(ui, pal, "Cloud Storage", false);
-            help(ui, pal, "Add, mount, and remove cloud drives in Settings > Cloud Storage");
+            heading(ui, pal, "Cloud storage", false);
+            help(ui, pal, "Add, connect, and remove cloud drives in Settings > Cloud storage");
             if ui.button("Manage cloud drives...").clicked() {
                 *manage = true;
             }

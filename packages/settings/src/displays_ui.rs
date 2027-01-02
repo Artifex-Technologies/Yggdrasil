@@ -119,8 +119,7 @@ pub fn page(ui: &mut egui::Ui, pal: &Palette, d: &Displays, st: &mut State) -> O
 fn drawing(ui: &mut egui::Ui, pal: &Palette, d: &Displays) -> Option<bool> {
     let mut on = d.software;
     let sub =
-        "Turn this on if windows of Yggdrasil's apps stay blank or flicker. It applies to apps you open from now on. Games and other apps \
-         aren't affected";
+        "Try this if Yggdrasil's apps stay blank or flicker. Reopen an app for it to take effect. Games and other apps aren't affected";
     let mut changed = false;
     ui::group(ui, pal, Some("Drawing"), |ui| {
         ui::row(ui, pal, true, "Draw without the graphics card", Some(sub), |ui| changed = ui::switch(ui, pal, &mut on).changed());
@@ -222,9 +221,9 @@ fn settings(ui: &mut egui::Ui, pal: &Palette, d: &Displays, o: &Output, several:
         });
     });
     ui::row(ui, pal, false, "Scale", Some("Makes text and windows larger"), |ui| {
-        egui::ComboBox::from_id_salt(format!("scale-{}", o.name)).selected_text(format!("{:.0} %", o.scale * 100.0)).show_ui(ui, |ui| {
+        egui::ComboBox::from_id_salt(format!("scale-{}", o.name)).selected_text(format!("{:.0}%", o.scale * 100.0)).show_ui(ui, |ui| {
             for s in [1.0, 1.25, 1.5, 1.75, 2.0] {
-                if ui.selectable_label((s - o.scale).abs() < 0.01, format!("{:.0} %", s * 100.0)).clicked() && (s - o.scale).abs() >= 0.01 {
+                if ui.selectable_label((s - o.scale).abs() < 0.01, format!("{:.0}%", s * 100.0)).clicked() && (s - o.scale).abs() >= 0.01 {
                     act = Some(Act::Change(Change::Scale(o.name.clone(), s)));
                 }
             }
@@ -252,7 +251,7 @@ fn settings(ui: &mut egui::Ui, pal: &Palette, d: &Displays, o: &Output, several:
             pal,
             false,
             "Variable refresh rate",
-            Some("Makes games smoother on displays that support it (FreeSync, G-Sync)"),
+            Some("Makes games smoother on screens that support it (FreeSync, G-Sync)"),
             |ui| {
                 egui::ComboBox::from_id_salt(format!("vrr-{}", o.name)).selected_text(now).show_ui(ui, |ui| {
                     for (v, l) in VRR {

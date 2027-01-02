@@ -1,4 +1,4 @@
-//! Wi-Fi & Network keeps looking for networks while its list (or a Wi-Fi network's own page, with its "last seen") is on
+//! Wi-Fi & network keeps looking for networks while its list (or a Wi-Fi network's own page, with its "last seen") is on
 //! screen, as a phone's Wi-Fi settings do; there is no Scan button. Light on purpose:
 //!
 //! - `Scanner`: a thread that asks NetworkManager for a scan every `EVERY` (NetworkManager itself allows one about every

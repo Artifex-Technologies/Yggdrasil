@@ -5,7 +5,7 @@ A long weekend in May, three of us, one car.
 ## Before we go
 
 - [x] Book the cabin (two nights)
-- [x] Check the tyres and the spare
+- [x] Check the tires and the spare
 - [ ] Download the offline maps
 - [ ] Pack the camera and the tripod
 
@@ -22,7 +22,7 @@ A long weekend in May, three of us, one car.
 ## Food
 
 1. Breakfast at the cabin
-2. Fish and chips at the harbour on Saturday
+2. Fish and chips at the harbor on Saturday
 3. Whatever the bakery has left on Sunday
 
 The cabin's check-in code comes by message the day before. Bring `cash` for the parking at Seal Bay.

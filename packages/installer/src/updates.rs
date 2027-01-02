@@ -1,6 +1,6 @@
 //! The updates since the medium was made, as the window sees them: the install program fetches them while the person answers the
 //! pages (its `UPDATES` lines, docs/INSTALLER.md), and they go in with the install when all of them are there. When some are
-//! still missing at the Install click, the person is asked: wait, or install now and update after the first start. Waiting needs
+//! still missing at the Install click, the person is asked: wait, or install now and update after the restart. Waiting needs
 //! nothing of the install program: it gets the rest of the choices later.
 
 use std::collections::VecDeque;
@@ -57,7 +57,7 @@ pub struct Updates {
     /// They went into the new system already, before the Install click; what is chosen since is still fetched.
     in_system: bool,
     pub ask: Option<Ask>,
-    /// "Install now, update after the first start" was chosen.
+    /// "Install now and update later" was chosen.
     pub left_out: bool,
     /// When how many bytes were in.
     seen: VecDeque<(Instant, u64)>,
@@ -139,7 +139,7 @@ impl Updates {
                 format!("Updates: {packages} of {of} packages downloaded ({} of {})", human_size(*bytes), human_size(*of_bytes))
             }
             State::Ready => "The updates are downloaded and will be installed with the system".into(),
-            State::Off(why) => format!("Without updates ({why}). You can get them after the first start"),
+            State::Off(why) => format!("Without updates ({why}). You can install them after you restart"),
         }
     }
 
@@ -156,7 +156,7 @@ impl Updates {
             self.seen.pop_front();
         }
         let left = of_bytes.saturating_sub(bytes);
-        let what = format!("{} of {} left to download", human_size(left), human_size(of_bytes));
+        let what = format!("{} left to download", human_size(left));
         match self.seen.front().and_then(|(at, from)| time_left(now.duration_since(*at), bytes.saturating_sub(*from), left)) {
             Some(time) => format!("{what}{time}."),
             None => format!("{what}."),
@@ -166,11 +166,9 @@ impl Updates {
     /// The Done page's line, unless the install program's own notes say it.
     pub fn done_line(&self) -> Option<String> {
         match &self.state {
-            _ if self.in_system => Some("Updates released since this installer was made are installed, too.".into()),
-            _ if self.left_out => {
-                Some("Updates released since this installer was made aren't installed. You can get them after the first start.".into())
-            }
-            State::Off(why) => Some(format!("Installed without updates ({why}). You can get them after the first start.")),
+            _ if self.in_system => Some("The latest updates are installed, too.".into()),
+            _ if self.left_out => Some("The latest updates aren't installed. You can install them after you restart.".into()),
+            State::Off(why) => Some(format!("Installed without updates ({why}). You can install them after you restart.")),
             _ => None,
         }
     }
@@ -222,14 +220,14 @@ mod tests {
         u.heard(State::Fetching { packages: 0, of: 0, bytes: 0, of_bytes: 0 }, at(0));
         assert!(u.missing() && u.left(at(0)).contains("checking what to download") && u.share() == 0.0);
         u.heard(fetching(0, 0), at(1));
-        assert_eq!(u.left(at(2)), "710 MB of 710 MB left to download.", "too early to tell");
+        assert_eq!(u.left(at(2)), "710 MB left to download.", "too early to tell");
         // a fast start, then 1 MB a second
         u.heard(fetching(10, 300_000_000), at(5));
         for s in 1..=40 {
             u.heard(fetching(10, 300_000_000 + s * 1_000_000), at(5 + s));
         }
-        assert_eq!(u.left(at(45)), "385 MB of 710 MB left to download, about 7 minutes at the current speed.");
-        assert_eq!(u.left(at(80)), "385 MB of 710 MB left to download, and nothing has been downloaded for half a minute.");
+        assert_eq!(u.left(at(45)), "385 MB left to download, about 7 minutes at the current speed.");
+        assert_eq!(u.left(at(80)), "385 MB left to download, and nothing has been downloaded for half a minute.");
         let mut slow = Updates::default();
         slow.heard(fetching(0, 0), at(0));
         assert!(
@@ -238,7 +236,7 @@ mod tests {
         );
         // a new list begins anew
         u.heard(fetching(2, 5_000_000), at(81));
-        assert_eq!(u.left(at(82)), "705 MB of 710 MB left to download.");
+        assert_eq!(u.left(at(82)), "705 MB left to download.");
         u.heard(fetching(80, 744_000_000), at(90));
         assert!(u.missing() && u.left(at(90)).contains("being checked"));
         u.heard(State::Ready, at(91));

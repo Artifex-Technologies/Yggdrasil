@@ -1,4 +1,4 @@
-//! Wi-Fi & Network > Wi-Fi checks: why the Wi-Fi is slow, from the security monitor's `wifi_check` command (the `security`
+//! Wi-Fi & network > Wi-Fi checks: why the Wi-Fi is slow, from the security monitor's `wifi_check` command (the `security`
 //! integration, docs/INTEGRATIONS.md): a weak signal, a crowded channel, other devices, the link to the router, or past the router.
 
 use serde::Deserialize;

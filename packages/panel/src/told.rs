@@ -314,9 +314,9 @@ fn words(a: &FAct, m: &Model, st: &FyState) -> Option<(String, String)> {
         FAct::BtMore => ("Bluetooth settings".into(), "Opens Settings".into()),
         FAct::Picker => ("Sound outputs".into(), shows(st.picker)),
         FAct::Mixer => ("Volume of each app".into(), shows(st.mixer)),
-        FAct::NightMore => ("Night Light temperature".into(), if st.night { "Hides it" } else { "Shows it" }.into()),
-        FAct::NightSettings => ("Night Light settings".into(), "Opens Settings".into()),
-        FAct::Slide(Slider::Night) => (format!("Night Light temperature, {} kelvin", d.night.temp), String::new()),
+        FAct::NightMore => ("Night light temperature".into(), if st.night { "Hides it" } else { "Shows it" }.into()),
+        FAct::NightSettings => ("Night light settings".into(), "Opens Settings".into()),
+        FAct::Slide(Slider::Night) => (format!("Night light temperature, {} kelvin", d.night.temp), String::new()),
         FAct::Slideshow => (format!("Slideshow, {}", on(d.wall_conf.slideshow)), String::new()),
         FAct::WallMenu(WallMenu::Every) => {
             (format!("Next picture: {}", wallpapers::every_label(d.wall_conf.every)), shows(st.wall_menu == Some(WallMenu::Every)))
@@ -385,9 +385,11 @@ mod tests {
         let mut m = crate::quick::tests_model();
         m.today = (2026, 12, 30);
         let (says, does, _) = told(&m, &Card::Calendar(0, vec![]));
-        for want in
+        for want in if yggdrasil_conf::dates::month_first() {
             ["Label Today is Wednesday, December 30, 2026", "ListItem Tuesday, December 1", "ListItem Wednesday, December 30, today"]
-        {
+        } else {
+            ["Label Today is Wednesday, 30 December 2026", "ListItem Tuesday, 1 December", "ListItem Wednesday, 30 December, today"]
+        } {
             assert!(says.iter().any(|s| s == want), "{want}: {says:?}");
         }
         assert_eq!(says.iter().filter(|s| s.starts_with("ListItem")).count(), 31);
@@ -545,6 +547,6 @@ mod tests {
             assert!(names.iter().any(|n| n == want), "{want}: {names:?}");
         }
         assert!(names.iter().any(|n| n.starts_with("Label Processor 12%")));
-        assert!(names.iter().any(|n| n.starts_with("Slider Night Light temperature")));
+        assert!(names.iter().any(|n| n.starts_with("Slider Night light temperature")));
     }
 }

@@ -38,7 +38,9 @@ impl Status {
             Status::Done(0) => "Getting ready: nothing to download".into(),
             Status::Done(1) => "Getting ready: 1 package downloaded".into(),
             Status::Done(n) => format!("Getting ready: all {n} packages downloaded"),
-            Status::NotDone(why) => format!("Getting ready stopped ({why}). The remaining packages are downloaded during installation"),
+            Status::NotDone(why) => {
+                format!("Couldn't download everything ahead of time. The rest is downloaded during installation. Details: {why}")
+            }
         }
     }
 }
@@ -286,7 +288,7 @@ mod tests {
         assert_eq!(Status::Idle.line(), "");
         assert_eq!(Status::Fetching(3, 7).line(), "Getting ready: 3 of 7 packages downloaded");
         assert_eq!(Status::Done(0).line(), "Getting ready: nothing to download");
-        assert!(Status::NotDone("no room".into()).line().ends_with("The remaining packages are downloaded during installation"));
+        assert!(Status::NotDone("no room".into()).line().ends_with("The rest is downloaded during installation. Details: no room"));
         // an OS that does not ask for it: nothing ever starts
         let mut p = Prefetch::new(None, |_, _, _| panic!("never started"), Default::default());
         p.tick(true, "{}", Instant::now() + SETTLE * 10);
@@ -308,8 +310,8 @@ mod tests {
         until(&mut p, true, "{}", &mut now, |p| p.running.is_none() && matches!(p.status, Status::NotDone(_)));
         assert_eq!(
             p.status.line(),
-            "Getting ready stopped (the installer stopped (exit status: 1): error: failed to synchronize all databases). The remaining \
-             packages are downloaded during installation"
+            "Couldn't download everything ahead of time. The rest is downloaded during installation. Details: the installer stopped \
+             (exit status: 1). It said: error: failed to synchronize all databases"
         );
         let text = log.lock().unwrap().text();
         for line in [

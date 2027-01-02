@@ -85,7 +85,7 @@ pub fn title(s: &Snap) -> String {
     Some(yggdrasil_conf::hold::plain(&title, 100)).filter(|t| !t.is_empty()).unwrap_or_else(|| format!("Restore point {}", s.number))
 }
 
-/// When it was made: the day as this person's language and region write it, and the time as the desktop's clock does. What is no such
+/// When it was made: the day as the region writes it, and the time as the desktop's clock does. What is no such
 /// time stays as Snapper wrote it.
 pub fn made(s: &Snap, clock_24h: bool) -> String {
     let day = yggdrasil_conf::older::date_of_local(&s.date);
@@ -296,14 +296,22 @@ pub fn recovery() -> &'static Recovery {
     R.get_or_init(|| recovery_of(yggdrasil_conf::integrations::first("recovery").as_ref()))
 }
 
-/// Where Snapper keeps a restore point's files, for when nothing puts a whole one back.
-const SNAPPER_FILES: &str = "They're in /.snapshots/NUMBER/snapshot, and snapper list shows the numbers";
+/// What a command does, and the command.
+type Command = (&'static str, String);
 
-/// How to go back to a restore point, as the page says it: the row's title and its text, naming only what the system has
+/// Where Snapper keeps a restore point's files, for when nothing puts a whole one back.
+fn snapper_files() -> Vec<Command> {
+    vec![
+        ("See the restore points and their numbers", "snapper list".into()),
+        ("Where a restore point's files are", "/.snapshots/NUMBER/snapshot".into()),
+    ]
+}
+
+/// How to go back to a restore point, as the page says it: the row's title, its text, and the commands under it, naming only what the system has
 /// (`Recovery`). Each boot loader has its own words for the boot menu's older versions: systemd-boot hides its menu and has a few
 /// of them, GRUB shows its own and has all of them (grub-btrfs), of which not every one comes up with a desktop. Without a program
 /// that puts a whole restore point back the page says where Snapper keeps the files. The program runs as root through run0 (systemd 256 and later; a system may have no sudo).
-pub fn going_back(loader: Loader, r: &Recovery) -> (&'static str, String) {
+pub fn going_back(loader: Loader, r: &Recovery) -> (&'static str, String, Vec<Command>) {
     let menu = match loader {
         Loader::SystemdBoot => r.boot_menu.as_ref().map(|m| {
             format!("To try a restore point, hold Space while your computer starts and choose one from the boot menu. It lists {m}")
@@ -315,16 +323,21 @@ pub fn going_back(loader: Loader, r: &Recovery) -> (&'static str, String) {
     };
     let mut said: Vec<String> = menu.iter().cloned().collect();
     if r.undo_update {
-        said.push("To undo the last update, start Safe Mode and choose Undo the last update".to_string());
+        said.push("To undo the last update, start Safe Mode and choose “Undo the last update”".to_string());
     }
-    said.push(match &r.rollback {
-        Some(p) => format!(
-            "To go back to any restore point, use a terminal: run0 {p} list shows the numbers, run0 {p} NUMBER restores that one at \
-             the next restart, and run0 {p} undo reverses it"
+    let (last, commands) = match &r.rollback {
+        Some(p) => (
+            "To go back to any restore point, use these commands in a terminal",
+            vec![
+                ("See the restore points and their numbers", format!("run0 {p} list")),
+                ("Go back to one the next time you restart", format!("run0 {p} NUMBER")),
+                ("Undo that", format!("run0 {p} undo")),
+            ],
         ),
-        None if r.undo_update => format!("For any other restore point, you can copy files back. {SNAPPER_FILES}"),
-        None => format!("This system can't restore a whole restore point from here, but you can copy files back. {SNAPPER_FILES}"),
-    });
+        None if r.undo_update => ("For any other restore point, you can copy files back", snapper_files()),
+        None => ("You can't go back to a whole restore point from here, but you can copy files back", snapper_files()),
+    };
+    said.push(last.into());
     let title = match (menu.is_some(), r.undo_update, r.rollback.is_some()) {
         (true, ..) => "From the boot menu",
         (false, true, true) => "From Safe Mode or a terminal",
@@ -332,7 +345,7 @@ pub fn going_back(loader: Loader, r: &Recovery) -> (&'static str, String) {
         (false, false, true) => "From a terminal",
         (false, false, false) => "Copying files back",
     };
-    (title, said.join(". "))
+    (title, said.join(". "), commands)
 }
 
 /// What the operating system's program says of starting a restore point once (the `recovery` integration's `start_once`,
@@ -386,7 +399,7 @@ pub fn no_start(loader: Loader, r: &Recovery) -> String {
         Loader::Grub => &r.boot_menu_grub,
     };
     let has = menu.as_ref().map(|m| format!(" The boot menu has {m}.")).unwrap_or_default();
-    format!("Start once is only available for some restore points.{has}")
+    format!("“Restart into” is only available for some restore points.{has}")
 }
 
 /// (Without a button beside it is also the one that is chosen, and that one can be.)
@@ -407,8 +420,8 @@ pub fn chosen_says(n: u64, list: &[Snap], clock_24h: bool) -> String {
 /// What the question before it says, in short paragraphs. `s`: the restore point; `home`: the home folder is no part of it.
 pub fn once_question(s: &Snap, once: &Once, clock_24h: bool, home: bool) -> Vec<String> {
     let was = match yggdrasil_conf::older::date_of_local(&s.date) {
-        Some(_) => format!("to how it was on {}", made(s, clock_24h)),
-        None => "to an earlier state".into(),
+        Some(_) => format!("as it was on {}", made(s, clock_24h)),
+        None => "in an earlier state".into(),
     };
     let own = if home {
         "Your personal files aren't affected."
@@ -610,10 +623,10 @@ mod tests {
         let s = Snap { date: "2026-12-28 19:05:09".into(), ..pre("pacman -Syu") };
         let text = once_question(&s, &Once::default(), true, true);
         assert_eq!(text.len(), 2, "{text:?}");
-        assert!(text[0].contains(&format!("to how it was on {}. The next restart after that brings", made(&s, true))), "{text:?}");
+        assert!(text[0].contains(&format!("as it was on {}. The next restart after that brings", made(&s, true))), "{text:?}");
         assert!(text[1].ends_with("won't be kept. Your personal files aren't affected."), "{text:?}");
         let text = once_question(&Snap { date: "?".into(), ..s }, &Once { password: true, ..Once::default() }, true, false);
-        assert!(text[0].contains("to an earlier state") && text[1].contains("Files you save there won't be kept either"), "{text:?}");
+        assert!(text[0].contains("in an earlier state") && text[1].contains("Files you save there won't be kept either"), "{text:?}");
         assert_eq!(text[2..], ["You may be asked for your disk password or recovery key."]);
     }
 
@@ -688,7 +701,7 @@ mod tests {
         let r = Recovery { boot_menu: Some("the two newest".into()), boot_menu_grub: Some("every one".into()), ..Recovery::default() };
         assert!(no_start(Loader::SystemdBoot, &r).ends_with(" The boot menu has the two newest."));
         assert!(no_start(Loader::Grub, &r).ends_with(" The boot menu has every one."));
-        assert_eq!(no_start(Loader::Grub, &Recovery::default()), "Start once is only available for some restore points.");
+        assert_eq!(no_start(Loader::Grub, &Recovery::default()), "“Restart into” is only available for some restore points.");
     }
 
     #[test]
@@ -701,6 +714,13 @@ mod tests {
         }
         // (the one that is chosen has no button either)
         assert!(!some_cannot(&list, &Once { chosen: Some(38), ..once(&[41, 38], None) }));
+    }
+
+    /// The page's title and everything that stands under it, each command on a line of its own.
+    fn going_back(loader: Loader, r: &Recovery) -> (&'static str, String) {
+        let (title, how, commands) = super::going_back(loader, r);
+        let lines = commands.iter().map(|(does, command)| format!("\n{does}: {command}"));
+        (title, how + &lines.collect::<String>())
     }
 
     fn pre(description: &str) -> Snap {
@@ -835,9 +855,10 @@ mod tests {
             how,
             "To try a restore point, hold Space while your computer starts and choose one from the boot menu. It lists the two newest \
              restore points from before an update (the fresh install until there are two). To undo the last update, start Safe Mode \
-             and choose Undo the last update. To go back to any restore point, use a terminal: run0 labyrinth-rollback list shows \
-             the numbers, run0 labyrinth-rollback NUMBER restores that one at the next restart, and run0 labyrinth-rollback undo \
-             reverses it"
+             and choose “Undo the last update”. To go back to any restore point, use these commands in a terminal\n\
+             See the restore points and their numbers: run0 labyrinth-rollback list\n\
+             Go back to one the next time you restart: run0 labyrinth-rollback NUMBER\n\
+             Undo that: run0 labyrinth-rollback undo"
         );
     }
 
@@ -881,10 +902,10 @@ mod tests {
             assert!(!how.contains(gone), "{gone}: {how}");
         }
         for named in [
-            "start Safe Mode and choose Undo the last update",
+            "start Safe Mode and choose “Undo the last update”",
             "run0 labyrinth-rollback list",
             "run0 labyrinth-rollback NUMBER",
-            "next restart",
+            "next time you restart",
             "run0 labyrinth-rollback undo",
         ] {
             assert!(how.contains(named), "{named}: {how}");
@@ -902,7 +923,7 @@ mod tests {
         for loader in [Loader::Grub, Loader::SystemdBoot] {
             let (title, how) = going_back(loader, &undo_only);
             assert_eq!(title, "From Safe Mode", "{loader:?}");
-            assert!(how.starts_with("To undo the last update, start Safe Mode and choose Undo the last update. "), "{how}");
+            assert!(how.starts_with("To undo the last update, start Safe Mode and choose “Undo the last update”. "), "{how}");
             assert!(how.contains("other restore point") && how.contains("/.snapshots/NUMBER/snapshot"), "{how}");
             for gone in ["run0", "labyrinth", "sudo"] {
                 assert!(!how.contains(gone), "{loader:?}, {gone}: {how}");
@@ -910,7 +931,7 @@ mod tests {
 
             let (title, how) = going_back(loader, &Recovery::default());
             assert_eq!(title, "Copying files back", "{loader:?}");
-            assert!(how.starts_with("This system can't restore a whole restore point from here"), "{how}");
+            assert!(how.starts_with("You can't go back to a whole restore point from here"), "{how}");
             assert!(how.contains("/.snapshots/NUMBER/snapshot") && how.contains("snapper list"), "{how}");
             for gone in ["is set up", "Safe Mode", "rollback", "sudo", "run0"] {
                 assert!(!how.contains(gone), "{loader:?}, {gone}: {how}");
@@ -929,7 +950,7 @@ mod tests {
         // (what it does stands in brackets after the name)
         assert!(menu.contains("\"  1  Undo the last update ("));
         for loader in [Loader::Grub, Loader::SystemdBoot] {
-            assert!(going_back(loader, &full()).1.contains("start Safe Mode and choose Undo the last update"), "{loader:?}");
+            assert!(going_back(loader, &full()).1.contains("start Safe Mode and choose “Undo the last update”"), "{loader:?}");
         }
     }
 

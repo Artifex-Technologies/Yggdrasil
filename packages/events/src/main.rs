@@ -577,8 +577,8 @@ impl App {
             }
             let find = ui.add(
                 egui::TextEdit::singleline(&mut self.find)
-                    .hint_text("Find (Enter to search all)")
-                    .desired_width(220.0)
+                    .hint_text("Find (press Enter to search the whole log)")
+                    .desired_width(300.0)
                     .margin(vec2(8.0, 4.0)),
             );
             let find = find.accessible_name("Find");
@@ -624,9 +624,9 @@ impl App {
                 .on_hover_text("Save the entries shown here to a file");
             });
             let count = if self.shown.len() == self.rows.len() {
-                format!("{} entries", self.rows.len())
+                entries(self.rows.len())
             } else {
-                format!("{} of {} entries", self.shown.len(), self.rows.len())
+                format!("{} of {}", self.shown.len(), entries(self.rows.len()))
             };
             ui.label(RichText::new(count).size(12.5).color(pal.dim));
             if self.loading {
@@ -714,11 +714,9 @@ impl App {
             x = rect.left() + 8.0 + cols[0];
             p.text(egui::pos2(x, y), Align2::LEFT_CENTER, entry::time_text(r.e.time_us, tz), font.clone(), text);
             x += cols[1];
-            let clip = egui::Rect::from_min_max(egui::pos2(x, rect.top()), egui::pos2(x + cols[2] - 10.0, rect.bottom()));
-            p.with_clip_rect(clip).text(egui::pos2(x, y), Align2::LEFT_CENTER, &r.e.source, font.clone(), text);
+            in_room(p, egui::pos2(x, y), cols[2] - 10.0, &r.e.source, font.clone(), text);
             x += cols[2];
-            let clip = egui::Rect::from_min_max(egui::pos2(x, rect.top()), egui::pos2(rect.right() - 6.0, rect.bottom()));
-            p.with_clip_rect(clip).text(egui::pos2(x, y), Align2::LEFT_CENTER, r.e.first_line(), font, text);
+            in_room(p, egui::pos2(x, y), rect.right() - 6.0 - x, r.e.first_line(), font, text);
             let name = format!("{}, {}: {}", r.e.level.name(), r.e.source, r.e.first_line());
             table::said(resp, &name, sel, None, || entry::time_text(r.e.time_us, tz));
             if resp.clicked() {
@@ -823,6 +821,19 @@ fn side_row(ui: &mut egui::Ui, pal: &Palette, text: &str, selected: bool) -> egu
     );
     resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, selected, text));
     resp
+}
+
+/// Words in one line from `at` on, which is its middle: where there is no room for all of them they end in "…".
+fn in_room(p: &egui::Painter, at: egui::Pos2, room: f32, words: &str, font: FontId, colour: Color32) {
+    let mut job = egui::text::LayoutJob::simple_singleline(words.into(), font, colour);
+    job.wrap = egui::text::TextWrapping::truncate_at_width(room.max(0.0));
+    let line = p.layout_job(job);
+    p.galley(at - vec2(0.0, line.size().y / 2.0), line, colour);
+}
+
+/// "1 entry", "3 entries".
+fn entries(n: usize) -> String {
+    format!("{n} {}", if n == 1 { "entry" } else { "entries" })
 }
 
 /// A level's toggle: its icon and name, outlined when off.

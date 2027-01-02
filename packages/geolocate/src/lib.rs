@@ -1,4 +1,4 @@
-//! Where this computer roughly is, for Weather's "Automatic" place and Settings > Date & Time > "Set time zone automatically".
+//! Where this computer roughly is, for Weather's "Automatic" place and Settings > Date & time > "Set time zone automatically".
 //!
 //! From the IP address only. The request to [beaconDB](https://beacondb.net/) (an open, non-profit location service) is the
 //! body `{"considerIp":true}` and nothing else, and beaconDB places the address the request comes from (its IP-to-city
