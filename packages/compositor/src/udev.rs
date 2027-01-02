@@ -681,6 +681,7 @@ pub fn run(run: Vec<Vec<String>>) -> Result<(), Box<dyn std::error::Error>> {
                         s.last_flip = None;
                         s.hold = None;
                         s.rest = None;
+                        s.ladder = Default::default();
                         // what passes that drew nothing owed is not shown now: discarded (their fifo updates are released
                         // by the slow pass, as everything out of sight is)
                         s.empty_feedback.clear();
@@ -2222,6 +2223,11 @@ fn set_up_input(device: &mut smithay::reexports::input::Device, info: &DeviceInf
     let _ = device.config_scroll_set_button(button);
 }
 
+/// A screen that no frame gets to: left alone after a slow failure, or failing at every refresh.
+fn gets_none(b: &Udev) -> bool {
+    b.devices.values().any(|d| d.screens.values().any(|s| s.rest.is_some() || s.ladder.since().is_some()))
+}
+
 /// Draw the screens that changed, once this pass of the loop is done (the wake-ups of one pass are one draw).
 fn schedule(udev: &Rc<RefCell<Udev>>, handle: &LoopHandle<'static, App>) {
     let mut b = udev.borrow_mut();
@@ -2310,10 +2316,10 @@ fn draw_all(udev: &Rc<RefCell<Udev>>, app: &mut App) {
         app.latched(o);
     }
     {
-        // a stuck screen that was switched off is stuck no longer; one at rest stands still
+        // a stuck screen that was switched off is stuck no longer; one at rest stands still, and one that goes on failing
         let mut b = udev.borrow_mut();
         let rests = b.devices.values().any(|d| d.screens.values().any(|s| s.rest.is_some()));
-        if rests || !b.stuck.is_empty() {
+        if !b.stuck.is_empty() || gets_none(&b) {
             note_stuck(&mut b, Instant::now(), false);
         }
         if rests {
@@ -2413,12 +2419,12 @@ fn draw_timer(udev: &Rc<RefCell<Udev>>, app: &App, slot: TimerSlot, at: Option<I
 
 /// A queued frame's page flip should come within a refresh or two. When it has not after this, the GPU or its driver is stuck
 /// (the 2026-12-07 freeze: a failed atomic commit and a flip timeout the kernel logged and this compositor did not).
-const FLIP_STUCK_AFTER: Duration = Duration::from_secs(2);
+const FLIP_STUCK_AFTER: Duration = crate::ladder::STUCK_AFTER;
 /// A flip that stays is told again this often, not more.
 const FLIP_STUCK_AGAIN: Duration = Duration::from_secs(10);
 /// How long a flip that may be one of a frame given up is kept aside for the waiting frame's own to come (`Owed`).
 const FLIP_ASIDE: Duration = Duration::from_millis(500);
-/// How often the watchdog looks while a flip is on its way or a screen rests (`Rest`).
+/// How often the watchdog looks while a flip is on its way, a screen rests (`Rest`) or its frames fail.
 const FLIP_WATCH_EVERY: Duration = Duration::from_secs(1);
 
 /// How long a flip queued at `queued` has been overdue at `now`, when that is to be told: it has waited FLIP_STUCK_AFTER, and
@@ -2434,13 +2440,14 @@ fn flip_overdue(queued: Instant, told: Option<Instant>, now: Instant) -> Option<
     }
 }
 
-/// The watchdog for page flips: while a frame is queued on some screen a timer looks once a second, and says in the journal
-/// which screen has had no page flip for how long. It only tells: nothing is reset or set again from here. It stops when no
-/// frame is on its way, and while another terminal has the screens (no flip comes then; ActivateSession arms it again).
+/// The watchdog for screens that stand still: while a frame is on its way, a screen rests (`Rest`) or its frames fail, a timer looks
+/// once a second. It says in the journal which screen has had no page flip for how long, and writes the note anew every 10 s
+/// (`note_stuck`). It only tells: nothing is reset or set again from here. It stops when none of these is left, and while another
+/// terminal has the screens (no flip comes then; ActivateSession arms it again).
 fn watch_flips(udev: &Rc<RefCell<Udev>>, app: &App) {
     {
         let mut b = udev.borrow_mut();
-        if b.flip_watch || !b.devices.values().any(|d| d.screens.values().any(|s| s.queued || s.rest.is_some())) {
+        if b.flip_watch || !(gets_none(&b) || b.devices.values().any(|d| d.screens.values().any(|s| s.queued))) {
             return;
         }
         b.flip_watch = true;
@@ -2477,11 +2484,11 @@ fn watch_flips(udev: &Rc<RefCell<Udev>>, app: &App) {
             schedule(&u, &app.loop_handle.clone());
             b = u.borrow_mut();
         }
-        let rests = b.devices.values().any(|d| d.screens.values().any(|s| s.rest.is_some()));
-        if rests && b.stuck.age(now) >= FLIP_STUCK_AGAIN {
+        let none = gets_none(&b);
+        if none && !b.stuck.is_empty() && b.stuck.age(now) >= FLIP_STUCK_AGAIN {
             note_stuck(&mut b, now, true);
         }
-        if rests || b.devices.values().any(|d| d.screens.values().any(|s| s.queued)) {
+        if none || b.devices.values().any(|d| d.screens.values().any(|s| s.queued)) {
             TimeoutAction::ToDuration(FLIP_WATCH_EVERY)
         } else {
             b.flip_watch = false;
@@ -2493,15 +2500,16 @@ fn watch_flips(udev: &Rc<RefCell<Udev>>, app: &App) {
     }
 }
 
-/// Keep the note for a watchdog process (ladder.rs, `StuckNote`): every screen whose page flip is overdue and was told. `again`:
-/// written anew though they are the same.
+/// Keep the note for a watchdog process (ladder.rs, `StuckNote`): every screen that stands still, by an overdue page flip once that
+/// was told. `again`: written anew though they are the same.
 fn note_stuck(b: &mut Udev, now: Instant, again: bool) {
     let mut stuck: Vec<(String, Duration)> = b
         .devices
         .values()
         .flat_map(|d| d.screens.values())
         .filter_map(|s| {
-            let since = s.queued_at.filter(|_| s.queued && s.stuck_told.is_some()).or(s.rest.map(|r| r.since))?;
+            let flip = s.queued_at.filter(|_| s.queued && s.stuck_told.is_some());
+            let since = crate::ladder::stands_still(flip, s.rest.map(|r| r.since), s.ladder.since(), now)?;
             Some((s.output.name(), now.saturating_duration_since(since)))
         })
         .collect();
@@ -2876,6 +2884,8 @@ fn draw(udev: &Rc<RefCell<Udev>>, app: &mut App, node: DrmNode, crtc: crtc::Hand
                     screen.empty_feedback.clear();
                     screen.empty_fifo.clear();
                     screen.frame_errors.clear();
+                    // dark it stands still for nobody; lit again its mode is set anew, and failures count from there
+                    screen.ladder = Default::default();
                 }
                 Err(e) => {
                     // tried again until it is dark: it goes on showing what it showed
@@ -3077,7 +3087,8 @@ fn draw(udev: &Rc<RefCell<Udev>>, app: &mut App, node: DrmNode, crtc: crtc::Hand
             screen.hold = Some(crate::pacing::Hold { until, strict: by_commit, by_game });
             screen.callbacks_due = true;
             screen.empty_fifo.extend(app.showing_fifo(&screen.output));
-            // the screen shows already what this frame would
+            // the screen shows already what this frame would (so one that was refused before it is not missing any more)
+            screen.ladder = Default::default();
             app.lock_frame_shown(&screen.output, lock);
         }
         // the seat was taken away (a switch to another terminal) before its pause reached us: drawn when it comes back

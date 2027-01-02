@@ -1,5 +1,5 @@
-//! Yggdrasil's screen watch (yggdrasil-screenwatch): the compositor leaves a note while a screen's frame does not come back from
-//! the graphics driver, and this program reads it. It looks, writes down and tells. It ends no program, no session and not the
+//! Yggdrasil's screen watch (yggdrasil-screenwatch): the compositor leaves a note while the graphics driver does not show a
+//! screen's frames, and this program reads it. It looks, writes down and tells. It ends no program, no session and not the
 //! computer: whether something is unsaved cannot be seen from outside. And it sends the compositor nothing that changes
 //! something by itself: only the button of its notice has the frozen screen turned off and on.
 //!

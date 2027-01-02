@@ -235,6 +235,15 @@ fn a_screen_that_the_button_did_not_help_gets_a_notice_with_the_restart_alone() 
     m.run(&mut w, 300.0);
     assert_eq!(m.agains, [Again::Button("HDMI-A-1".into()), Again::InVain]);
     assert_eq!(m.last().end, End::Open);
+    // the driver answers, and refuses each frame since: the note names the screen again 2 s later
+    let (mut m, mut w) = (Made::new(), Watch::default());
+    m.stuck = vec![("HDMI-A-1", 100.0)];
+    m.run(&mut w, 60.0);
+    m.presses("HDMI-A-1", None);
+    m.stuck = vec![("HDMI-A-1", m.now + 0.5)];
+    m.run(&mut w, 300.0);
+    assert_eq!(m.agains, [Again::Button("HDMI-A-1".into()), Again::InVain]);
+    assert!(m.last().end == End::Open && !m.said.iter().any(|s| s.contains("shows frames again")), "{:?}", m.said);
     // one that stays off is not called back
     let (mut m, mut w) = (Made::new(), Watch::default());
     m.stuck = vec![("HDMI-A-1", 100.0)];
