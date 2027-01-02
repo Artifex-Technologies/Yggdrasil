@@ -31,6 +31,17 @@ impl Fonts {
         let bold = load("sans-serif:bold", 700.0).or_else(|| load("sans-serif", 400.0))?;
         Some(Fonts { regular, bold })
     }
+
+    /// The fonts for a test that measures text; without any it can't tell, and says so. YGGDRASIL_TEST_FONTS_REQUIRED (CI): it fails.
+    #[cfg(test)]
+    pub fn for_tests() -> Option<Fonts> {
+        let fonts = Fonts::load();
+        if fonts.is_none() {
+            assert!(std::env::var_os("YGGDRASIL_TEST_FONTS_REQUIRED").is_none(), "no fonts (fc-match)");
+            eprintln!("skipped: no fonts (fc-match)");
+        }
+        fonts
+    }
 }
 
 pub fn text_width(font: &FontVec, size: f32, s: &str) -> f32 {

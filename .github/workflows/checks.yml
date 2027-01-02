@@ -34,8 +34,8 @@ jobs:
         # the compositor's hardware backend links (it is never started here); xorg-xwayland: its X11 tests (tests/x11.rs);
         # pipewire and clang: yggdrasil-screencast (PipeWire's headers through bindgen, and a PipeWire of its own in its test);
         # ntfsprogs and ntfs-3g: install-system's shrink of Windows' partition, on image files (tests/ntfs_images.rs);
-        # 7zip: Minos's archives
-        run: pacman -Syu --noconfirm --needed git rust base-devel pkgconf wayland libxkbcommon fontconfig pam dbus libxcrypt libinput mesa libvlc pixman seatd xorg-xwayland pipewire clang ntfsprogs ntfs-3g 7zip wl-clipboard cargo-audit
+        # 7zip: Minos's archives; ttf-atkinson-hyperlegible: the font of a new installation, for the tests that measure text
+        run: pacman -Syu --noconfirm --needed git rust base-devel pkgconf wayland libxkbcommon fontconfig pam dbus libxcrypt libinput mesa libvlc pixman seatd xorg-xwayland pipewire clang ntfsprogs ntfs-3g 7zip wl-clipboard ttf-atkinson-hyperlegible cargo-audit
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0, pinned by commit
         with:
           persist-credentials: false
@@ -55,6 +55,8 @@ jobs:
           # and the panel's unit and yggdrasil-idle's as systemd's own test mode reads them (tests/units.rs in packages/panel and
           # packages/idle: systemd is in the container)
           export YGGDRASIL_TEST_SYSTEMD_REQUIRED=1
+          # and what the lock screen, the login screen and the window switcher write, measured with the font (YGG-868)
+          export YGGDRASIL_TEST_FONTS_REQUIRED=1
           # RustSec's advisory database, fetched once for every crate's audit, tried three times: each audit fetching its own
           # made about 40 fetches a run, and one DNS failure failed the job (YGG-471)
           db="$HOME/.cargo/advisory-db"

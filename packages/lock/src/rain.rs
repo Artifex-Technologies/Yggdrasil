@@ -350,10 +350,8 @@ mod tests {
     /// The characters that are left out are none that would be seen, and with a ground of this size there are such.
     #[test]
     fn what_lies_under_the_middle_is_left_out_unseen() {
-        let Some(atlas) = Atlas::new((124, 84, 214, 255)) else {
-            eprintln!("skipped: no font (fc-match)");
-            return;
-        };
+        let Some(_) = crate::draw::Fonts::for_tests() else { return };
+        let atlas = Atlas::new((124, 84, 214, 255)).unwrap();
         let size = (640, 480);
         let mut ground = Pixmap::new(size.0, size.1).unwrap();
         draw::fill_rounded(&mut ground, 170.5, 90.0, 300.0, 280.0, 24.0, (5, 3, 10, 255));
@@ -462,10 +460,8 @@ mod tests {
 
     #[test]
     fn the_columns_fall_and_begin_again() {
-        let Some(atlas) = Atlas::new((124, 84, 214, 255)) else {
-            eprintln!("skipped: no fonts (fc-match)");
-            return;
-        };
+        let Some(_) = crate::draw::Fonts::for_tests() else { return };
+        let atlas = Atlas::new((124, 84, 214, 255)).unwrap();
         let size = (180, 240);
         let picture = |r: &Rain| {
             let mut p = vec![0; 180 * 240 * 4];

@@ -1878,10 +1878,7 @@ mod tests {
 
     #[test]
     fn an_account_without_a_picture_gets_its_initials_or_a_person_and_a_picture_shows() {
-        let Some(fonts) = Fonts::load() else {
-            eprintln!("skipped: no fonts (fc-match)");
-            return;
-        };
+        let Some(fonts) = Fonts::for_tests() else { return };
         // where Split puts the picture at 1280x720: the panel is 435 wide at the right, the circle 42 across its middle
         let (cx, cy) = ((1280.0f32 - 1280.0 * 0.34).round() as u32 + 56 + 42, 360 - 130);
         let at = |p: &Pixmap, x: u32, y: u32| {
@@ -1912,10 +1909,7 @@ mod tests {
 
     #[test]
     fn with_the_on_screen_keyboard_every_design_keeps_its_field_and_button_above_it() {
-        let Some(fonts) = Fonts::load() else {
-            eprintln!("skipped: no fonts (fc-match)");
-            return;
-        };
+        let Some(fonts) = Fonts::for_tests() else { return };
         for (_, d) in ALL {
             for look in [Look::default(), Look { text: 1.5, high_contrast: true, ..Look::default() }] {
                 for (w, h) in [(1280, 720), (1920, 1080), (800, 1280)] {
@@ -1976,10 +1970,7 @@ mod tests {
 
     #[test]
     fn high_contrast_and_bigger_text_change_the_sign_in() {
-        let Some(fonts) = Fonts::load() else {
-            eprintln!("skipped: no fonts (fc-match)");
-            return;
-        };
+        let Some(fonts) = Fonts::for_tests() else { return };
         let at = |p: &Pixmap, x: u32, y: u32| {
             let c = p.pixel(x, y).unwrap();
             (c.red(), c.green(), c.blue())
@@ -2029,10 +2020,7 @@ mod tests {
 
     #[test]
     fn the_line_under_the_field_stays_between_its_round_corners() {
-        let Some(fonts) = Fonts::load() else {
-            eprintln!("skipped: no fonts (fc-match)");
-            return;
-        };
+        let Some(fonts) = Fonts::for_tests() else { return };
         for field_focus in [true, false] {
             let s = Scene { field_focus, ..usual(&fonts, Look::default()) };
             let (mut drawn, mut shape) = (Pixmap::new(300, 80).unwrap(), Pixmap::new(300, 80).unwrap());
@@ -2046,10 +2034,7 @@ mod tests {
     /// Copied or drawn, the wallpaper is the same to the last point, also one that is see-through in places.
     #[test]
     fn a_wallpaper_is_copied_as_it_would_be_drawn() {
-        let Some(fonts) = Fonts::load() else {
-            eprintln!("skipped: no fonts (fc-match)");
-            return;
-        };
+        let Some(fonts) = Fonts::for_tests() else { return };
         let mut wall = Pixmap::new(64, 40).unwrap();
         for (i, p) in wall.data_mut().as_chunks_mut::<4>().0.iter_mut().enumerate() {
             p.copy_from_slice(&[(i * 7) as u8, (i * 13) as u8, (i * 29) as u8, 255]);
@@ -2080,10 +2065,7 @@ mod tests {
         use yggdrasil_conf::contrast::{ratio, LINES, STATUS, TEXT};
         use yggdrasil_conf::scheme::{mix, SCHEMES};
         assert_eq!(Tones::of(&SCHEMES[0]), Tones::USUAL);
-        let Some(fonts) = Fonts::load() else {
-            eprintln!("skipped: no fonts (fc-match)");
-            return;
-        };
+        let Some(fonts) = Fonts::for_tests() else { return };
         for s in &SCHEMES[1..] {
             let t = Tones::of(s);
             let rgb = |c: Rgba| [c.0, c.1, c.2];
@@ -2123,10 +2105,7 @@ mod tests {
 
     #[test]
     fn the_designs_are_drawn_in_the_scheme_s_colours() {
-        let Some(fonts) = Fonts::load() else {
-            eprintln!("skipped: no fonts (fc-match)");
-            return;
-        };
+        let Some(fonts) = Fonts::for_tests() else { return };
         let ai = Tones::of(yggdrasil_conf::scheme::of("aizome"));
         let corner = |d: Design, look: Look| {
             let mut pix = Pixmap::new(1280, 720).unwrap();
@@ -2172,10 +2151,7 @@ mod tests {
 
     #[test]
     fn what_stands_on_the_paper_reads_by_day_and_in_the_evening() {
-        let Some(fonts) = Fonts::load() else {
-            eprintln!("skipped: no fonts (fc-match)");
-            return;
-        };
+        let Some(fonts) = Fonts::for_tests() else { return };
         let schemes = yggdrasil_conf::scheme::SCHEMES.iter().map(|s| (s.id, Look { tones: Tones::of(s), ..Look::default() }));
         for ((scheme, look), (evening, paper)) in schemes.flat_map(|s| [(false, PAPER), (true, LAMPLIT), (true, UNLIT)].map(|p| (s, p))) {
             let ink = paper_ink(&Scene { evening, ..usual(&fonts, look) });
@@ -2201,10 +2177,7 @@ mod tests {
 
     #[test]
     fn the_doors_keep_their_words_and_opened_they_are_the_same_picture() {
-        let Some(fonts) = Fonts::load() else {
-            eprintln!("skipped: no fonts (fc-match)");
-            return;
-        };
+        let Some(fonts) = Fonts::for_tests() else { return };
         for look in looks() {
             for (w, h) in SIZES {
                 for evening in [false, true] {
@@ -2284,10 +2257,7 @@ mod tests {
     /// into a button's word.
     #[test]
     fn the_quiet_middle_makes_room_for_the_power_buttons() {
-        let Some(fonts) = Fonts::load() else {
-            eprintln!("skipped: no fonts (fc-match)");
-            return;
-        };
+        let Some(fonts) = Fonts::for_tests() else { return };
         let power = POWER;
         let labels = power.each_ref().map(|b| b.label);
         let ch = Design::Characters.characters((40, 160, 120, 255)).unwrap();
@@ -2334,10 +2304,7 @@ mod tests {
     /// The labels were white on next to nothing where the picture is white.
     #[test]
     fn the_power_buttons_read_over_a_bright_picture() {
-        let Some(fonts) = Fonts::load() else {
-            eprintln!("skipped: no fonts (fc-match)");
-            return;
-        };
+        let Some(fonts) = Fonts::for_tests() else { return };
         for (name, bright) in [("white", (255, 255, 255)), ("a blue sky", (150, 190, 230)), ("dark", (24, 28, 52))] {
             let mut wall = Pixmap::new(1280, 720).unwrap();
             wall.fill(Color::from_rgba8(bright.0, bright.1, bright.2, 255));
@@ -2361,7 +2328,7 @@ mod tests {
     #[test]
     fn the_lock_says_that_enter_unlocks() {
         use crate::readable::tests::PLACES;
-        let Some(fonts) = Fonts::load() else { return };
+        let Some(fonts) = Fonts::for_tests() else { return };
         let words = |power: &[PowerButton]| {
             PLACES.set(Some(vec![]));
             paint(Design::Mist, &mut Pixmap::new(1280, 720).unwrap(), &Scene { message: "", power, ..usual(&fonts, Look::default()) });
@@ -2388,10 +2355,7 @@ mod tests {
     /// the power buttons.
     #[test]
     fn the_lower_part_of_mist_makes_room_for_the_power_buttons() {
-        let Some(fonts) = Fonts::load() else {
-            eprintln!("skipped: no fonts (fc-match)");
-            return;
-        };
+        let Some(fonts) = Fonts::for_tests() else { return };
         let labels = POWER.map(|b| b.label);
         for (w, h) in SIZES.into_iter().chain([(1280, 720), (1080, 1920), (1366, 422), (1024, 428)]) {
             for (text, power) in [1.0, 1.5, 2.0, 2.5].into_iter().flat_map(|t| [(t, &POWER[..]), (t, &[])]) {
@@ -2435,10 +2399,7 @@ mod tests {
     /// Mist on a screen that gets lower: the picture of the account goes first, then the clock, and the name last.
     #[test]
     fn what_mist_leaves_out_on_a_low_screen() {
-        let Some(fonts) = Fonts::load() else {
-            eprintln!("skipped: no fonts (fc-match)");
-            return;
-        };
+        let Some(fonts) = Fonts::for_tests() else { return };
         for (h, face, clock, name) in [
             (600, true, true, true),
             (380, true, true, true),
@@ -2463,10 +2424,7 @@ mod tests {
     /// buttons' words read over it, too.
     #[test]
     fn mist_lies_over_the_soft_wallpaper() {
-        let Some(fonts) = Fonts::load() else {
-            eprintln!("skipped: no fonts (fc-match)");
-            return;
-        };
+        let Some(fonts) = Fonts::for_tests() else { return };
         let plain = |c: u8| {
             let mut p = Pixmap::new(1280, 720).unwrap();
             p.fill(Color::from_rgba8(c, c, c, 255));
@@ -2521,10 +2479,7 @@ mod tests {
     /// Nothing that a design says is cut off or runs into something else: the same picture with other words differs only there.
     #[test]
     fn the_quiet_middle_holds_all_that_is_said() {
-        let Some(fonts) = Fonts::load() else {
-            eprintln!("skipped: no fonts (fc-match)");
-            return;
-        };
+        let Some(fonts) = Fonts::for_tests() else { return };
         for look in looks() {
             for (w, h) in SIZES {
                 let picture = |s: &Scene| {
@@ -2556,13 +2511,14 @@ mod tests {
 
     #[test]
     fn the_characters_fall_under_what_is_said_or_stand_still_in_it() {
-        let Some(fonts) = Fonts::load() else {
-            eprintln!("skipped: no fonts (fc-match)");
-            return;
-        };
+        let Some(fonts) = Fonts::for_tests() else { return };
         let accent = (40, 160, 120, 255);
-        let its = Design::Characters.characters(accent).unwrap();
+        let mut its = Design::Characters.characters(accent).unwrap();
         assert!(its.atlas.is_some() && Design::Split.characters(accent).is_none());
+        // (a logo of the test's own: not every system has one, and the quiet ground is as high as what stands on it)
+        let mut logo = Pixmap::new(40, 40).unwrap();
+        logo.fill(Color::WHITE);
+        its.logo = Some(logo);
         let picture = |falling: bool, high_contrast: bool| {
             let look = Look { high_contrast, ..Look::default() };
             let mut pix = Pixmap::new(1280, 720).unwrap();
@@ -2598,10 +2554,7 @@ mod tests {
     /// characters, and behind the clock the paper is plain.
     #[test]
     fn all_that_is_said_is_seen() {
-        let Some(fonts) = Fonts::load() else {
-            eprintln!("skipped: no fonts (fc-match)");
-            return;
-        };
+        let Some(fonts) = Fonts::for_tests() else { return };
         let of = |c: Color| {
             let mut logo = Pixmap::new(40, 40).unwrap();
             logo.fill(c);
@@ -2651,10 +2604,7 @@ mod tests {
 
     #[test]
     fn the_doors_wood_is_darker_in_the_evening() {
-        let Some(fonts) = Fonts::load() else {
-            eprintln!("skipped: no fonts (fc-match)");
-            return;
-        };
+        let Some(fonts) = Fonts::for_tests() else { return };
         let (x, y, _, h) = Doors::of(1280.0, 720.0, 1.0).wide;
         let frame = |evening| {
             let mut pix = Pixmap::new(1280, 720).unwrap();
@@ -2668,10 +2618,7 @@ mod tests {
     /// On a low screen the logo among the characters is left out first, then the clock; the field never is.
     #[test]
     fn what_a_low_screen_has_no_room_for_is_left_out() {
-        let Some(fonts) = Fonts::load() else {
-            eprintln!("skipped: no fonts (fc-match)");
-            return;
-        };
+        let Some(fonts) = Fonts::for_tests() else { return };
         let with = |c: Color| {
             let mut logo = Pixmap::new(40, 40).unwrap();
             logo.fill(c);
@@ -2728,10 +2675,7 @@ mod tests {
     /// At rest there is the wallpaper as it is with the clock, and nothing of the sign-in: no name, no field, no pane.
     #[test]
     fn at_rest_there_is_only_the_wallpaper_and_the_clock() {
-        let Some(fonts) = Fonts::load() else {
-            eprintln!("skipped: no fonts (fc-match)");
-            return;
-        };
+        let Some(fonts) = Fonts::for_tests() else { return };
         for (w, h) in SIZES {
             let (wall, soft) = busy(w, h);
             for (d, look) in ALL.iter().map(|d| d.1).filter(|d| d.rests()).flat_map(|d| looks().map(move |l| (d, l))) {
@@ -2775,10 +2719,7 @@ mod tests {
     /// not change as the sign-in comes in is the same in both pictures.
     #[test]
     fn what_changes_lies_in_its_part() {
-        let Some(fonts) = Fonts::load() else {
-            eprintln!("skipped: no fonts (fc-match)");
-            return;
-        };
+        let Some(fonts) = Fonts::for_tests() else { return };
         for (w, h) in SIZES {
             let (wall, soft) = busy(w, h);
             for (d, look) in ALL.iter().map(|d| d.1).filter(|d| d.in_two_parts()).flat_map(|d| looks().map(move |l| (d, l))) {

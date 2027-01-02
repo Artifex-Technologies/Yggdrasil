@@ -129,10 +129,7 @@ const ASKS: &str = "Shut down now? Click again or press Enter to confirm, or Esc
 
 #[test]
 fn nothing_lies_on_anything_else_in_any_design() {
-    let Some(fonts) = Fonts::load() else {
-        eprintln!("skipped: no fonts (fc-match)");
-        return;
-    };
+    let Some(fonts) = Fonts::for_tests() else { return };
     let fonts = &fonts;
     // (as long as Settings lets a full name be: 60 letters; and one as an account's name can be)
     let (long, longest) = ("christopher-montgomery", "Maximiliana Wilhelmina Montgomery-Wolkenstein von Hohenwalde");
@@ -197,10 +194,7 @@ fn nothing_lies_on_anything_else_in_any_design() {
 /// 1920x1080.
 #[test]
 fn the_field_of_split_is_in_the_middle_of_its_pane() {
-    let Some(fonts) = Fonts::load() else {
-        eprintln!("skipped: no fonts (fc-match)");
-        return;
-    };
+    let Some(fonts) = Fonts::for_tests() else { return };
     for (w, h) in SCREENS.into_iter().chain([(1280, 396), (1920, 594)]) {
         let mut pix = Pixmap::new(w, h).unwrap();
         for (text, login) in TEXTS.into_iter().flat_map(|t| [false, true].map(|l| (t, l))) {
@@ -214,10 +208,7 @@ fn the_field_of_split_is_in_the_middle_of_its_pane() {
 /// Where there was room for everything the designs stay as they were: the field at 1920x1080 with the usual text.
 #[test]
 fn with_the_usual_text_everything_is_where_it_was() {
-    let Some(fonts) = Fonts::load() else {
-        eprintln!("skipped: no fonts (fc-match)");
-        return;
-    };
+    let Some(fonts) = Fonts::for_tests() else { return };
     for (name, at) in [
         ("characters", (762.0, 674.4, 396.0, 60.0)),
         ("doors", (1416.0, 488.5, 400.0, 54.0)),
@@ -241,10 +232,7 @@ fn with_the_usual_text_everything_is_where_it_was() {
 /// Where the clock is as large as there is room for, it has the same size at 11:11 as at 00:00, and nothing moves with the minute.
 #[test]
 fn the_clock_keeps_its_size_from_minute_to_minute() {
-    let Some(fonts) = Fonts::load() else {
-        eprintln!("skipped: no fonts (fc-match)");
-        return;
-    };
+    let Some(fonts) = Fonts::for_tests() else { return };
     for (d, w, h, text) in [
         (Design::Split, 1080, 1920, 1.5),
         (Design::Split, 1080, 1920, 1.75),
