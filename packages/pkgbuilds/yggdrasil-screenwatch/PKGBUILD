@@ -4,7 +4,7 @@
 pkgname=yggdrasil-screenwatch
 pkgver=1.0.0
 pkgrel=1
-pkgdesc="Yggdrasil's screen watch: writes down when a screen stands still because its graphics driver no longer answers, and offers a restart"
+pkgdesc="Yggdrasil's screen watch: writes down when a screen stands still because its graphics driver no longer answers, and offers to turn it off and on or to restart"
 arch=('x86_64')
 url="https://github.com/Artifex-Technologies/Yggdrasil"
 license=('MPL-2.0')

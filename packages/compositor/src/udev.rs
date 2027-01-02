@@ -548,6 +548,7 @@ pub fn run(run: Vec<Vec<String>>) -> Result<(), Box<dyn std::error::Error>> {
     crate::screencopy::create_global(&dh);
     crate::capture::create_globals(&dh);
     let mut app = App::new(&dh, first, handle.clone(), event_loop.get_signal(), ping);
+    app.power.again_works = true;
     // the session is ours: logind hears when it locks and unlocks, and is asked for a lock screen when a locker died
     app.tell_logind = true;
     app.lock.asks_logind = true;
@@ -1005,7 +1006,7 @@ fn ctm_allowed() -> bool {
 
 /// The commands, for an unknown one's answer: this backend's own (`command`), the common ones (control.rs) and the tools'
 /// (wmctl.rs). `the_usage_names_every_command` holds it complete.
-const USAGE: &str = "outputs, scale NAME S, power NAME on|off, shown NAME, virtual-output add NAME WxH[@S[@HZ]] [alone], \
+const USAGE: &str = "outputs, scale NAME S, power NAME on|off|again, shown NAME, virtual-output add NAME WxH[@S[@HZ]] [alone], \
                      virtual-output remove NAME, switches, lid open|closed, tablet-mode on|off, resumed, input, \
                      main, pointer-look, windows, focus, free, workspace, lock, switcher, hint, watch, frame-times NAME, next-keys [plain], quit; for the \
                      tools: clients, \
@@ -2280,7 +2281,8 @@ fn draw_all(udev: &Rc<RefCell<Udev>>, app: &mut App) {
                 let game = app.game_commits(&s.output).count != s.pacer.game_drawn;
                 // one whose flip does not come is not drawn, but it can be switched off
                 let dark = dark(app, &s.output, lid_closed && s.internal);
-                let free = (!s.queued || s.stuck_told.is_some() && dark) && !s.rest.is_some_and(|r| r.holds(now, dark));
+                let rests = s.rest.is_some_and(|r| r.holds(now, dark)) && !app.power.comes_back(&s.output.name());
+                let free = (!s.queued || s.stuck_told.is_some() && dark) && !rests;
                 s.dirty && free && crate::pacing::held(s.hold, now, s.commit_dirty, game).is_none()
             })
             .map(|(n, c, _)| (n, c))
@@ -2888,6 +2890,7 @@ fn draw(udev: &Rc<RefCell<Udev>>, app: &mut App, node: DrmNode, crtc: crtc::Hand
                         eprintln!("yggdrasil-compositor: {}: not switched off, tried again: {e}{}", screen.output.name(), more_since(more));
                     }
                     rest_screen(app, screen, rest, began, true, false);
+                    app.not_dark_yet(&screen.output, screen.rest.is_some());
                 }
             }
         }
@@ -2897,6 +2900,7 @@ fn draw(udev: &Rc<RefCell<Udev>>, app: &mut App, node: DrmNode, crtc: crtc::Hand
         // dark, it shows nothing of the session: that answers a lock
         if screen.off {
             app.lock_frame_shown(&screen.output, app.lock_frame());
+            app.is_dark_now(&screen.output);
         }
         return None;
     }

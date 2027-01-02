@@ -39,7 +39,7 @@ Every folder under `packages/`, the programs it builds and what they are. Each i
 | `packages/health` | `yggdrasil-health` | break reminders (eyes, movement, water, breathing, meals, wind-down) with a top bar pill |
 | `packages/leakwatch` | `yggdrasil-leakwatch` | the leak watch: every 5 minutes (a timer; nothing stays running) each program's memory and the images it left with the compositor; a warning when one keeps growing for hours |
 | `packages/crashwatch` | `yggdrasil-crashwatch` | the crash watch (off until turned on): a notice when one of your programs crashes, with "Ask ..." when the system has an assistant; about 0.8 MB while it waits ([README](../packages/crashwatch/README.md)) |
-| `packages/screenwatch` | `yggdrasil-screenwatch` | the screen watch (off until turned on): when a screen stands still because its graphics driver no longer answers, it writes down which one and since when, and offers a restart ([README](../packages/screenwatch/README.md)) |
+| `packages/screenwatch` | `yggdrasil-screenwatch` | the screen watch (off until turned on): when a screen stands still because its graphics driver no longer answers, it writes down which one and since when, and offers to turn it off and on or to restart ([README](../packages/screenwatch/README.md)) |
 | `packages/gametime` | `yggdrasil-gametime` | game time: while a game runs, background updates and chores wait and catch up afterwards; the leak watch, virus scans and Heimdall keep running ([docs/GAME_TIME.md](GAME_TIME.md)) |
 | `packages/controllers` | `yggdrasil-controllers` | game controllers in the top bar: battery, rumble test, light bar colour, notifications |
 | `packages/gamepads` | | the game controller library that Settings and the controllers add-on share (reads sysfs) |
