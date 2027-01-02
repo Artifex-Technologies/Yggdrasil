@@ -82,10 +82,18 @@ fn ask(word: &str, secs: u64) -> Option<String> {
     done.status.success().then(|| String::from_utf8_lossy(&done.stdout).into_owned())
 }
 
-/// Whether the program says that no restore point is chosen any more: the one that was has left the boot menu. Without an answer that can
-/// be read, or one within a few seconds, it is not known, and this is false.
+/// How long the one that was chosen may be missing before it counts as gone: while the operating system writes its boot menu anew, its
+/// entry can be away for a moment (docs/INTEGRATIONS.md).
+const MISSING: Duration = Duration::from_secs(5);
+
+/// Whether the program says that no restore point is chosen any more, and says it again a little later: the one that was has left the boot
+/// menu. Without an answer that can be read, or one within a few seconds, it is not known, and this is false.
 pub fn left_the_menu() -> bool {
-    ask("list", 5).is_some_and(|list| none_is_chosen(&list))
+    let none = || ask("list", 5).is_some_and(|list| none_is_chosen(&list));
+    none() && {
+        std::thread::sleep(MISSING);
+        none()
+    }
 }
 
 fn none_is_chosen(list: &str) -> bool {

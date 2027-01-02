@@ -135,8 +135,9 @@ struct Shown {
     part: Option<u32>,
 }
 
-/// The box for what is in the way now, or for the moment after something was.
-fn shown(what: &str, now: &InTheWay) -> Shown {
+/// The box for what is in the way now, or for the moment after something was. `once`: the restart is for a restore point, which the
+/// changes that were waited for may have taken out of the boot menu. That is looked up at the end, so nothing is promised before.
+fn shown(what: &str, now: &InTheWay, once: bool) -> Shown {
     let [name, now_then, anyway] = words(what);
     let line = |parts: &[&str]| parts.iter().filter(|p| !p.is_empty()).copied().collect::<Vec<_>>().join(" ");
     let (holds, then) = (hold::says(&now.held), hold::when_done(what, &now.held));
@@ -175,6 +176,9 @@ fn shown(what: &str, now: &InTheWay) -> Shown {
             // (something may hold again by now)
             if silent {
                 (format!("Checking if it's safe to {name}"), "Waiting for the system to respond.".into())
+            } else if once {
+                let text = "Your computer will restart in a few seconds if the restore point is still in the boot menu.";
+                ("Checking your restore point".into(), text.into())
             } else {
                 (format!("Ready to {name}"), format!("{} in a few seconds.", hold::goes(what)))
             }
@@ -327,6 +331,8 @@ impl Turn {
 /// One call of this program, from its first look at what is in the way to its last.
 struct Call {
     what: String,
+    /// A restart for a restore point (`ONCE`).
+    once: bool,
     me: u32,
     turn: Turn,
     /// What the last look found.
@@ -343,10 +349,11 @@ struct Call {
 
 impl Call {
     /// With the first look done. `held`: what was found to hold before this call began.
-    fn new(what: &str, held: Vec<Hold>) -> Call {
+    fn new(what: &str, once: bool, held: Vec<Hold>) -> Call {
         let (turn, knows) = Turn::new();
         let mut call = Call {
             what: what.into(),
+            once,
             me: uid(),
             turn,
             now: InTheWay::default(),
@@ -446,7 +453,7 @@ impl Call {
         if !self.known() {
             return Some(Go::On);
         }
-        let mut shows = shown(&self.what, &self.named);
+        let mut shows = shown(&self.what, &self.named, self.once);
         let why = self.now.note.as_ref().map_or_else(|| hold::says(&self.now.held), Note::says);
         journal(&format!("{} waits: {}", self.what, if why.is_empty() { &shows.text } else { &why }));
 
@@ -514,7 +521,7 @@ impl Call {
             // a short silence is not worth a word, unless somebody acts on what the box says
             let short = self.now.is() && !self.named.silent && !pressed && self.heard.elapsed() < SILENCE;
             self.named = InTheWay { silent: self.now.silent && !short, ..self.now.clone() };
-            let before = std::mem::replace(&mut shows, shown(&self.what, &self.named));
+            let before = std::mem::replace(&mut shows, shown(&self.what, &self.named, self.once));
             refused &= press(&self.what, &self.named, &self.named) == Some(Go::Past);
             // (that the system is only asked once more is no news while a box says it)
             if shows.title != before.title && (self.named.note.is_some() || !self.named.is() && !self.named.silent) {
@@ -668,6 +675,8 @@ fn systemctl(what: &str, past: bool) -> ! {
 
 /// Set for the `reboot` that `once` starts: the choice is for this one.
 const ONCE: &str = "YGGDRASIL_REBOOT_ONCE";
+/// How that one ends when the restore point has left the boot menu (`needless`).
+const LEFT: i32 = 3;
 
 /// The restart into an older version, in a process of its own: one that is called off, refused or killed ends, and this one takes the
 /// choice back. A second restore point that is chosen while this waits has a call of its own, and that one sees to it. Once the order for
@@ -676,13 +685,20 @@ fn once() -> ! {
     hold::leave_the_unit();
     start_once::begin();
     let me = std::env::current_exe().unwrap_or_else(|_| "yggdrasil-logout".into());
-    let went = Command::new(me).arg("reboot").env(ONCE, "1").stdin(Stdio::null()).status().is_ok_and(|s| s.success());
+    let went = Command::new(me).arg("reboot").env(ONCE, "1").stdin(Stdio::null()).status();
+    let (went, left) = went.map_or((false, false), |s| (s.success(), s.code() == Some(LEFT)));
     let ordered = || std::fs::read_to_string(runtime_dir().join(AFTER)).is_ok_and(|what| what.trim() == "reboot");
     if went || ordered() {
         std::process::exit(i32::from(!went));
     }
     if let Some(done) = start_once::called_off(true) {
         journal(&format!("no restart: {done}"));
+        // (only now: Settings reads its page again when this ends, and shows no choice any more beside the notice)
+        if left {
+            let text = "The restore point you chose is no longer in the boot menu because software was installed, updated, or removed. To \
+                        choose another one, go to Settings > Restore points.";
+            run("notify-send", &["-a", "Desktop", "-u", "critical", "-i", "dialog-warning", "--", "Your computer wasn't restarted", text]);
+        }
     }
     std::process::exit(1)
 }
@@ -695,9 +711,6 @@ fn needless() -> bool {
         return false;
     }
     journal("reboot stopped: the restore point for it has left the boot menu");
-    let text = "The restore point you chose is no longer in the boot menu because software was installed, updated, or removed. To choose \
-                another one, go to Settings > Restore points.";
-    run("notify-send", &["-a", "Desktop", "-u", "critical", "-i", "dialog-warning", "--", "Your computer wasn't restarted", text]);
     true
 }
 
@@ -726,11 +739,11 @@ fn main() {
     let desk = Desk::detect();
     let go = desk.as_ref().map_or(Go::On, |desk| {
         hold::leave_the_unit();
-        let mut call = Call::new(&what, held);
+        let mut call = Call::new(&what, for_once, held);
         loop {
             let Some(go) = call.wait() else { std::process::exit(1) };
             if for_once && needless() {
-                std::process::exit(1);
+                std::process::exit(LEFT);
             }
             if what != "hibernate" {
                 close_windows(desk, &what, &call.turn);
@@ -818,7 +831,7 @@ mod tests {
     #[test]
     fn the_box_says_what_goes_on_and_what_going_on_now_can_do() {
         let all = |what: &str, now: &InTheWay| {
-            let s = shown(what, now);
+            let s = shown(what, now, false);
             [s.title, s.text, s.command, s.warning].join("|") + &s.part.map(|p| format!("|{p}")).unwrap_or_default()
         };
         let (known, unknown) = (way(&[&update(Some((61, 290)))]), way(&[&update(None)]));
@@ -867,6 +880,10 @@ mod tests {
              |run0 repair|If you restart now, your computer might not start again."
         );
         // nothing any more
+        let once = shown("reboot", &way(&[]), true);
+        let text = "Your computer will restart in a few seconds if the restore point is still in the boot menu.";
+        assert_eq!((once.title.as_str(), once.text.as_str(), once.button), ("Checking your restore point", text, "Restart now"));
+        assert_eq!(shown("reboot", &way(&[&program("Minos")]), true), shown("reboot", &way(&[&program("Minos")]), false));
         for (what, ready, then) in [
             ("reboot", "Ready to restart", "Your computer will restart in a few seconds."),
             ("poweroff", "Ready to shut down", "Your computer will shut down in a few seconds."),

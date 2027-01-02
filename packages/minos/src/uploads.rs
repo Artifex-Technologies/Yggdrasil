@@ -272,9 +272,22 @@ pub fn failed(i: &QueueItem, errors: &Errors) -> bool {
 
 /// Since when a file waits: since it was last changed, or since it was made when it has an older date (a copy keeps that of its original).
 fn since(file: &Path) -> Option<SystemTime> {
-    let m = fs::symlink_metadata(file).ok()?;
+    began(&fs::symlink_metadata(file).ok()?)
+}
+
+fn began(m: &fs::Metadata) -> Option<SystemTime> {
     let changed = m.modified().ok().filter(|at| *at <= SystemTime::now());
     m.created().ok().max(changed)
+}
+
+/// The size of a file that was just found, and since when it waits. None: it has gone since (uploaded, or moved for the next try), so it is
+/// no longer one that waits there.
+fn found(file: &Path) -> Option<(u64, Option<SystemTime>)> {
+    match fs::symlink_metadata(file) {
+        Ok(m) => Some((m.len(), began(&m))),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(_) => Some((0, None)),
+    }
 }
 
 /// All that waits for a drive. `added`: false of a Proton Drive that was not added; then only what was set aside is meant for it.
@@ -285,12 +298,13 @@ pub fn list(drive: &CloudDrive, added: bool) -> List {
     let keep = |file: &Path| held::out_to(file, &to).cloned();
     let size = |file: &Path| fs::symlink_metadata(file).map_or(0, |m| m.len());
     for a in held::aside(&drive.places) {
+        let Some((size, since)) = found(&a.file) else { continue };
         let last = !a.whole || a.why.as_ref().is_some_and(|w| w.last);
         let cause = a.why.map(|w| if w.cloud { Cause::of(&w.text) } else { Cause::Here(w.text) });
         let cause = cause.or_else(|| (!a.whole).then(|| Cause::Here("a part is missing".into())));
         uploads.push(Upload {
-            size: size(&a.file),
-            since: since(&a.file),
+            size,
+            since,
             retry: on && cause.is_some() && !last,
             state: cause.map_or(State::Waiting, State::Failed),
             keep: keep(&a.file).filter(|_| a.whole && !a.link),
@@ -327,7 +341,7 @@ pub fn list(drive: &CloudDrive, added: bool) -> List {
         let here = if drive.stranger().is_none() { held::files_below(drive.folder()) } else { vec![] };
         for name in here {
             let file = drive.folder().join(&name);
-            let (size, since) = (size(&file), since(&file));
+            let Some((size, since)) = found(&file) else { continue };
             uploads.push(Upload { name, size, since, state: State::Waiting, retry: false, at: At::File(file), keep: None });
         }
     }
@@ -492,6 +506,41 @@ mod tests {
         let failed = |name, tries, uploading| failed(&item(name, tries, uploading), &errors);
         assert_eq!([failed("a", 1, true), failed("a", 2, true), failed("a", 1, false)], [false, true, true]);
         assert!(!failed("b", 1, false) && !failed("b", 2, true), "it was saved again while it was uploaded");
+    }
+
+    /// Files come and go while the list is made: one that has just been uploaded stood in it with no size and no time.
+    #[test]
+    fn a_file_that_goes_while_the_list_is_made_is_not_in_it() {
+        let dir = std::env::temp_dir().join(format!("minos-goes-{}", std::process::id()));
+        let file = dir.join("saved 2026-12-20 10-00-00/b.txt");
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        let kind = yggdrasil_clouddrives::Kind::Remote { provider: "drive".into(), mount: "/nowhere/work".into() };
+        let drive = yggdrasil_clouddrives::Drive { name: "work".into(), kind };
+        let drive = CloudDrive { drive, remote: "work:".into(), socket: dir.join("no.sock"), places: vec![dir.clone()] };
+        let over = std::sync::atomic::AtomicBool::new(false);
+        let relaxed = std::sync::atomic::Ordering::Relaxed;
+        let (mut there, mut odd) = (0, vec![]);
+        std::thread::scope(|s| {
+            s.spawn(|| {
+                while !over.load(relaxed) {
+                    // (whole at once, as it is moved there)
+                    fs::write(dir.with_extension("new"), "b").unwrap();
+                    fs::rename(dir.with_extension("new"), &file).unwrap();
+                    fs::remove_file(&file).unwrap();
+                }
+            });
+            let t = Instant::now();
+            while t.elapsed() < Duration::from_millis(1500) {
+                for u in list(&drive, false).uploads {
+                    there += 1;
+                    odd.extend((u.size != 1 || u.since.is_none()).then_some(u));
+                }
+            }
+            over.store(true, relaxed);
+        });
+        let _ = fs::remove_dir_all(&dir);
+        assert!(there > 0);
+        assert!(odd.is_empty(), "{} of {there}: {:?}", odd.len(), odd[0]);
     }
 
     /// "Retry all" of a few hundred files would take a quarter of an hour, with each button out of reach.

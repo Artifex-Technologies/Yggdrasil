@@ -1,6 +1,7 @@
 //! Typing that was meant for another window. A box opens when a program asks, often while somebody types elsewhere: its field
 //! would take the rest of the word, and Enter would send that as a wrong password (a few of those lock the account) or say yes
-//! to a pairing nobody read about. So a box listens once nobody has typed for a moment; Escape works at once.
+//! to a pairing nobody read about. So a box listens once nobody has typed for a moment; Escape works at once. The same when the
+//! keyboard comes back to it: the window above may have closed by itself. Only a paste counts then, as from a password manager.
 
 use std::time::{Duration, Instant};
 
@@ -14,7 +15,9 @@ pub struct Early {
     /// When the box got the keyboard, or a later key was left out.
     since: Option<Instant>,
     focused: bool,
-    /// Keys and clicks count.
+    /// It listened before, and the keyboard has just come back from another window: keys wait for the pause once more.
+    back: bool,
+    /// Clicks count, and keys but for `back`.
     pub listens: bool,
     /// Letters were left out and none was taken since: the field says so.
     pub left_out: bool,
@@ -26,23 +29,27 @@ impl Early {
     /// as well. Says how long the pause still lasts: a frame has to come then, since a key counts from the first frame on that
     /// comes after the pause and brings none (one may have been pressed while the last frame was still being drawn).
     pub fn sift(&mut self, now: Instant, focused: bool, asks: bool, events: &mut Vec<Event>) -> Option<Duration> {
-        if self.listens && asks {
-            self.left_out &= !events.iter().any(letters);
-            return None;
-        }
         if focused != self.focused {
             self.focused = focused;
             self.since = focused.then_some(now);
+            self.back = focused && self.listens;
         }
-        if events.iter().any(typed) {
-            self.left_out |= events.iter().any(letters);
-            events.retain(|e| !typed(e));
-            self.listens = false;
+        let pastes = self.listens && asks;
+        let early = |e: &Event| typed(e) && !(pastes && matches!(e, Event::Paste(_)));
+        if (self.back || !pastes) && events.iter().any(early) {
+            self.left_out |= events.iter().any(|e| early(e) && letters(e));
+            events.retain(|e| !early(e));
+            self.listens &= asks;
             self.since = Some(now);
+        }
+        self.left_out &= !events.iter().any(letters);
+        if pastes && !self.back {
+            return None;
         }
         let left = PAUSE.saturating_sub(now.duration_since(self.since?));
         self.listens |= left.is_zero();
-        (!self.listens).then_some(left)
+        self.back &= !left.is_zero();
+        (self.back || !self.listens).then_some(left)
     }
 }
 
@@ -153,6 +160,34 @@ mod tests {
         assert_eq!(f.at(5000, &a()), 2);
     }
 
+    /// The window above closes by itself while somebody types into it: the rest of that word comes here.
+    #[test]
+    fn the_keys_for_a_window_that_closed_are_left_out_and_clicks_are_not() {
+        let mut f = frames();
+        f.at(0, &[]);
+        f.at(700, &[]);
+        f.focused = false;
+        f.at(1000, &[]);
+        f.focused = true;
+        assert_eq!(f.at(5000, &a()), 0);
+        assert!(f.early.listens && f.early.left_out, "a click counts, and the field says that letters were left out");
+        assert_eq!(f.at(5600, &[key(Key::Enter)]), 0);
+        assert_eq!(f.at(5650, &[key(Key::Escape)]), 1);
+        let left = f.early.sift(f.start + Duration::from_millis(6200), true, true, &mut vec![]);
+        assert_eq!(left, Some(Duration::from_millis(100)), "a frame comes at the end of the pause");
+        f.at(6300, &[]);
+        assert_eq!(f.at(6310, &a()), 2);
+        assert_eq!(f.at(6320, &[key(Key::Enter)]), 1);
+        // while the last password is checked a paste is too early as well
+        f.asks = false;
+        f.focused = false;
+        f.at(7000, &[]);
+        f.focused = true;
+        assert_eq!(f.at(8000, &[Event::Paste("secret".into())]), 0);
+        f.asks = true;
+        assert_eq!(f.at(8100, &a()), 0);
+    }
+
     #[test]
     fn the_pause_is_one_with_the_keyboard() {
         let mut f = frames();
@@ -170,6 +205,7 @@ mod tests {
         f.at(2000, &[]);
         f.focused = true;
         assert_eq!(f.at(4000, &[Event::Paste("secret".into())]), 1);
+        assert!(!f.early.left_out);
         // a box that is never told it has the keyboard is no trap
         let mut f = frames();
         f.focused = false;

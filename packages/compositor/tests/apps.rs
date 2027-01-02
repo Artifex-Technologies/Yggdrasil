@@ -1128,6 +1128,49 @@ fn the_password_box_takes_nothing_that_was_typed_as_it_opened() {
     assert!(b.child.try_wait().unwrap().is_none(), "{}", b.log());
 }
 
+/// Two questions at once: the upper one is taken back by its program while somebody types into it. The rest of that word, and its
+/// Enter, are no answer to the one below.
+#[test]
+fn what_was_typed_for_a_question_that_closed_is_no_answer_to_the_one_below() {
+    let Some(polkit) = program("YGGDRASIL_TEST_POLKIT") else { return };
+    let _l = limit(120, "two questions");
+    let comp = Compositor::start(&["--size", "1280x720"]);
+    let open = |kind: &str, then: &str| {
+        let (mut cmd, log) = App::command(&comp, &polkit, None, &SOFT, &["--dialog"]);
+        let child = dies_with_test(cmd.stdin(Stdio::piped()).stdout(Stdio::piped())).spawn().unwrap();
+        let mut b = App { child, log };
+        let mut ask = b.child.stdin.take().unwrap();
+        writeln!(ask, r#"{{"t":"begin","kind":"{kind}","title":"A question","message":"m","user":"tester"}}"#).unwrap();
+        writeln!(ask, "{then}").unwrap();
+        (b, ask)
+    };
+    let boxes = || comp.windows().iter().filter(|w| w.app_id == "yggdrasil-polkit").count();
+    let (mut lower, _lower_ask) = open("bluetooth", r#"{"t":"confirm","button":"Pair"}"#);
+    wait_for(&comp, &mut lower, 40, "the lower question", |_| boxes() == 1);
+    // (it has listened for a while)
+    std::thread::sleep(Duration::from_secs(2));
+    let (mut upper, upper_ask) = open("admin", r#"{"t":"prompt","text":"Password:","echo":false}"#);
+    wait_for(&comp, &mut upper, 40, "the upper question", |_| boxes() == 2);
+    std::thread::sleep(Duration::from_secs(2));
+    let (tell, answers) = std::sync::mpsc::channel();
+    let out = BufReader::new(lower.child.stdout.take().unwrap());
+    std::thread::spawn(move || out.lines().map_while(Result::ok).try_for_each(|l| tell.send(l)));
+
+    comp.must("key a");
+    drop(upper_ask);
+    let mut gone = None;
+    while gone.is_none_or(|t: Instant| t.elapsed() < Duration::from_millis(1500)) {
+        comp.must("key a");
+        std::thread::sleep(Duration::from_millis(60));
+        gone = gone.or_else(|| (boxes() == 1).then(Instant::now));
+    }
+    assert!(comp.focus().starts_with("window\tyggdrasil-polkit\t"), "{}", comp.focus());
+    comp.must("key Return");
+    assert_eq!(answers.recv_timeout(Duration::from_secs(2)).ok(), None, "nobody said yes to this");
+    comp.must("key Return");
+    assert_eq!(answers.recv_timeout(Duration::from_secs(20)).ok().as_deref(), Some(r#"{"answer":true}"#));
+}
+
 #[test]
 fn settings_opens_centred_maximizes_and_closes() {
     let Some(settings) = program("YGGDRASIL_TEST_SETTINGS") else { return };

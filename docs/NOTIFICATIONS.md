@@ -334,8 +334,8 @@ The panel says what an update left for me to do (`packages/panel/src/updated.rs`
 itself once it is over. Agora's Updates page says the same for as long as it is so ([MARKETPLACE.md](MARKETPLACE.md), "What the last
 update left to do"), and **Show in Agora** on the first two opens it.
 - **An update that has to be repaired before the next restart.** The operating system leaves a note when an update went wrong in that
-  way ([CONTRACTS.md](CONTRACTS.md), `/run/labyrinth-update-problem.json`): "This computer may not start again", "An update was cut
-  short", or any other title. Every note is told so, except one that says itself that this computer starts all the same. It comes as a
+  way ([CONTRACTS.md](CONTRACTS.md), `/run/labyrinth-update-problem.json`): "Your computer might not start again", "An update
+  didn't finish", or any other title. Every note is told so, except one that says itself that this computer starts all the same. It comes as a
   critical notification as soon as that update has ended, and again at each sign-in until it is repaired. It begins with "Don't
   restart or shut down yet." and the command that repairs it, since a pop-up shows three lines; the note's own text follows. It stays
   on screen until I close it or it is repaired, also behind the lock screen. Closed with its x it stays in the list, with its button.
