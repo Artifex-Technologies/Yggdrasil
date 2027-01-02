@@ -535,7 +535,7 @@ fn a_file_whose_name_looks_like_an_option_is_told_too() {
     let w = World::new("dash");
     w.save("-notes.txt", "my notes");
     assert!(w.start());
-    assert!(w.told(1)[0].ends_with("[-notes.txt is now in the drive. You saved it while the drive was off.]"));
+    assert!(w.told(1)[0].ends_with("[-notes.txt is now in the drive. You saved it while the drive was disconnected.]"));
 }
 
 #[test]
@@ -906,7 +906,7 @@ fn why_the_files_cannot_be_set_aside_is_told() {
     locked(0o700);
     assert!(!up);
     assert_eq!(tree(&w.folder()), ["a.txt"]);
-    let why = "The files saved in ~/locked/Drive while the drive was off can't be set aside: Permission denied.";
+    let why = "The files saved in ~/locked/Drive while the drive was disconnected can't be set aside: Permission denied.";
     assert!(w.told(1)[0].contains(why) && cd::why(&w.paths(), &w.drive).is_some_and(|w| w.starts_with(why)));
     assert!(w.start());
     assert!(w.told(2)[1].contains("a.txt is now in the drive"));
@@ -1459,7 +1459,7 @@ fn a_drive_that_is_mounted_elsewhere_is_not_removed_while_something_waits() {
     let before = tree(&w.home());
     fs::write(w.dir.join("mountinfo"), "40 22 0:98 / /mnt/x rw shared:20 - fuse.rclone a_b-c: rw\n").unwrap();
     let args = ["move-out", "a_b-c", "drive", w.drive.path().to_str().unwrap()];
-    assert_eq!(cd::Sys::act(&w, "minos-cloud", &args), Err("it's still mounted".into()));
+    assert_eq!(cd::Sys::act(&w, "minos-cloud", &args), Err("it's still connected".into()));
     assert_eq!(tree(&w.home()), before);
 }
 
@@ -1663,7 +1663,7 @@ fn a_refused_upload_is_listed_with_its_cause_and_goes_up_again_at_once() {
     assert!(w.uploads("retry Docs/c.txt").contains("nothing is waiting there anymore"));
     // also when the window did not see yet that the drive is on
     let before = w.cached();
-    assert!(w.uploads("keep-cached Docs/b.txt").contains("Nothing was changed: Proton Drive is on"));
+    assert!(w.uploads("keep-cached Docs/b.txt").contains("Nothing was changed: Proton Drive is connected"));
     assert_eq!(w.cached(), before);
 }
 
@@ -1738,7 +1738,7 @@ fn an_upload_is_not_taken_out_while_a_start_has_the_turn_or_another_drive_has_th
     let twin = Drive { name: "twin".into(), kind: Kind::Remote { provider: "alias".into(), mount: w.home().join("Cloud/twin") } };
     cd::save(&w.paths(), &[w.drive.clone(), twin.clone()]).unwrap();
     fs::write(w.standin(&twin.unit().unwrap()), "activating").unwrap();
-    assert!(w.uploads("keep a.txt").contains("Nothing was changed: another drive that may have the same files is on"));
+    assert!(w.uploads("keep a.txt").contains("Nothing was changed: another drive that may have the same files is connected"));
     assert_eq!(w.cached(), before);
     fs::write(w.standin(&twin.unit().unwrap()), "inactive").unwrap();
 

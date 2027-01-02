@@ -312,7 +312,7 @@ impl App {
             for (i, c) in info.cameras.iter().enumerate() {
                 let src = info.source_of(c);
                 let sub = match src {
-                    Some((_, true)) => "Default · apps use this one",
+                    Some((_, true)) => "Default camera",
                     Some(_) => "Select to make it the default",
                     None => "Not listed by PipeWire",
                 };

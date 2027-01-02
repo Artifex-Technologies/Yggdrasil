@@ -21,11 +21,11 @@ Commands:
                                   service (root: pkexec)
   casefan run                     as the root service yggdrasil-casefan: keep the ports on the setting
   casefan reset [failed]          ports to their stop speed (root; the service does it when it stops): fans STOP_FAN_PCT and the
-                                  pump 100 % after a clean stop, everything 100 % after a failure
+                                  pump 100% after a clean stop, everything 100% after a failure
 
-Safety: the pump never runs below PUMP_MIN_PCT; at CPU_HOT_C or GPU_HOT_C every port runs at 100 %; if a temperature cannot be
-read, every port goes to 100 % and the service ends with an error (systemd starts it again); after a crash (ExecStopPost with a
-failed result) every port runs at 100 %. Speeds come down only once the part is SETTLE_C cooler, so fans do not hunt.
+Safety: the pump never runs below PUMP_MIN_PCT; at CPU_HOT_C or GPU_HOT_C every port runs at 100%; if a temperature cannot be
+read, every port goes to 100% and the service ends with an error (systemd starts it again); after a crash (ExecStopPost with a
+failed result) every port runs at 100%. Speeds come down only once the part is SETTLE_C cooler, so fans do not hunt.
 
 The Commander Pro keeps the last speed it was given until it loses power; it does not go back to its own stored curves by
 itself, which is why a stop always sets a speed instead of leaving the ports as they were.
@@ -60,7 +60,7 @@ pub const STOP_FAN_PCT: i64 = 60;
 pub const SMOOTH_S: i64 = 30;
 pub const RAMP_UP_PCT: i64 = 4;
 pub const RAMP_DOWN_PCT: i64 = 1;
-// Quiet when idle, firm under load: the 3000 RPM exhaust fan is about 750 RPM at 25 %.
+// Quiet when idle, firm under load: the 3000 RPM exhaust fan is about 750 RPM at 25%.
 pub const DEFAULT_CPU: [[i64; 2]; 5] = [[50, 25], [65, 35], [75, 55], [85, 80], [90, 100]];
 pub const DEFAULT_GPU: [[i64; 2]; 5] = [[45, 25], [55, 35], [65, 55], [72, 80], [78, 100]];
 
@@ -221,7 +221,7 @@ pub fn check_curve(pts: &Json) -> Result<Curve, String> {
             _ => return Err("each point must be [degrees, percent]".into()),
         };
         if !(20..=100).contains(&t) || !(0..=100).contains(&p) {
-            return Err("temperatures must be 20-100 C and speeds 0-100 %".into());
+            return Err("temperatures must be 20-100 C and speeds 0-100%".into());
         }
         out.push([t, p]);
     }
@@ -392,7 +392,7 @@ pub trait Env {
     fn clock(&mut self) -> f64;
 }
 
-/// The service's loop. Returns the exit code; on a sensor or write failure every configured port is set to 100 % first.
+/// The service's loop. Returns the exit code; on a sensor or write failure every configured port is set to 100% first.
 pub fn run(env: &mut dyn Env) -> i32 {
     let first = match env.read_cfg() {
         Some(r) => r,
@@ -580,7 +580,7 @@ pub fn cmd_reset(ctx: &Ctx, failed: bool) -> i32 {
     }
     let Some(cpro) = find_cpro(ctx, &hwmon(ctx)) else { return 0 };
     // an unusable setting (the Python helper crashed here and left the ports as they were): there is no telling which port is
-    // the pump, so every port goes to 100 %, as after a failure
+    // the pump, so every port goes to 100%, as after a failure
     let cfg = load(ctx, &conf(ctx));
     let failed = failed || cfg.is_err();
     let cfg = cfg.unwrap_or_default();

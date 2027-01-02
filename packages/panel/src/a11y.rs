@@ -1268,7 +1268,7 @@ mod tests {
         let mut m = crate::quick::tests_model();
         m.conf.layout = yggdrasil_conf::DesktopLayout::Windows;
         m.clock = "16:41".into();
-        m.date = "Wed 2 Dec".into();
+        m.date = "Wed Dec 2".into();
         for id in [1, 2] {
             m.notifs.add(crate::notify::Notif {
                 id,
@@ -1300,13 +1300,13 @@ mod tests {
         let (update, actions) = tree(&m, &parts, None);
         let node = |id: NodeId| update.nodes.iter().find(|(i, _)| *i == id).map(|(_, n)| n).unwrap();
         let clock = node(id_of(&Action::Clock));
-        assert_eq!(clock.label(), Some("Date and time, 16:41, Wed 2 Dec; notifications, 2 unread, Do not disturb on"));
+        assert_eq!(clock.label(), Some("Date and time, 16:41, Wed Dec 2; notifications, 2 unread, Do not disturb on"));
         assert_eq!(clock.description(), Some("Opens the notification center"));
         let centre = node(CENTRE);
         assert_eq!((centre.role(), centre.label(), centre.children().len()), (Role::Dialog, Some("Notification center"), 4));
         assert_eq!(node(id_of(&Action::Centre(CAct::N(NAct::ToggleDnd)))).label(), Some("Do not disturb, on"));
         assert_eq!(node(id_of(&Action::Centre(CAct::N(NAct::Open(2))))).label(), Some("Mail: Letter 2"));
-        assert_eq!(node(id_of(&Action::Centre(CAct::N(NAct::Toggle("mail".into()))))).label(), Some("Mail, +1 notification"));
+        assert_eq!(node(id_of(&Action::Centre(CAct::N(NAct::Toggle("mail".into()))))).label(), Some("Mail, 1 more notification"));
         let focus = Action::Centre(CAct::Focus(30));
         assert_eq!(node(id_of(&focus)).label(), Some("Focus for 30 minutes"));
         assert_eq!(actions.get(&id_of(&focus).0), Some(&focus), "a reader's click starts it");
@@ -1359,7 +1359,7 @@ mod tests {
             (q(FAct::Quick(QAct::Page(Page::Wifi))), "Wi-Fi networks"),
             (q(FAct::Bt), "Bluetooth, off"),
             (q(FAct::Quick(QAct::Airplane)), "Airplane mode, off"),
-            (q(FAct::Night), "Night Light, on"),
+            (q(FAct::Night), "Night light, on"),
             (q(FAct::Dark), "Dark mode, on"),
             (Action::QuickPage(0, true), "Tiles, page 1 of 2, shown"),
             (q(FAct::Mute), "Mute, off"),

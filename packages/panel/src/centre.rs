@@ -4,7 +4,7 @@
 //! On top the notifications card: the title "Notifications" with Do not disturb and Clear all on its right (Clear all only while
 //! there is something to clear); while Do not disturb or the quiet hours hold the pop-ups back, a note saying so with a link to
 //! Settings' notifications page; then the notifications grouped by app, the group with the newest first, each group showing its
-//! newest and "+N notifications" for the rest (a click opens the group out, "Show fewer" folds it again). A caret opens a row out
+//! newest and "N more notifications" for the rest (a click opens the group out, "Show fewer" folds it again). A caret opens a row out
 //! to a text longer than it (YGG-550). A question that waits for an answer shows its buttons, also in a folded group, and always
 //! has room: on a small screen the month makes way for it, then the whole calendar card (YGG-516). Under it the calendar
 //! card: today's date with a caret that folds the month away, the month with arrows to the one before and after, and at its
@@ -239,13 +239,13 @@ pub enum Row {
     Head(usize),
     /// A notification: its group's index and its own within the group (0 the newest).
     Item(usize, usize),
-    /// "+N notifications" under what a folded group shows: the group and how many more it holds.
+    /// "N more notifications" under what a folded group shows: the group and how many more it holds.
     More(usize, usize),
     /// "Show fewer" under an opened-out group.
     Fewer(usize),
 }
 
-/// The list's rows: each group's heading, its newest notification and the questions in it that wait, then "+N notifications"
+/// The list's rows: each group's heading, its newest notification and the questions in it that wait, then "N more notifications"
 /// when it holds more; an opened-out group (`expanded`, notify.rs's) shows them all and "Show fewer".
 pub fn rows(groups: &[Group], store: &Store) -> Vec<Row> {
     let mut v = vec![];
@@ -485,9 +485,9 @@ pub fn note_words(n: &Note, h24: bool) -> (String, String) {
     }
 }
 
-/// "+4 notifications" for the `n` a folded group holds besides its newest.
+/// "4 more notifications" for the `n` a folded group holds besides its newest.
 pub fn more_words(n: usize) -> String {
-    format!("+{n} notification{}", if n == 1 { "" } else { "s" })
+    format!("{n} more notification{}", if n == 1 { "" } else { "s" })
 }
 
 /// What it is drawn from.
@@ -949,7 +949,7 @@ mod tests {
         m
     }
 
-    /// Five from one app and one from another: the newest group first, each showing its newest and "+N notifications"; opened
+    /// Five from one app and one from another: the newest group first, each showing its newest and "N more notifications"; opened
     /// out, all of them and "Show fewer"; the store's own grouping (notify.rs) decides the groups.
     #[test]
     fn groups_show_their_newest_and_open_out() {
@@ -961,8 +961,8 @@ mod tests {
             "Mail (newest 50) first, folded; Chat with one has nothing more"
         );
         assert_eq!(groups[0].items[0].id, 6, "the newest on top");
-        assert_eq!(more_words(4), "+4 notifications");
-        assert_eq!(more_words(1), "+1 notification");
+        assert_eq!(more_words(4), "4 more notifications");
+        assert_eq!(more_words(1), "1 more notification");
         m.notifs.toggle_group("mail");
         let open = rows(&groups, &m.notifs);
         assert_eq!(
@@ -974,7 +974,7 @@ mod tests {
         assert!(rows(&[], &Store::default()).is_empty());
     }
 
-    /// YGG-516: a question that waits shows in a folded group too, with room for its buttons, and "+N" counts what is left; once
+    /// YGG-516: a question that waits shows in a folded group too, with room for its buttons, and "N more" counts what is left; once
     /// nobody waits it is folded away like the rest. Drawn, its buttons are in its card, and a reader hears what they answer.
     #[test]
     fn a_waiting_question_shows_its_buttons_in_a_folded_group() {
@@ -986,7 +986,7 @@ mod tests {
         let heights: Vec<f32> = lines(&list(&m), &m.notifs.groups(), &m.notifs).iter().map(|l| l.height).collect();
         assert_eq!(heights, [GROUP_H, ITEM_H, ITEM_H + notify::BUTTONS_H, MORE_H]);
         let mail = CAct::N(NAct::Toggle("mail".into()));
-        assert_eq!(reader_words(&mail, &m, 0).unwrap().0, "Mail, +2 notifications");
+        assert_eq!(reader_words(&mail, &m, 0).unwrap().0, "Mail, 2 more notifications");
         let words = |i: usize| reader_words(&CAct::N(NAct::Button(1, i)), &m, 0);
         assert_eq!(words(1), Some(("Deny".into(), "Mail: Note 1".into())));
         assert_eq!(words(2), None);
@@ -1094,7 +1094,7 @@ mod tests {
         assert_eq!(m.notifs.key(DOWN, false), ListKey::Focus(fold.0, fold.1));
         m.notifs.go(fold.0, fold.1);
         let (_, folded) = draw(&mut m, &CState::default(), "fold");
-        assert!(folded.data() != ringed.data() && folded.data() != plain.data(), "and round +1 notification");
+        assert!(folded.data() != ringed.data() && folded.data() != plain.data(), "and round 1 more notification");
         assert_eq!(m.notifs.key(ENTER, false), ListKey::Press(1, On::Fold));
         // opened out, "Show fewer" is where the keyboard is, and the oldest notification over it another place
         m.notifs.toggle_group("mail");
@@ -1501,7 +1501,7 @@ mod tests {
         assert!(got.contains(&CAct::Settings) && got.contains(&CAct::EndFocus) && !got.contains(&CAct::Focus(30)));
         assert_eq!(reader_words(&CAct::EndFocus, &m, now + 61).unwrap().0, "End focus, 24 min left");
         assert_eq!(reader_words(&CAct::N(NAct::ToggleDnd), &m, now).unwrap().0, "Do not disturb, on");
-        assert_eq!(reader_words(&CAct::N(NAct::Toggle("mail".into())), &m, now).unwrap().0, "Mail, +1 notification");
+        assert_eq!(reader_words(&CAct::N(NAct::Toggle("mail".into())), &m, now).unwrap().0, "Mail, 1 more notification");
         assert_eq!(reader_words(&CAct::Focus(30), &m, now).unwrap().0, "Focus for 30 minutes");
     }
 }

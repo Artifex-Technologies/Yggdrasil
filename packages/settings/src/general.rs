@@ -1,6 +1,6 @@
-//! General, as on a tablet: the page Settings opens on. Rows to About, Software Update (the system's updates, sysupdate.rs, and
-//! a row to Agora's app updates), Storage, Date & Time, Keyboard and Language & Region. About and Date & Time are pages of their
-//! own that moved in here from the sidebar; Storage and Language & Region are new and small; Keyboard is Peripherals' own page.
+//! General, as on a tablet: the page Settings opens on. Rows to About, Software update (the system's updates, sysupdate.rs, and
+//! a row to Agora's app updates), Storage, Date & time, Keyboard and Language & region. About and Date & time are pages of their
+//! own that moved in here from the sidebar; Storage and Language & region are new and small; Keyboard is Peripherals' own page.
 
 use eframe::egui::{self, RichText};
 use yggdrasil_conf::size::human_size;
@@ -70,7 +70,7 @@ pub fn storage() -> Storage {
     Storage { disks: parse_df(&sys::run("df", &DF_ARGS).unwrap_or_default()) }
 }
 
-/// What Language & Region reads: the system's language (LANG) and the ones that can be chosen.
+/// What Language & region reads: the system's language (LANG) and the ones that can be chosen.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Language {
     pub lang: String,
@@ -234,7 +234,7 @@ fn pause_icon(ui: &mut egui::Ui, pal: &Palette) {
     ui.add_space(6.0);
 }
 
-/// The operating system's version (VERSION_ID, else BUILD_ID, in os-release), for the Software Update row.
+/// The operating system's version (VERSION_ID, else BUILD_ID, in os-release), for the Software update row.
 fn os_version() -> String {
     let text = std::fs::read_to_string("/etc/os-release").unwrap_or_default();
     let get = |k: &str| {
@@ -259,7 +259,7 @@ impl App {
                 open = Some(Page::About);
             }
             let version = os_version();
-            if ui::nav_row(ui, pal, false, "Software Update", None, |ui| {
+            if ui::nav_row(ui, pal, false, "Software update", None, |ui| {
                 if !version.is_empty() {
                     ui.label(RichText::new(&version).color(pal.dim));
                 }
@@ -273,7 +273,7 @@ impl App {
             }
         });
         ui::group(ui, pal, None, |ui| {
-            if ui::nav_row(ui, pal, true, "Date & Time", None, |_| {}) {
+            if ui::nav_row(ui, pal, true, "Date & time", None, |_| {}) {
                 open = Some(Page::DateTime);
             }
             if ui::nav_row(ui, pal, false, "Keyboard", None, |_| {}) {
@@ -282,7 +282,7 @@ impl App {
                 self.media = None;
                 self.key_sub = crate::KeySub::Main;
             }
-            if ui::nav_row(ui, pal, false, "Language & Region", None, |_| {}) {
+            if ui::nav_row(ui, pal, false, "Language & region", None, |_| {}) {
                 open = Some(Page::Language);
             }
             if crate::weather_ui::installed() && ui::nav_row(ui, pal, false, "Weather", None, |_| {}) {
@@ -363,7 +363,7 @@ impl App {
         });
     }
 
-    /// General > Software Update: the big update icon with its badge, the state and when it was checked, Check for updates
+    /// General > Software update: the big update icon with its badge, the state and when it was checked, Check for updates
     /// (Install updates once the assistant approved exactly these updates); then More options (Available updates, Pause
     /// updates, Update history, App updates, Firmware) and Help with updates.
     pub(crate) fn page_software_update(&mut self, ui: &mut egui::Ui, pal: &Palette, ctx: &egui::Context) {
@@ -476,7 +476,7 @@ impl App {
             if option_row(ui, pal, false, Icon::Clock, "Update history", Some("Every update and install, newest first"), "") {
                 go = Some(sysupdate::Sub::History);
             }
-            if option_row(ui, pal, false, Icon::Apps, "App updates", Some("Apps, Flatpaks, and the system's own apps, in Agora"), "") {
+            if option_row(ui, pal, false, Icon::Apps, "App updates", Some("Update your apps in Agora"), "") {
                 open_updates();
             }
             let count = self.firmware.count().map(|n| n.to_string()).unwrap_or_default();
@@ -486,14 +486,14 @@ impl App {
             }
         });
         ui.add_space(12.0);
-        ui::group(ui, pal, Some("Related support"), |ui| {
+        ui::group(ui, pal, Some("Help"), |ui| {
             egui::CollapsingHeader::new(RichText::new("Help with updates").size(14.0)).id_salt("upd-help").show(ui, |ui| {
                 for line in [
                     "Check for updates asks the update servers what's new. It doesn't change anything and never needs a password.",
                     "You install updates in Agora. Its Updates page installs system and app updates with one administrator password and shows the progress.",
                     "Update history lists every update and install, including those made with pacman in a terminal.",
                     "Firmware lists the devices fwupd can update (BIOS, Thunderbolt, docks, fingerprint readers, and disks) from LVFS. The list is only downloaded when you press Refresh there.",
-                    "To learn more, see Software Update in the Yggdrasil documentation: docs/APPS_SETTINGS.md.",
+                    "To learn more, see Software update in the Yggdrasil documentation: docs/APPS_SETTINGS.md.",
                 ] {
                     ui.add(egui::Label::new(RichText::new(line).color(pal.dim)).wrap());
                 }
@@ -526,7 +526,7 @@ impl App {
         }
     }
 
-    /// Software Update > Available updates: each update with its versions, size and repository, the kernel, drivers and the
+    /// Software update > Available updates: each update with its versions, size and repository, the kernel, drivers and the
     /// base system first; installing them is Agora's.
     fn page_available_updates(&mut self, ui: &mut egui::Ui, pal: &Palette) {
         let Some(s) = self.data.sys_updates.clone() else { return loading(ui) };
@@ -541,7 +541,10 @@ impl App {
             return;
         }
         ui::group(ui, pal, None, |ui| {
-            let sub = format!("{} to download · Update in Agora with one administrator password", human_size(s.download));
+            let sub = match s.download {
+                0 => "Already downloaded".to_string(),
+                size => format!("{} to download", human_size(size)),
+            };
             ui::row(
                 ui,
                 pal,
@@ -568,7 +571,7 @@ impl App {
                         sub.push(u.repo.clone());
                     }
                     ui::row(ui, pal, i == 0, &u.name, Some(&sub.join(" · ")), |ui| {
-                        let size = if u.size == 0 { "downloaded".to_string() } else { human_size(u.size) };
+                        let size = if u.size == 0 { "Downloaded".to_string() } else { human_size(u.size) };
                         ui.label(RichText::new(size).color(pal.dim));
                     });
                 }
@@ -576,7 +579,7 @@ impl App {
         }
     }
 
-    /// Software Update > Update history: every package transaction in pacman's log, newest first, each opening to its packages.
+    /// Software update > Update history: every package transaction in pacman's log, newest first, each opening to its packages.
     fn page_update_history(&mut self, ui: &mut egui::Ui, pal: &Palette) {
         let Some(h) = self.sys_history.clone() else { return loading(ui) };
         if h.is_empty() {
@@ -626,7 +629,7 @@ impl App {
         ui::footnote(ui, pal, "From pacman's log: the newest 300 updates and installs made here, in Agora, or in a terminal.");
     }
 
-    /// General > Language & Region: the system's language (and region) for every account.
+    /// General > Language & region: the system's language (and region) for every account.
     pub(crate) fn page_language(&mut self, ui: &mut egui::Ui, pal: &Palette, ctx: &egui::Context) {
         let Some(l) = self.data.language.clone() else { return loading(ui) };
         let mut pick: Option<String> = None;
@@ -680,7 +683,7 @@ impl App {
 mod tests {
     use super::*;
 
-    /// YGG-353: with only packages that joined the operating system waiting, Software Update does not say up to date, and its
+    /// YGG-353: with only packages that joined the operating system waiting, Software update does not say up to date, and its
     /// list of updates leads to Agora, which installs them.
     #[test]
     fn software_update_says_that_new_packages_wait() {

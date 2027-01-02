@@ -35,7 +35,7 @@ in `~/.config/yggdrasil/lock.conf`. Default: Split. The list is `yggdrasil_conf:
 - **Split**: wallpaper on the left, clock bottom-left, frosted sign-in panel on the right.
   Inspired by the Split design in Omarchy's Lock Screen Explorer (MIT, (c) 2026 SirJul1337);
   it is redrawn natively, no QML or Quickshell code is used.
-- **Mist**: our own. The wallpaper out of focus and a little darker, the date and a large clock at the top, and at the bottom the
+- **Mist**: our own. The wallpaper out of focus and a little darker, the date (written as my region does, in every design) and a large clock at the top, and at the bottom the
   account's picture, its name, the field and one line for messages, or for what the keys do. On a low screen the picture is left
   out first, then the clock gets smaller and goes, and the name last. On the login screen the clock stands under the drop-downs,
   and the lower part above the power buttons, or beside them, where they need the room.

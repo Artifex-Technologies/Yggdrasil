@@ -34,7 +34,7 @@ click on the card, when the pointer opened it); then:
 | Tab / Shift+Tab | The same, on / back |
 | Home / End | The first title (Controls) / the last (Power) |
 | Enter or Space | Open the section whose title has the focus |
-| Esc | Close the drop-down over the card (Controls' list of sound outputs or Night Light's settings), else the notch |
+| Esc | Close the drop-down over the card (Controls' list of sound outputs or Night light's settings), else the notch |
 
 The focus is a ring in the accent round the title, as the start menu rings its focused button. It shows only once a key was
 used: a click or the wheel hides it, and the next key brings it back from the open section. Moving the focus opens nothing;
@@ -60,9 +60,9 @@ of its own: `yggdrasil-clipboard` (Super+V), see [packages/clipboard/README.md](
 
 | Section | State |
 | --- | --- |
-| Controls | Built: tiles for Wi-Fi (tap = radio on/off, chevron = Settings), Bluetooth (same), Audio (tap = mute, chevron = a drop-down list of outputs over the card, shown only when there is an output), Night Light (tap = on/off, chevron = a drop-down under the tile with the temperature, 1,500-5,500 K, on a slider painted in the colours it gives, and a Night Light settings button that opens Settings > Displays, where the schedule and the gradual fade are; the icon is the one omarchy-nightlight shows, Material Design Icons' theme-light-dark; see below) and Dark mode; the master volume bar (click a point or drag to set the level; the app sliders drag too) with a caret, shown only while an app is playing sound, that drops down a mixer (every app playing sound, each with its own slider); and a now-playing card (left out, so the card gets shorter, when nothing is playing) with the cover (the browser's video thumbnail when the browser gives one), title, artist, buttons and progress |
+| Controls | Built: tiles for Wi-Fi (tap = radio on/off, chevron = Settings), Bluetooth (same), Audio (tap = mute, chevron = a drop-down list of outputs over the card, shown only when there is an output), Night light (tap = on/off, chevron = a drop-down under the tile with the temperature, 1,500-5,500 K, on a slider painted in the colours it gives, and a Night light settings button that opens Settings > Displays, where the schedule and the gradual fade are; the icon is the one omarchy-nightlight shows, Material Design Icons' theme-light-dark; see below) and Dark mode; the master volume bar (click a point or drag to set the level; the app sliders drag too) with a caret, shown only while an app is playing sound, that drops down a mixer (every app playing sound, each with its own slider); and a now-playing card (left out, so the card gets shorter, when nothing is playing) with the cover (the browser's video thumbnail when the browser gives one), title, artist, buttons and progress |
 | Today | Built: time with seconds, full date, number of open windows, and reminders (see "Reminders") |
-| Stats | Built: ring gauges for CPU (name, clock, process count), GPU (name, load, clock, VRAM used / total) and RAM (used / total, free); under them the disk (name, used / total), network speed now (down, up) and uptime; on the right the top apps by CPU or RAM (a switch), and an internet speed test; along the bottom a button that opens Task Manager and closes Fylgja (only when Task Manager is installed; by the mouse, with Down and Enter, or by a screen reader). Read once a second only while Stats is showing. The speed test runs only when its button is pressed: it downloads about 40 MB and uploads about 15 MB against Cloudflare's speed servers (`speed.cloudflare.com`) with `curl` |
+| Stats | Built: ring gauges for CPU (name, clock), GPU (name, load, clock, VRAM used / total) and RAM (used / total, free); under them the disk (name, used / total), network speed now (down, up) and uptime; on the right the top apps by CPU or RAM (a switch), and an internet speed test; along the bottom a button that opens Task Manager and closes Fylgja (only when Task Manager is installed; by the mouse, with Down and Enter, or by a screen reader). Read once a second only while Stats is showing. The speed test runs only when its button is pressed: it downloads about 40 MB and uploads about 15 MB against Cloudflare's speed servers (`speed.cloudflare.com`) with `curl` |
 | Notifications | Built: grouped by app, newest group first; open a group to list them, click one to go to the app, a caret opens a long text out to all of it and a question that waits has its buttons (Allow / Deny), by the mouse or with Down, the arrows and Enter, Clear all (see NOTIFICATIONS.md). Replaced the old Apps section |
 | Wallpaper | Built: thumbnails of the pictures on offer (the built-in ones and folders of my own), the one in use marked, click to apply (the panel draws the wallpaper itself and keeps the chosen picture's path in `~/.config/yggdrasil/wallpaper`; no KDE tool), pages; folders of my own added and removed; a slideshow (see below) |
 | Power | Built: Lock, Sleep, Hibernate (when the machine can), Restart, Shut down |
@@ -124,7 +124,7 @@ broken ones, ones that would fill the memory, what is kept); and on the headless
 the card's button on the player that is shown, no program started, no wake-ups while a song plays and nobody looks, and a cover
 on the web asked for only once somebody does.
 
-## Night Light
+## Night light
 
 Yggdrasil's own code (YGG-219), shared by the notch and
 Settings > Displays (the same settings, shown as rows there): `packages/yggdrasil-conf/src/nightlight.rs`. What the screen shows
@@ -198,7 +198,7 @@ reads "The Castle, current", the title of a picture named b-test.png, over AT-SP
 
 - Not tried on a real session or real hardware: adding a wallpaper folder through the file chooser (the tests write the
   folder into wallpapers.conf), the slideshow across a suspend and its wait during a game, Orca reading the keyboard focus
-  (the test reads it from an accessibility bus of its own), the Wi-Fi and Bluetooth toggles with a real adapter, Night Light on
+  (the test reads it from an accessibility bus of its own), the Wi-Fi and Bluetooth toggles with a real adapter, Night light on
   a real screen (the schedule, the fades, the hand switch and the file are tested, and the compositor's tint through its
   control socket headless), choosing another sound output, the media buttons and keys, the volume sliders and the per-app volume
   rows against a real player, Super+V and Super+S on a real keyboard (`packages/compositor/src/shortcuts.rs` binds them), and

@@ -2,7 +2,7 @@
 
 What the package repositories can update, asked without root and without touching pacman's own databases (a private pacman
 database refreshed with `fakeroot pacman -Sy --dbpath`, as checkupdates does). One checker for Agora's Updates and Settings >
-General > Software Update, so both say the same. Beside the updates both ask which packages joined the operating system and are
+General > Software update, so both say the same. Beside the updates both ask which packages joined the operating system and are
 not on this computer (`src/joined.rs`: the plain names its `joined` command prints, docs/INTEGRATIONS.md).
 
 `pacman -Qu` knows only newer versions of the same name. A package that takes the place of an old one (`replaces` in its

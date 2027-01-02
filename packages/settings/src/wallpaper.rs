@@ -141,7 +141,7 @@ fn cover(ui: &egui::Ui, r: Rect, radius: u8, wall: &str, facts: &Facts, pal: &Pa
 fn clock() -> (String, String) {
     let tz = jiff::tz::TimeZone::system();
     let now = jiff::Timestamp::now().to_zoned(tz);
-    (now.strftime("%H:%M").to_string(), now.strftime("%A %-d %B").to_string())
+    (now.strftime("%H:%M").to_string(), now.strftime(yggdrasil_conf::dates::long()).to_string())
 }
 
 /// What a file chooser is opened for.

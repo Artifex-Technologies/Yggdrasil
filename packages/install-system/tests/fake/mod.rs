@@ -1420,6 +1420,10 @@ impl System for Fake {
             *self.failed.last_mut().unwrap() = true;
             return Ok((1, "unsquashfs: failed (made up)\n".into()));
         }
+        if let Some((_, _, stderr)) = self.fail_saying.iter().find(|(prefix, _, _)| argv.starts_with(prefix)) {
+            *self.failed.last_mut().unwrap() = true;
+            return Ok((1, stderr.to_string()));
+        }
         self.make_medium();
         for p in ["0", "10", "55", "100"] {
             if p == "55" && self.hang_up.as_ref().is_some_and(|(prog, _)| prog == "unsquashfs") {

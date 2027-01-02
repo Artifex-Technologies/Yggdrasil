@@ -463,7 +463,7 @@ mod tests {
         a.wifi_history = false;
         a.lan_open = true;
         a.lan_dev = Some("02:00:00:00:00:01".into());
-        assert_eq!(a.path(), ["Wi-Fi & Network", "Previously connected networks", "Network", "Devices", "Device"]);
+        assert_eq!(a.path(), ["Wi-Fi & network", "Previously connected networks", "Network", "Devices", "Device"]);
         let mut seen = vec![a.path().len()];
         while a.back() {
             seen.push(a.path().len());
@@ -473,9 +473,9 @@ mod tests {
         // Wi-Fi checks, opened from the connected network's page
         a.net_open = Some("uuid-1".into());
         a.wifi_check_open = true;
-        assert_eq!(a.path(), ["Wi-Fi & Network", "Network", "Wi-Fi checks"]);
+        assert_eq!(a.path(), ["Wi-Fi & network", "Network", "Wi-Fi checks"]);
         a.back();
-        assert_eq!(a.path(), ["Wi-Fi & Network", "Network"]);
+        assert_eq!(a.path(), ["Wi-Fi & network", "Network"]);
     }
 
     #[test]
@@ -501,7 +501,7 @@ mod tests {
     fn a_page_inside_general_goes_back_to_general() {
         let mut a = app();
         a.page = Page::DateTime;
-        assert_eq!(a.path(), ["General", "Date & Time"]);
+        assert_eq!(a.path(), ["General", "Date & time"]);
         assert!(a.back());
         assert_eq!(a.page, Page::General);
         assert_eq!(a.path(), ["General"]);

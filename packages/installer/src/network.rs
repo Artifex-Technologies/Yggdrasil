@@ -21,8 +21,8 @@ use crate::watching::Watching;
 
 /// What the page (and the summary) says while the computer is offline.
 pub const OFFLINE_NOTE: &str = "Without a network, the system may not get everything it needs: drivers and software for your devices \
-                                (Razer, Corsair, mice, and keyboards), browsers that aren't included with this installer, and the \
-                                latest updates. You can connect later in Settings > Wi-Fi & Network to get them.";
+                                (such as Razer and Corsair mice and keyboards), browsers that aren't included with this installer, and the \
+                                latest updates. You can connect later in Settings > Wi-Fi & network to get them.";
 
 /// Added on the summary when the computer is offline and has no Wi-Fi adapter.
 pub const PLUG_IN: &str = "To connect now, plug in a network cable or a USB Wi-Fi adapter.";
@@ -727,6 +727,7 @@ fn form(ui: &mut egui::Ui, pal: &Palette, net: &mut Net, snap: &Snapshot) -> For
             });
             ui.add_space(4.0);
             ui.horizontal(|ui| {
+                crate::level(ui);
                 ui.label("Security");
                 for (secured, label) in [(false, "None"), (true, "WPA/WPA2/WPA3 Personal")] {
                     let on = f.secured == secured;
@@ -785,7 +786,7 @@ fn form(ui: &mut egui::Ui, pal: &Palette, net: &mut Net, snap: &Snapshot) -> For
                 Some(m) => address_line(
                     ui,
                     pal,
-                    &if many { format!("{label}: address (MAC)") } else { "Your computer's Wi-Fi address (MAC):".into() },
+                    &if many { format!("{label}: MAC address") } else { "Your computer's Wi-Fi MAC address:".into() },
                     &m,
                 ),
                 None => {
@@ -845,7 +846,7 @@ pub fn page(ui: &mut egui::Ui, pal: &Palette, net: &mut Net, keyboard: &mut Keyb
             ui.label(RichText::new("✔  Connected by cable (Ethernet)").strong().color(pal.green));
             let wired = snap.devices.iter().find(|d| d.kind == "ethernet" && d.state.starts_with("connected"));
             if let Some(m) = wired.and_then(|d| address_of(&d.device)) {
-                address_line(ui, pal, "Wired address (MAC):", &m);
+                address_line(ui, pal, "Wired MAC address:", &m);
             }
             ui.label(RichText::new("You're online. Press Next to continue.").color(pal.dim));
         }
@@ -867,7 +868,7 @@ pub fn page(ui: &mut egui::Ui, pal: &Palette, net: &mut Net, keyboard: &mut Keyb
             .find(|d| d.kind == "ethernet" && yggdrasil_netjoin::list::cable_in(&d.state))
             .and_then(|d| address_of(&d.device))
         {
-            address_line(ui, pal, "Wired address (MAC):", &m);
+            address_line(ui, pal, "Wired MAC address:", &m);
         }
     }
     if snap.has_wifi() {
@@ -885,7 +886,7 @@ pub fn page(ui: &mut egui::Ui, pal: &Palette, net: &mut Net, keyboard: &mut Keyb
         }
         // each adapter's own address, for networks that reserve or allow addresses
         for a in snap.addresses.iter().filter(|a| a.kind == "wifi" && !a.real().is_empty()) {
-            address_line(ui, pal, &format!("{} · address (MAC)", a.label()), a.real());
+            address_line(ui, pal, &format!("{} · MAC address", a.label()), a.real());
         }
         if snap.private_wifi && !snap.addresses.is_empty() {
             ui.label(
@@ -1060,7 +1061,7 @@ mod tests {
         assert_eq!(State::Wired.note(), None);
         assert_eq!(State::Wifi("Example-5G".into()).note(), None);
         assert_eq!(State::Checking.note(), None, "not before the first look");
-        for word in ["drivers", "Razer", "Corsair", "browsers", "updates", "Settings > Wi-Fi & Network"] {
+        for word in ["drivers", "Razer", "Corsair", "browsers", "updates", "Settings > Wi-Fi & network"] {
             assert!(OFFLINE_NOTE.contains(word), "{word}");
         }
         assert_eq!(State::Wired.summary(), "Connected (wired)");
@@ -1328,8 +1329,8 @@ mod tests {
         assert_eq!(security, [(Some("None"), Some(Toggled::False)), (Some("WPA/WPA2/WPA3 Personal"), Some(Toggled::True))]);
         // two addresses, two Copy buttons told apart
         let nodes = tree(|ui| {
-            address_line(ui, &pal, "Wired address (MAC):", "02:00:00:00:00:01");
-            address_line(ui, &pal, "Wi-Fi address (MAC):", "02:00:00:00:00:02");
+            address_line(ui, &pal, "Wired MAC address:", "02:00:00:00:00:01");
+            address_line(ui, &pal, "Wi-Fi MAC address:", "02:00:00:00:00:02");
         });
         let copy = |mac: &str| (Role::Button, Some(format!("Copy {mac}")));
         assert_eq!(named(&nodes, &[Role::Button]), [copy("02:00:00:00:00:01"), copy("02:00:00:00:00:02")]);

@@ -1,21 +1,18 @@
-//! App history's "What was busy": the record (record.rs) as bars over time, and the programs of the chosen moment (YGG-794).
+//! App history's "Over time": the record (record.rs) as bars over time, and the programs of the chosen moment (YGG-794).
 
 use super::*;
 use record::{clock, Bars, Busy, Kept, Moment, View, SPANS};
+use yggdrasil_conf::dates;
 use yggdrasil_ui::sideways::Tab;
 
 pub fn days(d: u32) -> String {
-    if d == 1 {
-        "1 day".into()
-    } else {
-        format!("{d} days")
-    }
+    count(d as usize, "day", "days")
 }
 
-/// "Today, 11:42", "Wed 30 Dec, 11:40 to 11:50".
+/// "Today, 11:42", "Wed Dec 30, 11:40 to 11:50".
 fn when(from: i64, secs: i64, now: i64, h24: bool) -> String {
-    let time = |t| clock(t, if h24 { c"%H:%M" } else { c"%-I:%M %p" }, false);
-    let day = |t| clock(t, c"%a %-d %b", false);
+    let time = |t| clock(t, if h24 { "%H:%M" } else { "%-I:%M %p" }, false);
+    let day = |t| clock(t, dates::bar(), false);
     let day = if day(from) == day(now) { "Today".to_string() } else { day(from) };
     match secs {
         60 => format!("{day}, {}", time(from)),
@@ -77,7 +74,7 @@ impl App {
         ui.horizontal(|ui| {
             ui.set_min_height(28.0);
             ui.spacing_mut().item_spacing.x = 4.0;
-            for (which, words) in [(false, "Since apps started"), (true, "What was busy")] {
+            for (which, words) in [(false, "Since apps started"), (true, "Over time")] {
                 if (Tab { name: words, number: None }).show(ui, pal, which == busy, 26.0).clicked() {
                     self.busy_shown = Some(which);
                 }
@@ -86,12 +83,12 @@ impl App {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = 8.0;
                 let mut on = kept.on;
-                if widgets::switch(ui, pal, &mut on).accessible_name("Keep a record").changed() {
+                if widgets::switch(ui, pal, &mut on).accessible_name("Keep history").changed() {
                     // (also the page that opened by itself because the record is on stays)
                     self.busy_shown = Some(true);
                     acts.push(Act::Record(on));
                 }
-                ui.label("Keep a record");
+                ui.label("Keep history");
             });
         });
         ui.add_space(6.0);
@@ -104,7 +101,7 @@ impl App {
         };
         if !kept.on && kept.bytes == 0 {
             ui.add_space(6.0);
-            let about = "Keep a record to see later which apps were busy. Once a minute, it saves how busy your computer was and the \
+            let about = "Keep history to see later which apps were busy. Once a minute, it saves how busy your computer was and the \
                          names of the apps that used the most. It never includes window titles or addresses, and it stays on your \
                          computer.";
             ui.add(egui::Label::new(RichText::new(about).color(pal.dim)).wrap());
@@ -116,7 +113,7 @@ impl App {
         let Some(at) = self.bars(ui, pal, kept, bars) else {
             ui.add_space(6.0);
             let why = match kept.bytes {
-                0 => "Nothing has been recorded yet. The record is updated every minute.",
+                0 => "Nothing has been recorded yet. History is updated every minute.",
                 _ if kept.on && self.view == View::default() => "Nothing was recorded in the last hour. Choose a longer time to see more.",
                 _ => "Nothing was recorded during this time.",
             };
@@ -134,7 +131,7 @@ impl App {
             }
         });
         let Some(m) = &bars.all[at] else {
-            ui.label(RichText::new("Nothing was recorded then. Your computer was off or asleep, or the record was off.").color(pal.dim));
+            ui.label(RichText::new("Nothing was recorded then. Your computer was off or asleep, or history was off.").color(pal.dim));
             return;
         };
         ui.add(egui::Label::new(RichText::new(whole(m)).color(pal.dim)).wrap());
@@ -179,11 +176,11 @@ impl App {
                     ui.selectable_value(&mut chosen, d, days(d));
                 }
             });
-            list.response.accessible_name("How long to keep the record");
+            list.response.accessible_name("How long to keep history");
             if chosen != kept.days {
                 acts.push(Act::RecordDays(chosen));
             }
-            if kept.bytes > 0 && ui.button("Delete the record").on_hover_text(format!("It's using {}.", human_size(kept.bytes))).clicked() {
+            if kept.bytes > 0 && ui.button("Delete history").on_hover_text(format!("It's using {}.", human_size(kept.bytes))).clicked() {
                 acts.push(Act::DeleteRecord);
             }
         });
@@ -279,9 +276,9 @@ impl App {
         let hours = kept.view.hours;
         let days = hours > 24;
         let form = match (days, kept.clock_24h) {
-            (true, _) => c"%-d %b",
-            (_, true) => c"%H:%M",
-            _ => c"%-I:%M %p",
+            (true, _) => dates::day(),
+            (_, true) => "%H:%M",
+            _ => "%-I:%M %p",
         };
         // (whole hours, or midnights, where the computer is)
         let every = match hours {
@@ -343,7 +340,7 @@ impl App {
         let at = self.sel_busy.as_ref().and_then(|n| all.iter().position(|b| &b.name == n));
         let to = table::lines(
             ui,
-            "What was busy",
+            "Over time",
             ROW_H,
             all.len(),
             at,
@@ -407,5 +404,8 @@ mod tests {
         assert!(words.starts_with("Today, ") && words.len() == 12, "{words}");
         let words = when(now - 86_400 * 2, 600, now, false);
         assert!(!words.contains("Today") && words.contains(" to ") && words.ends_with('M'), "{words}");
+        // the day as the person's region writes it
+        let day = clock(now - 86_400 * 2, if dates::month_first() { "%a %b %-d, " } else { "%a %-d %b, " }, false);
+        assert!(words.starts_with(&day), "{words}");
     }
 }

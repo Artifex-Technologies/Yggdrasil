@@ -1,4 +1,4 @@
-//! What the package repositories can update right now, for Agora's Updates and Settings > General > Software Update (one
+//! What the package repositories can update right now, for Agora's Updates and Settings > General > Software update (one
 //! checker, so both say the same).
 //!
 //! The repositories are asked afresh without root, as checkupdates does: a private pacman database is refreshed with

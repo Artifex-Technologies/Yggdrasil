@@ -1,4 +1,4 @@
-# Enabled by Settings > Date & Time > "Set time zone automatically" (systemctl --user enable --now); off by default.
+# Enabled by Settings > Date & time > "Set time zone automatically" (systemctl --user enable --now); off by default.
 [Unit]
 Description=Check the time zone against where this computer is, now and then
 

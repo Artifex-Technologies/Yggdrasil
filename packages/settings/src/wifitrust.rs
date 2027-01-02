@@ -12,7 +12,7 @@
 //!   (`org.freedesktop.systemd1.manage-units`, `auth_admin_keep`) asks for an administrator's password and keeps it for a few
 //!   minutes (the owner's choice; Heimdall ships no rule of its own for it). The units run `heimdall-wifi-guard discoverable on|off --uuid UUID` as root; then the state is read again.
 //!
-//! - **Kind** of a trusted or home network ("This network is": home router, mesh, phone hotspot, travel, other; Heimdall's
+//! - **Kind** of a trusted or home network ("Network type": home router, mesh, phone hotspot, travel, other; Heimdall's
 //!   "What kind of network a trusted one is"): read with `heimdall-wifi-guard kind --uuid UUID` (`NAME: kind KIND`), set with
 //!   `pkexec /usr/bin/heimdall-wifi-guard kind KIND --uuid UUID` (polkit's default for pkexec: the administrator's password).
 //!   The guard refuses an untrusted network, so the page does not ask it then.
@@ -39,6 +39,8 @@ const UNIT_DIRS: [&str; 2] = ["/usr/lib/systemd/system", "/etc/systemd/system"];
 pub const DISC_TITLE: &str = "Let others on this network find your computer";
 pub const DISC_ABOUT: &str = "For casting, printers, KDE Connect, and Syncthing. All other protections \
                               stay on";
+/// Said after that on a home network, where the switch cannot be turned off.
+pub const DISC_HOME: &str = "This is always on for home networks";
 
 /// A network's trust level in Heimdall.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -138,8 +140,8 @@ impl NetKind {
     pub fn about(self) -> &'static str {
         match self {
             NetKind::HomeRouter => "Heimdall recognizes the router by its hardware address",
-            NetKind::Mesh => "Several access points from one mesh are expected",
-            NetKind::PhoneHotspot => "A new router address after the hotspot restarts is expected",
+            NetKind::Mesh => "Several access points with the same name are normal here",
+            NetKind::PhoneHotspot => "The router's address may change each time the hotspot starts",
             NetKind::Travel | NetKind::Other => "Heimdall checks the router as it does a home router",
         }
     }
@@ -158,7 +160,7 @@ pub enum KindState {
     Missing(Missing),
 }
 
-pub const KIND_TITLE: &str = "This network is";
+pub const KIND_TITLE: &str = "Network type";
 pub const KIND_NOT_TRUSTED: &str = "Trust this network first";
 
 /// What the page shows for one saved network.

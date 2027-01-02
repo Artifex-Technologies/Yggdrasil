@@ -235,7 +235,7 @@ fn a_hold_caps_the_card_and_a_true_watts_stays_true_in_get() {
     let (mode, lim) = apply(&c, None, None);
     assert_eq!((mode.as_str(), dumps(lim)), ("performance", r#"{"cpu": true, "gpu": 320}"#.to_string()));
     assert_eq!(recorded(&c, "nvidia-smi -pl"), ["nvidia-smi -pl 200"]);
-    assert_eq!(speed_cap(&d, 0), "800000", "true is 1 %: the lowest speed");
+    assert_eq!(speed_cap(&d, 0), "800000", "true is 1%: the lowest speed");
     d.files("var/lib/yggdrasil/gpu-unlock", &[("power-hold", r#"{"watts": true}"#)]);
     assert_eq!(hold_cap(&c, 260, None).map(|v| json::dumps(&v)), Some("true".into()));
 }

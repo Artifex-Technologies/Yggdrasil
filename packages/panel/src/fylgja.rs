@@ -45,7 +45,7 @@ pub struct FyState {
     pub picker: bool,
     /// Controls: the volume's mixer (every app playing sound) is dropped down under the volume bar.
     pub mixer: bool,
-    /// Controls: Night Light's quick setting (the temperature) is dropped down from its tile.
+    /// Controls: Night light's quick setting (the temperature) is dropped down from its tile.
     pub night: bool,
     /// Wallpaper: the list of folders, or of the slideshow's times, dropped down under the section's buttons.
     pub wall_menu: Option<WallMenu>,
@@ -84,7 +84,7 @@ pub enum KeyAct {
     Focus(usize),
     /// This section opens (its title keeps the focus).
     Open(usize),
-    /// The list of sound outputs or Night Light's settings, dropped down over the card, closes.
+    /// The list of sound outputs or Night light's settings, dropped down over the card, closes.
     CloseDropDown,
     /// The notch closes.
     Close,
@@ -163,7 +163,7 @@ pub struct AppVol {
 pub struct Snapshot {
     /// The first reading has been done (before that the card has nothing true to say).
     pub ready: bool,
-    /// The slower readings (networks, Bluetooth, outputs, Night Light) have been done too.
+    /// The slower readings (networks, Bluetooth, outputs, Night light) have been done too.
     pub slow_ready: bool,
     /// The main output's volume in percent, and whether it is muted.
     pub master: Option<(u32, bool)>,
@@ -172,7 +172,7 @@ pub struct Snapshot {
     pub wifi: Option<(bool, String)>,
     /// Bluetooth: None without an adapter, else (powered, name of a connected device).
     pub bt: Option<(bool, String)>,
-    /// The screen's warm tint (Night Light) is on.
+    /// The screen's warm tint (Night light) is on.
     pub night: bool,
     /// Sound outputs as (name, description), and the one in use.
     pub sinks: Vec<(String, String)>,
@@ -209,7 +209,7 @@ pub struct FyData {
     pub speed: Arc<Mutex<crate::stats::Speed>>,
     /// Today's reminders.
     pub reminders: crate::reminders::Reminders,
-    /// Night Light's settings, as the Controls show them (yggdrasil_conf::nightlight keeps them in nightlight.conf).
+    /// Night light's settings, as the Controls show them (yggdrasil_conf::nightlight keeps them in nightlight.conf).
     pub night: nightlight::Settings,
     /// What quick settings reads besides the snapshot (the Windows-style layout).
     pub quick: crate::quick::QSnap,
@@ -301,6 +301,12 @@ pub fn wrap(font: &paint::Face, size: f32, text: &str, max: f32, most: usize) ->
     (lines, !rest.is_empty())
 }
 
+/// In place of the cover of a song that has none: a tile with two notes on it.
+pub fn no_cover(pix: &mut Pixmap, s: f32, icons: &mut Icons, (x, y, w, h): (f32, f32, f32, f32), ground: Rgba, ink: Rgba) {
+    paint::fill_rounded(pix, x * s, y * s, w * s, h * s, 8.0 * s, ground);
+    crate::quick::icon(pix, s, icons, "audio-x-generic-symbolic", (x + w / 2.0, y + h / 2.0), 26.0, ink);
+}
+
 /// The first line of `text`, and what comes after it.
 fn first_line<'a>(font: &paint::Face, size: f32, text: &'a str, max: f32) -> (&'a str, &'a str) {
     // where a line may end: at any space but those that hold words together
@@ -345,7 +351,7 @@ fn out(cmd: &str, args: &[&str]) -> String {
 }
 
 /// Reads what the notch shows while `active` is set, into `shared`: volumes every second; networks, Bluetooth, outputs and
-/// Night Light (slower, and several programs) every third.
+/// Night light (slower, and several programs) every third.
 pub fn spawn_poller(active: Arc<AtomicBool>, shared: Arc<Mutex<Snapshot>>) {
     std::thread::spawn(move || {
         let mut snap = Snapshot::default();
@@ -816,7 +822,7 @@ fn run_ask(
 pub enum Slider {
     Master,
     App(u32),
-    /// Night Light's temperature.
+    /// Night light's temperature.
     Night,
     /// The built-in screen's brightness (quick settings).
     Brightness,
@@ -860,11 +866,11 @@ pub enum FAct {
     /// Show or hide the list of outputs and app volumes.
     Picker,
     Night,
-    /// Opens or closes Night Light's settings.
+    /// Opens or closes Night light's settings.
     NightMore,
     /// A click on the card away from the open drop-down closes it.
     NightClose,
-    /// Opens Settings > Displays, where the rest of Night Light's settings are.
+    /// Opens Settings > Displays, where the rest of Night light's settings are.
     NightSettings,
     Dark,
     Sink(String),
@@ -1155,7 +1161,7 @@ pub fn controls_height(m: &Model, st: &FyState) -> f32 {
     let mixer = if st.mixer && !snap.apps.is_empty() { snap.apps.len().min(4) as f32 * 26.0 + 8.0 } else { 0.0 };
     let media = if m.fylgja.media.is_some() { 116.0 } else { 0.0 };
     let base: f32 = 174.0 + media + mixer;
-    // Night Light's drop-down hangs from its tile over what is below; the card grows if it would reach past the bottom
+    // Night light's drop-down hangs from its tile over what is below; the card grows if it would reach past the bottom
     if st.night {
         base.max(NIGHT_TOP + NIGHT_H + 14.0)
     } else {
@@ -1163,7 +1169,7 @@ pub fn controls_height(m: &Model, st: &FyState) -> f32 {
     }
 }
 
-/// Night Light's drop-down: its top below the card's top, and its height.
+/// Night light's drop-down: its top below the card's top, and its height.
 const NIGHT_TOP: f32 = 128.0;
 const NIGHT_H: f32 = 108.0;
 
@@ -1414,7 +1420,7 @@ fn paint_wallpaper(
     }
 }
 
-/// Night Light's drop-down under its tile: the temperature, on a slider painted in the colours it gives (warm at the left), and
+/// Night light's drop-down under its tile: the temperature, on a slider painted in the colours it gives (warm at the left), and
 /// a button to the rest of its settings in Settings > Displays.
 #[allow(clippy::too_many_arguments)]
 fn paint_night(pix: &mut Pixmap, s: f32, m: &Model, (x, y, w): (f32, f32, f32), pointer: (f32, f32), fonts: &Fonts, hits: &mut Vec<FHit>) {
@@ -1444,7 +1450,7 @@ fn paint_night(pix: &mut Pixmap, s: f32, m: &Model, (x, y, w): (f32, f32, f32), 
 
     let b = (lx, y + 70.0, iw, 26.0);
     paint::fill_rounded(pix, b.0 * s, b.1 * s, b.2 * s, b.3 * s, 9.0 * s, tones::white(if over(pointer, b) { 34 } else { 16 }));
-    let label = "Night Light settings…";
+    let label = "Night light settings…";
     let lw = paint::text_width(&fonts.regular, 11.5 * s, label);
     paint::draw_text(pix, &fonts.regular, 11.5 * s, (b.0 + b.2 / 2.0) * s - lw / 2.0, (b.1 + b.3 / 2.0) * s, WHITE, label);
     hits.push(FHit { rect: b, act: FAct::NightSettings });
@@ -1454,7 +1460,7 @@ fn clock(us: u64) -> String {
     format!("{}:{:02}", us / 60_000_000, us / 1_000_000 % 60)
 }
 
-/// Controls: Wi-Fi, Bluetooth, sound output, Night Light, dark mode, the volume, and what is playing.
+/// Controls: Wi-Fi, Bluetooth, sound output, Night light, dark mode, the volume, and what is playing.
 #[allow(clippy::too_many_arguments)]
 fn paint_controls(
     pix: &mut Pixmap,
@@ -1546,7 +1552,7 @@ fn paint_controls(
         if snap.sinks.is_empty() { None } else { Some(FAct::Picker) },
     );
 
-    // row 2: Night Light, dark mode, calm mode
+    // row 2: Night light, dark mode, calm mode
     let n = &m.fylgja.night;
     let night_sub = match (wait, snap.night, n.schedule) {
         (true, ..) => "…".to_string(),
@@ -1564,7 +1570,7 @@ fn paint_controls(
         (x0, y0 + 54.0, tw, 46.0),
         snap.night,
         "night-light-symbolic",
-        "Night Light",
+        "Night light",
         &night_sub,
         FAct::Night,
         Some(FAct::NightMore),
@@ -1713,7 +1719,7 @@ fn paint_controls(
         let art = (x0 + 14.0, my + 26.0, 58.0, 58.0);
         match &*m.fylgja.art {
             Some(a) => paint::draw_pixmap(pix, a, (art.0 * s) as i32, (art.1 * s) as i32),
-            None => paint::fill_rounded(pix, art.0 * s, art.1 * s, art.2 * s, art.3 * s, 8.0 * s, tones::night().tile_lit),
+            None => no_cover(pix, s, icons, art, tones::night().tile_lit, dim()),
         }
         let tx = x0 + 84.0;
         let room = (inner - 84.0 - 124.0) * s;
@@ -1770,7 +1776,7 @@ fn paint_controls(
         }
     }
 
-    // Night Light's settings drop down from its tile over whatever is below it
+    // Night light's settings drop down from its tile over whatever is below it
     if st.night {
         hits.push(FHit { rect: card, act: FAct::NightClose });
         paint_night(pix, s, m, (x0, cy + NIGHT_TOP, (inner - 8.0) / 2.0), pointer, fonts, hits);

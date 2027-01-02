@@ -1,4 +1,4 @@
-//! Settings > General > Software Update: a big update icon with a badge (up to date, updates waiting, approved), "You're up to
+//! Settings > General > Software update: a big update icon with a badge (up to date, updates waiting, approved), "You're up to
 //! date" or "5 updates available" with "Last checked: Today, 2:14 PM", Check for updates; then More options: Available updates
 //! (each update with its versions, size and repository, grouped), Pause updates (a week without automatic checks:
 //! `yggdrasil_updates::pause`, which Agora honours too), Update history (every package transaction from pacman's log) and App
@@ -46,7 +46,7 @@ pub const STALE_SECS: i64 = 15 * 60;
 /// How many transactions Update history shows (the newest).
 pub const HISTORY_MAX: usize = 300;
 
-/// Which part of Software Update is open.
+/// Which part of Software update is open.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Sub {
     #[default]
@@ -318,7 +318,7 @@ pub fn last_checked(s: &State, now: i64, clock_24h: bool) -> String {
     }
 }
 
-/// "Today, 10:42 AM" (or "Today, 10:42"), "Yesterday, 10:42 AM", else "Nov 12".
+/// "Today, 10:42 AM" (or "Today, 10:42"), "Yesterday, 10:42 AM", else "Nov 12" ("12 Nov" where the day is written first).
 pub fn checked_at(t: i64, now: i64, clock_24h: bool) -> String {
     let tz = jiff::tz::TimeZone::system();
     let (Ok(at), Ok(today)) = (jiff::Timestamp::from_second(t), jiff::Timestamp::from_second(now)) else { return String::new() };
@@ -327,14 +327,14 @@ pub fn checked_at(t: i64, now: i64, clock_24h: bool) -> String {
     match (today.date() - at.date()).get_days() {
         0 => format!("Today, {clock}"),
         1 => format!("Yesterday, {clock}"),
-        _ => at.strftime("%b %-d").to_string(),
+        _ => at.strftime(yggdrasil_conf::dates::day()).to_string(),
     }
 }
 
-/// A day, for "Paused until Mon, Nov 24".
+/// A day, for "Paused until Mon Nov 24".
 pub fn day(t: i64) -> String {
     jiff::Timestamp::from_second(t)
-        .map(|ts| ts.to_zoned(jiff::tz::TimeZone::system()).strftime("%a, %b %-d").to_string())
+        .map(|ts| ts.to_zoned(jiff::tz::TimeZone::system()).strftime(yggdrasil_conf::dates::bar()).to_string())
         .unwrap_or_default()
 }
 

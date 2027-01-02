@@ -66,6 +66,8 @@ impl Report {
                 format!("Verified: the contents of {} file{} match", self.files_compared, if self.files_compared == 1 { "" } else { "s" })
             } else if self.files_compared == 0 {
                 "Nothing to compare".into()
+            } else if self.files_compared == 1 {
+                "No differences found, but only the file's size was checked, not its contents".into()
             } else {
                 format!(
                     "No differences found, but only {} of {} files had their contents checked (the rest by size)",
@@ -688,7 +690,7 @@ pub fn availability(drive_root: &Path, path: &Path, size: u64) -> Option<Avail> 
 /// Whether rclone already has a Proton Drive remote called `proton`.
 /// Whether Proton Drive has been added on this account, read from files only (Minos asks at start, after its own sign-in and
 /// when Settings changed something, never on the frame): Proton Drive in Settings' cloud drive list, or the `proton` remote in
-/// rclone's config file (Minos's own sign-in adds only that). Cloud Storage lists Proton Drive only then.
+/// rclone's config file (Minos's own sign-in adds only that). Cloud storage lists Proton Drive only then.
 pub fn proton_added() -> bool {
     use yggdrasil_clouddrives as cd;
     cd::load(&cd::Paths::user()).iter().any(cd::Drive::is_proton)
@@ -1182,7 +1184,7 @@ mod tests {
         assert!(r.problems.is_empty());
         assert_eq!(r.size_only, 1);
         assert!(!r.is_fully_verified());
-        assert!(r.summary().contains("size"));
+        assert!(r.summary().starts_with("No differences found, but only the file's size was checked"), "{}", r.summary());
     }
 
     #[test]

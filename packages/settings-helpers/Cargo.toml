@@ -42,7 +42,7 @@ path = "src/bin/battery.rs"
 name = "gpuunlock"
 path = "src/bin/gpuunlock.rs"
 
-# installed as /usr/lib/yggdrasil/autozone, run by the user timer yggdrasil-autozone.timer (Date & Time)
+# installed as /usr/lib/yggdrasil/autozone, run by the user timer yggdrasil-autozone.timer (Date & time)
 [[bin]]
 name = "autozone"
 path = "src/bin/autozone.rs"

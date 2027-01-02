@@ -306,7 +306,7 @@ impl Panel {
                 top,
                 " MHz",
             );
-            readout::metric(ui, pal, false, "Load", &format!("{:.0} %", now.load), "", &h, |s| s.load, 0.0, 100.0, " %");
+            readout::metric(ui, pal, false, "Load", &format!("{:.0}%", now.load), "", &h, |s| s.load, 0.0, 100.0, "%");
             if let Some(w) = now.power {
                 readout::metric(ui, pal, false, "Power", &format!("{w:.0} W"), "", &h, |s| s.power.unwrap_or(0.0), 0.0, pmax.max(w), " W");
             }
@@ -339,7 +339,7 @@ impl Panel {
                     &format!("Speed cap · {name} mode"),
                     "The highest speed in this mode, as a percentage of the top speed",
                     |ui| {
-                        let r = ui::slider_range(ui, pal, &mut c, 20.0..=100.0, " %");
+                        let r = ui::slider_range(ui, pal, &mut c, 20.0..=100.0, "%");
                         if !busy && (r.drag_stopped() || (r.changed() && !r.dragged())) {
                             cap = Some(if c as i64 >= 100 { None } else { Some(c as i64) });
                         }

@@ -48,7 +48,7 @@ pub fn text((w, h): (u32, u32)) -> String {
     format!("{w} × {h}")
 }
 
-/// A size as the label shows it: on a screen that is not at 100 %, also in the units programs count in.
+/// A size as the label shows it: on a screen that is not at 100%, also in the units programs count in.
 pub fn label((w, h): (u32, u32), scale: f32) -> String {
     let units = |n: u32| {
         let v = format!("{:.1}", n as f32 / scale);
@@ -57,7 +57,7 @@ pub fn label((w, h): (u32, u32), scale: f32) -> String {
     if (scale - 1.0).abs() < 0.01 {
         text((w, h))
     } else {
-        format!("{}  ({} × {} at {:.0} %)", text((w, h)), units(w), units(h), scale * 100.0)
+        format!("{}  ({} × {} at {:.0}%)", text((w, h)), units(w), units(h), scale * 100.0)
     }
 }
 
@@ -95,7 +95,7 @@ mod tests {
     #[test]
     fn the_label_has_the_programs_units_on_a_scaled_screen() {
         assert_eq!(label((480, 36), 1.0), "480 × 36");
-        assert_eq!(label((480, 36), 1.5), "480 × 36  (320 × 24 at 150 %)");
-        assert_eq!(label((101, 36), 2.0), "101 × 36  (50.5 × 18 at 200 %)");
+        assert_eq!(label((480, 36), 1.5), "480 × 36  (320 × 24 at 150%)");
+        assert_eq!(label((101, 36), 2.0), "101 × 36  (50.5 × 18 at 200%)");
     }
 }

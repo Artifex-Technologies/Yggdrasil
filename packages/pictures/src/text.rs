@@ -99,6 +99,16 @@ pub struct Text {
     held: Option<Option<(usize, usize)>>,
 }
 
+/// How many words there are, and how many of them are chosen.
+pub fn counted(chosen: usize, of: usize) -> String {
+    let words = if of == 1 { "1 word".to_string() } else { format!("{of} words") };
+    if chosen == 0 {
+        words
+    } else {
+        format!("{chosen} of {words}")
+    }
+}
+
 /// A way with the keyboard.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Way {

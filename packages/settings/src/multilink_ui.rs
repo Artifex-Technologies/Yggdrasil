@@ -1,4 +1,4 @@
-//! Settings > Wi-Fi & Network > Several connections at once: Heimdall's heimdall-multilink (Heimdall/docs/MULTILINK.md).
+//! Settings > Wi-Fi & network > Several connections at once: Heimdall's heimdall-multilink (Heimdall/docs/MULTILINK.md).
 //!
 //! - **Read**, without root: the service's `/run/heimdall-multilink/status.json` while it runs (once a second, while this page
 //!   is open and the window is in front); while it is off, `heimdall-multilink status --json` (every few seconds: it looks at
@@ -175,7 +175,7 @@ pub fn describe(l: &Link, state: &str) -> String {
             Some(true) => {
                 parts.push(mbit(l.rate));
                 match l.weight {
-                    Some(w) => parts.push(format!("{w} % of new connections")),
+                    Some(w) => parts.push(format!("{w}% of new connections")),
                     None if l.role == "backup" || l.over_cap => parts.push("on standby as backup".into()),
                     None => {}
                 }
@@ -402,7 +402,7 @@ impl Panel {
                         }
                     }
                     if self.open.as_deref() == Some(&l.name) {
-                        let shares = ["No limit", "25 %", "50 %", "75 %"];
+                        let shares = ["No limit", "25%", "50%", "75%"];
                         let cur = match l.share_limit {
                             Some(25) => 1,
                             Some(50) => 2,
@@ -546,10 +546,10 @@ mod tests {
         let s = parse(ACTIVE).unwrap();
         assert_eq!(s.state, "active");
         assert_eq!(s.links.len(), 2);
-        assert_eq!(describe(&s.links[0], &s.state), "Wi-Fi · 32 Mbit/s · 70 % of new connections");
+        assert_eq!(describe(&s.links[0], &s.state), "Wi-Fi · 32 Mbit/s · 70% of new connections");
         assert_eq!(
             describe(&s.links[1], &s.state),
-            "USB (phone or adapter) · 10 Mbit/s · 30 % of new connections · 512 of 2000 MB this month"
+            "USB (phone or adapter) · 10 Mbit/s · 30% of new connections · 512 of 2000 MB this month"
         );
         assert_eq!(mbit(s.combined_rate), "42 Mbit/s");
     }
@@ -568,9 +568,9 @@ mod tests {
         let t = with_trust(s.clone(), active, Some(trusted));
         assert_eq!(t.links[0].trust, Some(crate::wifitrust::Level::Trusted));
         assert_eq!(t.links[1].trust, None);
-        assert_eq!(describe(&t.links[0], &t.state), "Wi-Fi · trusted network · 32 Mbit/s · 70 % of new connections");
+        assert_eq!(describe(&t.links[0], &t.state), "Wi-Fi · trusted network · 32 Mbit/s · 70% of new connections");
         let u = with_trust(s.clone(), active, Some("{}"));
-        assert_eq!(describe(&u.links[0], &u.state), "Wi-Fi · untrusted network, all protections on · 32 Mbit/s · 70 % of new connections");
+        assert_eq!(describe(&u.links[0], &u.state), "Wi-Fi · untrusted network, all protections on · 32 Mbit/s · 70% of new connections");
         // no file, or the link on no profile: nothing said
         assert_eq!(with_trust(s.clone(), active, None).links[0].trust, None);
         assert_eq!(with_trust(s, "", Some(trusted)).links[0].trust, None);

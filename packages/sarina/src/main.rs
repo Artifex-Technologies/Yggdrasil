@@ -35,6 +35,8 @@ const APP_ID: &str = "yggdrasil-sarina";
 /// while a card is open: a run decides when a card comes, so a click or key meant for something else (Send, a tool row, a
 /// conversation) must not land on "Allow once" in the moment it appears.
 const ARM_SECONDS: f64 = 0.7;
+/// The room for the access tier and the dot of the link, at the end of the title row.
+const STATUS: f32 = 150.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum View {
@@ -303,10 +305,9 @@ impl App {
             if self.view == View::Conversation && self.model.origin == Origin::Voice {
                 ui.label(RichText::new("(voice)").color(pal.dim));
             }
-            let status_w = 120.0;
             let end = chrome::end_width(ui);
             let gaps = if end > 0.0 { 2.0 } else { 1.0 } * ui.spacing().item_spacing.x;
-            chrome::drag_area(ui, ui.available_width() - end - status_w - gaps);
+            chrome::drag_area(ui, ui.available_width() - end - STATUS - gaps);
             // the tier in force and a dot for the link: green ready, the accent while Sarina works, amber while a card waits
             let (dot, what) = match &self.model.link {
                 Link::Up if self.model.waiting_cards() > 0 => (pal.amber, "Waiting for your answer"),
@@ -314,12 +315,12 @@ impl App {
                 Link::Up => (pal.green, "Connected"),
                 _ => (pal.dim, "Not connected"),
             };
-            ui.allocate_ui_with_layout(vec2(status_w, 30.0), Layout::right_to_left(Align::Center), |ui| {
+            ui.allocate_ui_with_layout(vec2(STATUS, 30.0), Layout::right_to_left(Align::Center), |ui| {
                 let (rect, resp) = ui.allocate_exact_size(vec2(14.0, 14.0), Sense::hover());
                 ui.painter().circle_filled(rect.center(), 5.0, dot);
                 resp.on_hover_text(what);
                 if let Some(t) = self.model.access_tier {
-                    ui.label(RichText::new(format!("tier {t}")).color(pal.dim)).on_hover_text("Current access tier");
+                    ui.label(RichText::new(format!("Access tier {t}")).color(pal.dim)).on_hover_text("Current access tier");
                 }
             });
             chrome::window_controls(ui, pal);
@@ -861,6 +862,14 @@ fn card_head(c: &Card) -> String {
     }
 }
 
+/// The line that says how risky an action is. Sarina writes "high: runs a command", with the level first; anything else is shown as it is.
+fn risk_words(risk: &str) -> String {
+    match risk.split_once(": ") {
+        Some((level @ ("low" | "medium" | "high"), why)) => format!("{}{} risk: {why}", level[..1].to_uppercase(), &level[1..]),
+        _ => format!("Risk: {risk}"),
+    }
+}
+
 /// The words of an answer on a card's button, and once given.
 fn answer_words(decision: &str) -> (&'static str, &'static str) {
     match decision {
@@ -904,7 +913,7 @@ fn card(ui: &mut egui::Ui, pal: &Palette, c: &Card, reason: &mut String, width: 
                 ui.label(RichText::new(vis(&a.summary)).size(12.0).color(pal.dim));
             }
             if !a.risk.is_empty() {
-                ui.label(RichText::new(format!("Risk: {}", vis(&a.risk))).size(12.0).color(pal.dim));
+                ui.label(RichText::new(risk_words(&vis(&a.risk))).size(12.0).color(pal.dim));
             }
             ui.add_space(4.0);
             match &c.resolved {
@@ -1314,6 +1323,28 @@ mod tests {
         app
     }
 
+    /// The access tier beside the dot is one line with room for it, also in a wide font.
+    #[test]
+    fn the_access_tier_has_room_in_the_title_row() {
+        for scale in [1.0, 1.7] {
+            let ctx = context();
+            let mut fonts = egui::FontDefinitions::default();
+            std::sync::Arc::make_mut(fonts.font_data.get_mut("Ubuntu-Light").unwrap()).tweak.scale = scale;
+            ctx.set_fonts(fonts);
+            let mut app = with_card(&ctx);
+            app.model.access_tier = Some(2);
+            frame(&ctx, &mut app);
+            let nodes = frame(&ctx, &mut app).platform_output.accesskit_update.unwrap().nodes;
+            let at = |name: &str| {
+                let named = nodes.iter().find(|(_, n)| n.label().or(n.value()) == Some(name));
+                named.and_then(|(_, n)| n.bounds()).unwrap_or_else(|| panic!("{name}"))
+            };
+            let (tier, title) = (at("Access tier 2"), at("Sarina"));
+            assert!(tier.y1 - tier.y0 < 22.0 * f64::from(scale), "one line: {tier:?}");
+            assert!(tier.x1 - tier.x0 <= f64::from(STATUS) - 22.0 && tier.x0 > title.x1, "{scale}: {tier:?} {title:?}");
+        }
+    }
+
     /// The approve lines the window would send now.
     fn approvals(app: &mut App) -> Vec<serde_json::Value> {
         app.model
@@ -1676,6 +1707,9 @@ mod tests {
         assert_eq!(card_head(&c("write", false)), "Sarina wants to write a file:");
         assert_eq!(card_head(&c("other", false)), "Sarina wants to use fetch:");
         assert_eq!(card_head(&c("read", true)), "Sarina proposes a plan:");
+        assert_eq!(risk_words("high: runs a command on this machine"), "High risk: runs a command on this machine");
+        assert_eq!(risk_words("low"), "Risk: low");
+        assert_eq!(risk_words("writes here: notes.txt"), "Risk: writes here: notes.txt");
         assert_eq!(answer_words("allow_task").0, "Allow for the rest of this task");
     }
 

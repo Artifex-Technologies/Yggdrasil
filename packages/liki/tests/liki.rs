@@ -96,6 +96,12 @@ fn the_symbolic_icons_are_filled_shapes() {
         let mut pix = tiny_skia::Pixmap::new(24, 24).unwrap();
         let scale = 24.0 / tree.size().width();
         resvg::render(&tree, tiny_skia::Transform::from_scale(scale, scale), &mut pix.as_mut());
+        if name == "preferences-desktop-accessibility" {
+            // the figure in a ring that Settings draws for the page (packages/settings/src/icons.rs), not a wheelchair
+            let inked = |x, y| pix.pixel(x, y).is_some_and(|p| p.alpha() > 127);
+            assert!([(1, 12), (22, 12), (12, 1), (12, 22)].iter().all(|&(x, y)| inked(x, y)), "the ring");
+            assert!(inked(12, 6) && inked(8, 10) && inked(15, 10) && !inked(6, 15) && !inked(17, 15), "the figure in it");
+        }
         let covered = pix.pixels().iter().filter(|p| p.alpha() > 127).count();
         assert!((4..24 * 24 * 2 / 3).contains(&covered), "{name}: {covered} of its pixels");
         names.push(name);

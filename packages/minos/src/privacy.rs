@@ -1,6 +1,6 @@
 //! Right-click > Privacy: things that take what a file gives away about you out of a copy of it, never out of the file itself.
 //!
-//! **Scrub location sounds**, for a file with sound in it (an audio file, or a video with an audio track): Heimdall's
+//! **Remove location sounds**, for a file with sound in it (an audio file, or a video with an audio track): Heimdall's
 //! `heimdall-scrub` writes a copy, "name (scrubbed).ext" beside the original, in which the sounds that can place or date a
 //! recording are gone (aircraft overhead, whose pitch glide can be matched to flight tracks; mains hum, which follows the power
 //! grid's frequency) and the file's hidden information (dates, places, the device) is stripped. The picture of a video is copied
@@ -44,7 +44,7 @@ pub enum Entry {
 impl Entry {
     pub fn label(self) -> &'static str {
         match self {
-            Entry::ScrubSounds => "Scrub location sounds",
+            Entry::ScrubSounds => "Remove location sounds",
             Entry::RemoveHidden => "Remove hidden info",
         }
     }
@@ -541,7 +541,7 @@ mod tests {
         assert_eq!(entries(Facts { scrub_installed: true, has_audio: true, ..f }), [Entry::ScrubSounds]);
         assert!(entries(Facts { scrub_installed: false, has_audio: true, ..f }).is_empty(), "heimdall-scrub not installed");
         assert!(entries(Facts { scrub_installed: true, has_audio: false, ..f }).is_empty());
-        assert_eq!(Entry::ScrubSounds.label(), "Scrub location sounds");
+        assert_eq!(Entry::ScrubSounds.label(), "Remove location sounds");
     }
 
     #[test]

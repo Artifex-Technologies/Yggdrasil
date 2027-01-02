@@ -18,7 +18,7 @@ Two cases are different, and stay visible:
 - **Installed, but unavailable right now** (offline, a device unplugged, a service stopped): the option stays and says so
   in plain words, with a way to fix it where there is one ("OpenRazer isn't running", with Start).
 - **Offers**: what exists so that a person can find something to install: Agora's listings, the installer's optional parts,
-  the device-software offers, and rows whose whole purpose is installing something (Settings > Software Update's Firmware
+  the device-software offers, and rows whose whole purpose is installing something (Settings > Software update's Firmware
   updates, Games' lsfg-vk "Get it in Agora", Minos' "Partition... (installs GParted)").
 
 A feature that uses another program checks for it before drawing its option, and its tests draw both: with the program the
@@ -55,7 +55,7 @@ crash_question = The program {program} just crashed ({signal}). Look into it: ..
 update_verdict = /var/lib/sarina/update-verdict   # optional: its verdict on the available system updates, below
 ```
 
-With `update_verdict`, Settings > General > Software Update reads the file each time it shows the updates: the first line is
+With `update_verdict`, Settings > General > Software update reads the file each time it shows the updates: the first line is
 `approved` or `held`, then one `name old -> new` line per update the assistant tried in a Limbo guest. It counts only when
 those lines are exactly the updates available now; "approved" turns Check for updates into Install updates (which opens
 Agora's Updates). Without the key the page says nothing about it.
@@ -123,7 +123,7 @@ tell, it says why on standard error and ends with an exit code other than 0, and
 directly, as the signed-in user, at each look for updates and again after a full update, because the command and what it knows
 come with updates too. Of what it prints, plain package names that a repository has count; Agora's Updates page lists them and
 its full update installs them after the repositories' packages ([MARKETPLACE.md](MARKETPLACE.md), "Updates"). Settings runs it
-with each check of Software Update and says how many wait when there is no update. The key may stand in a `packages` file of its own beside the one that
+with each check of Software update and says how many wait when there is no update. The key may stand in a `packages` file of its own beside the one that
 names the catalog, for an OS whose command comes with another package than that file (Labyrinth's is `labyrinth-tools.conf`): the
 first file that has the key counts, and Agora reads the other keys from the first `packages` file, so this one is named to sort
 after it.
@@ -146,10 +146,10 @@ contained = /etc/heimdall/contained        # optional: when this file exists the
 release = /usr/bin/heimdalld contain release   # run with pkexec: put back the approved files and lift the lock
 held_release = /usr/bin/heimdalld immunity release   # optional: its own quarantine (GET /v1/quarantine on the api); run with pkexec + ID
 held_confirm = /usr/bin/heimdalld immunity confirm   # with held_release: "It's malware" for a held file (pkexec + ID)
-devices_scan = /usr/bin/systemctl start heimdall-lan-scan.service   # optional: Wi-Fi & Network > Devices (the list is GET /v1/lan/devices on the api); this looks again now
+devices_scan = /usr/bin/systemctl start heimdall-lan-scan.service   # optional: Wi-Fi & network > Devices (the list is GET /v1/lan/devices on the api); this looks again now
 devices_kind = /usr/bin/heimdalld lan kind   # optional, with devices_scan: run with pkexec + MAC KIND (or "guess"): what the owner says a device is
 devices_look = /usr/bin/heimdalld lan look   # optional, with devices_scan: run as the user (no password) + --wait SECONDS UUID: one listen-only look at a network the monitor keeps no list for; prints JSON
-wifi_check = /usr/bin/heimdalld wifi-health --json   # optional: Wi-Fi & Network > Wi-Fi checks; Settings adds --speed for the download test; prints the report as JSON
+wifi_check = /usr/bin/heimdalld wifi-health --json   # optional: Wi-Fi & network > Wi-Fi checks; Settings adds --speed for the download test; prints the report as JSON
 scan_exclude = %h/.config/labyrinth/scan-exclude   # optional: what the OS's automatic scans skip, one folder, file or pattern per line (# starts a comment line); Settings > Security lists it with Add and Remove
 switch.a_auto_quarantine = Move certain malware to quarantine automatically | ... | /usr/local/bin/labyrinth-security-setting auto-quarantine
 events = _SYSTEMD_UNIT=heimdall.service   # optional: journal matches (FIELD=value, space-separated) the Event Viewer adds to its Security log
@@ -172,7 +172,7 @@ With `events`, the Event Viewer (`yggdrasil-events`) adds the monitor's own jour
 journal match, `FIELD=value` with an upper-case field name (any one of them matches); anything else is ignored, so the file can
 never hand journalctl an option.
 
-With `devices_scan`, Settings > Wi-Fi & Network gets **Devices** (under This network, on the connected network's own page): `GET /v1/lan/devices` answers `{"networks": [{"uuid", "ssid",
+With `devices_scan`, Settings > Wi-Fi & network gets **Devices** (under This network, on the connected network's own page): `GET /v1/lan/devices` answers `{"networks": [{"uuid", "ssid",
 "last_scan", "devices": [{"mac", "ip", "name", "vendor", "model", "kind", "services", "private_mac", "first_seen",
 "last_seen"}]}], "status", "status_uuid"}` (`kind`: router, this, tv, speaker, printer, phone, computer, console, smart, private,
 other; `owner_kind`, when present: what the owner said it is, shown over `kind`; `status`: scanned, not_trusted, router_changed,
@@ -469,7 +469,7 @@ Without `rollback` the page says where Snapper keeps the restore points' files, 
 any but the one from before the last update); with neither key, or without the file, it says it knows no way on this system
 to put a whole restore point back.
 
-**Start once** (`start_once`) starts a restore point at the next start and only then, to look at it. It is a program (an absolute
+**Restart into** (`start_once`) starts a restore point at the next start and only then, to look at it. It is a program (an absolute
 path, with its own arguments if it needs any) that Settings runs with `pkexec`, and it takes these words. Give each word a polkit action
 of its own (`org.freedesktop.policykit.exec.argv1`): `pkexec` takes the first action that fits the program, in no order, so one without
 a word can ask for a password where `list` should not.

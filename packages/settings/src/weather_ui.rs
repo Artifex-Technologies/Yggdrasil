@@ -77,7 +77,7 @@ impl Weather {
         self.mode.as_deref() == Some("auto")
     }
 
-    /// For the row on Date & Time: what the weather goes by.
+    /// For the row on Date & time: what the weather goes by.
     pub fn short(&self) -> String {
         match (self.follows(), &self.name) {
             (true, _) => "Follows your computer".into(),
@@ -110,7 +110,7 @@ pub fn ask(args: &[&str]) -> Result<Weather, String> {
     serde_json::from_str(&text).map_err(|_| "Settings couldn't read the weather service's answer. Update both apps.".into())
 }
 
-/// The page's own reading, and the row on Date & Time.
+/// The page's own reading, and the row on Date & time.
 pub fn load() -> Option<Weather> {
     installed().then(|| ask(&[]).unwrap_or_default())
 }
@@ -154,7 +154,7 @@ impl App {
         let mut follows = w.follows();
         ui::group(ui, pal, Some("Location"), |ui| {
             let sub =
-                "Based only on your IP address, looked up at beaconDB every few hours. Wi-Fi networks aren't read. Nothing is looked up \
+                "Based only on your IP address, looked up at beaconDB every few hours. Nearby Wi-Fi networks aren't used. Nothing is looked up \
                  while a VPN is on";
             ui::row(ui, pal, true, "Use your computer's location", Some(sub), |ui| {
                 if ui::switch(ui, pal, &mut follows).changed() && !st.busy {
@@ -240,7 +240,7 @@ impl App {
                  is, the farther from the poles the lights reach. It's requested from NOAA only while this is on";
             let now = KP_SHOW.iter().position(|s| *s == w.kp.show).unwrap_or(0);
             ui::row(ui, pal, true, "Kp index in the top bar", Some(about), |ui| {
-                if let Some(i) = ui::segmented(ui, pal, &["Off", "Always", "From a level"], now) {
+                if let Some(i) = ui::segmented(ui, pal, &["Off", "Always", "Only when high"], now) {
                     if !st.busy {
                         call = words(&["kp", KP_SHOW[i]]);
                     }

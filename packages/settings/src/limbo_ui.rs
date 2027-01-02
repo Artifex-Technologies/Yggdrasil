@@ -919,7 +919,7 @@ impl Panel {
                             ui.label(RichText::new("Used when Windows is installed in the guest").size(12.0).color(pal.dim));
                             for g in guests {
                                 let mut on = l.assigned.contains(&g.name);
-                                if ui.checkbox(&mut on, &g.name).changed() {
+                                if ui::tick(ui, pal, &mut on, &g.name).changed() {
                                     let verb = if on { "assign" } else { "unassign" };
                                     job = Some((vec!["license".into(), verb.into(), l.id.clone(), g.name.clone()], false, None));
                                     ui.close();

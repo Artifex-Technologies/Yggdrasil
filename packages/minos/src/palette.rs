@@ -14,7 +14,6 @@ use std::path::{Path, PathBuf};
 use yggdrasil_ui::theme::Palette;
 
 use crate::commandbar::{Command, Facts};
-use crate::icons::{self, Icon};
 use crate::menu::Menu;
 use crate::{file_entries, Action, App, Ctx};
 
@@ -85,7 +84,7 @@ pub(crate) fn keys(action: &str) -> &'static str {
         "Go to the other pane" => "Tab",
         "Show the preview pane" | "Hide the preview pane" => "F3",
         "Full screen" => "F11",
-        "Close the window" => "Ctrl+Shift+W",
+        "Close window" => "Ctrl+Shift+W",
         a if a.starts_with("Undo: ") => "Ctrl+Z",
         a if a.starts_with("Redo: ") => "Ctrl+Shift+Z",
         _ => "",
@@ -403,7 +402,7 @@ impl App {
         if Path::new(crate::EVENT_VIEWER).is_file() {
             does(m, true, "Event Viewer", Action::OpenEventViewer);
         }
-        does(m, true, "Close the window", Action::CloseWindow);
+        does(m, true, "Close window", Action::CloseWindow);
     }
 
     /// Remembers the folder that is open, once it is there.
@@ -432,8 +431,8 @@ fn draw(ui: &mut egui::Ui, pal: &Palette, r: &Row, marked: bool, line: usize) ->
         ui.painter().rect_filled(rect, corners, pal.hover);
     }
     let mut x = rect.left() + 10.0;
-    if r.to.is_some() {
-        icons::paint(ui.painter(), Rect::from_center_size(pos2(x + 8.0, rect.center().y), vec2(16.0, 16.0)), Icon::Folder, pal.folder);
+    if let Some(to) = &r.to {
+        crate::folder_icon(ui.painter(), pal, to, Rect::from_center_size(pos2(x + 8.0, rect.center().y), vec2(16.0, 16.0)));
         x += 26.0;
     }
     let cut = |text: &str, size: f32, color, room: f32| {

@@ -169,8 +169,8 @@ pub fn disguise_row(m: Option<Mic>) -> bool {
 
 /// The row's grey line under the title.
 pub const ABOUT: &str =
-    "Removes sounds that can reveal where or when a call or recording was made, such as aircraft overhead and power line hum. Turn off for full \
-     bass, such as for music";
+    "Removes sounds that can reveal where or when a call or recording was made, such as aircraft overhead and power line hum. Turn \
+     this off when you record music, because it also removes some bass";
 
 /// The Sarina row's title and grey line (LykanOS only).
 pub const SARINA_TITLE: &str = "Sarina's voice input uses the real microphone";

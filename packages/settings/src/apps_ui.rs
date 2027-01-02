@@ -33,16 +33,20 @@ fn span(secs: u64) -> String {
     }
 }
 
+const NEVER: &str = "Not opened yet";
+
 /// How often it was opened and for how long, for its page.
 fn used(a: &AppInfo) -> String {
     let opened = match a.launches {
-        _ if a.last_used == 0 => "Never opened from here".to_string(),
-        1 => format!("Opened once from here, {}", ago(a.last_used)),
-        n => format!("Opened {n} times from here, last {}", ago(a.last_used)),
+        _ if a.last_used == 0 => String::new(),
+        1 => format!("Opened once, {}", ago(a.last_used)),
+        n => format!("Opened {n} times, last {}", ago(a.last_used)),
     };
-    match a.seconds {
-        0 => opened,
-        s => format!("{opened}. Used for {} in total", span(s)),
+    match (opened.is_empty(), a.seconds) {
+        (true, 0) => NEVER.into(),
+        (true, s) => format!("Used for {} in total", span(s)),
+        (false, 0) => opened,
+        (false, s) => format!("{opened}. Used for {} in total", span(s)),
     }
 }
 
@@ -121,13 +125,13 @@ pub fn by_letter<'a>(list: &[&'a AppInfo]) -> Vec<(String, Vec<&'a AppInfo>)> {
 const LOOKALIKE: &str = "Look-alike name";
 
 impl App {
-    /// Apps, as on a tablet: Default Apps (and the system's optional software) on a card at the top, then every
+    /// Apps, as on a tablet: Default apps (and the system's optional software) on a card at the top, then every
     /// installed app, A to Z under its letter, with a search.
     pub(crate) fn page_apps(&mut self, ui: &mut egui::Ui, pal: &Palette, ctx: &egui::Context) {
         if self.app_sel.is_none() && self.app_tab == 0 {
             let mut open_defaults = false;
             ui::group(ui, pal, None, |ui| {
-                open_defaults = ui::nav_row(ui, pal, true, "Default Apps", Some("Manage default apps"), |_| {});
+                open_defaults = ui::nav_row(ui, pal, true, "Default apps", Some("Choose which apps open your files and links"), |_| {});
                 if ui::nav_row(ui, pal, false, "Optional software", Some("Parts of the system you can add or remove"), |_| {}) {
                     self.app_tab = 1;
                 }
@@ -148,7 +152,7 @@ impl App {
     fn app_list(&mut self, ui: &mut egui::Ui, pal: &Palette, ctx: &egui::Context) {
         let Some(apps) = self.data.installed.clone() else { return crate::loading(ui) };
         ui.add_space(14.0);
-        ui::field(ui, pal, &mut self.app_filter, "Search apps", ui.available_width() - 22.0, false).accessible_name("Search apps");
+        ui::field(ui, pal, &mut self.app_filter, "Search apps", ui.available_width(), false).accessible_name("Search apps");
         ui.add_space(6.0);
         ui::line(ui, |ui| {
             // (as high as the choice beside it, so that the words stand in the middle)
@@ -159,7 +163,7 @@ impl App {
                 self.app_sort = i;
             }
             ui.add_space(8.0);
-            ui.checkbox(&mut self.app_system, "Show system tools");
+            ui::tick(ui, pal, &mut self.app_system, "Show system tools");
         });
         let list = sorted(&apps, self.app_sort, &self.app_sizes, &self.app_filter, self.app_system);
         // A to Z: a card per letter, the letter over it; by usage or size one card
@@ -265,13 +269,16 @@ impl App {
         if !a.running.is_empty() {
             bits.push("Running".into());
         }
-        bits.push(if a.launches > 0 {
-            format!("opened {} time{} here", a.launches, if a.launches == 1 { "" } else { "s" })
-        } else {
-            "not opened from here yet".into()
-        });
-        if a.seconds >= 60 {
-            bits.push(format!("used {}", span(a.seconds)));
+        let used = a.seconds >= 60;
+        match a.launches {
+            // (not said of one that was used all the same: it was opened some other way)
+            0 if used || !a.running.is_empty() => {}
+            0 => bits.push(NEVER.into()),
+            1 => bits.push("Opened once".into()),
+            n => bits.push(format!("Opened {n} times")),
+        }
+        if used {
+            bits.push(format!("Used for {}", span(a.seconds)));
         }
         let size = self.app_sizes.get(&a.id).map(|b| human_size(*b)).unwrap_or_default();
         if !size.is_empty() && size != "0 B" {
@@ -842,10 +849,10 @@ mod tests {
     fn how_an_app_was_used_is_said_in_plain_words() {
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
         let said = |launches, last_used, seconds| used(&AppInfo { launches, last_used, seconds, ..Default::default() });
-        assert_eq!(said(0, 0, 0), "Never opened from here");
-        assert_eq!(said(0, 0, 90), "Never opened from here. Used for 1 min in total");
-        assert_eq!(said(1, now - 600, 180_000), "Opened once from here, 10 min ago. Used for 50 h in total");
-        assert_eq!(said(7, now - 7200, 3720), "Opened 7 times from here, last 2 h ago. Used for 1 h 2 min in total");
+        assert_eq!(said(0, 0, 0), "Not opened yet");
+        assert_eq!(said(0, 0, 90), "Used for 1 min in total");
+        assert_eq!(said(1, now - 600, 180_000), "Opened once, 10 min ago. Used for 50 h in total");
+        assert_eq!(said(7, now - 7200, 3720), "Opened 7 times, last 2 h ago. Used for 1 h 2 min in total");
     }
 
     #[test]
@@ -894,9 +901,9 @@ mod tests {
         assert_eq!(names, ["Sync", "Web", "Calculator"]);
         let mut a = App::bare();
         a.app_sort = 3;
-        assert_eq!(a.known_of(&apps[0]), "not opened from here yet · 3.0 GB of internet data");
+        assert_eq!(a.known_of(&apps[0]), "Not opened yet · 3.0 GB of internet data");
         a.app_sort = 0;
-        assert_eq!(a.known_of(&apps[0]), "not opened from here yet");
+        assert_eq!(a.known_of(&apps[0]), "Not opened yet");
 
         // the choice is there only when something is counted
         let (ctx, pal) = (egui::Context::default(), yggdrasil_ui::theme::palette(true));

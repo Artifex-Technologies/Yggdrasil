@@ -736,7 +736,9 @@ impl Ctx<'_> {
         }
         self.say(
             "WARN",
-            &format!("couldn't install the updates: {why}. The system is the version on the USB stick. Update it after the first start"),
+            &format!(
+                "couldn't install the updates: {why}. The system is the version on the USB stick. You can update it after you restart"
+            ),
         )
     }
 

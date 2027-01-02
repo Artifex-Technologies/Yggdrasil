@@ -18,7 +18,7 @@
 //!                                              (the config's contents are never printed)
 //!
 //! Those with an UNIT, and the last one, are run by a mount's unit: Proton Drive's own (data/proton-drive.service), and the UNIT of a
-//! drive that Settings > Cloud Storage added (data/yggdrasil-cloud-.service.d). Settings runs those with a NAME and TYPE.
+//! drive that Settings > Cloud storage added (data/yggdrasil-cloud-.service.d). Settings runs those with a NAME and TYPE.
 //!
 //! Read-only: verification never changes either side. Needs `rclone` on PATH.
 

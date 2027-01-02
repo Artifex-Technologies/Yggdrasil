@@ -51,6 +51,15 @@ impl Keyboard {
         }
     }
 
+    /// Whether a question's answer that changes nothing is to have the keyboard now: as `take`, for one that is not drawn yet.
+    pub fn answers(&mut self, ctx: &egui::Context) -> bool {
+        let wanted = self.wanted(Stop::Answer);
+        if wanted {
+            self.0 = None;
+        }
+        wanted && ctx.memory(|m| m.focused().is_none())
+    }
+
     /// What had the keyboard before a question that was put away has it again. Called after everything is drawn: in this frame
     /// egui still keeps what was under the question from taking it.
     pub fn give_back(&mut self, ctx: &egui::Context) {
@@ -212,6 +221,11 @@ mod tests {
             self.moving = out.viewport_output[&egui::ViewportId::ROOT].repaint_delay.is_zero();
             self.nodes = readers::tests::in_order(out.platform_output.accesskit_update.expect("AccessKit is on"));
             out.shapes
+        }
+
+        /// A question is open over the page.
+        fn asks(&self) -> bool {
+            self.app.confirm_erase || self.app.close_ask.is_some() || self.app.updates.ask.is_some()
         }
 
         /// The frames until what a key set going (a view scrolled) is done.
@@ -380,23 +394,23 @@ mod tests {
             ("disk-beside", "Sample NVMe 1TB, 932 GB", &["Back", "Next"]),
             ("disk-beside-full", "Sample NVMe 1TB, 932 GB", &["Back"]),
             ("disk-beside-shrink", "Sample NVMe 1TB, 932 GB", &["Back", "Next"]),
-            ("disk-beside-shrink-ask", "Cancel", &["Cancel", "Shrink Windows and start copying"]),
+            ("disk-beside-shrink-ask", "Cancel", &["Cancel", "Shrink Windows and install"]),
             ("disk-beside-refused", "Sample NVMe 1TB, 932 GB", &["Back"]),
             ("disk-manual", "Sample NVMe 1TB, 932 GB", &["Back", "Next"]),
             ("disk-two", "Sample SSD 512GB, 477 GB", &["Back", "Next"]),
-            ("disk-two-ask", "Cancel", &["Cancel", "Change and start copying"]),
+            ("disk-two-ask", "Cancel", &["Cancel", "Change and install"]),
             ("disk-manual, 3 partitions", "Sample NVMe 1TB, 932 GB", &["Back"]),
             ("disk-manual, 10 partitions", "Sample NVMe 1TB, 932 GB", &["Back"]),
             ("disk-manual-full", "Sample NVMe 1TB, 932 GB", &["Back"]),
             ("disk-manual-shrink", "Sample NVMe 1TB, 932 GB", &["Back"]),
-            ("disk-erase", "Cancel", &["Cancel", "Erase and start copying"]),
-            ("disk-erase-battery", "Cancel", &["Cancel", "Erase and start copying"]),
-            ("disk-erase, partitions chosen", "Cancel", &["Cancel", "Change and start copying"]),
-            ("disk-erase, beside Windows", "Cancel", &["Cancel", "Install and start copying"]),
-            ("disk-bitlocker-erase", "Cancel", &["Cancel", "Erase and start copying"]),
-            ("disk-bitlocker-erase, on the battery", "Cancel", &["Cancel", "Erase and start copying"]),
+            ("disk-erase", "Cancel", &["Cancel", "Erase and install"]),
+            ("disk-erase-battery", "Cancel", &["Cancel", "Erase and install"]),
+            ("disk-erase, partitions chosen", "Cancel", &["Cancel", "Change and install"]),
+            ("disk-erase, beside Windows", "Cancel", &["Cancel", "Install alongside Windows"]),
+            ("disk-bitlocker-erase", "Cancel", &["Cancel", "Erase and install"]),
+            ("disk-bitlocker-erase, on the battery", "Cancel", &["Cancel", "Erase and install"]),
             ("disk-bitlocker", "Sample NVMe 1TB, 932 GB", &["Back"]),
-            ("disk-none", "Look again", &["Back"]),
+            ("disk-none", "Refresh", &["Back"]),
         ],
         Account: [
             ("account", "Your name", &["Back", "Next"]),
@@ -412,7 +426,7 @@ mod tests {
             ("summary", "Back", &["Back", "Install"]),
             ("summary-two", "Back", &["Back", "Install"]),
             ("summary-updates", "Wait for updates", &["Wait for updates", "Install now and update later"]),
-            ("summary-updates-waiting", "Back to Summary", &["Back to Summary", "Install now and update later"]),
+            ("summary-updates-waiting", "Back", &["Back", "Install now and update later"]),
         ],
         Installing: [("installing", "", &[]), ("failed", "Save the log", &["Back"])],
         Done: [("done", "Save the log", &["Restart now"])],
@@ -465,6 +479,142 @@ mod tests {
         app
     }
 
+    /// Where a node is, in points.
+    fn place(n: &egui::accesskit::Node) -> Option<Rect> {
+        n.bounds().map(|b| Rect::from_x_y_ranges(b.x0 as f32..=b.x1 as f32, b.y0 as f32..=b.y1 as f32))
+    }
+
+    /// Every sample page in the window as it opens and in a small one with large text, and its picture.
+    fn for_every_page(mut look: impl FnMut(&str, &Window, &[egui::epaint::ClippedShape])) {
+        let small = Look { size: vec2(930.0, 780.0), text: 1.5, ..DARK };
+        for (state, ..) in SAMPLES.iter().flat_map(|(_, states)| states.iter()) {
+            for l in [DARK, small] {
+                let mut w = Window::open(set_up(state), l);
+                let shapes = w.frame(vec![]);
+                look(&format!("{state}, text {}", l.text), &w, &shapes);
+            }
+        }
+    }
+
+    /// The words on a button keep away from its edge, in every page and question.
+    #[test]
+    fn the_words_on_a_button_keep_away_from_its_edge() {
+        let (mut seen, mut tight) = (0, vec![]);
+        for_every_page(|what, w, shapes| {
+            for (_, n) in w.nodes.iter().filter(|(_, n)| n.role() == egui::accesskit::Role::Button) {
+                let (Some(label), Some(button)) = (n.label(), place(n)) else { continue };
+                let on_it = shapes.iter().filter_map(|s| match &s.shape {
+                    egui::Shape::Text(t) if t.galley.text() == label => Some(t.visual_bounding_rect()),
+                    _ => None,
+                });
+                for words in on_it.filter(|r| button.contains(r.center())) {
+                    seen += 1;
+                    if !button.shrink2(vec2(8.0, 3.0)).contains_rect(words) {
+                        tight.push(format!("{what}: {label}: {words:?} in {button:?}"));
+                    }
+                }
+            }
+        });
+        assert!(seen > 100, "{seen} buttons looked at");
+        assert!(tight.is_empty(), "{}", tight.join("\n"));
+    }
+
+    /// A line of text beside a button, a field or a slider is at the middle of it.
+    #[test]
+    fn what_is_beside_a_control_is_level_with_it() {
+        use egui::accesskit::Role::{Button, CheckBox, ComboBox, Label, RadioButton, Slider, SpinButton};
+        let (mut seen, mut uneven) = (0, vec![]);
+        for_every_page(|what, w, _| {
+            if w.asks() {
+                return; // (the page under a question: seen without one)
+            }
+            let named = |n: &egui::accesskit::Node| n.label().or(n.value()).unwrap_or_default().to_string();
+            let all: Vec<_> = w.nodes.iter().filter_map(|(_, n)| Some((n.role(), named(n), place(n)?))).collect();
+            let controls = [Button, RadioButton, CheckBox, ComboBox, Slider, SpinButton];
+            for (_, name, control) in all.iter().filter(|(role, ..)| controls.contains(role)) {
+                for (role, text, other) in all.iter().filter(|(.., r)| r != control && r.height() < 40.0) {
+                    let apart = (control.left() - other.right()).max(other.left() - control.right());
+                    let (this, that) = (control.center().y, other.center().y);
+                    let beside = (0.0..14.0).contains(&apart) && (this - that).abs() < 10.0;
+                    if beside && (*role == Label || controls.contains(role)) {
+                        seen += 1;
+                        if (this - that).abs() > 1.5 {
+                            uneven.push(format!("{what}: {name:?} {control:?} and {text:?} {other:?}"));
+                        }
+                    }
+                }
+            }
+        });
+        assert!(seen > 100, "{seen} looked at");
+        assert!(uneven.is_empty(), "{}", uneven.join("\n"));
+    }
+
+    /// What is in a question keeps the same distance from its edge as in the questions of the other apps.
+    #[test]
+    fn a_question_has_room_around_its_words_and_answers() {
+        let (mut seen, mut tight) = (0, vec![]);
+        for_every_page(|what, w, shapes| {
+            if !w.asks() {
+                return;
+            }
+            // (the question is drawn last: its frame with the shadow, and what is in it)
+            let framed = |s: &egui::Shape| match s {
+                egui::Shape::Vec(two) => two.iter().find_map(|s| match s {
+                    egui::Shape::Rect(r) if r.blur_width == 0.0 && r.stroke.width > 0.0 => Some(r.rect),
+                    _ => None,
+                }),
+                _ => None,
+            };
+            let (at, frame) = shapes.iter().enumerate().filter_map(|(i, s)| Some((i, framed(&s.shape)?))).next_back().expect(what);
+            let inside = frame.shrink(smallwin::MARGIN - 1.0);
+            let texts = shapes[at..].iter().filter(|s| matches!(s.shape, egui::Shape::Text(_)) && s.clip_rect.intersects(frame));
+            let in_sight: Vec<Rect> =
+                texts.map(|s| s.shape.visual_bounding_rect().intersect(s.clip_rect)).filter(|r| r.is_positive()).collect();
+            let answers = w.nodes.iter().filter(|(_, n)| n.role() == egui::accesskit::Role::Button).filter_map(|(_, n)| place(n));
+            let answers: Vec<Rect> = answers.filter(|r| frame.contains(r.center()) && r.height() == 28.0).collect();
+            seen += 1;
+            assert!(in_sight.len() > 2 && !answers.is_empty(), "{what}: {in_sight:?}, {answers:?}");
+            tight.extend(
+                in_sight.iter().chain(&answers).filter(|r| !inside.contains_rect(**r)).map(|r| format!("{what}: {r:?} in {frame:?}")),
+            );
+        });
+        assert!(seen > 20, "{seen} questions looked at");
+        assert!(tight.is_empty(), "{}", tight.join("\n"));
+    }
+
+    /// The line beside Back (how far the copy is, why Next waits) does not come near the ring around Back.
+    #[test]
+    fn the_line_beside_back_keeps_away_from_its_ring() {
+        let (mut seen, mut near) = (0, vec![]);
+        for_every_page(|what, w, shapes| {
+            let back = w.nodes.iter().filter(|(_, n)| n.label() == Some("Back")).filter_map(|(_, n)| place(n)).find(|r| r.height() > 30.0);
+            let Some(back) = back else { return };
+            let ring = focus::stroke(&w.pal).width + 4.0;
+            let beside = shapes.iter().filter(|s| matches!(s.shape, egui::Shape::Text(_))).map(|s| s.shape.visual_bounding_rect());
+            for line in beside.filter(|r| r.right() < back.center().x && back.y_range().contains(r.center().y) && r.right() > 300.0) {
+                seen += 1;
+                if line.right() > back.left() - ring - 6.0 {
+                    near.push(format!("{what}: {line:?} beside {back:?}"));
+                }
+            }
+        });
+        assert!(seen > 5, "{seen} lines looked at");
+        assert!(near.is_empty(), "{}", near.join("\n"));
+    }
+
+    /// Both fields of the encryption password are in sight as the Disk page opens, whatever short text stands above them.
+    #[test]
+    fn both_password_fields_of_the_disk_page_are_in_sight() {
+        for state in ["disk", "disk-beside", "disk-beside-full"] {
+            let mut w = Window::page(state);
+            w.frame(vec![]);
+            let at = |label: &str| w.nodes.iter().find(|(_, n)| n.label() == Some(label)).and_then(|(_, n)| place(n)).expect(label);
+            let (field, foot) = (at("Confirm encryption password"), at("Back"));
+            // (the page ends 13 above Back, and the system's font makes the lines above the field a little taller than egui's own)
+            assert!(field.bottom() + 13.0 + 16.0 < foot.top(), "{state}: {field:?} above {foot:?}");
+        }
+    }
+
     /// Tab goes round every page: in the dark, the light and the high-contrast looks, and in the dark one in windows from the
     /// smallest one on, also with larger text. Everything it stops at shows it, is in sight and can be used. A page opens with
     /// the keyboard where a person begins; its own controls come first, then Back, then Next, then the window buttons, and a
@@ -509,7 +659,7 @@ mod tests {
             w.press(Key::Enter);
         }
         let mut stops = w.walk(&mut wrong);
-        if w.app.confirm_erase || w.app.close_ask.is_some() || w.app.updates.ask.is_some() {
+        if w.asks() {
             if stops != foot {
                 wrong.push(format!("Tab goes {stops:?}, not only {foot:?}"));
             }
@@ -627,7 +777,7 @@ mod tests {
         let mut w = Window::page("summary-updates");
         assert_eq!(w.at(), "Wait for updates");
         w.press(Key::Enter);
-        assert_eq!((w.app.updates.ask, w.at().as_str()), (Some(updates::Ask::Waiting), "Back to Summary"));
+        assert_eq!((w.app.updates.ask, w.at().as_str()), (Some(updates::Ask::Waiting), "Back"));
         w.press(Key::Enter);
         assert_eq!(w.app.updates.ask, None);
         for page in ["summary-updates", "summary-updates-waiting"] {
@@ -961,6 +1111,6 @@ mod tests {
         let mut open = AlreadyRunning { pid: None, raise: |_| false, not_found: false, keyboard: Keyboard::opened() };
         assert_eq!(walk(&mut open), stops("Show it", "Close"));
         let mut running = StillInstalling { pid: None, look: || None, ended: false, keyboard: Keyboard::opened() };
-        assert_eq!(walk(&mut running), stops("Look again", "Close"));
+        assert_eq!(walk(&mut running), stops("Refresh", "Close"));
     }
 }

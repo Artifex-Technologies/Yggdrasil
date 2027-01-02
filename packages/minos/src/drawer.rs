@@ -196,8 +196,12 @@ impl App {
         let p = ui.painter().clone();
         p.rect(rect, CornerRadius::same(7), pal.field, egui::Stroke::new(1.0, pal.border), egui::StrokeKind::Inside);
         let left = rect.left_center();
-        let icon = if item.is_dir { Icon::Folder } else { Icon::File };
-        icons::paint(&p, Rect::from_center_size(left + vec2(15.0, 0.0), vec2(16.0, 16.0)), icon, if gone { pal.dim } else { pal.folder });
+        let at = Rect::from_center_size(left + vec2(15.0, 0.0), vec2(16.0, 16.0));
+        match (item.is_dir, gone) {
+            (true, false) => crate::folder_icon(&p, pal, &path, at),
+            (true, true) => icons::paint(&p, at, Icon::Folder, pal.dim),
+            (false, _) => icons::paint(&p, at, Icon::File, if gone { pal.dim } else { pal.folder }),
+        }
         p.galley(egui::pos2(left.x + 27.0, left.y - galley.size().y / 2.0), galley, color);
         let said = if gone { format!("{name}, no longer there") } else { name.clone() };
         r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, !gone, &said));

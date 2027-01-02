@@ -1,4 +1,4 @@
-//! Settings > Wi-Fi & Network > a saved Wi-Fi network, below its Heimdall card: whether updates in the background wait on an
+//! Settings > Wi-Fi & network > a saved Wi-Fi network, below its Heimdall card: whether updates in the background wait on an
 //! untrusted Wi-Fi network without a VPN (docs/GAME_TIME.md, "On an untrusted Wi-Fi network"). One switch for all such networks, on unless
 //! switched off.
 //!
@@ -23,7 +23,7 @@ const GAMETIME: &str = "/usr/bin/yggdrasil-gametime";
 pub const POLICY: &str = "/usr/share/polkit-1/actions/org.yggdrasil.gametime.network.policy";
 
 pub const TITLE: &str = "Untrusted networks";
-pub const SWITCH_TITLE: &str = "Updates wait without a VPN";
+pub const SWITCH_TITLE: &str = "Wait for a VPN before updating";
 pub const ABOUT: &str = "On any Wi-Fi network you haven't trusted, background updates wait for a VPN or a better network, for a day at \
                          most. Updates you start yourself never wait";
 

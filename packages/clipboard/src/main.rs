@@ -45,10 +45,10 @@ fn matches(hay: &str, q: &str) -> bool {
 
 /// The keys of a list, for the line under it.
 fn keys_of(tab: Tab, can_paste: bool) -> String {
-    let paste = if can_paste { " · Shift+Enter pastes" } else { "" };
+    let paste = if can_paste { " · Shift+Enter: paste" } else { "" };
     match tab {
-        Tab::History => format!("Enter copies{paste} · Ctrl+P saves as a snippet · Del removes · Tab: snippets"),
-        Tab::Snippets => format!("Enter copies{paste} · Ctrl+P pins · Ctrl+E edits · Ctrl+N new · Del removes · Tab: history"),
+        Tab::History => format!("Enter: copy{paste} · Ctrl+P: save as snippet · Del: remove · Tab: snippets"),
+        Tab::Snippets => format!("Enter: copy{paste} · Ctrl+P: pin · Ctrl+E: edit · Ctrl+N: new · Del: remove · Tab: history"),
     }
 }
 
@@ -67,8 +67,11 @@ fn age(at: u64, now: u64) -> String {
 fn summary(text: &str) -> (String, String) {
     let first = text.lines().find(|l| !l.trim().is_empty()).unwrap_or("").trim().to_string();
     let lines = text.lines().count();
-    let chars = text.chars().count();
-    (first, if lines > 1 { format!("{lines} lines · {chars} characters") } else { format!("{chars} characters") })
+    let chars = match text.chars().count() {
+        1 => "1 character".to_string(),
+        n => format!("{n} characters"),
+    };
+    (first, if lines > 1 { format!("{lines} lines · {chars}") } else { chars })
 }
 
 fn now() -> u64 {
@@ -618,6 +621,7 @@ mod tests {
         assert_eq!(age(0, 3 * 86_400), "3 days ago");
         assert_eq!(summary("\n first \nsecond"), ("first".to_string(), "3 lines · 15 characters".to_string()));
         assert_eq!(summary("one").1, "3 characters");
+        assert_eq!(summary("1").1, "1 character");
     }
 }
 
@@ -676,10 +680,10 @@ mod reader_tests {
             let side = |w: &Window<App>, name: &str| {
                 w.nodes().find(|n| n.label().or(n.value()).is_some_and(|l| l.starts_with(name))).and_then(|n| n.bounds()).unwrap()
             };
-            let (keys, clear) = (side(&w, "Enter copies"), side(&w, "Clear"));
+            let (keys, clear) = (side(&w, "Enter: copy"), side(&w, "Clear"));
             assert!(keys.x1 <= clear.x0 && keys.y1 <= f64::from(size.y), "{size}: {keys:?} {clear:?}");
             w.press(Key::Tab);
-            let keys = side(&w, "Enter copies");
+            let keys = side(&w, "Enter: copy");
             assert!(keys.x1 <= f64::from(size.x) && keys.y1 <= f64::from(size.y), "{size}: {keys:?}");
         }
     }

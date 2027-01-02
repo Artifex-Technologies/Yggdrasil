@@ -26,6 +26,16 @@ case "$(basename "$0") $*" in
   read -r _ && read -r w _ && cat "$(dirname "$(realpath "$0")")/../words/$w.tsv" && cat > /dev/null ;;
 "heimdall-fileguard --help") printf '  heimdall-fileguard %s\n' scan extract ;;
 "systemctl "*) exit 0 ;;
+# the bar's network: the Wi-Fi that panel-fixture.json has for quick settings
+"nmcli -t -f TYPE,STATE device") echo wifi:connected ;;
+"nmcli -t -f IN-USE,SIGNAL dev wifi list --rescan no") echo '*:86' ;;
+"nmcli -t -f CONNECTIVITY general") echo full ;;
+# the disk, for Fylgja and Minos: the one of Settings' system.json (how full it is for a program that asks the C library: nvml/src/lib.rs)
+"findmnt -no SOURCE /") echo /dev/nvme0n1p2 ;;
+"lsblk -no PKNAME /dev/nvme0n1p2") echo nvme0n1 ;;
+"lsblk -J -b -o "*)
+  echo '{"blockdevices":[{"name":"nvme0n1","type":"disk","size":2000398934016,"model":"Sample NVMe 2TB","fstype":null,"label":null,"partlabel":null,"parttype":null,"mountpoints":[null],"rm":false,"hotplug":false,"tran":"nvme","children":[{"name":"nvme0n1p1","type":"part","size":536870912,"model":null,"fstype":"vfat","label":null,"partlabel":"EFI","parttype":"c12a7328-f81f-11d2-ba4b-00a0c93ec93b","mountpoints":["/boot"],"rm":false,"hotplug":false,"tran":"nvme"},{"name":"nvme0n1p2","type":"part","size":1999844147200,"model":null,"fstype":"btrfs","label":null,"partlabel":"Root","parttype":"4f68bce3-e8cd-4db1-96e7-fbcaf984b709","mountpoints":["/"],"rm":false,"hotplug":false,"tran":"nvme"}]}]}' ;;
+"df -B1 --output=used,size /") printf '%s\n' '        Used     1B-blocks' '712386146304 1999844147200' ;;
 "heimdall-strip --can "*) exit 0 ;;
 *) exit 1 ;;
 esac

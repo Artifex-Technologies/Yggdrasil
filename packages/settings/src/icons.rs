@@ -44,7 +44,7 @@ pub enum Icon {
     Key,
     /// Accessibility: a person with open arms in a circle.
     Accessibility,
-    /// Cloud Storage: a cloud's outline.
+    /// Cloud storage: a cloud's outline.
     Cloud,
     /// The list of pages in a narrow window: three lines.
     List,

@@ -1,5 +1,5 @@
 //! The cloud drives that rclone mounts as folders, and what is each one's own: Proton Drive, whose unit comes with Minos, and those that
-//! Settings > Cloud Storage adds. What is done around their mounts is the same for all of them (held.rs, `minos-cloud`).
+//! Settings > Cloud storage adds. What is done around their mounts is the same for all of them (held.rs, `minos-cloud`).
 //!
 //! **Whose files are in the folder.** What is in the folder of a drive that is off goes into the cloud with the next start.
 //! ~/ProtonDrive is always the drive's own. For any other drive a person may have chosen a folder that has files of theirs in it, and
@@ -405,7 +405,7 @@ impl CloudDrive {
         if let Some(m) = places::mounts(&info).find(|m| m.point.starts_with(&at)) {
             return Some(format!(
                 "The drive's folder has another disk in it, mounted at {}. The files in it weren't changed. Unmount that disk, then \
-                 mount the drive again.",
+                 connect the drive again.",
                 short(&m.point)
             ));
         }
@@ -423,7 +423,7 @@ impl CloudDrive {
         (!own).then(|| {
             format!(
                 "{folder} isn't empty, and Minos can't tell if its files are for this drive. They weren't changed. Move them to another \
-                 folder, then mount the drive again."
+                 folder, then connect the drive again."
             )
         })
     }
@@ -460,8 +460,8 @@ impl CloudDrive {
         self.check_folder()?;
         let taken = held::take_folder(self.folder(), &self.places).inspect_err(|e| {
             self.stays_off(&format!(
-                "The files saved in {} while the drive was off can't be set aside: {}. Move them to another folder, then mount the \
-                 drive again.",
+                "The files saved in {} while the drive was disconnected can't be set aside: {}. Move them to another folder, then connect \
+                 the drive again.",
                 short(self.folder()),
                 fileops::reason(e)
             ))
@@ -519,10 +519,10 @@ impl CloudDrive {
     pub fn keep_cached(&self, rel: &Path) -> io::Result<PathBuf> {
         let _turn = turn()?;
         if self.in_use() || !off(std::slice::from_ref(&self.drive)) {
-            return Err(io::Error::other(format!("{} is on, or about to be", self.drive.label())));
+            return Err(io::Error::other(format!("{} is connected, or about to be", self.drive.label())));
         }
         if shared_in_use(&self.cached_as()) || !off(&self.same_cache().into_iter().map(|o| o.drive).collect::<Vec<_>>()) {
-            return Err(io::Error::other("another drive that may have the same files is on, or about to be"));
+            return Err(io::Error::other("another drive that may have the same files is connected, or about to be"));
         }
         let (data, meta) = self.cache().ok_or(io::ErrorKind::NotFound)?;
         held::keep_cached(&data, &meta, rel, &self.out())
@@ -542,7 +542,9 @@ impl CloudDrive {
     /// Where what waits goes when the drive is removed, and what is not to be uploaded any more: a folder in the usual place, or one on
     /// its own disk. None of them is in the folder of a drive, that would send it into its cloud.
     pub fn out(&self) -> Vec<PathBuf> {
-        let name = format!("{} (not uploaded)", self.drive.label());
+        // as the drive's own folder on the disk is named, except Proton Drive's
+        let own = if self.drive.is_proton() { self.drive.label() } else { &self.drive.name };
+        let name = format!("{own} (not uploaded)");
         let info = places::mountinfo();
         let mut to = vec![cd::default_mount(&cd::Paths::user().home, &name), real(&info, self.folder()).with_file_name(&name)];
         to.extend(cloud::cache_root().map(|c| c.join(&name)));
@@ -591,7 +593,7 @@ impl CloudDrive {
     /// its name. The copies of what the cloud has are deleted.
     pub fn move_out(&self) -> io::Result<()> {
         if self.in_use() {
-            return Err(io::Error::other("it's still mounted"));
+            return Err(io::Error::other("it's still connected"));
         }
         let _turn = turn();
         let caches = self.caches().ok_or(io::ErrorKind::NotFound)?;

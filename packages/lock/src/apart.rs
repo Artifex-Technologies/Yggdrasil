@@ -55,7 +55,7 @@ fn draw(fonts: &Fonts, d: Design, pix: &mut Pixmap, case: &Case, wall: Option<&(
         message: case.message,
         hint: true,
         time: case.time.into(),
-        date: "Wednesday, 30 September 2026".into(),
+        date: "Wednesday, September 30, 2026".into(),
         greeting: "Good afternoon,".into(),
         wall: wall.map(|w| &w.0),
         blurred: wall.map(|w| &w.1),
@@ -79,7 +79,7 @@ fn draw(fonts: &Fonts, d: Design, pix: &mut Pixmap, case: &Case, wall: Option<&(
         PLACES.with_borrow_mut(|all| all.take()).unwrap_or_default().into_iter().map(|(what, size, at)| Thing { what, size, at }).collect();
     // what stands on Split's pane is to the right of its edge, and the clock to the left
     if let Some(pane) = place.pane(w, h) {
-        let on_edge = |t: &&Thing| t.at.0 < pane.0 && t.at.0 + t.at.2 > pane.0 && ("23:58 Wednesday, 30 September 2026").contains(&t.what);
+        let on_edge = |t: &&Thing| t.at.0 < pane.0 && t.at.0 + t.at.2 > pane.0 && ("23:58 Wednesday, September 30, 2026").contains(&t.what);
         assert!(words.iter().find(on_edge).is_none(), "{d:?} {w}x{h} {case:?}: on the pane's edge at {}: {words:?}", pane.0);
     }
     // what can be pressed, each with the word that stands on it

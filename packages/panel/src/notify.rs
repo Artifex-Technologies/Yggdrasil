@@ -2934,13 +2934,13 @@ const TOAST_H: f32 = 78.0;
 /// One with a line of its title alone: its icon, and as much under it as over it.
 const TOAST_LEAST: f32 = 64.0;
 /// The most lines of its text it has, and of its title.
-const TOAST_LINES: usize = 3;
+pub const TOAST_LINES: usize = 3;
 const TOAST_TITLE: usize = 2;
 /// One with all of them.
 const TOAST_FULL: f32 = TOAST_H + (TOAST_LINES + TOAST_TITLE - 2) as f32 * LINE_H;
 /// Where its text begins and ends.
-const TOAST_LEFT: f32 = 62.0;
-const TOAST_RIGHT: f32 = TOAST_W as f32 - 14.0;
+pub const TOAST_LEFT: f32 = 62.0;
+pub const TOAST_RIGHT: f32 = TOAST_W as f32 - 14.0;
 const TOAST_ACTIONS_H: f32 = 36.0;
 const TOAST_GAP: f32 = 8.0;
 const TOAST_MAX: usize = 3;
@@ -2986,7 +2986,7 @@ fn button_widths(wanted: &[f32], room: f32) -> Vec<f32> {
 
 /// The lines of a pop-up: its title, which takes a second only when it needs it, and up to `most` of its text; with none of that the
 /// title has one. A text without a title has the title's place.
-fn toast_words(n: &Notif, most: usize, fonts: &Fonts) -> (Vec<String>, Vec<String>) {
+pub fn toast_words(n: &Notif, most: usize, fonts: &Fonts) -> (Vec<String>, Vec<String>) {
     let lines = |font, size, text: &str, most| crate::fylgja::wrap(font, size, text, TOAST_RIGHT - TOAST_LEFT, most).0;
     if n.summary.is_empty() {
         return (lines(&fonts.bold, 13.0, &n.body, most.max(1)), vec![]);
@@ -5743,7 +5743,7 @@ mod render {
         ];
         let now = now_secs();
         let mut m = quick::tests_model();
-        m.date = "Wednesday, 23 December".into();
+        m.date = "Wed Dec 23".into();
         m.hang = Some(crate::taskbar::Hang { edge: yggdrasil_conf::TaskbarEdge::Bottom, along: 700.0, inset: 0.0 });
         let fy = fylgja::FyState { open: true, pinned: true, section: fylgja::NOTIFS, ..Default::default() };
         for (dark, style, ground) in [(true, "dark", (44, 50, 66, 255)), (false, "light", (206, 214, 226, 255))] {

@@ -321,7 +321,8 @@ impl State {
                 return; // a newer change follows with everything in it
             }
             let r = if crate::fixture::get().is_some() {
-                Err("A made-up system (a fixture): nothing is changed.".to_string())
+                // a made-up system takes it and changes nothing (the pictures of the page have no message in them)
+                Ok(())
             } else {
                 // (another login screen has no such helper)
                 let handed = login_screen_numlock(&before, &now).filter(|args| std::path::Path::new(args[0]).exists());
@@ -381,7 +382,7 @@ impl State {
                 // ends when the page's state goes (its sender with it)
                 while let Ok((id, change)) = rx.recv() {
                     let r = if crate::fixture::get().is_some() {
-                        Err("A made-up system (a fixture): nothing is changed.".to_string())
+                        Ok(())
                     } else {
                         if bus.is_none() {
                             bus = razer::session().ok();
@@ -782,7 +783,7 @@ impl State {
             let mut first = true;
             let mut next_first = || std::mem::replace(&mut first, false);
             if let Some((pct, charging)) = d.battery {
-                let text = if charging { format!("{pct:.0} %, charging") } else { format!("{pct:.0} %") };
+                let text = if charging { format!("{pct:.0}%, charging") } else { format!("{pct:.0}%") };
                 ui::row(ui, pal, next_first(), "Battery", None, |ui| {
                     ui.label(text);
                 });
@@ -991,9 +992,11 @@ impl State {
             ui.add_space(10.0);
             ui::beside(ui, |ui| {
                 ui.label(
-                    RichText::new("To control lights, DPI, and polling rate, install support for your devices from Agora > Devices.")
-                        .size(12.5)
-                        .color(pal.dim),
+                    RichText::new(
+                        "To control lights, DPI, and polling rate, install support for your devices from Agora > Play > Gaming gear.",
+                    )
+                    .size(12.5)
+                    .color(pal.dim),
                 );
                 if ui::quiet(ui, pal, "Open Agora").clicked() {
                     sys::spawn("agora", &[]);
@@ -1027,8 +1030,8 @@ fn pointer_rows(ui: &mut egui::Ui, pal: &Palette, p: &mut Pointer, base: &Pointe
     let now = p.over(base);
     let mut changed = false;
     let mut speed = (now.sensitivity.unwrap_or(0.0) * 100.0) as f32;
-    ui::row(ui, pal, first, "Pointer speed", Some("0 % is the mouse's normal speed"), |ui| {
-        let r = ui::slider_range(ui, pal, &mut speed, -100.0..=100.0, " %");
+    ui::row(ui, pal, first, "Pointer speed", Some("0% is the mouse's normal speed"), |ui| {
+        let r = ui::slider_range(ui, pal, &mut speed, -100.0..=100.0, "%");
         if released(&r) {
             p.sensitivity = Some((speed.round() / 100.0) as f64);
             changed = true;
@@ -1052,8 +1055,8 @@ fn pointer_rows(ui: &mut egui::Ui, pal: &Palette, p: &mut Pointer, base: &Pointe
         },
     );
     let mut scroll = (now.scroll_factor.unwrap_or(1.0) * 100.0) as f32;
-    ui::row(ui, pal, false, "Scroll speed", Some("100 % is the mouse's normal speed"), |ui| {
-        let r = ui::slider_range(ui, pal, &mut scroll, 10.0..=500.0, " %");
+    ui::row(ui, pal, false, "Scroll speed", Some("100% is the mouse's normal speed"), |ui| {
+        let r = ui::slider_range(ui, pal, &mut scroll, 10.0..=500.0, "%");
         if released(&r) {
             p.scroll_factor = Some((scroll.round() / 100.0) as f64);
             changed = true;
@@ -1109,8 +1112,8 @@ fn together_note(devices: &[razer::Device], l: &Light) -> Option<String> {
     let mut lines = vec![];
     let without = names(&|d| !lights::plan::can_show(d, l.effect));
     if !without.is_empty() && l.effect != LightEffect::Off {
-        let (has, shows) = (plural(&without, "has", "have"), plural(&without, "shows", "show"));
-        lines.push(format!("{} {has} no such effect and {shows} the closest one", without.join(", ")));
+        let (doesnt, uses) = (plural(&without, "doesn't", "don't"), plural(&without, "uses", "use"));
+        lines.push(format!("{} {doesnt} support this effect and {uses} the closest one", without.join(", ")));
     }
     let shown = l.shown_colours();
     let one_only = names(&|d| {
@@ -1225,7 +1228,7 @@ fn light_rows(
         if l.effect != LightEffect::Off {
             ui::row(ui, pal, false, "Brightness", None, |ui| {
                 let mut v = l.brightness as f32;
-                ui::slider_range(ui, pal, &mut v, 0.0..=100.0, " %");
+                ui::slider_range(ui, pal, &mut v, 0.0..=100.0, "%");
                 l.brightness = v.round().clamp(0.0, 100.0) as u8;
             });
         }
@@ -1388,19 +1391,44 @@ mod tests {
         );
         assert_eq!(
             note(LightEffect::Reactive, Colours::One).unwrap(),
-            "Razer Mouse (example) has no such effect and shows the closest one"
+            "Razer Mouse (example) doesn't support this effect and uses the closest one"
         );
         // without frames, the mouse shows one colour for a flame
         let mut devices = devices;
         devices[1].matrix = None;
         let note = together_note(&devices, &Light { effect: LightEffect::Stars, colours: Colours::Two, ..Light::of([1, 2, 3]) });
-        assert_eq!(note.unwrap(), "Razer Mouse (example) has no such effect and shows the closest one");
+        assert_eq!(note.unwrap(), "Razer Mouse (example) doesn't support this effect and uses the closest one");
         devices[0].zones[0].two.clear();
         let note = together_note(&devices, &Light { effect: LightEffect::Stars, colours: Colours::Two, ..Light::of([1, 2, 3]) });
         assert_eq!(
             note.unwrap(),
-            "Razer Mouse (example) has no such effect and shows the closest one; Razer Keyboard (example) shows it in one color"
+            "Razer Mouse (example) doesn't support this effect and uses the closest one; Razer Keyboard (example) shows it in one color"
         );
+    }
+
+    /// The documentation's pictures change a light of a made-up system: it is taken without a word, and nothing is changed.
+    #[test]
+    fn a_made_up_system_takes_a_change_without_a_word() {
+        if std::env::var_os("YGGDRASIL_SETTINGS_FIXTURE").is_none() {
+            // (in a process of its own, with an environment of its own)
+            let out = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "peripherals::tests::a_made_up_system_takes_a_change_without_a_word"])
+                .env_clear()
+                .env("YGGDRASIL_SETTINGS_FIXTURE", concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/system.json"))
+                .env("HOME", "/nonexistent")
+                .output()
+                .unwrap();
+            return assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stdout));
+        }
+        assert!(crate::fixture::get().is_some());
+        let (tx, rx) = channel();
+        let (mut s, ctx) = (State { tx, ..State::default() }, egui::Context::default());
+        s.razer_change(&ctx, "any", Change::Dpi(800));
+        s.apply_input(InputConf::default(), &ctx);
+        drop(s);
+        // (until both threads have ended)
+        let said: Vec<String> = rx.iter().filter_map(|m| if let Msg::Note(n, _) = m { Some(n) } else { None }).collect();
+        assert_eq!(said, [""]);
     }
 
     /// Breathing offers one colour, two and random ones: two shows a first and a second colour, each with its picker; random

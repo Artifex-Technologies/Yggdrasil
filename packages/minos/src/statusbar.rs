@@ -408,7 +408,7 @@ impl StatusBar {
             Kind::Folder if d.folders == 0 => Some((listing::human_size(d.file_bytes), None)),
             Kind::Folder => match (self.total, &self.counted) {
                 (Some(t), Some(c)) if c.partial => {
-                    Some((format!("{}+", listing::human_size(t)), Some("A network or cloud drive mounted inside isn't counted")))
+                    Some((format!("{}+", listing::human_size(t)), Some("A network or cloud drive inside isn't counted")))
                 }
                 (Some(t), _) => Some((listing::human_size(t), None)),
                 _ => Some(("calculating…".into(), Some("Adding up the folder sizes"))),

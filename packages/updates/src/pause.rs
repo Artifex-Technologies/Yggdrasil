@@ -1,4 +1,4 @@
-//! "Pause updates": for a week, nothing looks for updates by itself (Settings' Software Update when it opens, Agora at its start
+//! "Pause updates": for a week, nothing looks for updates by itself (Settings' Software update when it opens, Agora at its start
 //! and every half hour while open). Asking by hand still works, and pacman in a terminal is never affected. Kept per user in
 //! `$XDG_STATE_HOME/yggdrasil/updates-paused-until` (state_folder; seconds since 1970); a time in the past means not paused.
 

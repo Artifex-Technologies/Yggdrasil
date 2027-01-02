@@ -62,7 +62,6 @@ pub struct StatsSnap {
     pub cpu_name: String,
     pub cpu_percent: u32,
     pub cpu_ghz: f32,
-    pub procs: u32,
     pub gpu: Option<Gpu>,
     pub mem_used_mb: u64,
     pub mem_total_mb: u64,
@@ -316,9 +315,8 @@ pub fn spawn_poller(active: Arc<AtomicBool>, wanted: Arc<AtomicBool>, shared: Ar
         // NVIDIA's card has answered with a reading at least once: then a bad reading ("[N/A]" while it wakes) is only that
         // reading, never the end of asking it
         let mut nvidia_seen = false;
-        // a debug build's made-up apps and number of processes (YGGDRASIL_PANEL_FIXTURE's "top_apps" and "procs"), in place of
-        // the processes it finds
-        let (fixture_apps, fixture_procs) = crate::quick::fixture_stats();
+        // a debug build's made-up apps (YGGDRASIL_PANEL_FIXTURE's "top_apps"), in place of the processes it finds
+        let fixture_apps = crate::quick::fixture_top_apps();
         while active.load(Ordering::Relaxed) {
             if !wanted.load(Ordering::Relaxed) {
                 std::thread::sleep(Duration::from_millis(300));
@@ -340,7 +338,6 @@ pub fn spawn_poller(active: Arc<AtomicBool>, wanted: Arc<AtomicBool>, shared: Ar
             // processes, and the apps using the most
             let mut now: HashMap<u32, u64> = HashMap::new();
             let mut by_app: HashMap<String, (u64, u64)> = HashMap::new();
-            let mut count = 0u32;
             if let Ok(rd) = std::fs::read_dir("/proc") {
                 for e in rd.flatten() {
                     let Some(pid) = e.file_name().to_str().and_then(|n| n.parse::<u32>().ok()) else { continue };
@@ -348,7 +345,6 @@ pub fn spawn_poller(active: Arc<AtomicBool>, wanted: Arc<AtomicBool>, shared: Ar
                     else {
                         continue;
                     };
-                    count += 1;
                     let delta = prev_procs.get(&pid).map(|p| ticks.saturating_sub(*p)).unwrap_or(0);
                     now.insert(pid, ticks);
                     let ent = by_app.entry(name).or_insert((0, 0));
@@ -357,7 +353,6 @@ pub fn spawn_poller(active: Arc<AtomicBool>, wanted: Arc<AtomicBool>, shared: Ar
                 }
             }
             prev_procs = now;
-            snap.procs = fixture_procs.unwrap_or(count);
             let apps: Vec<TopApp> = by_app
                 .into_iter()
                 .map(|(comm, (d, mb))| TopApp {
@@ -529,7 +524,7 @@ fn chip_texts(st: &StatsSnap) -> [Vec<String>; 3] {
         }
         None => vec![],
     };
-    [vec![format!("{:.1} GHz", st.cpu_ghz), format!("{} proc", st.procs)], gpu, vec![format!("{} free", fmt_mb(st.mem_free_mb))]]
+    [vec![format!("{:.1} GHz", st.cpu_ghz)], gpu, vec![format!("{} free", fmt_mb(st.mem_free_mb))]]
 }
 
 /// The chips laid side by side, starting a new row when the next would not fit.
@@ -875,20 +870,21 @@ pub fn paint(
         );
     }
 
-    // the speed test
-    let sy = y0 + 118.0;
-    paint::fill_rounded(pix, rx * s, sy * s, rw * s, (th + 50.0 - 118.0) * s, 14.0 * s, tile());
+    // the speed test, down to the end of the tiles; its button has as much room under it as beside it
+    let (sy, sh) = (y0 + 118.0, th + 50.0 - 118.0);
+    paint::fill_rounded(pix, rx * s, sy * s, rw * s, sh * s, 14.0 * s, tile());
+    let b = (rx + 12.0, sy + sh - 12.0 - 26.0, rw - 24.0, 26.0);
     let speed = d.speed.lock().map(|g| g.clone()).unwrap_or_default();
     let head = speed_head(&speed, now);
-    paint::draw_text(pix, &fonts.regular, 9.5 * s, (rx + 12.0) * s, (sy + 12.0) * s, dim(), &head);
+    paint::draw_text(pix, &fonts.regular, 9.5 * s, (rx + 12.0) * s, (sy + 13.0) * s, dim(), &head);
     match &speed {
         Speed::Done { down_mbps, up_mbps, .. } => {
-            paint::draw_text(pix, &fonts.bold, 17.0 * s, (rx + 12.0) * s, (sy + 34.0) * s, WHITE, &format!("{down_mbps:.0}"));
+            paint::draw_text(pix, &fonts.bold, 17.0 * s, (rx + 12.0) * s, (sy + 30.0) * s, WHITE, &format!("{down_mbps:.0}"));
             let w1 = paint::text_width(&fonts.bold, 17.0 * s, &format!("{down_mbps:.0}")) / s;
-            paint::draw_text(pix, &fonts.regular, 9.0 * s, (rx + 14.0 + w1) * s, (sy + 34.0) * s, dim(), "Mbps down");
-            paint::draw_text(pix, &fonts.bold, 17.0 * s, (rx + 90.0) * s, (sy + 34.0) * s, WHITE, &format!("{up_mbps:.0}"));
+            paint::draw_text(pix, &fonts.regular, 9.0 * s, (rx + 14.0 + w1) * s, (sy + 30.0) * s, dim(), "Mbps down");
+            paint::draw_text(pix, &fonts.bold, 17.0 * s, (rx + 90.0) * s, (sy + 30.0) * s, WHITE, &format!("{up_mbps:.0}"));
             let w2 = paint::text_width(&fonts.bold, 17.0 * s, &format!("{up_mbps:.0}")) / s;
-            paint::draw_text(pix, &fonts.regular, 9.0 * s, (rx + 92.0 + w2) * s, (sy + 34.0) * s, dim(), "Mbps up");
+            paint::draw_text(pix, &fonts.regular, 9.0 * s, (rx + 92.0 + w2) * s, (sy + 30.0) * s, dim(), "Mbps up");
         }
         Speed::Failed(why) => {
             paint::draw_text(
@@ -896,19 +892,18 @@ pub fn paint(
                 &fonts.regular,
                 9.5 * s,
                 (rx + 12.0) * s,
-                (sy + 33.0) * s,
+                (sy + 30.0) * s,
                 tones::status().red_text,
                 &fit(&fonts.regular, 9.5 * s, why, (rw - 24.0) * s),
             );
         }
         Speed::Running(_) => {
-            paint::draw_text(pix, &fonts.regular, 11.0 * s, (rx + 12.0) * s, (sy + 33.0) * s, WHITE, "Measuring…");
+            paint::draw_text(pix, &fonts.regular, 11.0 * s, (rx + 12.0) * s, (sy + 30.0) * s, WHITE, "Measuring…");
         }
         Speed::Idle => {
-            paint::draw_text(pix, &fonts.regular, 10.5 * s, (rx + 12.0) * s, (sy + 33.0) * s, dim(), "Not measured yet");
+            paint::draw_text(pix, &fonts.regular, 10.5 * s, (rx + 12.0) * s, (sy + 30.0) * s, dim(), "Not measured yet");
         }
     }
-    let b = (rx + 12.0, sy + 50.0, rw - 24.0, 28.0);
     let running = matches!(speed, Speed::Running(_));
     paint::fill_rounded(
         pix,
@@ -1029,6 +1024,27 @@ mod tests {
     }
 
     use super::*;
+
+    /// The speed test's button has as much room under it as beside it, with one row of chips and with two (YGG-856). The row it ends
+    /// with is over Task Manager's button.
+    #[test]
+    fn the_speed_tests_button_is_clear_of_its_card() {
+        let Some(fonts) = Fonts::load() else { return };
+        let mut m = crate::quick::tests_model();
+        (m.fylgja.stats.ready, m.fylgja.task_manager) = (true, true);
+        let gpu = |vram| Gpu { name: "Graphics".into(), percent: 5, clock_mhz: 1500, vram_used_mb: vram, vram_total_mb: vram };
+        for (vram, rows) in [(8192, 1), (1024 * 1000, 2)] {
+            m.fylgja.stats.gpu = Some(gpu(vram));
+            assert_eq!(chip_row_count(&m.fylgja.stats), rows);
+            let (card, mut hits) = ((0.0, 0.0, 486.0, card_h(&m)), vec![]);
+            let mut pix = Pixmap::new(486, 300).unwrap();
+            paint(&mut pix, 1.0, &m, card, false, (-9.0, -9.0), Instant::now(), &fonts, &mut Icons::new(), &mut hits);
+            let at = |act: fn(&FAct) -> bool| hits.iter().find(|h| act(&h.act)).unwrap().rect;
+            let (speed, tasks) = (at(|a| matches!(a, FAct::SpeedTest)), at(|a| matches!(a, FAct::TaskManager)));
+            let (beside, under) = (card.2 - 10.0 - (speed.0 + speed.2), tasks.1 - 6.0 - (speed.1 + speed.3));
+            assert!((beside - under).abs() < 0.01 && under >= 10.0, "{rows}: {beside} beside it, {under} under it");
+        }
+    }
 
     #[test]
     fn names_and_numbers() {

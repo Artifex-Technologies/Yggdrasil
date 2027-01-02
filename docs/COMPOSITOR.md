@@ -68,7 +68,7 @@ into each frame instead of on a cursor plane. A laptop's or handheld's panel mou
 'panel orientation' unless monitors.lua gives it a turn (Settings writes `transform = 0` once no turn was chosen there, so
 that choice lasts); where the session runs the tablet watcher (a machine with an accelerometer or a tablet-mode switch), the
 watcher's turn, counted from a panel that sits upright, replaces it a moment later. When the compositor
-ends, the Night Light tint is taken off the CRTCs before the GPUs are let go, so the next session is not tinted; the same
+ends, the Night light tint is taken off the CRTCs before the GPUs are let go, so the next session is not tinted; the same
 before Ctrl+Alt+Fn shows another terminal, and the tint goes back on when the compositor's terminal shows again. The GPU
 priority, the cursor plane switch, the panel orientation and the tint at the end are ideas from reading Valve's gamescope (no
 code taken). Unit tests cover the rules, the mode choice with two real monitors' mode lists; none of
@@ -926,12 +926,12 @@ two, back to colour, what was lost moved into channels the person tells apart), 
 holds the matrices to the old shaders' steps on sample colours.
 
 A filter mixes colours (grey is all three; the colour-blind ones move red into green and blue), which the CRTC's gamma table,
-where Night Light's tint went, cannot do: it scales each colour by itself. So I decided on this, in this order:
+where Night light's tint went, cannot do: it scales each colour by itself. So I decided on this, in this order:
 - **The GPU's own colour matrix** (the CRTC's KMS `CTM` property) wherever the screen's CRTC has one and the screen is drawn with
   OpenGL ES. It costs nothing to draw and keeps direct scanout, because the display hardware applies it as it scans the picture
-  out. Night Light moves into it too, one matrix: the filter first and then the tint (a warm grey at night, not the grey of a
+  out. Night light moves into it too, one matrix: the filter first and then the tint (a warm grey at night, not the grey of a
   warm picture), and the gamma table stays straight. I chose one matrix over the filter in the CTM and the tint in the gamma table
-  because the kernel's legacy gamma call, which Night Light uses, clears the CTM on atomic drivers: the two would have to be
+  because the kernel's legacy gamma call, which Night light uses, clears the CTM on atomic drivers: the two would have to be
   set in a fixed order every time either changed. One matrix is one call, it is exact for any tint (the gamma table holds only
   the scale of each colour), and a session ending clears it as it clears the gamma table. The numbers go to the kernel as
   S31.32 sign-magnitude fixed point (not two's complement), unit-tested. A CTM the driver refuses (a number out of its range)
@@ -939,14 +939,14 @@ where Night Light's tint went, cannot do: it scales each colour by itself. So I 
   set-up says which way it goes. `YGGDRASIL_COMPOSITOR_CTM=0` leaves the CTM alone, to compare the two ways with a restart.
 - **A shader pass** where the CRTC has none (and nested, and headless with OpenGL ES): the screen is drawn into a picture of
   its own on the GPU (the size of the screen: 8 MB at 1920x1080 while a filter is on, freed when it goes off), and that picture
-  through the filter's shader onto the screen; only what changed is drawn, both times. Night Light stays in the gamma table,
+  through the filter's shader onto the screen; only what changed is drawn, both times. Night light stays in the gamma table,
   which scales what the shader made: the same matrix as above. **While a filter is on and the screen has no CTM, no window goes
   to that screen directly (direct scanout ends)**: a full screen game is copied through the pass every frame, and the log's
   reason says the filter. The pointer is not filtered this way (it stays on its own plane, or is drawn over the picture).
 - **Nothing in software drawing** (pixman: Safe Mode, a machine without OpenGL ES), Settings says so under the filters. Safe
   Mode is for getting a broken desktop back, so it does not use the CTM either.
 
-Screen copies (grim, the portal, Sunshine) are drawn again from the windows, so they carry neither the filter nor Night Light.
+Screen copies (grim, the portal, Sunshine) are drawn again from the windows, so they carry neither the filter nor Night light.
 
 Proof: unit tests (the matrices, the CTM's encoding, where the tint and the filter go, and the shader pass on Mesa's software
 OpenGL ES: four colours through each filter read back as the matrix makes them, only what changed drawn again, the picture

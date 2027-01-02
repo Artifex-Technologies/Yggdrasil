@@ -108,7 +108,7 @@ pub fn parse_old(text: &str) -> Option<Settings> {
 pub fn build(s: &Settings) -> String {
     let onoff = |b: bool| if b { "on" } else { "off" };
     format!(
-        "# Night Light, written by Yggdrasil (the notch's Controls, or Settings > Displays). Change it there.\n\
+        "# Night light, written by Yggdrasil (the notch's Controls, or Settings > Displays). Change it there.\n\
          temperature = {}\nschedule = {}\non = {}\noff = {}\nfade = {}\nminutes = {}\nlight = {}\n",
         s.temp,
         onoff(s.schedule),

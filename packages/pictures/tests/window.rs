@@ -402,13 +402,13 @@ fn a_turned_picture_is_read_as_it_is_shown() {
     // it stands 612 points high and 306 wide in the middle; the word is at 0.4 to 0.5 across and 0.2 to 0.4 down
     let (x, y) = (500.0 - 153.0 + 0.45 * 306.0, 44.0 + 0.3 * 612.0);
     w.pull(pos2(x, y), pos2(x, y));
-    assert!(w.said("1 of 1 words"), "{:?}", w.words());
+    assert!(w.said("1 of 1 word"), "{:?}", w.words());
     // turned back, the word is where it was in the picture: at the left, half way down
     w.press(Key::R, Modifiers::SHIFT);
     w.pull(pos2(900.0, 350.0), pos2(900.0, 350.0));
     assert!(w.said("1 word"));
     w.pull(pos2(300.0, 100.0 + 0.55 * 500.0), pos2(300.0, 100.0 + 0.55 * 500.0));
-    assert!(w.said("1 of 1 words"), "{:?}", w.words());
+    assert!(w.said("1 of 1 word"), "{:?}", w.words());
 }
 
 #[test]

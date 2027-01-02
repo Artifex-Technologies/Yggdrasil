@@ -322,19 +322,14 @@ impl App {
                 self.vpn_form.kind = 0;
             }
         });
-        ui::footnote(
-            ui,
-            pal,
-            "NetworkManager manages these connections. If a VPN needs a password, you're asked when it connects, and NetworkManager saves \
-             it.",
-        );
+        ui::footnote(ui, pal, "If a VPN needs a password, you'll be asked for it the first time you connect.");
         let mut ts_toggle: Option<bool> = None;
         if let Some(t) = &st.tailscale {
             ui::group(ui, pal, Some("Tailscale"), |ui| {
                 let status = match t.state.as_str() {
                     "Running" if t.tailnet.is_empty() => "Connected".to_string(),
                     "Running" => format!("Connected to {}", t.tailnet),
-                    "NeedsLogin" => "Not signed in. Run `tailscale login` first".into(),
+                    "NeedsLogin" => "Not signed in. Run tailscale login in a terminal first".into(),
                     "Starting" => "Connecting…".into(),
                     "" => "The Tailscale service isn't running".into(),
                     _ => "Not connected".into(),
@@ -348,7 +343,7 @@ impl App {
                     });
                 });
             });
-            ui::footnote(ui, pal, "This switch runs `tailscale up` and `tailscale down`. No other Tailscale settings are changed.");
+            ui::footnote(ui, pal, "Connects or disconnects Tailscale. Its other settings stay as they are.");
         }
         if let Some((uuid, on)) = toggle {
             self.change(ctx, move || sys::act("nmcli", &["connection", if on { "up" } else { "down" }, "uuid", &uuid]));

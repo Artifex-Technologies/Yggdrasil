@@ -25,13 +25,13 @@ and the gallery are the items of a list "Files", each named after the file (Chin
 size the description, selected or not; the tabs, the address bar's folders, the toolbar and the sidebar are named buttons.
 The title bar's drag strip and Minos's empty list area take no keyboard focus, so they are no Tab stop and nothing
 unnamed to a reader. Nothing of this is built while no screen reader listens (egui builds no tree then; yggdrasil-ui's
-`without_a_reader_nothing_is_built`). Proof: `tests/a11y/settings_a11y.sh` (CI) reads Settings' General, Wi-Fi & Network,
+`without_a_reader_nothing_is_built`). Proof: `tests/a11y/settings_a11y.sh` (CI) reads Settings' General, Wi-Fi & network,
 About and Accessibility pages and Minos's gallery over AT-SPI and finds no control without a name on them; a page's row is a
 button by its title that a reader's click opens; High contrast is a toggle button "High contrast" that a reader's click turns
 pressed; Minos's files are list items by name, kind and size, and a reader's click selects one. Not heard with Orca on a real
 session yet.
 
-**Settings' drawn pages** (YGG-239): each point of a fan curve is a slider of its own ("Point 2 of 5", "50 % at 60 °C") that Tab
+**Settings' drawn pages** (YGG-239): each point of a fan curve is a slider of its own ("Point 2 of 5", "50% at 60 °C") that Tab
 reaches; the arrow keys move it a degree or a percent, five with Shift, never past its neighbours. In the display arrangement
 each display says where it stands ("left of Display 1"), and Shift with an arrow key puts it at that end of the others. The
 edges between the columns of Minos's details list have names as well ("Right edge of Size"); only the mouse moves them.
@@ -86,7 +86,7 @@ sidebar's pages are toggle buttons by name and the search field has its name. Pr
 `tests/a11y/settings_a11y.sh` (CI, the `compositor-headless` job) runs Settings on the headless compositor with an
 accessibility bus of its own, switched on before Settings starts as when Orca already runs; the registry lists it with its
 window "Settings", the search field, the sidebar's pages, the General page's title and rows and the Close button, and a reader's
-click on Wi-Fi & Network opens that page. An idle egui app stays idle: Calculator idle on the headless compositor with an
+click on Wi-Fi & network opens that page. An idle egui app stays idle: Calculator idle on the headless compositor with an
 accessibility bus, voluntary context switches of all its threads over a minute: 0 with no screen reader, 4 with one switched on
 (at-spi2-registryd pings every application it lists every 30 seconds). Not heard with Orca on a real session yet.
 
@@ -95,7 +95,7 @@ greyscale, and red-green (protanopia), green-red (deuteranopia) and blue-yellow 
 each one colour matrix (`packages/compositor/src/filter.rs`). Settings
 writes panel.conf's `color_filter`; the compositor reads it as the file is written, so a choice is in force at once and again
 at the next sign-in, on every screen and on one plugged in later. Where a screen's graphics card has a colour matrix of its own
-(the CTM), the filter goes there with Night Light's tint as one matrix and costs nothing to draw; elsewhere the compositor
+(the CTM), the filter goes there with Night light's tint as one matrix and costs nothing to draw; elsewhere the compositor
 draws the screen through a shader. With software drawing (Safe Mode) there is no filter, and the page says so. Proof: the
 matrices checked against Daltonize's steps, and a filtered pixel read on two screens headless (`tests/outputs.rs`,
 `a_colour_filter_draws_every_screen_through_its_matrix_at_once`); not seen on a real screen yet.

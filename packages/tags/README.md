@@ -16,7 +16,7 @@ and in other programs that read the freedesktop attribute. A library; it has no 
 
 ## Names and colours
 
-Seven colours, each a tag under its own name at first: Red, Orange, Yellow, Green, Blue, Purple, Grey (`Colour`, with the
+Seven colours, each a tag under its own name at first: Red, Orange, Yellow, Green, Blue, Purple, Gray (`Colour`, with the
 red, green and blue of its dot, chosen to read on dark and light backgrounds). A colour's tag can be renamed; any number of
 own tags can be added, with a colour or without; a name set on a file that is not known yet becomes an own tag without a
 colour. Names are compared with letters in either case (`red` and `Red` are one tag, kept in the known spelling); a name is at

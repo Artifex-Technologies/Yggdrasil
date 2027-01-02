@@ -132,7 +132,7 @@ impl Cause {
                 let then = if keeps_drafts {
                     "rclone is set to leave it there (replace_existing_draft = false)."
                 } else {
-                    "If that doesn't help, unmount the drive and mount it again so rclone replaces the incomplete upload."
+                    "If that doesn't help, disconnect the drive and connect it again so rclone replaces the incomplete upload."
                 };
                 format!(
                     "An incomplete upload of this file is in the way in {drive}. It's from an earlier try, or another computer is \
@@ -142,7 +142,7 @@ impl Cause {
             Cause::Full => format!("There's no space left in {drive}."),
             Cause::DiskFull => "There's no space left on your computer's disk.".into(),
             Cause::TooBig => format!("The file is too big for {drive}."),
-            Cause::SignedOut => format!("{drive} no longer accepts your sign-in. Sign in again in Settings > Cloud Storage."),
+            Cause::SignedOut => format!("{drive} no longer accepts your sign-in. Sign in again in Settings > Cloud storage."),
             Cause::NoConnection => format!("There's no connection to {drive}."),
             Cause::NoAnswer => format!("{drive} didn't respond in time, or the connection was lost."),
             Cause::Busy => format!("{drive} can't accept files right now."),
@@ -423,7 +423,7 @@ pub fn keep_here(drive: &CloudDrive, upload: &Upload) -> Result<PathBuf, String>
     let kept = match &upload.at {
         At::File(file) => drive.keep_aside(file),
         At::Cache => drive.keep_cached(&upload.name),
-        At::Queue(_) => return Err("Nothing was changed: the drive is on.".into()),
+        At::Queue(_) => return Err("Nothing was changed: the drive is connected.".into()),
     };
     kept.map_err(|e| match e.kind() {
         std::io::ErrorKind::NotFound => "Nothing was changed: the file is no longer waiting.".into(),
@@ -479,8 +479,8 @@ mod tests {
             assert!(!text.to_lowercase().contains("timeout") && text.ends_with('.'), "{text}");
         }
         let of_draft = |keeps| Cause::Draft.text("Proton Drive", keeps);
-        assert!(of_draft(false).contains("incomplete upload") && of_draft(false).contains("mount it again"), "{}", of_draft(false));
-        assert!(of_draft(true).contains("set to leave it there") && !of_draft(true).contains("mount it again"), "{}", of_draft(true));
+        assert!(of_draft(false).contains("incomplete upload") && of_draft(false).contains("connect it again"), "{}", of_draft(false));
+        assert!(of_draft(true).contains("set to leave it there") && !of_draft(true).contains("connect it again"), "{}", of_draft(true));
     }
 
     #[test]

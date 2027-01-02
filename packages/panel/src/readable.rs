@@ -118,7 +118,7 @@ fn model(dark: bool) -> Model {
     *m.apps = ["one", "two", "three"].map(app).to_vec();
     m.pinned = vec!["one".into(), "two".into()];
     m.addons = vec![addon()];
-    (m.clock, m.clock_secs, m.date, m.user) = ("16:41".into(), "16:41:23".into(), "Wed 2 Dec".into(), "Example User".into());
+    (m.clock, m.clock_secs, m.date, m.user) = ("16:41".into(), "16:41:23".into(), "Wed Dec 2".into(), "Example User".into());
     (m.notch_open, m.notch_w) = (true, 440.0);
     let f = &mut m.fylgja;
     f.snap = fylgja::Snapshot {
@@ -143,7 +143,6 @@ fn model(dark: bool) -> Model {
         cpu_name: "Processor".into(),
         cpu_percent: 40,
         cpu_ghz: 3.5,
-        procs: 300,
         gpu: Some(stats::Gpu { name: "Graphics".into(), percent: 50, clock_mhz: 1500, vram_used_mb: 2000, vram_total_mb: 8000 }),
         mem_used_mb: 4000,
         mem_total_mb: 16000,

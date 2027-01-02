@@ -4,9 +4,9 @@
   {
    "appid": "47780",
    "name": "Dead Space 2",
-   "title": "Full screen at your screen's size, ultrawide included",
-   "about": "The game's own menu never lists 21:9 sizes and falls back to a 4:3 one (or 16:9 zoomed in). This writes your screen's size into its settings file (true 21:9, not stretched). Do not change the resolution in the game's menu afterwards: it would go back.",
-   "tip": "Its own V-Sync locks it to 30 fps, and uncapped its physics break: with frame generation at 3x (180 Hz) the game runs at a steady 60 and the screen at 180.",
+   "title": "Fills your screen, including ultrawide ones",
+   "about": "The game's menu doesn't offer ultrawide sizes, so this sets your screen's size for you. Don't change the resolution in the game's menu afterwards, or the fix is lost.",
+   "tip": "The game's own V-Sync limits it to 30 fps, and above 60 fps its physics break. With frame generation at 3x on a 180 Hz screen, the game runs at a steady 60 fps and the screen shows 180.",
    "files": [
     {
      "path": "{localappdata}/EA Games/Dead Space 2/settings.txt",
@@ -65,9 +65,9 @@
   {
    "appid": "377160",
    "name": "Fallout 4",
-   "title": "Your screen's size, 60 frames a second, its settings files, and starting without Bethesda's launcher",
-   "about": "Without its launcher's settings files the game starts at 1280x720: this makes them from the game's own templates at your screen's size. Its launcher also keeps the keyboard once the game is up (the mouse works, the keys do not): Copy launch option and put it in Steam's launch options for the game (Properties > Launch options) to start the game directly. At 21:9 the world is wider; the title screen, HUD and menus stay 16:9-shaped, which needs an interface mod.",
-   "tip": "Its physics are tied to the frame rate and break above 60 fps. With its own vsync the game runs at a whole fraction of the screen's rate (48 on a 144 Hz screen), so this turns that vsync off and the launch option below caps the game at 60: copy it into Steam again if you had the older one. With frame generation at 2x or 3x the screen gets 120 or 180.",
+   "title": "Your screen's size, 60 fps, and starting without the launcher",
+   "about": "Without the launcher's settings files, the game starts at 1280x720. This creates them for your screen's size. The launcher can also keep the keyboard from working in the game. To start the game without it, copy the launch option and paste it in Steam under Properties > Launch options. On an ultrawide screen you see more of the world, but the title screen and menus stay 16:9 unless you install an interface mod.",
+   "tip": "The game's physics break above 60 fps. This turns off its own V-Sync, and the launch option limits it to 60 fps. If you copied an older launch option, copy it again. With frame generation at 2x or 3x, the screen shows 120 or 180.",
    "files": [
     {
      "path": "{documents}/My Games/Fallout4/Fallout4Prefs.ini",
@@ -100,8 +100,8 @@
   {
    "appid": "246620",
    "name": "Plague Inc: Evolved",
-   "title": "Full screen at your screen's size from the first start",
-   "about": "The Linux version starts in a window of 1024x768 the first time. This writes your screen's size and full screen into its settings file. The game writes that file when it ends, so apply this while it is closed.",
+   "title": "Full screen from the first start",
+   "about": "The Linux version starts in a small window the first time. This sets it to full screen at your screen's size. Close the game before you apply this.",
    "files": [
     {
      "path": "{config}/unity3d/Ndemic Creations/Plague Inc Evolved/prefs",

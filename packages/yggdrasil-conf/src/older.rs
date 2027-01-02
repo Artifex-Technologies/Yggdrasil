@@ -52,21 +52,17 @@ impl Older {
         Some(Older { taken: started.split_whitespace().find_map(value), home_stays, normal_next: normal_next(file) })
     }
 
-    /// What that means, in a few sentences. What can be lost for good comes first.
+    /// What that means, short enough for the three lines a notification has (the panel's older.rs measures it). Losing one's own files
+    /// comes before everything else.
     pub fn says(&self) -> String {
-        let of = match self.taken {
-            Some(t) => format!("This is your system as it was on {}.", date(t)),
-            None => "This is an earlier version of your system.".into(),
-        };
-        let lost = if self.home_stays {
-            format!(
-                "{of} Apps you install and system settings you change here will be lost when you restart. Your personal files are kept."
-            )
-        } else {
-            format!("Files you save here will be lost when you restart, and so will apps you install and system settings you change. {of}")
-        };
-        let next = if self.normal_next { " The next restart takes you back to your normal system." } else { "" };
-        lost + next
+        let day = self.taken.map(date);
+        if !self.home_stays {
+            let of = day.map(|day| format!(" The restore point is from {day}.")).unwrap_or_default();
+            return format!("Everything you save or change here is lost when you restart, even your files.{of}");
+        }
+        let of = day.map(|day| format!("It's from {day}. ")).unwrap_or_default();
+        let to = if self.normal_next { " into your normal system" } else { "" };
+        format!("{of}Your files are kept, but changes to apps and system settings are lost when you restart{to}.")
     }
 }
 
@@ -147,38 +143,17 @@ pub fn date_of_local(time: &str) -> Option<String> {
     Some(date(local as i64))
 }
 
-/// The day of a time on this computer's clock, as this person's language and region write it.
+/// The day of a time on this computer's clock: "Dec 28, 2026" or "28 Dec 2026", as the region writes it (dates.rs).
 pub fn date(seconds: i64) -> String {
-    let set = |name: &str| std::env::var(name).ok().filter(|v| !v.is_empty());
-    let name = ["LC_ALL", "LC_TIME", "LANG"].into_iter().find_map(set).unwrap_or_default();
-    date_in(seconds, &name)
-}
-
-fn date_in(seconds: i64, locale: &str) -> String {
-    // (the language of programs has a date with two digits for the year)
-    let plain = ["", "C", "POSIX"].contains(&locale.split('.').next().unwrap_or_default()) || locale.contains('\0');
-    let name = std::ffi::CString::new(if plain { "C" } else { locale }).unwrap_or_default();
-    let mut text = [0u8; 128];
-    // SAFETY: localtime_r fills `tm`, strftime_l writes no more than it is given room for, and the locale is freed once, when it was made
+    let how = std::ffi::CString::new(crate::dates::day_year()).unwrap_or_default();
+    let mut text = [0u8; 32];
+    // SAFETY: localtime_r fills `tm`, and strftime writes no more than it is given room for
     let n = unsafe {
-        let mut tm: libc::tm = std::mem::zeroed();
-        let time = seconds as libc::time_t;
+        let (mut tm, time): (libc::tm, _) = (std::mem::zeroed(), seconds as libc::time_t);
         if libc::localtime_r(&time, &mut tm).is_null() {
             return String::new();
         }
-        let (mut of, mut how) = (libc::newlocale(libc::LC_TIME_MASK, name.as_ptr(), std::ptr::null_mut()), c"%x");
-        if of.is_null() || plain {
-            how = c"%Y-%m-%d";
-        }
-        if of.is_null() {
-            of = libc::newlocale(libc::LC_TIME_MASK, c"C".as_ptr(), std::ptr::null_mut());
-        }
-        if of.is_null() {
-            return String::new();
-        }
-        let n = libc::strftime_l(text.as_mut_ptr().cast(), text.len(), how.as_ptr(), &tm, of);
-        libc::freelocale(of);
-        n
+        libc::strftime(text.as_mut_ptr().cast(), text.len(), how.as_ptr(), &tm)
     };
     String::from_utf8_lossy(&text[..n]).into_owned()
 }
@@ -288,35 +263,29 @@ mod tests {
     }
 
     #[test]
-    fn what_can_be_lost_for_good_is_said_first() {
+    fn it_says_what_stays_and_what_is_lost() {
         let mut is = Older { taken: None, home_stays: true, normal_next: true };
         assert_eq!(
             is.says(),
-            "This is an earlier version of your system. Apps you install and system settings you change here will be lost when you \
-             restart. Your personal files are kept. The next restart takes you back to your normal system."
+            "Your files are kept, but changes to apps and system settings are lost when you restart into your normal system."
         );
-        (is.home_stays, is.normal_next) = (false, false);
-        assert_eq!(
-            is.says(),
-            "Files you save here will be lost when you restart, and so will apps you install and system settings you change. This is \
-             an earlier version of your system."
-        );
+        is.home_stays = false;
+        assert_eq!(is.says(), "Everything you save or change here is lost when you restart, even your files.");
         is.taken = Some(1_798_484_709);
-        assert!(is.says().ends_with(&format!("This is your system as it was on {}.", date(1_798_484_709))));
+        let day = date(1_798_484_709);
+        assert!(is.says().ends_with(&format!("even your files. The restore point is from {day}.")), "what can be lost for good is first");
+        (is.home_stays, is.normal_next) = (true, false);
+        let kept = "Your files are kept, but changes to apps and system settings are lost when you restart.";
+        assert_eq!(is.says(), format!("It's from {day}. {kept}"), "where the next start goes isn't known");
     }
 
+    /// The same words as every other date in the apps.
     #[test]
-    fn a_date_reads_as_the_person_writes_it() {
+    fn a_date_has_the_month_in_letters() {
         // noon, so that it is the same day in most places
-        let noon = seconds("2026-12-28T12:00:00Z").unwrap();
-        for plain in ["", "C", "C.UTF-8", "POSIX", "no_SUCH.UTF-8", "a\0b"] {
-            assert_eq!(date_in(noon, plain), "2026-12-28", "{plain}");
-        }
-        assert_eq!(date_of_local("2026-12-28 23:59:59"), Some(date(noon)));
+        let day = date(seconds("2026-12-28T12:00:00Z").unwrap());
+        assert_eq!(day, if crate::dates::month_first() { "Dec 28, 2026" } else { "28 Dec 2026" });
+        assert_eq!(date_of_local("2026-12-28 23:59:59"), Some(day));
         assert_eq!((date_of_local(""), date_of_local("yesterday 10:00:00")), (None, None));
-        // (only where the system has that language)
-        let german = date_in(noon, "de_DE.UTF-8");
-        assert!(["28.12.2026", "2026-12-28"].contains(&german.as_str()), "{german}");
-        assert!(["12/28/2026", "2026-12-28"].contains(&date_in(noon, "en_US.UTF-8").as_str()));
     }
 }

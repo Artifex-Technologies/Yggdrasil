@@ -11,7 +11,7 @@
 //!                                              limit (set-limit and restore through pkexec / at boot)
 //!   gpuunlock   /usr/lib/yggdrasil/gpuunlock   Settings > Power > Graphics card unlock, as root through pkexec and its two
 //!                                              services; `grub-entry` for /etc/grub.d/41_gpu_unlock
-//!   autozone    /usr/lib/yggdrasil/autozone    Settings > Date & Time: set the time zone from where the computer is, by its IP
+//!   autozone    /usr/lib/yggdrasil/autozone    Settings > Date & time: set the time zone from where the computer is, by its IP
 //!                                              address (no Python script before it)
 //!   start-picture  /usr/lib/yggdrasil/start-picture  Settings > Appearance: a picture of one's own on the start button
 //!

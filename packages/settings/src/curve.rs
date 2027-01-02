@@ -38,7 +38,7 @@ fn keys(ui: &egui::Ui, chart: &egui::Response, at: egui::Pos2, i: usize, curve: 
     let p = p.max(min);
     resp.widget_info(|| egui::WidgetInfo::slider(ui.is_enabled(), p as f64, format!("Point {} of {}", i + 1, curve.len())));
     ui.ctx().accesskit_node_builder(resp.id, |node| {
-        node.set_value(format!("{p} % at {t} °C"));
+        node.set_value(format!("{p}% at {t} °C"));
         node.set_min_numeric_value(min as f64);
         node.set_max_numeric_value(100.0);
         node.add_action(Increment);
@@ -73,7 +73,7 @@ pub fn editor(ui: &mut egui::Ui, pal: &Palette, curve: &mut [[i64; 2]], drag: &m
     let (rect, resp) = ui.allocate_exact_size(vec2(w, 190.0), Sense::CLICK | Sense::DRAG);
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::GraphicsObject, true, "Fan curve"));
     let small = egui::FontId::proportional(11.0);
-    let label = ui.painter().layout_no_wrap("100 %".into(), small.clone(), pal.dim).size();
+    let label = ui.painter().layout_no_wrap("100%".into(), small.clone(), pal.dim).size();
     let plot = Rect::from_min_max(
         pos2(rect.left() + (label.x + 8.0).max(40.0), rect.top() + 8.0),
         pos2(rect.right() - 10.0, rect.bottom() - (label.y + 6.0).max(22.0)),
@@ -81,10 +81,10 @@ pub fn editor(ui: &mut egui::Ui, pal: &Palette, curve: &mut [[i64; 2]], drag: &m
     let x = |t: f32| plot.left() + (t - T_LO) / (T_HI - T_LO) * plot.width();
     let y = |p: f32| plot.bottom() - p / 100.0 * plot.height();
     let painter = ui.painter_at(rect);
-    // the grid: quiet lines every 25 % and every 20 C, labelled outside the plot
+    // the grid: quiet lines every 25% and every 20 C, labelled outside the plot
     for p in [0.0, 25.0, 50.0, 75.0, 100.0] {
         painter.hline(plot.x_range(), y(p), Stroke::new(1.0, pal.border));
-        painter.text(pos2(plot.left() - 6.0, y(p)), egui::Align2::RIGHT_CENTER, format!("{p:.0} %"), small.clone(), pal.dim);
+        painter.text(pos2(plot.left() - 6.0, y(p)), egui::Align2::RIGHT_CENTER, format!("{p:.0}%"), small.clone(), pal.dim);
     }
     // (every other label where they would touch)
     let every = if x(40.0) - x(20.0) < 1.5 * label.x + 4.0 { 40.0 } else { 20.0 };
@@ -123,7 +123,7 @@ pub fn editor(ui: &mut egui::Ui, pal: &Palette, curve: &mut [[i64; 2]], drag: &m
         let at = pos2(x(temp.clamp(T_LO, T_HI)), y(fan.clamp(0.0, 100.0)));
         painter.vline(at.x, plot.y_range(), Stroke::new(1.0, pal.dim.gamma_multiply(0.6)));
         painter.circle(at, 4.5, pal.text, Stroke::new(2.0, pal.field));
-        let (words, left) = beside(format!("now {temp:.0} °C, {fan:.0} %"), 11.0, at.x, 6.0);
+        let (words, left) = beside(format!("now {temp:.0} °C, {fan:.0}%"), 11.0, at.x, 6.0);
         let now = Rect::from_min_size(pos2(left, plot.top() + 14.0), words.size());
         painter.galley(now.min, words, pal.text);
         // under it in a chart too narrow for both on one line
@@ -176,7 +176,7 @@ pub fn editor(ui: &mut egui::Ui, pal: &Palette, curve: &mut [[i64; 2]], drag: &m
             ui.ctx().set_cursor_icon(egui::CursorIcon::Grab);
         }
         let c = curve[i];
-        let (words, left) = beside(format!("{} °C → {} %", c[0], c[1].max(m.min)), 12.0, pts[i].x, 10.0);
+        let (words, left) = beside(format!("{} °C → {}%", c[0], c[1].max(m.min)), 12.0, pts[i].x, 10.0);
         let top = (pts[i].y - 10.0 - words.size().y).max(rect.top());
         painter.galley(pos2(left, top), words, pal.text);
     }
@@ -206,14 +206,14 @@ mod tests {
     fn the_points_move_with_the_keyboard() {
         let mut w = Window::open(Chart { curve: vec![[40, 10], [60, 50], [80, 100]], edits: 0 }, vec2(600.0, 240.0));
         w.tab_to("Point 1 of 3");
-        assert_eq!(w.node("Point 1 of 3").value(), Some("20 % at 40 °C"), "never below the lowest speed");
+        assert_eq!(w.node("Point 1 of 3").value(), Some("20% at 40 °C"), "never below the lowest speed");
         w.tab_to("Point 2 of 3");
         assert_eq!(w.app.edits, 0);
         w.press(Key::ArrowUp);
         w.press(Key::ArrowRight);
         w.press_with(Modifiers::SHIFT, Key::ArrowUp);
         assert_eq!((w.app.curve[1], w.app.edits, w.at().as_str()), ([61, 56], 3, "Point 2 of 3"));
-        assert_eq!(w.node("Point 2 of 3").value(), Some("56 % at 61 °C"));
+        assert_eq!(w.node("Point 2 of 3").value(), Some("56% at 61 °C"));
         for _ in 0..10 {
             w.press_with(Modifiers::SHIFT, Key::ArrowRight);
         }

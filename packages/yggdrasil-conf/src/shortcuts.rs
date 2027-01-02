@@ -387,11 +387,11 @@ mod tests {
             talk,
             b(0, "XF86AudioMute", ""),
             b(64, "mouse:272", "Move the window"),
-            b(65, "S", "Screenshot (area, window or screen)"),
+            b(65, "S", "Screenshot (area, window, or screen)"),
             b(64, "L", "Lock the screen"),
             b(64, "Z", ""),
             b(64, "E", "Files (Minos)"),
-            b(65, "T", "Copy text from the screen (area, window or screen)"),
+            b(65, "T", "Copy text from the screen (area, window, or screen)"),
         ]);
         let get = |k: &str| l.iter().find(|s| s.keys == k).map(|s| (s.what.as_str(), s.group));
         assert_eq!(get("Alt + Tab"), Some(("Next window", "Windows")));
@@ -399,7 +399,7 @@ mod tests {
         assert_eq!(get("Win + E"), Some(("Files (Minos)", "Apps")));
         assert_eq!(get("Mute"), Some(("Mute", "Media keys")));
         assert_eq!(get("Win + Left drag"), Some(("Move the window", "Mouse")));
-        assert_eq!(get("Win + Shift + S"), Some(("Screenshot (area, window or screen)", "Screenshots")));
+        assert_eq!(get("Win + Shift + S"), Some(("Screenshot (area, window, or screen)", "Screenshots")));
         assert_eq!(get("Win + Shift + T").map(|s| s.1), Some("Screenshots"));
         assert_eq!(get("Win + L"), Some(("Lock the screen", "System")));
         assert_eq!(get("Win + Z"), Some(("No description", "Other")));

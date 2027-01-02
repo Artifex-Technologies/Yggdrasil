@@ -13,12 +13,12 @@ included; in Settings a click on a shortcut's keys gives it others.
 | Alt + F4 | Close the window (or hide it, for apps that keep running) |
 | Win + Q | Close the window (or hide it, for apps that keep running) |
 | Win + F | Full screen |
-| Win + ↑ | Maximize or restore, or focus up on a tiling screen |
-| Win + ↓ | Minimize, or focus down on a tiling screen |
-| Win + W | Close the window (as in Omarchy) |
+| Win + ↑ | Maximize or restore, or select the window above when tiling |
+| Win + ↓ | Minimize, or select the window below when tiling |
+| Win + W | Close the window (or hide it, for apps that keep running) |
 | Win + Shift + M | Show minimized windows |
-| Win + ← | Left half, or focus left on a tiling screen |
-| Win + → | Right half, or focus right on a tiling screen |
+| Win + ← | Snap left, or select the window on the left when tiling |
+| Win + → | Snap right, or select the window on the right when tiling |
 | Win + T | Tile or float the window |
 | Alt + Tab | Next window |
 | Alt + Shift + Tab | Previous window |
@@ -77,9 +77,9 @@ included; in Settings a click on a shortcut's keys gives it others.
 
 | Keys | What it does |
 | --- | --- |
-| Print Screen | Screenshot (area, window or screen) |
-| Win + Shift + S | Screenshot (area, window or screen) |
-| Win + Shift + T | Copy text from the screen (area, window or screen) |
+| Print Screen | Screenshot (area, window, or screen) |
+| Win + Shift + S | Screenshot (area, window, or screen) |
+| Win + Shift + T | Copy text from the screen (area, window, or screen) |
 
 ## Media keys
 

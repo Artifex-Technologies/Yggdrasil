@@ -6,7 +6,7 @@
 //! - **Disks without extended attributes** (FAT and exFAT memory sticks, some network and cloud mounts): the tags go in a
 //!   fallback store kept here instead (`store.rs`), by the file's full path. `location` says which one a file uses.
 //! - **Colours and names.** Seven colours, each a tag under its own name at first (Red, Orange, Yellow, Green, Blue, Purple,
-//!   Grey); a colour's tag can be renamed, and any number of own tags added, with a colour or without. Only names go on files;
+//!   Gray); a colour's tag can be renamed, and any number of own tags added, with a colour or without. Only names go on files;
 //!   the colours are looked up here (`Registry`).
 //! - **One writer at a time.** Every change takes a lock first, so Notes and Minos tagging the same file at once both land.
 //!
@@ -54,7 +54,7 @@ impl Colour {
             Colour::Green => "Green",
             Colour::Blue => "Blue",
             Colour::Purple => "Purple",
-            Colour::Grey => "Grey",
+            Colour::Grey => "Gray",
         }
     }
 

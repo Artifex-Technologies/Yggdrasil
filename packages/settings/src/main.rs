@@ -105,7 +105,7 @@ use yggdrasil_ui::{chrome, focus, smallwin, theme, winsize};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Page {
-    /// About, Software Update, Storage, Date & Time, Keyboard, Language & Region (general.rs); Settings opens here.
+    /// About, Software update, Storage, Date & time, Keyboard, Language & region (general.rs); Settings opens here.
     General,
     /// Inside General: each disk's use.
     Storage,
@@ -137,7 +137,7 @@ enum Page {
     DefaultApps,
     /// The assistant the operating system provides (only when it has one: its assistant integration).
     Assistant,
-    /// The cloud drives Minos lists under Cloud Storage: add, mount, unmount, remove (clouddrives_ui.rs).
+    /// The cloud drives Minos lists under Cloud storage: add, mount, unmount, remove (clouddrives_ui.rs).
     CloudStorage,
     /// The mouse and the keyboard (peripherals.rs), the keyboard's shortcuts and spelling inside it.
     Peripherals,
@@ -193,7 +193,7 @@ enum AppSub {
 // what the search also finds the page by: what is inside it, not only its title. A page with a parent (`parent`) is a row on
 // that page instead of in the sidebar; the search still finds it.
 const PAGES: [(Page, &str, Icon, &str, &str); 29] = [
-    (Page::Network, "Wi-Fi & Network", Icon::Wifi, "Connections", "internet ethernet proxy"),
+    (Page::Network, "Wi-Fi & network", Icon::Wifi, "Connections", "internet ethernet proxy"),
     (Page::Bluetooth, "Bluetooth", Icon::Bluetooth, "Connections", "headphones controller pair"),
     (Page::Vpn, "VPN", Icon::Key, "Connections", "vpn wireguard openvpn ikev2 tailscale tunnel"),
     (Page::Displays, "Displays", Icon::Display, "Devices", "monitor screen resolution refresh night light scale x11 blurry small older programs software drawing graphics card driver flicker empty"),
@@ -227,7 +227,7 @@ const PAGES: [(Page, &str, Icon, &str, &str); 29] = [
     ),
     (
         Page::CloudStorage,
-        "Cloud Storage",
+        "Cloud storage",
         Icon::Cloud,
         "Personal",
         "cloud drives google drive onedrive dropbox box proton drive nextcloud webdav s3 rclone mount sync minos",
@@ -259,10 +259,10 @@ const PAGES: [(Page, &str, Icon, &str, &str); 29] = [
         "tools event viewer task manager windows tools administrative tools system tools logs journal events errors warnings \
          processes performance services",
     ),
-    (Page::Developer, "Developer Mode", Icon::Keyboard, "System", "developer options"),
-    (Page::DefaultApps, "Default Apps", Icon::Apps, "Apps", "browser mail music video open with"),
+    (Page::Developer, "Developer mode", Icon::Keyboard, "System", "developer options"),
+    (Page::DefaultApps, "Default apps", Icon::Apps, "Apps", "browser mail music video open with"),
     (Page::About, "About", Icon::Info, "General", "version system information hardware"),
-    (Page::DateTime, "Date & Time", Icon::Clock, "General", "clock timezone"),
+    (Page::DateTime, "Date & time", Icon::Clock, "General", "clock timezone"),
     (
         Page::Storage,
         "Storage",
@@ -270,8 +270,8 @@ const PAGES: [(Page, &str, Icon, &str, &str); 29] = [
         "General",
         "disk space free used free up space disk cleanup clean up cache caches trash temporary old downloads build folders node_modules target big large old files duplicates duplicate copies shaders system files old packages pacman logs journal crash reports restore points storage analyzer what takes the space map drive biggest folders files treemap",
     ),
-    (Page::SoftwareUpdate, "Software Update", Icon::Gear, "General", "updates upgrade packages pacman version firmware bios fwupd lvfs"),
-    (Page::Language, "Language & Region", Icon::Keyboard, "General", "locale formats country"),
+    (Page::SoftwareUpdate, "Software update", Icon::Gear, "General", "updates upgrade packages pacman version firmware bios fwupd lvfs"),
+    (Page::Language, "Language & region", Icon::Keyboard, "General", "locale formats country"),
     (Page::Weather, "Weather", Icon::Cloud, "General", "location place city temperature celsius fahrenheit units forecast"),
 ];
 
@@ -964,9 +964,9 @@ enum Msg {
     /// The weather's answer to a choice or a search made on its page.
     WeatherAnswer(Result<weather_ui::Weather, String>),
     Storage(general::Storage),
-    /// Software Update: the kept answer (true: read when the page opened) or a check's.
+    /// Software update: the kept answer (true: read when the page opened) or a check's.
     SysUpdates(sysupdate::State, bool),
-    /// Software Update > Update history: the newest transactions in pacman's log.
+    /// Software update > Update history: the newest transactions in pacman's log.
     UpdHistory(Vec<yggdrasil_updates::history::Transaction>),
     Battery(battery::Info),
     Vpn(vpn::State),
@@ -990,7 +990,7 @@ enum Msg {
     Flatpak(String, Option<flatpak::Access>),
     /// A language was downloaded or removed (Keyboard > Spelling and languages), or why not.
     Spell(Result<String, String>),
-    /// Wi-Fi & Network > Wi-Fi checks finished (the security monitor's report), or why not.
+    /// Wi-Fi & network > Wi-Fi checks finished (the security monitor's report), or why not.
     WifiHealth(Result<wifihealth::Report, String>),
     /// A look at a network that is not home finished (the connection, what it heard or why not; devices.rs).
     LanLook(String, Result<devices::List, String>),
@@ -998,7 +998,7 @@ enum Msg {
     WifiTrust(wifitrust::Trust, Option<String>),
     /// A saved wired network's Heimdall state was read (after a change: why it did not take).
     WiredTrust(wifitrust::Wired, Option<String>),
-    /// Wi-Fi & Network: the Wi-Fi lists read again after a scan (wifi_live.rs).
+    /// Wi-Fi & network: the Wi-Fi lists read again after a scan (wifi_live.rs).
     WifiAir(sys::Air),
     Done(Page, Result<(), String>),
 }
@@ -1094,7 +1094,7 @@ struct App {
     wifi_confirm: Option<String>,
     /// Restore points: the one asked to be started once, waiting for its answer.
     once_ask: Option<u64>,
-    /// Wi-Fi & Network: the saved network whose own page is open (its profile's id), what is being changed on it, and
+    /// Wi-Fi & network: the saved network whose own page is open (its profile's id), what is being changed on it, and
     /// whether "Forget" was asked.
     net_open: Option<String>,
     net_draft: Option<netconf::Profile>,
@@ -1108,20 +1108,20 @@ struct App {
     wired_real: bool,
     /// The saved network's page was opened from Previously connected networks (its back button returns there).
     net_from_history: bool,
-    /// Wi-Fi & Network: a network that is not saved, whose page is open (wifi_ui.rs).
+    /// Wi-Fi & network: a network that is not saved, whose page is open (wifi_ui.rs).
     wifi_air: Option<wifi_ui::AirKey>,
     /// The Wi-Fi lists as shown, in a steady order (wifi_live.rs), and the thread that scans while they are on screen (none in
     /// the tests: nothing is ever scanned there)
     wifi_shown: wifi_live::Shown,
     wifi_scan: Option<wifi_live::Scanner>,
-    /// Wi-Fi & Network > Previously connected networks is open.
+    /// Wi-Fi & network > Previously connected networks is open.
     wifi_history: bool,
     /// `yggdrasil-settings network:wifi=NAME`: that network's page, opened once the list is read.
     wifi_start: Option<String>,
     /// The Wi-Fi switch as turned, until the change has run: a read of the page that was under way kept the old state and
     /// turned the switch back for a moment, as if it had switched itself off.
     wifi_wish: Option<bool>,
-    /// Wi-Fi & Network > Devices: the list is open; the device whose page is open (its hardware address); the owner's own
+    /// Wi-Fi & network > Devices: the list is open; the device whose page is open (its hardware address); the owner's own
     /// names; the name being typed.
     lan_open: bool,
     lan_dev: Option<String>,
@@ -1130,16 +1130,16 @@ struct App {
     /// A network's page: the look at it while the page is open (HEI-74): the connection, and what it heard (None: still
     /// listening). It goes when the page does; nothing of it is kept.
     lan_look: Option<(String, Option<Result<devices::List, String>>)>,
-    /// Wi-Fi & Network > Wi-Fi checks: the page is open, a check is running, the last result.
+    /// Wi-Fi & network > Wi-Fi checks: the page is open, a check is running, the last result.
     wifi_check_open: bool,
-    /// Wi-Fi & Network > Several connections at once, while it is open (multilink_ui.rs)
+    /// Wi-Fi & network > Several connections at once, while it is open (multilink_ui.rs)
     multilink: Option<multilink_ui::Panel>,
     wifi_check_running: bool,
-    /// Software Update: the repositories are being asked (a check runs on a thread of its own), the part open, Update
+    /// Software update: the repositories are being asked (a check runs on a thread of its own), the part open, Update
     /// History's transactions (read when it opens) and the clock's format for "Checked 10:42".
     sys_checking: bool,
     upd_sub: sysupdate::Sub,
-    /// Software Update > Firmware (fwupd): its own state, read when it is opened.
+    /// Software update > Firmware (fwupd): its own state, read when it is opened.
     firmware: firmware::State,
     sys_history: Option<Vec<yggdrasil_updates::history::Transaction>>,
     sys_clock24: bool,
@@ -1282,7 +1282,7 @@ struct App {
     dns_names_panel: Option<dnsnames_ui::Panel>,
     /// A Wi-Fi network's switch for updates that wait: read when the page opens, dropped when it is left.
     net_wait: Option<netwait_ui::Panel>,
-    /// Cloud Storage (`yggdrasil-settings cloud`, Minos's sidebar opens it): dropped when the page is left.
+    /// Cloud storage (`yggdrasil-settings cloud`, Minos's sidebar opens it): dropped when the page is left.
     cloud_panel: Option<clouddrives_ui::Panel>,
     /// Storage > Free up space (`storage:cleanup`).
     free_up: bool,
@@ -1311,7 +1311,7 @@ struct App {
     refresher: Option<refresh::Refresher>,
     /// A file in the settings folder was written (refresh::watch_config): the text size and the look are read again
     config_changed: std::sync::Arc<std::sync::atomic::AtomicBool>,
-    /// Displays > Night Light: its settings, whether it is on now, and the thread that keeps the tint (read when first shown).
+    /// Displays > Night light: its settings, whether it is on now, and the thread that keeps the tint (read when first shown).
     night: Option<(nightlight::Settings, bool, Sender<nightlight::Cmd>)>,
     /// Settings > Displays: the display selected, a drag in the arrangement box, "Keep these display settings?".
     displays_ui: displays_ui::State,
@@ -2055,7 +2055,7 @@ fn taskbar_rows(ui: &mut egui::Ui, pal: &Palette, conf: &mut yggdrasil_conf::Pan
     });
     let modes = ["Match theme", "Dark / light"];
     let at = if conf.dock_color == yggdrasil_conf::ColorMode::Theme { 0 } else { 1 };
-    ui::row(ui, pal, false, "Color", Some("Match the theme's purple, or only change between dark and light"), |ui| {
+    ui::row(ui, pal, false, "Color", Some("Use the color scheme's colors, or plain dark or light"), |ui| {
         if let Some(i) = ui::segmented(ui, pal, &modes, at) {
             conf.dock_color = if i == 0 { yggdrasil_conf::ColorMode::Theme } else { yggdrasil_conf::ColorMode::Neutral };
             changed = true;
@@ -2105,7 +2105,7 @@ fn page_from(arg: &str) -> Page {
     if matches!(arg.as_str(), "shortcuts" | "keyboard" | "mouse" | "lighting" | "lights" | "rgb") {
         return Page::Peripherals;
     }
-    // Software Update > Firmware: `firmware`, or `softwareupdate:firmware`
+    // Software update > Firmware: `firmware`, or `softwareupdate:firmware`
     if arg == "firmware" {
         return Page::SoftwareUpdate;
     }
@@ -2308,6 +2308,7 @@ impl App {
         egui::CentralPanel::default()
             .frame(egui::Frame::new().fill(pal.bg).inner_margin(Margin { left, right, top: 6, bottom: if narrow { 6 } else { 18 } }))
             .show(ui, |ui| {
+                ui::roomy(ui);
                 // the page's path and its Back button, above the scrolling part so they never scroll out of reach
                 let path = self.path();
                 let (mut back, mut named) = (false, true);
@@ -2914,7 +2915,7 @@ impl App {
         }
     }
 
-    /// Developer Mode: the developer options.
+    /// Developer mode: the developer options.
     fn page_developer(&mut self, ui: &mut egui::Ui, pal: &Palette, ctx: &egui::Context) {
         ui::group(ui, pal, None, |ui| {
             ui::row(
@@ -3078,7 +3079,7 @@ impl App {
         });
     }
 
-    /// Wi-Fi & Network > Devices: every device the security monitor found on this network, router and this computer first;
+    /// Wi-Fi & network > Devices: every device the security monitor found on this network, router and this computer first;
     /// on a network that is not home, what the look heard.
     fn devices_page(&mut self, ui: &mut egui::Ui, pal: &Palette, ctx: &egui::Context, n: &sys::Network) {
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0);
@@ -3184,7 +3185,7 @@ impl App {
         }
     }
 
-    /// Wi-Fi & Network > Wi-Fi checks: run the security monitor's check and show what it found, the likely cause first.
+    /// Wi-Fi & network > Wi-Fi checks: run the security monitor's check and show what it found, the likely cause first.
     fn wifi_check_page(&mut self, ui: &mut egui::Ui, pal: &Palette, ctx: &egui::Context) {
         ui.label(RichText::new("Tests your connection for about 10 seconds. Nothing is changed").size(12.0).color(pal.dim));
         ui.add_space(8.0);
@@ -3507,7 +3508,7 @@ impl App {
         });
     }
 
-    /// Displays > Night Light: the same settings as the notch's drop-down; yggdrasil_conf::nightlight writes them and sets the tint.
+    /// Displays > Night light: the same settings as the notch's drop-down; yggdrasil_conf::nightlight writes them and sets the tint.
     fn night_light(&mut self, ui: &mut egui::Ui, pal: &Palette) {
         use nightlight::{fmt_time, MAX_FADE, MAX_TEMP, MIN_FADE, MIN_TEMP};
         let (n, on, tx) = self.night.get_or_insert_with(|| {
@@ -3519,8 +3520,8 @@ impl App {
         });
         let before = n.clone();
         let mut toggled = None;
-        ui::group(ui, pal, Some("Night Light"), |ui| {
-            ui::row(ui, pal, true, "Night Light", Some("Warmer colors that are easier on your eyes in the evening"), |ui| {
+        ui::group(ui, pal, Some("Night light"), |ui| {
+            ui::row(ui, pal, true, "Night light", Some("Warmer colors that are easier on your eyes in the evening"), |ui| {
                 if ui::switch(ui, pal, on).changed() {
                     toggled = Some(*on);
                 }
@@ -3528,7 +3529,7 @@ impl App {
             let sub = if n.schedule {
                 format!("On from {} to {}", fmt_time(n.on), fmt_time(n.off))
             } else {
-                "Off. Night Light stays on or off until you change it".to_string()
+                "Off. Night light stays on or off until you change it".to_string()
             };
             ui::row(ui, pal, false, "Schedule", Some(&sub), |ui| {
                 ui::switch(ui, pal, &mut n.schedule);
@@ -3702,7 +3703,7 @@ impl App {
                     None => {}
                 }
             });
-            ui::row(ui, pal, false, "Color scheme", Some("For the panel, the lock screen, and apps"), |_| {});
+            ui::row(ui, pal, false, "Color scheme", Some("Used across the desktop, the lock screen, and apps"), |_| {});
             scheme = scheme_choice(ui, pal, a.dark, yggdrasil_conf::scheme::of(a.scheme));
             let own = yggdrasil_conf::scheme::of(a.scheme).colours(a.dark).accent;
             // the one in use, unless it is the wallpaper's or the scheme's own, which have places of their own
@@ -4043,7 +4044,7 @@ impl App {
                         conf_changed = true;
                     }
                 });
-                ui::row(ui, pal, false, "Color", Some("Match the theme's purple, or only change between dark and light"), |ui| {
+                ui::row(ui, pal, false, "Color", Some("Use the color scheme's colors, or plain dark or light"), |ui| {
                     if let Some(i) = ui::segmented(ui, pal, &modes, mode_index(conf.dock_color)) {
                         conf.dock_color = mode_of(i);
                         conf_changed = true;
@@ -4061,7 +4062,7 @@ impl App {
                         conf_changed = true;
                     }
                 });
-                ui::row(ui, pal, false, "Color", Some("Match the theme's purple, or only change between dark and light"), |ui| {
+                ui::row(ui, pal, false, "Color", Some("Use the color scheme's colors, or plain dark or light"), |ui| {
                     if let Some(i) = ui::segmented(ui, pal, &modes, mode_index(conf.bar_color)) {
                         conf.bar_color = mode_of(i);
                         conf_changed = true;
@@ -4375,11 +4376,18 @@ impl App {
                 let labels: Vec<String> = p.profiles.iter().map(|x| name(x)).collect();
                 let refs: Vec<&str> = labels.iter().map(String::as_str).collect();
                 let sel = p.profiles.iter().position(|x| *x == p.profile).unwrap_or(0);
-                ui::row(ui, pal, true, "Mode", Some("Use Performance for games and demanding work, and Power saver for quiet"), |ui| {
-                    if let Some(i) = ui::segmented(ui, pal, &refs, sel) {
-                        profile = Some(p.profiles[i].clone());
-                    }
-                });
+                ui::row(
+                    ui,
+                    pal,
+                    true,
+                    "Mode",
+                    Some("Performance is best for games and demanding work. Power saver is quieter and uses less power"),
+                    |ui| {
+                        if let Some(i) = ui::segmented(ui, pal, &refs, sel) {
+                            profile = Some(p.profiles[i].clone());
+                        }
+                    },
+                );
                 // a laptop: the mode for each power source, set when it is plugged in or unplugged (the battery watcher); a
                 // mode chosen above holds until the next plug or unplug
                 if p.battery.is_some() {
@@ -4414,7 +4422,7 @@ impl App {
                     "Processor",
                     Some(&format!("Maximum speed {in_mode}, as a percentage of its top speed")),
                     |ui| {
-                        let r = ui::slider_range(ui, pal, &mut c, 20.0..=100.0, " %");
+                        let r = ui::slider_range(ui, pal, &mut c, 20.0..=100.0, "%");
                         if r.drag_stopped() || (r.changed() && !r.dragged()) {
                             limit = Some((mode.clone(), "cpu", if c as i64 >= 100 { None } else { Some(c as i64) }));
                         }
@@ -4524,7 +4532,8 @@ impl App {
             for (n, (key, title, cur, ok)) in rows.into_iter().enumerate() {
                 let note =
                     if p.idle.sleep_note.is_empty() { "Not available on your computer".to_string() } else { p.idle.sleep_note.clone() };
-                let sub = if ok { None } else { Some(note.as_str()) };
+                let black = "Shows black without turning the screen off. Good for OLED screens";
+                let sub = if ok { (key == "black").then_some(black) } else { Some(note.as_str()) };
                 ui::row(ui, pal, n == 0, title, sub, |ui| {
                     ui.add_enabled_ui(ok, |ui| {
                         egui::ComboBox::from_id_salt(key).selected_text(if ok { label(cur) } else { "Not available".to_string() }).show_ui(
@@ -4549,15 +4558,22 @@ impl App {
                     });
                 });
             }
-            ui::row(ui, pal, false, "Brightness while dimmed", Some("Dimming applies to every screen. Black screen shows plain black but leaves the screen on, which is the gentlest way to rest it (the pixels of an OLED turn off). Both hide the mouse pointer. Press a key or move the mouse to bring everything back. Nothing dims while a video is playing"), |ui| {
-                let mut v = idle.dim_level as f32;
-                let r = ui::slider_range(ui, pal, &mut v, 10.0..=90.0, " %");
-                // saved when the slider is let go (or a click on the track), not on every pixel of a drag
-                if (r.drag_stopped() || (r.changed() && !r.dragged())) && (v as i64) != idle.dim_level {
-                    idle.dim_level = v as i64;
-                    idle_changed = true;
-                }
-            });
+            ui::row(
+                ui,
+                pal,
+                false,
+                "Brightness while dimmed",
+                Some("Move the mouse or press a key to wake the screen. It doesn't dim while a video is playing"),
+                |ui| {
+                    let mut v = idle.dim_level as f32;
+                    let r = ui::slider_range(ui, pal, &mut v, 10.0..=90.0, "%");
+                    // saved when the slider is let go (or a click on the track), not on every pixel of a drag
+                    if (r.drag_stopped() || (r.changed() && !r.dragged())) && (v as i64) != idle.dim_level {
+                        idle.dim_level = v as i64;
+                        idle_changed = true;
+                    }
+                },
+            );
         });
         if let Some(scene) = saver::group(ui, pal, p.idle.scene, p.idle.screensaver > 0) {
             idle.scene = scene;
@@ -4675,7 +4691,7 @@ impl App {
                     ui.label(format!("•  {line}"));
                 }
                 ui.add_space(8.0);
-                ui.checkbox(&mut self.unlock_read, "I've read this and I'm at my computer");
+                ui::tick(ui, pal, &mut self.unlock_read, "I've read this and I'm at my computer");
                 let add = smallwin::main("Add to the boot menu", true).on(self.unlock_read);
                 answer = smallwin::answers(ui, pal, [smallwin::quiet("Cancel", false), add]);
             });
@@ -5060,7 +5076,7 @@ impl App {
             });
             ui.add_space(8.0);
         }
-        ui::group(ui, pal, Some("Password log"), |ui| {
+        ui::group(ui, pal, Some("Sign-in activity"), |ui| {
             if ui::nav_row(
                 ui,
                 pal,
@@ -5084,7 +5100,7 @@ impl App {
                     pal,
                     true,
                     "Distress password",
-                    Some("A second password that quietly does something else when it's entered. You need your password to open this"),
+                    Some("A second password for when someone forces you to sign in. You choose what it does"),
                     |_| {},
                 ) {
                     open = Some(SecSub::Distress);
@@ -5099,7 +5115,7 @@ impl App {
                     pal,
                     true,
                     "Limbo",
-                    Some("Disposable guests for testing updates and checking suspicious files. Manage their space and who can start them"),
+                    Some("Test updates and check suspicious files, kept apart from the rest of your computer"),
                     |_| {},
                 ) {
                     open = Some(SecSub::Limbo);
@@ -5208,12 +5224,9 @@ impl App {
                     "stopped" => "Stopped",
                     _ => "Ready",
                 };
-                let sub = if p.message.is_empty() {
-                    format!("{state}{}", if p.default { " · default printer" } else { "" })
-                } else {
-                    format!("{state} · {}", p.message)
-                };
-                ui::row(ui, pal, true, state, Some(&sub), |ui| {
+                let sub: Vec<&str> =
+                    [if p.default { "Default printer" } else { "" }, &p.message].into_iter().filter(|s| !s.is_empty()).collect();
+                ui::row(ui, pal, true, state, Some(&sub.join(" · ")).filter(|s| !s.is_empty()).map(|s| s.as_str()), |ui| {
                     if ui::quiet(ui, pal, "Remove…").clicked() {
                         todo = Some(Do::Remove(p.name.clone()));
                     }
@@ -5225,7 +5238,7 @@ impl App {
                     }
                 });
                 for m in &p.markers {
-                    let level = m.level.map(|l| format!("{l}%")).unwrap_or_else(|| "level not reported".into());
+                    let level = m.level.map(|l| format!("{l}%")).unwrap_or_else(|| "Level not reported".into());
                     ui::row(ui, pal, false, &m.name, Some(&level), |ui| {
                         if let Some(l) = m.level {
                             let (rect, _) = ui.allocate_exact_size(egui::vec2(140.0, 10.0), Sense::hover());
@@ -5258,13 +5271,13 @@ impl App {
                             | "Resolution"
                     )
                 }) {
-                    ui::row(ui, pal, false, &o.label, None, |ui| {
+                    ui::row(ui, pal, false, o.label_words(), None, |ui| {
                         egui::ComboBox::from_id_salt(("printer-opt", &p.name, &o.key))
-                            .selected_text(o.current.clone())
+                            .selected_text(o.value_words(&o.current))
                             .width(180.0)
                             .show_ui(ui, |ui| {
                                 for v in &o.values {
-                                    if ui.selectable_label(*v == o.current, v).clicked() && *v != o.current {
+                                    if ui.selectable_label(*v == o.current, o.value_words(v)).clicked() && *v != o.current {
                                         todo = Some(Do::Opt(p.name.clone(), o.key.clone(), v.clone()));
                                     }
                                 }
@@ -5454,7 +5467,7 @@ impl App {
                         r.current.trim_end_matches(".desktop").to_string()
                     }
                 });
-                ui::row(ui, pal, n == 0, k.name, Some(k.what), |ui| {
+                ui::row(ui, pal, n == 0, k.name, k.what, |ui| {
                     egui::ComboBox::from_id_salt(("default-app", r.kind))
                         .selected_text(shown)
                         .width(200.0_f32.min(ui.available_width()))
@@ -5526,7 +5539,7 @@ impl App {
                         make = ui::quiet(ui, pal, "Create").clicked();
                     });
                     if let Some(why) = &once.why {
-                        ui::row(ui, pal, false, "Start once isn't available right now", Some(why), |_| {});
+                        ui::row(ui, pal, false, "\u{201c}Restart into\u{201d} isn't available right now", Some(why), |_| {});
                     }
                     for s in list.iter().take(40) {
                         let sub = format!("{}{}", restore::made(s, clock_24h), if s.important { ", kept until you delete it" } else { "" });
@@ -5534,7 +5547,7 @@ impl App {
                             if s.cleanup.is_empty() && ui.button("Delete").clicked() {
                                 remove = Some(s.number);
                             }
-                            if once.can(s.number) && ui.button("Start once…").clicked() {
+                            if once.can(s.number) && ui.button("Restart into…").clicked() {
                                 self.once_ask = Some(s.number);
                             }
                         });
@@ -5546,8 +5559,11 @@ impl App {
                 }
                 ui.add_space(8.0);
                 ui::group(ui, pal, Some("How to restore"), |ui| {
-                    let (title, how) = restore::going_back(restore::loader(), restore::recovery());
+                    let (title, how, commands) = restore::going_back(restore::loader(), restore::recovery());
                     ui::row(ui, pal, true, title, Some(&how), |_| {});
+                    for (does, command) in &commands {
+                        ui::command_row(ui, pal, does, command);
+                    }
                 });
                 if make {
                     self.change(ctx, || restore::create("Restore point made in Settings"));
@@ -6023,7 +6039,7 @@ impl App {
             let escaped = ui::dialog(format!("Remove {login}?")).width(380.0).show(ctx, |ui| {
                 ui.label("They won't be able to sign in anymore. You can't undo this.");
                 ui.add_space(6.0);
-                ui.checkbox(&mut home, "Also delete their files (home folder)");
+                ui::tick(ui, pal, &mut home, "Also delete their files (home folder)");
                 ui.label(
                     RichText::new(if home {
                         "Their documents, pictures, and settings will be deleted."
@@ -6271,7 +6287,7 @@ impl App {
                 pal,
                 true,
                 "Set time zone automatically",
-                Some("Checked every few hours. Only your IP address is sent to beaconDB, and the approximate location (2 decimals) is sent to Open-Meteo to get the time zone. Skipped while a VPN is on"),
+                Some("Checked every few hours, but not while a VPN is on. Your IP address is sent to beaconDB, and your approximate location to Open-Meteo"),
                 |ui| {
                     autozone_changed = ui::switch(ui, pal, &mut autozone).changed();
                 },
@@ -6466,7 +6482,7 @@ fn color_picker_section(ui: &mut egui::Ui, pal: &Palette) {
             "Color picker",
             Some("Win + Shift + C. Freezes the screen and shows a magnifier. Click to copy a color"),
             |ui| {
-                if installed && ui::quiet(ui, pal, "Pick a color").clicked() {
+                if installed && ui::quiet(ui, pal, "Choose a color").clicked() {
                     sys::spawn("yggdrasil-colorpicker", &[]);
                 }
             },
@@ -6541,7 +6557,7 @@ impl App {
                 pal,
                 true,
                 "Shortcuts",
-                Some("See and change every key combination, or add your own (Win + / shows them on a card)"),
+                Some("See and change every key combination, or add your own. Press Win + / to see them all"),
                 |_| {},
             ) {
                 self.key_sub = KeySub::Shortcuts;
@@ -6651,7 +6667,7 @@ fn lan_summary(l: &devices::List, now: i64) -> String {
         .iter()
         .filter(|d| security::parse_time(&d.first_seen).is_some_and(|t| now - t < 86_400 && t - first_scan(l) > 60))
         .count();
-    let mut s = format!("{here} here now");
+    let mut s = format!("{here} connected");
     if fresh > 0 {
         s += &format!(" · {fresh} new today");
     }

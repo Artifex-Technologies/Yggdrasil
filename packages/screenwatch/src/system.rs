@@ -61,7 +61,8 @@ fn asked(program: &str, args: &[&str]) -> Option<String> {
 }
 
 /// A time as this computer's clock shows it.
-pub fn at(wall: u64, format: &std::ffi::CStr) -> String {
+pub fn at(wall: u64, format: &str) -> String {
+    let format = std::ffi::CString::new(format).unwrap_or_default();
     // SAFETY: localtime_r into a zeroed tm, strftime into a buffer of the size given
     unsafe {
         let t = wall as libc::time_t;
@@ -101,12 +102,7 @@ impl System {
     /// The notice at the sign-in after a freeze that nobody saw the end of. False: nobody showed it (the panel, which shows notices,
     /// starts at the same time: it is given a minute).
     pub fn tell_left(&self, r: &Record) -> bool {
-        let text = format!(
-            "{} on {}, with no sign of recovery before the session ended. The graphics driver wasn't responding. If this \
-             happens again after an update, choose Safe Mode on the login screen (F2) to start the desktop that last worked.",
-            screens(&r.screens, "froze", "froze"),
-            at(r.since, c"%b %-d, %Y at %H:%M")
-        );
+        let text = left_words(r, yggdrasil_conf::dates::day_year());
         (0..12).any(|n| {
             if n > 0 {
                 std::thread::sleep(Duration::from_secs(5));
@@ -115,6 +111,16 @@ impl System {
             asked("notify-send", &words).is_some()
         })
     }
+}
+
+/// What the notice after such a freeze says, with the day written as DAY.
+fn left_words(r: &Record, day: &str) -> String {
+    format!(
+        "{} on {}, with no sign of recovery before the session ended. The graphics driver wasn't responding. If this \
+         happens again after an update, choose Safe Mode on the login screen (F2) to start the desktop that last worked.",
+        screens(&r.screens, "froze", "froze"),
+        at(r.since, &format!("{day} at %H:%M"))
+    )
 }
 
 impl World for System {
@@ -332,7 +338,7 @@ pub fn status(run: &Path, record: Option<&Path>) -> String {
             End::Back => "it recovered",
             End::Unknown => "it isn't known how it ended",
         };
-        let day = c"%Y-%m-%d %H:%M:%S";
+        let day = "%Y-%m-%d %H:%M:%S";
         out += &format!(
             "Last time: {} at {}, last seen frozen at {}; {how}.\n",
             screens(&r.screens, "froze", "froze"),
@@ -358,6 +364,14 @@ mod tests {
         let start = Instant::now();
         assert_eq!(asked("sleep", &["60"]), None);
         assert!(start.elapsed() < Duration::from_secs(30));
+    }
+
+    #[test]
+    fn the_notice_writes_the_day_as_the_region_does() {
+        // (noon, so the day is the same in nearly every time zone)
+        let r = Record { since: 1_798_718_400, ..Record::default() };
+        assert!(left_words(&r, "%-d %b %Y").contains(" on 31 Dec 2026 at "), "{}", left_words(&r, "%-d %b %Y"));
+        assert!(left_words(&r, "%b %-d, %Y").contains(" on Dec 31, 2026 at "));
     }
 
     #[test]

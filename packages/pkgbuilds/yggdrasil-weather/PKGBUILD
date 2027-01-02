@@ -4,7 +4,7 @@
 pkgname=yggdrasil-weather
 pkgver=1.0.0
 pkgrel=1
-pkgdesc="Multi-model weather consensus for the Yggdrasil bar, scored against measured temperatures"
+pkgdesc="Weather in Yggdrasil's top bar, from several forecast models, with a notification before rain"
 arch=('x86_64')
 provides=('labyrinth-weather')
 conflicts=('labyrinth-weather')

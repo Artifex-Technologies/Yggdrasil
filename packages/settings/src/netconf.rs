@@ -1,4 +1,4 @@
-//! Wi-Fi & Network > one network's own page, as on a phone: auto-join, private address, IPv4 and IPv6 (automatic or typed
+//! Wi-Fi & network > one network's own page, as on a phone: auto-join, private address, IPv4 and IPv6 (automatic or typed
 //! in), DNS servers, a proxy, and forgetting it. A network's settings are its NetworkManager profile; they are read from
 //! `nmcli -t connection show UUID` and written with `nmcli connection modify`. Parsers and the list of changes are pure
 //! functions, tested without nmcli.

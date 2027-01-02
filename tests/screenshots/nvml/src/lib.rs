@@ -1,11 +1,12 @@
-//! A made-up NVIDIA GeForce RTX 2080 Ti for the screenshots' Task Manager (see Cargo.toml): the NVML entry points
+//! Made-up answers of two libraries, for the screenshots (see Cargo.toml). The C library's `statvfs` is at the end; the rest is
+//! an NVIDIA GeForce RTX 2080 Ti for the Task Manager: the NVML entry points
 //! packages/taskmanager/src/nvml.rs binds, each answering a fixed, plausible number. The same card as the screenshots'
 //! nvidia-smi stand-in (tests/screenshots/bin/standin) and /sys/class/drm fixture (tests/screenshots/drm, PCI 0000:01:00.0).
 //!
 //! # Safety
 //!
-//! Every entry point is called only through NVML's C interface, as nvml.h describes it: the pointers are the caller's
-//! own, valid for the size nvml.h gives (a null one is refused). That one statement covers them all.
+//! Every entry point is called only through its library's C interface, as nvml.h (or sys/statvfs.h) describes it: the pointers
+//! are the caller's own, valid for the size the header gives (a null one is refused). That one statement covers them all.
 #![allow(clippy::missing_safety_doc)]
 
 use std::ffi::{c_char, c_int, c_uint, c_ulonglong, c_void};
@@ -246,4 +247,43 @@ pub unsafe extern "C" fn nvmlDeviceGetPciInfo_v3(d: Dev, p: *mut PciInfo) -> Ret
     put_str(info.bus_id.as_mut_ptr(), 32, "00000000:01:00.0");
     p.write(info);
     SUCCESS
+}
+
+/// The C library's `struct statvfs` (64-bit).
+#[repr(C)]
+#[derive(Default)]
+pub struct Space {
+    block: u64,
+    fragment: u64,
+    blocks: u64,
+    free: u64,
+    available: u64,
+    files: u64,
+    files_free: u64,
+    files_available: u64,
+    id: u64,
+    flags: u64,
+    name_max: u64,
+    kind: u32,
+    spare: [c_int; 5],
+}
+
+/// How full the made-up computer's one disk is, in place of this computer's: the sandbox loads this library before the C library.
+/// The numbers are Settings' (`df` in packages/settings/tests/fixtures/system.json). No other folder is a disk of its own.
+#[no_mangle]
+pub unsafe extern "C" fn statvfs(path: *const c_char, out: *mut Space) -> c_int {
+    if path.is_null() || out.is_null() || std::ffi::CStr::from_ptr(path) != c"/" {
+        return -1;
+    }
+    let free = 1_287_458_000_896 / 4096;
+    out.write(Space {
+        block: 4096,
+        fragment: 4096,
+        blocks: 1_999_844_147_200 / 4096,
+        free,
+        available: free,
+        name_max: 255,
+        ..Default::default()
+    });
+    0
 }

@@ -292,7 +292,7 @@ mod tests {
                     (pix, hits)
                 };
                 let what = format!("{w}x{h}, text {text}, keyboard {shown}");
-                let ((with, hits), (without, _)) = (drawn("12:00", "Wednesday, 30 September 2026", "example"), drawn("", "", ""));
+                let ((with, hits), (without, _)) = (drawn("12:00", "Wednesday, September 30, 2026", "example"), drawn("", "", ""));
                 clocks += u32::from(with != drawn("", "", "example").0);
                 let boxes = layout(&fonts, w as f32, hits.design_h, &pickers, None, power_scale(&look)).boxes;
                 in_two += u32::from(boxes[0].1 .1 != boxes[1].1 .1);

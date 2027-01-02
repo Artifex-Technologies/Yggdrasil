@@ -1009,7 +1009,7 @@ fn the_baseline_is_measured_locked_idle_and_at_default_watts() {
 fn what_counts_as_busy() {
     assert!(pmon_busy(&format!("{PMON_HEAD}{PMON_IDLE}")).unwrap().is_empty());
     let game = "    0       7000     G     85     30      -      -      -      -    GameThread     \n";
-    assert_eq!(pmon_busy(&format!("{PMON_HEAD}{game}{PMON_IDLE}{}", game.replace(" 85 ", " 75 "))).unwrap(), ["GameThread (80 %)"]);
+    assert_eq!(pmon_busy(&format!("{PMON_HEAD}{game}{PMON_IDLE}{}", game.replace(" 85 ", " 75 "))).unwrap(), ["GameThread (80%)"]);
     let blip = "    0       6195   C+G     20      5      -      -      -      -    renderD128 --cr\n";
     assert!(pmon_busy(&format!("{PMON_HEAD}{blip}{PMON_IDLE}{PMON_IDLE}")).unwrap().is_empty(), "one short redraw is not busy");
     assert!(pmon_busy("no header\n    0  1  C  99  -  -  -  -  -  x\n").unwrap().is_empty());

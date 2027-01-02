@@ -5,6 +5,7 @@
 //! - cannot be seen whole wherever the page is scrolled to, or part by part when it is higher than the page: it is out of reach,
 //!   or a box, something painted or another control hides it;
 //! - is a control that is too small to press, or without a name (what is set in it, or an example of that, is none);
+//! - is the word of a button and touches the button's sides;
 //! - is never reached with Tab, or is out of sight when Tab gets there (`walk`).
 //!
 //! It says the page, the window's size and the thing.
@@ -34,11 +35,11 @@ use yggdrasil_ui::testing::{broken_words, overlap, paints, texts, wheel, Faults,
 use crate::{App, Page, PAGES};
 
 /// The windows, in points: the usual one; the narrowest with a sidebar; the largest one between the bar and the dock of a
-/// 1920x1080 laptop at a text size of 250 % and of a 1366x768 one at 200 %; the smallest at 100 %; a 1366x768 laptop's at 250 %.
+/// 1920x1080 laptop at a text size of 250% and of a 1366x768 one at 200%; the smallest at 100%; a 1366x768 laptop's at 250%.
 const SIZES: [Vec2; 6] =
     [vec2(1060.0, 720.0), vec2(crate::NARROW, 412.0), vec2(762.0, 376.0), vec2(675.0, 313.0), vec2(560.0, 400.0), vec2(540.0, 251.0)];
 
-/// Half of a 1366x768 screen and of a 1920x1080 one at 250 %, where a window put to one side goes.
+/// Half of a 1366x768 screen and of a 1920x1080 one at 250%, where a window put to one side goes.
 const HALVES: [Vec2; 2] = [vec2(273.0, 257.0), vec2(384.0, 390.0)];
 
 /// The window in which one goes from page to page: a small one is drawn faster.
@@ -47,7 +48,7 @@ const WAY: Vec2 = SIZES[3];
 /// Small screens, in pixels.
 const SCREENS: [Vec2; 3] = [vec2(1366.0, 768.0), vec2(1280.0, 800.0), vec2(1024.0, 600.0)];
 
-/// The least windows on them at 250 %: on a desktop that does not say what its panels leave, which is the least of all.
+/// The least windows on them at 250%: on a desktop that does not say what its panels leave, which is the least of all.
 fn least(sizes: yggdrasil_ui::winsize::Sizes) -> [Vec2; 3] {
     SCREENS.map(|s| sizes.least_in(yggdrasil_ui::winsize::room_on(s), 2.5) / 2.5)
 }
@@ -66,6 +67,9 @@ const TALL: f32 = 20000.0;
 
 /// A control smaller than this can hardly be pressed.
 const LEAST: f32 = 8.0;
+
+/// A button's word is at least so far from its sides.
+const SIDE: f32 = 7.0;
 
 /// What screen readers call the search box over the list of pages, and a narrow window's button for that list.
 const SEARCH: &str = "Search settings";
@@ -445,6 +449,7 @@ impl Rig {
         let whole = Part { id: WINDOW, shown: window, top: 0.0 };
         let (mut things, mut faults) = (Things::new(), Faults::new());
         let mut fields = vec![];
+        let mut buttons = vec![];
         let mut chains = HashMap::new();
         self.ctx.viewport(|v| {
             let all = &v.prev_pass.widgets;
@@ -453,6 +458,9 @@ impl Rig {
                 let role = node.role();
                 if matches!(role, Role::TextInput | Role::MultilineTextInput | Role::PasswordInput) {
                     fields.push(w.rect);
+                }
+                if role == Role::Button {
+                    buttons.push(w.rect);
                 }
                 // what only holds other things
                 let holds = matches!(role, Role::GenericContainer | Role::Window | Role::Dialog | Role::Pane | Role::ListBox);
@@ -545,6 +553,15 @@ impl Rig {
             }
             if p.cut_short {
                 faults.insert((text.clone(), "is cut short with dots".to_string()));
+            }
+            // the word of a button that is a box of its own keeps away from the box's sides (a mark alone, as "+", may not)
+            let boxed = |b: &&Rect| b.contains_rect(rect) && solid.iter().any(|(m, r)| *m < n && (r.size() - b.size()).length() < 3.0);
+            // (the lines of an open list begin at its edge, all of them)
+            let list = layer.order == egui::Order::Foreground;
+            if let Some(b) = buttons.iter().find(boxed).filter(|_| !list && text.chars().count() > 1) {
+                if (rect.left() - b.left()).min(b.right() - rect.right()) < SIDE {
+                    faults.insert((text.clone(), "touches the side of its button".to_string()));
+                }
             }
             let covered = solid.iter().any(|(m, r)| *m > n && overlap(shown, *r));
             let on = controls.iter().find(|(r, there, _)| overlap(shown, *there) && !r.expand(SLACK).contains_rect(shown));
@@ -897,7 +914,7 @@ fn more() -> Vec<(&'static str, Page, &'static str, &'static str, Setup)> {
         rig.app.wifi_check = Some(said);
     }
     fn add_drive(rig: &mut Rig, what: &str) {
-        press(rig, &["Add a cloud drive", "What to add", what]);
+        press(rig, &["Add a cloud drive", "Provider", what]);
         // (a drop-down closes at a click of the pointer, not at a screen reader's)
         rig.key(egui::Key::Escape);
     }
@@ -927,7 +944,7 @@ fn more() -> Vec<(&'static str, Page, &'static str, &'static str, Setup)> {
             r.app.cleanup.as_mut().unwrap().result = Some(cleaned());
         }),
         ("system", Page::General, "only new packages", "Update in Agora", |r| {
-            press(r, &["Software Update", "Available updates"]);
+            press(r, &["Software update", "Available updates"]);
             let checked = yggdrasil_updates::pause::now();
             let new = crate::sysupdate::State { checked, joined: 2, asked: yggdrasil_updates::Asked::Not, ..Default::default() };
             r.app.data.sys_updates = Some(new);
@@ -986,14 +1003,14 @@ fn more() -> Vec<(&'static str, Page, &'static str, &'static str, Setup)> {
             r.app.data.security = Some(crate::security::Overview { has_quarantine: true, quarantine: vec![held], ..monitor() });
             r.app.sec_sub = crate::SecSub::Monitor;
         }),
-        ("system", Page::Assistant, "with settings", "Hear the voice", |r| r.app.data.assistant = Some(controls())),
+        ("system", Page::Assistant, "with settings", "Preview voice", |r| r.app.data.assistant = Some(controls())),
         ("system", Page::Apps, "an app that says what it is", "Records, edits and exports music", |r| {
             let apps = r.app.data.installed.as_mut().unwrap();
             apps.iter_mut().for_each(|a| a.comment = "Records, edits and exports music in as many tracks as your computer can play".into());
             press(r, &["Example Studio"]);
         }),
-        ("system", Page::CloudStorage, "a drive that is being unmounted", "Unmounting Proton Drive", |r| {
-            r.app.cloud_panel.as_mut().unwrap().begin("proton", "Unmounting Proton Drive".into(), false);
+        ("system", Page::CloudStorage, "a drive that is being disconnected", "Disconnecting Proton Drive", |r| {
+            r.app.cloud_panel.as_mut().unwrap().begin("proton", "Disconnecting Proton Drive".into(), false);
         }),
         ("system", Page::CloudStorage, "a drive that is about to be removed", "Checking for files that aren't in OneDrive yet", |r| {
             press(r, &["OneDrive details"]);
@@ -1055,11 +1072,11 @@ fn more() -> Vec<(&'static str, Page, &'static str, &'static str, Setup)> {
             let view = r.app.data.restore.as_mut().expect("it is read");
             (view.state, view.once.chosen) = (crate::restore::State::NoPermission, Some(41));
         }),
-        ("system", Page::Restore, "one to be started once", "You may be asked for your disk password", |r| press(r, &["Start once…"])),
+        ("system", Page::Restore, "one to be started once", "You may be asked for your disk password", |r| press(r, &["Restart into…"])),
         ("system", Page::Restore, "one is chosen for the next restart", "Starting from a restore point", |r| {
             r.app.data.restore.as_mut().expect("it is read").once.chosen = Some(41);
         }),
-        ("system", Page::Restore, "none can be started now", "Start once isn't available right now", |r| {
+        ("system", Page::Restore, "none can be started now", "“Restart into” isn't available right now", |r| {
             let why = "Your computer was hibernated and hasn't resumed yet. Starting a restore point now could damage your files.";
             r.app.data.restore.as_mut().expect("it is read").once.why = Some(why.into());
         }),
@@ -1098,17 +1115,17 @@ fn more() -> Vec<(&'static str, Page, &'static str, &'static str, Setup)> {
             r.app.boot_info = Some((Instant::now() + Duration::from_secs(3600), info));
         }),
         ("firmware", Page::General, "an update under way", "45%", |r| {
-            press(r, &["Software Update", "Firmware"]);
+            press(r, &["Software update", "Firmware"]);
             let name = "Thunderbolt Controller in the Example Dock TB4 with Power Delivery";
             r.app.firmware.job = Some(crate::firmware::Job::Update("x".into(), name.into()));
             r.app.firmware.progress = Some(("Restarting device…".into(), Some(45.0)));
         }),
         ("firmware", Page::General, "an update that failed", "Plug the computer in and try again", |r| {
-            press(r, &["Software Update", "Firmware", "Update"]);
-            let why = "The update could not be installed: the battery is under 30 %. Plug the computer in and try again.";
+            press(r, &["Software update", "Firmware", "Update"]);
+            let why = "The update could not be installed: the battery is under 30%. Plug the computer in and try again.";
             r.app.firmware.outcome = Some((why.into(), true));
         }),
-        ("holds", Page::Security, "holds, not on yet", "Turn on remote-access holds?", |r| {
+        ("holds", Page::Security, "holds, not on yet", "Block remote access tools you haven't approved?", |r| {
             r.app.holds_panel.as_mut().unwrap().confirming = true;
         }),
         ("parts", Page::Users, "another account", "Can sign in", |r| press(r, &["Casey Example with a Rather Long Name"])),
@@ -1156,7 +1173,7 @@ const CHECK: &str = r#"{"connected": true, "verdict": "bad",
 "findings": [
  {"status": "bad", "title": "Weak signal", "detail": "-80 dBm on 2.4 GHz channel 11. This alone makes Wi-Fi slow and unreliable. Move closer to the router, or add a mesh point or extender between."},
  {"status": "bad", "title": "Crowded channel", "detail": "12 other networks share channel 11 loudly enough to take turns with yours: Example-Coffee-House-Guests-2.4G (74%), Birchwood Library (72%), a hidden network (61%), Maple Street (60%). Channel 1 or 6 is quieter here; the channel is set on the router. Lantern Hall Guest also comes from your own router (a second network on the same radio); it is not counted."},
- {"status": "warn", "title": "Busy network", "detail": "The signal is good and the channel quiet, yet the router answers slowly: other devices are probably using the Wi-Fi heavily (a download, a game update, video). 14 devices are on now (Wi-Fi & Network > Devices)."},
+ {"status": "warn", "title": "Busy network", "detail": "The signal is good and the channel quiet, yet the router answers slowly: other devices are probably using the Wi-Fi heavily (a download, a game update, video). 14 devices are on now (Wi-Fi & network > Devices)."},
  {"status": "warn", "title": "Slow answers while the line is full", "detail": "Answers took 420 ms longer during the download. When one device fills the connection, everything else waits: games lag and calls stutter. Routers with \"smart queue\" (SQM) settings fix this."},
  {"status": "info", "title": "Power saving makes some answers late", "detail": "The Wi-Fi adapter naps between the router's beacons, so a few answers took up to 180 ms. Downloads do not suffer; online games may feel it as a hitch now and then."},
  {"status": "good", "title": "Good link to the router", "detail": "Typically 2.4 ms, nothing lost."}
@@ -1259,7 +1276,7 @@ fn controls() -> Vec<crate::controls::State> {
     vec![
         state(ControlKind::Switch, "Check new files", Value::Switch(true)),
         state(ControlKind::Choice, "Voice", Value::Choice { current: options[0].clone(), options }),
-        state(ControlKind::Action, "Hear the voice", Value::Action),
+        state(ControlKind::Action, "Preview voice", Value::Action),
     ]
 }
 
@@ -1651,9 +1668,9 @@ fn what_cannot_be_seen_or_pressed_is_found() {
             ui.name_inputs("a name", |ui| {
                 ui.add(Slider::new(&mut n, 0.0..=5.0));
                 ui.add(TextEdit::singleline(&mut words));
-                ComboBox::from_id_salt("a").selected_text("100 %").show_ui(ui, |ui| ui.button("one"));
+                ComboBox::from_id_salt("a").selected_text("100%").show_ui(ui, |ui| ui.button("one"));
             });
-            ComboBox::from_label("a label").selected_text("100 %").show_ui(ui, |ui| ui.button("one"));
+            ComboBox::from_label("a label").selected_text("100%").show_ui(ui, |ui| ui.button("one"));
             crate::ui::field(ui, &yggdrasil_ui::theme::palette(true), &mut words, "an example", 90.0, false).accessible_name("a name");
         }),
         ("a list of its own, longer than the page", |ui| {
@@ -1937,12 +1954,12 @@ fn once_child() {
     if std::env::var_os(CHILD).is_none() {
         return;
     }
-    const BUTTON: &str = "Start once\u{2026}";
+    const BUTTON: &str = "Restart into\u{2026}";
     const CHOSEN: &str = "Starting from a restore point";
     let ctx = context();
     let shows = |r: &mut Rig, name: &str| r.look().things.iter().any(|(_, t)| t.name == name);
     let line =
-        |r: &mut Rig| r.look().things.iter().any(|(_, t)| t.name.starts_with("Start once is only available for some restore points."));
+        |r: &mut Rig| r.look().things.iter().any(|(_, t)| t.name.starts_with("“Restart into” is only available for some restore points."));
     let mut r = Rig::new(&ctx, Page::Restore, None);
     r.size = SIZES[0];
     r.frames(3);
@@ -2001,7 +2018,7 @@ fn not_allowed_child() {
     println!("DONE");
 }
 
-/// "Start once..." asks in a small window, and what is chosen is shown to somebody who may not see the restore points, too.
+/// "Restart into..." asks in a small window, and what is chosen is shown to somebody who may not see the restore points, too.
 #[test]
 fn a_restore_point_is_started_once_only_after_a_question() {
     let work = work("once");

@@ -286,7 +286,7 @@ asks logind whether a program holds the shutdown. Then it closes nothing yet, an
   programs that hold the shutdown, such as a copy. What the system itself is doing goes on without the session, so that is not
   waited for, and at the end the box only says "Ready to log out".
 
-**A restart for a restore point** (Settings > Restore points, **Start once…**) is `yggdrasil-logout reboot-once`. The restore point
+**A restart for a restore point** (Settings > Restore points, **Restart into…**) is `yggdrasil-logout reboot-once`. The restore point
 was chosen for the next start before it. When that restart does not come about, because I cancel it or because logind refuses it,
 the choice is taken back, so the older version does not come up at a start days later. That is so in Safe Mode too, and when I log
 out, shut down or choose an ordinary Restart in place of it. Should the session end in the middle of that, the program that started
@@ -450,7 +450,7 @@ wake about 200 times a minute (about 100 with the screen-reader support off).
 - **What an update left to do**: one thread waits for a file to come or go in `/run` and in `/var/lib/pacman`, and looks again by
   itself only while something waits: every 15 seconds for the end of an update, every 5 minutes for that of a game (once a minute where
   the folders cannot be watched) ([NOTIFICATIONS.md](NOTIFICATIONS.md), "After an update").
-- **Night Light** (yggdrasil-conf, shared with Settings) sleeps until the clock next changes the light (a turn-on or
+- **Night light** (yggdrasil-conf, shared with Settings) sleeps until the clock next changes the light (a turn-on or
   turn-off, each minute of a fade, the end of a hand switch, at most an hour ahead) on a wall-clock timer, or until the other
   program writes its files or the time zone changes (inotify); without a schedule it does not wake at all.
 
@@ -562,7 +562,7 @@ size.
   middle; at the far end the Recycle Bin, which works as the dock's Trash does ([above](#the-trash-in-the-dock); Settings can leave it
   out), the bar add-ons, the arrow with what there is no room for ([When the bar is full](#when-the-bar-is-full)),
   the tray's icons, the status button (the network's and the sound's icons, and a laptop's battery) and the date and time button:
-  the time and the date in two lines (the short date on a side) and a bell with the count of unread notifications on it (a moon in its place
+  the time and the date in two lines (the short date on a side), written as my region does ("Fri Jan 1" or "Fri 1 Jan", `yggdrasil_conf::dates`, in the top bar too), and a bell with the count of unread notifications on it (a moon in its place
   while Do not disturb is on). The focused app has a lit button and a long accent line on the
   side toward the screen's edge, a running one a short line. Clicks are the dock's: focus, minimize, the next window; resting on
   an app lists its windows; a right click opens its menu ("Pin to taskbar" or "Unpin from taskbar"); a pinned app is dragged
@@ -597,7 +597,7 @@ size.
   next). In it the tiles, six to a page and more behind the dots at the right (the wheel turns them too): Wi-Fi and Bluetooth
   (a click switches them, the arrow opens their page; the Wi-Fi tile is named after the network joined), Airplane mode (every
   radio, as the airplane key does), Accessibility (Settings > Accessibility), Power saver (power-profiles-daemon's power
-  saver), Calm mode, Night Light and Dark mode; then the brightness (a laptop's own screen) and the volume (its speaker mutes, its arrow
+  saver), Calm mode, Night light and Dark mode; then the brightness (a laptop's own screen) and the volume (its speaker mutes, its arrow
   opens the Sound output page), and at its foot the battery's level and a gear for Settings. Anything this computer does not
   have is left out, never greyed out: no Wi-Fi or Bluetooth adapter, no radio switch, no power profiles, no backlight, no sound
   server, no battery. **Wi-Fi page**: the switch, the networks in reach (strength, a lock on a secured one, the one joined
@@ -621,7 +621,7 @@ size.
   - **Notifications**: the title, with Do not disturb (the moon) and Clear all on its right; Clear all only while there is
     something to clear. While Do not disturb is on, a note says so (with the time a Focus ends), or that the quiet hours are on
     and until when, with a link to Settings > Appearance > Notifications. Then the notifications grouped by app, the app with
-    the newest first: each group shows its newest, and "+4 notifications" opens it out ("Show fewer" folds it again). A click
+    the newest first: each group shows its newest, and "4 more notifications" opens it out ("Show fewer" folds it again). A click
     on a notification opens it as a click on its pop-up does; pointed at, an x puts it away, and the x beside the app's name
     clears all of that app's. One that is longer than its row has a caret, which opens the row out to the whole text. A question
     that waits for an answer shows its buttons, and always has room: where the screen is small or the text large the month below
@@ -631,8 +631,8 @@ size.
   - **With the keyboard**, which it has while it is open: Tab goes through everything that can be pressed, from the first notification (or
     the first question) down to Focus and round to Clear all, and Shift+Tab the other way; Up and Down go a line at a time, Left and
     Right stay in the line; Enter or Space presses. What the keyboard is on has a ring. In the list it stops on each notification,
-    on its caret and buttons ([NOTIFICATIONS.md](NOTIFICATIONS.md)), and on "+4 notifications" or "Show fewer". Delete puts the notification away,
-    on "+4 notifications" all of that app's; a question is answered, not put away. A click takes the ring away. Code: `centre::step`, `Store::key`.
+    on its caret and buttons ([NOTIFICATIONS.md](NOTIFICATIONS.md)), and on "4 more notifications" or "Show fewer". Delete puts the notification away,
+    on "4 more notifications" all of that app's; a question is answered, not put away. A click takes the ring away. Code: `centre::step`, `Store::key`.
     Test: `the_notification_centre_is_gone_through_with_the_keyboard` (packages/compositor/tests/apps.rs).
   - **Calendar**: today's date (a click goes back to this month) with a caret that folds the month away and back, and the
     month with arrows to the one before and after (the wheel over it turns it too). At its foot **Focus**: minus, the minutes
@@ -651,10 +651,10 @@ size.
   tray icon's, the arrow's list) is a menu of its entries, the edges radio buttons with the current one checked and "Lock the taskbar" a check box with its state, each a reader
   can choose. The date and time button reads the time, the date and the unread count (and "Do not disturb on"); the
   notification centre is a dialog, "Notification center", whose buttons all have names: each notification by its app and title,
-  its caret ("Full text, hidden"), a question's buttons by their labels, a group's "+N notifications" or "show fewer", Do not
+  its caret ("Full text, hidden"), a question's buttons by their labels, a group's "N more notifications" or "show fewer", Do not
   disturb with its state,
   Notification settings, the month's arrows, the minutes, "Focus for 30 minutes" and "End focus, 24 min left". Quick settings is a dialog, "Quick settings": each tile named
-  with its state ("Wi-Fi, on, connected to" the network, "Bluetooth, off", "Night Light, on"), each arrow where it leads ("Wi-Fi
+  with its state ("Wi-Fi, on, connected to" the network, "Bluetooth, off", "Night light, on"), each arrow where it leads ("Wi-Fi
   networks", "Sound output"), the dots "Tiles, page 1 of 2, shown", the media buttons with what plays, and the brightness and
   the volumes as sliders with their level ("Volume, 64%"), which a reader sets (AT-SPI's value) or steps by 5 %, never by a
   click; on a page behind, "Back", the switch, each network ("Library Guest, open, signal 64%", "saved"), each device
@@ -674,7 +674,7 @@ size.
 
 ![Settings > Appearance > Taskbar, with the taskbar at the bottom](../assets/screenshots/settings-appearance-taskbar-windows.png)
 
-The pictures' notifications, Wi-Fi, Bluetooth, sound, what plays, and Fylgja's Top apps and number of processes are made up (`tests/screenshots/panel-fixture.json`, read by a debug build
+The pictures' notifications, Wi-Fi, Bluetooth, sound, what plays, and Fylgja's Top apps are made up (`tests/screenshots/panel-fixture.json`, read by a debug build
 of the panel named in `YGGDRASIL_PANEL_FIXTURE`; a release build never reads it).
 
 Tested: `packages/panel/src/taskbar.rs` (the edge a drag points at, where the cards go on each edge, where the apps go, what gives

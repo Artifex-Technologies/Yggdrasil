@@ -336,7 +336,7 @@ impl App {
     }
 
     /// The check Agora makes by itself (at its start, then every half hour while open, never beside a job): none while updates are
-    /// paused (Settings > General > Software Update > Pause updates); the next one is due half an hour later.
+    /// paused (Settings > General > Software update > Pause updates); the next one is due half an hour later.
     fn auto_check(&mut self, ctx: &egui::Context) {
         if yggdrasil_updates::pause::until(yggdrasil_updates::pause::now()).is_some() {
             self.last_check = Some(Instant::now());
@@ -1910,7 +1910,7 @@ impl App {
         let code = if e.repo.is_empty() { 0.0 } else { 160.0 };
         let below = about.response.rect.bottom() - corner.y;
         let fits = !small && in_one && x + row + code <= w;
-        let top = if fits { (92.0 + more).max(below) } else { below.max(picture) + 10.0 };
+        let top = if fits { (92.0 + more).max(below + 10.0) } else { below.max(picture) + 10.0 };
         let area = Rect::from_min_size(corner + vec2(if fits { x } else { 0.0 }, top), vec2(w - if fits { x } else { 0.0 }, 30.0));
         let mut done = None;
         ui.scope_builder(UiBuilder::new().max_rect(area).layout(Layout::top_down(Align::Min)), |ui| {
@@ -2174,7 +2174,9 @@ impl App {
                     ui.painter().circle_filled(ui.cursor().left_center() + vec2(6.0, 0.0), 4.0, self.pal.green);
                     ui.add_space(16.0);
                     ui.label(RichText::new(catalog::os_name()).strong());
-                    let what = RichText::new(format!("Comes with the system, reviewed, {os_apps} apps")).color(self.pal.dim);
+                    let what =
+                        RichText::new(format!("Comes with the system, reviewed, {os_apps} app{}", if os_apps == 1 { "" } else { "s" }))
+                            .color(self.pal.dim);
                     ui.add(egui::Label::new(what).wrap());
                 });
             });

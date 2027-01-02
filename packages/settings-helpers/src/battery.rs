@@ -4,7 +4,7 @@
 //!                           unplugged (~/.config/yggdrasil/power.conf: plugged_in = performance, on_battery = balanced by
 //!                           default; `keep` leaves it alone), and every few seconds writes the bar add-on's JSON
 //!                           (~/.local/state/yggdrasil/battery/bar.json, read by yggdrasil-battery.conf) when it changed, and warns
-//!                           when the battery runs low (20 %, 10 %; at 5 % the computer sleeps a minute later unless plugged in;
+//!                           when the battery runs low (20%, 10%; at 5% the computer sleeps a minute later unless plugged in;
 //!                           while a program holds that, an update say, it says so once and tries again every minute).
 //!                           Writes "off" and stops on a computer with no battery.
 //!   battery press ID        a press on the drop-down: profile:NAME (power-profiles-daemon) or limit:N (through pkexec)
@@ -118,20 +118,20 @@ impl Bat {
         let m = (hours * 60.0).round();
         (m > 0.0 && m < 60.0 * 48.0).then_some(m as u32)
     }
-    /// "2 h 10 min left", "Full in 45 min", "Plugged in, charge limited to 80 %".
+    /// "2 h 10 min left", "Full in 45 min", "Plugged in, charge limited to 80%".
     pub fn note(&self) -> String {
         let left = self.minutes_left().map(duration);
         match (self.status.as_str(), left) {
             ("Discharging", Some(t)) => format!("{t} left"),
             ("Discharging", None) => "On battery".into(),
             ("Charging", Some(t)) => match self.limit.filter(|&l| l < 100) {
-                Some(l) => format!("Charging, {l} % in {t}"),
+                Some(l) => format!("Charging, {l}% in {t}"),
                 None => format!("Charging, full in {t}"),
             },
             ("Charging", None) => "Charging".into(),
             ("Full", _) => "Plugged in, fully charged".into(),
             _ => match self.limit.filter(|&l| l < 100) {
-                Some(l) => format!("Plugged in, charge limited to {l} %"),
+                Some(l) => format!("Plugged in, charge limited to {l}%"),
                 None => "Plugged in, not charging".into(),
             },
         }
@@ -170,14 +170,14 @@ pub fn view(b: Option<&Bat>, profile: &str, profiles: &[String]) -> serde_json::
         _ => "ok",
     };
     let mut lines = vec![
-        serde_json::json!({"title": "Battery", "value": format!("{} %", b.percent), "percent": b.percent, "note": b.note(), "alert": state == "alert"}),
+        serde_json::json!({"title": "Battery", "value": format!("{}%", b.percent), "percent": b.percent, "note": b.note(), "alert": state == "alert"}),
     ];
     if let Some(h) = b.health() {
         let note = match b.cycles {
             Some(c) => format!("of its capacity when new · {c} charge cycles"),
             None => "of its capacity when new".into(),
         };
-        lines.push(serde_json::json!({"title": "Health", "value": format!("{h} %"), "note": note}));
+        lines.push(serde_json::json!({"title": "Health", "value": format!("{h}%"), "note": note}));
     }
     let mut card = vec![];
     if !profiles.is_empty() {
@@ -212,7 +212,7 @@ pub fn view(b: Option<&Bat>, profile: &str, profiles: &[String]) -> serde_json::
         }
     }
     serde_json::json!({
-        "text": format!("{} %", b.percent),
+        "text": format!("{}%", b.percent),
         "icon": b.icon(),
         "state": state,
         "lines": lines,
@@ -282,7 +282,7 @@ fn notify(urgency: &str, title: &str, body: &str) {
         .status();
 }
 
-/// What the low-battery watch does on one reading: the warnings already given (20, 10, 5) and when the 5 % one was.
+/// What the low-battery watch does on one reading: the warnings already given (20, 10, 5) and when the 5% one was.
 #[derive(Debug, Default, PartialEq)]
 pub struct Low {
     pub warned: u32,
@@ -381,8 +381,8 @@ fn watch() -> i32 {
         write_view(&mut last);
         if let Some(b) = system_battery() {
             match low.step(b.discharging(), b.percent, Instant::now()) {
-                LowAct::Warn(20) => notify("normal", "Battery low", &format!("{} % left. Plug in soon.", b.percent)),
-                LowAct::Warn(10) => notify("critical", "Battery very low", &format!("{} % left. Plug in now.", b.percent)),
+                LowAct::Warn(20) => notify("normal", "Battery low", &format!("{}% left. Plug in soon.", b.percent)),
+                LowAct::Warn(10) => notify("critical", "Battery very low", &format!("{}% left. Plug in now.", b.percent)),
                 LowAct::Warn(_) => {
                     notify("critical", "Battery almost empty", "Your computer will go to sleep in a minute unless you plug it in.")
                 }
@@ -584,8 +584,8 @@ mod tests {
         assert_eq!(b.icon(), "battery-level-90-symbolic");
         bat(&root.join("BAT0"), &[("status", "Charging"), ("charge_control_end_threshold", "80")]);
         let b = find(&root).unwrap();
-        // to 80 % of 49.29 Wh from 36.7 Wh at 20.17 W
-        assert_eq!(b.note(), "Charging, 80 % in 8 min");
+        // to 80% of 49.29 Wh from 36.7 Wh at 20.17 W
+        assert_eq!(b.note(), "Charging, 80% in 8 min");
         assert_eq!(b.icon(), "battery-level-90-charging-symbolic");
         std::fs::remove_dir_all(&root).unwrap();
     }
@@ -604,7 +604,7 @@ mod tests {
         };
         let profiles: Vec<String> = ["power-saver", "balanced"].iter().map(|s| s.to_string()).collect();
         let v = view(Some(&b), "balanced", &profiles);
-        assert_eq!((v["text"].as_str(), v["state"].as_str()), (Some("15 %"), Some("warn")));
+        assert_eq!((v["text"].as_str(), v["state"].as_str()), (Some("15%"), Some("warn")));
         let card = v["card"].as_array().unwrap();
         // each choice is a row of buttons side by side (as Settings), the chosen one in the accent, its note underneath
         let modes = card[1]["buttons"].as_array().unwrap();

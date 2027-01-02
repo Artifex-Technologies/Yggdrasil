@@ -430,9 +430,7 @@ pub fn said(at: i64, now: i64, h24: bool) -> String {
     } else if day == plus(today, -1) {
         "Yesterday".into()
     } else {
-        let (d, m) = (&calendar::DAYS[weekday(day.0, day.1, day.2) as usize][..3], &calendar::MONTHS[day.1 as usize - 1][..3]);
-        let year = if day.0 == today.0 { String::new() } else { format!(" {}", day.0) };
-        format!("{d}, {m} {}{year}", day.2)
+        calendar::short_day(day, day.0 != today.0)
     };
     format!("{name}, {time}")
 }
@@ -778,7 +776,7 @@ pub fn draw(
     let (says, bad) = words(r, now, h24);
     let field = notify::Field {
         text: &r.line,
-        hint: "Remind me to ...",
+        hint: "Remind me to…",
         typing: r.typing(),
         button: if r.changes.is_some() { "Save" } else { "Add" },
         ready: r.understood(now, h24).is_ok(),
@@ -970,8 +968,11 @@ mod tests {
         assert_eq!(says((2026, 12, 30), true), "Today, 18:00");
         assert_eq!(says((2026, 12, 31), false), "Tomorrow, 6:00 PM");
         assert_eq!(says((2026, 12, 29), true), "Yesterday, 18:00");
-        assert_eq!(says((2027, 1, 1), true), "Fri, Jan 1 2027, 18:00");
-        assert_eq!(said(at((2026, 1, 9), 9, 5), at((2026, 1, 5), 0, 0), true), "Fri, Jan 9, 09:05");
+        assert_eq!(says((2027, 1, 1), true), format!("{}, 18:00", calendar::short_day((2027, 1, 1), true)));
+        assert_eq!(
+            said(at((2026, 1, 9), 9, 5), at((2026, 1, 5), 0, 0), true),
+            format!("{}, 09:05", calendar::short_day((2026, 1, 9), false))
+        );
         // back and forth through the wall clock, and "24:00"
         for h in 0..24 {
             assert_eq!(clock::local_minute(at((2026, 8, 6), h, 59)), ((2026, 8, 6), h * 60 + 59));

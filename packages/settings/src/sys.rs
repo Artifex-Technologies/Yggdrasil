@@ -1967,7 +1967,7 @@ mod tests {
 
     #[test]
     fn a_scale_moved_to_cover_the_screen_is_shown_and_saved_as_chosen() {
-        // 175 % at 1280x720, as the compositor lists it (212/120)
+        // 175% at 1280x720, as the compositor lists it (212/120)
         let line = "eDP-1\t0,0\t1280x720\t1.7666666666666666\t0,0,0,0\tfocused\t60.00\t1280x720@60.00Hz,1920x1080@60.00Hz\ton\tA\tB";
         let mut o = outputs_from(&screens_of(line), None);
         assert_eq!((o[0].scale, o[0].logical()), (1.75, (725, 408)));

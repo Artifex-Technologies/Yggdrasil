@@ -517,7 +517,7 @@ fn with_a_slow_drive(d: &Path) {
             choose(w, &[&one, &two]);
             w.draw(vec![]);
         },
-        |w| w.says("0 folders, 2 files"),
+        |w| w.says("2 files") && !w.says("0 folders"),
     );
     choose(&mut w, &[&one]);
     w.step("Properties", |w| w.act(vec![Action::Properties(0)]), |w| w.says("6 B (6 bytes)"));

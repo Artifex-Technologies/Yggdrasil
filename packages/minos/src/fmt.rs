@@ -48,10 +48,40 @@ pub fn date(secs: i64) -> String {
     format!("{y:04}-{m:02}-{d:02} {:02}:{:02}", rem / 3600, rem % 3600 / 60)
 }
 
+/// "1 file", "3,402 files".
+pub fn count(n: u64, one: &str) -> String {
+    let digits = n.to_string();
+    let mut grouped = String::new();
+    for (i, c) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i).is_multiple_of(3) {
+            grouped.push(',');
+        }
+        grouped.push(c);
+    }
+    format!("{grouped} {one}{}", if n == 1 { "" } else { "s" })
+}
+
+/// "1 folder, 2 files", without what there is none of. "Nothing" when there is neither.
+pub fn contents(folders: u64, files: u64) -> String {
+    match (folders, files) {
+        (0, 0) => "Nothing".into(),
+        (0, _) => count(files, "file"),
+        (_, 0) => count(folders, "folder"),
+        _ => format!("{}, {}", count(folders, "folder"), count(files, "file")),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::time::Duration;
+
+    #[test]
+    fn counts_are_worded_as_a_person_says_them() {
+        assert_eq!([0, 1, 3402, 1_234_567].map(|n| count(n, "file")), ["0 files", "1 file", "3,402 files", "1,234,567 files"]);
+        let said = [(1, 2), (2, 1), (0, 1), (0, 3), (1, 0), (0, 0)].map(|(folders, files)| contents(folders, files));
+        assert_eq!(said, ["1 folder, 2 files", "2 folders, 1 file", "1 file", "3 files", "1 folder", "Nothing"]);
+    }
 
     /// What the clock said, in winter and in summer: this test runs itself in a zone seven hours west of UTC, six in summer.
     #[test]

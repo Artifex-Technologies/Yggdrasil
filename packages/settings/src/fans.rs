@@ -349,7 +349,7 @@ impl Panel {
                 ui.label(deg(st.gpu));
             });
             let sub = if st.running {
-                "Adjusting to temperatures".to_string()
+                "Adjusts to the temperature".to_string()
             } else {
                 "Stopped. The fans stay at their last speed. Select Apply to start it again".to_string()
             };
@@ -379,8 +379,8 @@ impl Panel {
             ui::group(ui, pal, Some(&title), |ui| {
                 let speed = match (c.pct, connected.contains_key(&n)) {
                     (_, false) => "not connected".to_string(),
-                    (Some(pct), _) if blind => format!("{pct} %, no speed signal"),
-                    (Some(pct), _) => format!("{pct} %, {} RPM", c.rpm),
+                    (Some(pct), _) if blind => format!("{pct}%, no speed signal"),
+                    (Some(pct), _) => format!("{pct}%, {} RPM", c.rpm),
                     (None, _) if blind => "no speed signal".to_string(),
                     (None, _) => format!("{} RPM", c.rpm),
                 };
@@ -404,7 +404,7 @@ impl Panel {
                         ui.label(speed);
                     },
                 );
-                ui::row(ui, pal, false, "Type", Some("A pump runs at one speed. A fan adjusts to temperatures"), |ui| {
+                ui::row(ui, pal, false, "Type", Some("A pump runs at one speed. A fan speeds up as it gets warmer"), |ui| {
                     let sel = (p.role != "pump") as usize;
                     if let Some(i) = ui::segmented(ui, pal, &["Pump", "Fan"], sel) {
                         if i != sel {
@@ -420,9 +420,9 @@ impl Panel {
                         pal,
                         false,
                         "Pump speed",
-                        Some(&format!("Always the same speed, and never below {PUMP_MIN} %, so the liquid keeps moving")),
+                        Some(&format!("Always the same speed, and never below {PUMP_MIN}%, so the liquid keeps moving")),
                         |ui| {
-                            let r = ui::slider_range(ui, pal, &mut v, PUMP_MIN as f32..=100.0, " %");
+                            let r = ui::slider_range(ui, pal, &mut v, PUMP_MIN as f32..=100.0, "%");
                             if (r.drag_stopped() || (r.changed() && !r.dragged())) && v as i64 != p.fixed {
                                 p.fixed = v as i64;
                                 changed = true;
@@ -441,13 +441,13 @@ impl Panel {
                     self.edit.iter().filter(|(_, x)| x.follow.as_deref() == Some(n.as_str())).map(|(k, _)| format!("Port {k}")).collect();
                 if !choices.is_empty() || p.follow.is_some() {
                     let sub = match &p.follow {
-                        Some(_) => "Runs at the same percentage, each fan relative to its own top speed".to_string(),
-                        None => "Use another fan's curves, so one setting controls both".to_string(),
+                        Some(_) => "Runs at the same percentage as the other fan".to_string(),
+                        None => "Use another fan's curves, so you only set them once".to_string(),
                     };
-                    let shown = p.follow.as_deref().map(name_of).unwrap_or_else(|| "None (own curves)".into());
-                    ui::row(ui, pal, false, "Follows", Some(&sub), |ui| {
+                    let shown = p.follow.as_deref().map(name_of).unwrap_or_else(|| "None".into());
+                    ui::row(ui, pal, false, "Same curves as", Some(&sub), |ui| {
                         egui::ComboBox::from_id_salt(format!("follow-{n}")).selected_text(shown).show_ui(ui, |ui| {
-                            if ui.selectable_label(p.follow.is_none(), "None (own curves)").clicked() && p.follow.is_some() {
+                            if ui.selectable_label(p.follow.is_none(), "None").clicked() && p.follow.is_some() {
                                 p.follow = None;
                                 changed = true;
                             }
@@ -467,7 +467,7 @@ impl Panel {
                     if blind && low {
                         ui.label(
                             RichText::new(format!(
-                                "{}'s curves go below {BLIND_MIN} %. This fan doesn't report its speed, so it could stop without you \
+                                "{}'s curves go below {BLIND_MIN}%. This fan doesn't report its speed, so it could stop without you \
                                  noticing.",
                                 name_of(&l)
                             ))
@@ -526,7 +526,7 @@ impl Panel {
                     });
                     ui.add_space(4.0);
                     let (temp, hot) = if self.which_gpu { (st.gpu, st.hot_gpu) } else { (st.cpu, st.hot_cpu) };
-                    let label = if blind { "no speed signal, kept at 35 % or more" } else { "below the fans' lowest speed" };
+                    let label = if blind { "no speed signal, kept at 35% or more" } else { "below the fans' lowest speed" };
                     let marks = Marks { min, min_label: label, hot, now: temp.zip(c.pct).map(|(t, s)| (t as f32, s as f32)) };
                     let pts = if self.which_gpu { &mut p.gpu } else { &mut p.cpu };
                     if curve::editor(ui, pal, pts, &mut self.drag, &marks) {
@@ -636,7 +636,7 @@ mod tests {
         quiet.cpu = floored(&profiles()[0].1, BLIND_MIN);
         quiet.gpu = floored(&profiles()[0].2, BLIND_MIN);
         assert_eq!(profile_of(&quiet, BLIND_MIN), Some(0));
-        assert!(quiet.cpu.iter().all(|p| p[1] >= BLIND_MIN), "a fan with no speed signal never goes below 35 %");
+        assert!(quiet.cpu.iter().all(|p| p[1] >= BLIND_MIN), "a fan with no speed signal never goes below 35%");
     }
 
     #[test]

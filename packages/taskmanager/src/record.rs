@@ -343,7 +343,8 @@ fn config() -> PathBuf {
 }
 
 /// A time in words, by strftime(3); in UTC for the files' names.
-pub fn clock(at: i64, form: &std::ffi::CStr, utc: bool) -> String {
+pub fn clock(at: i64, form: &str, utc: bool) -> String {
+    let form = std::ffi::CString::new(form).unwrap_or_default();
     let mut buf = [0u8; 64];
     let n = unsafe {
         let mut tm: libc::tm = std::mem::zeroed();
@@ -358,7 +359,7 @@ pub fn clock(at: i64, form: &std::ffi::CStr, utc: bool) -> String {
 }
 
 fn file_of(dir: &Path, at: i64) -> PathBuf {
-    dir.join(clock(at, c"%Y-%m-%d.jsonl", true))
+    dir.join(clock(at, "%Y-%m-%d.jsonl", true))
 }
 
 /// The record's own files, by their names' form: nothing else in the folder is read or deleted.
@@ -384,7 +385,7 @@ fn add(dir: &Path, m: &Moment) -> std::io::Result<()> {
 
 /// The first day that is kept, as its file is called.
 fn first(now: i64, days: u32) -> String {
-    clock(now - days as i64 * DAY, c"%Y-%m-%d.jsonl", true)
+    clock(now - days as i64 * DAY, "%Y-%m-%d.jsonl", true)
 }
 
 /// Whether there is something from before the last `days`.
@@ -561,7 +562,7 @@ pub fn run() -> ! {
                 forget(&dir, at, days());
             }
             if right {
-                let tomorrow = clock(at + DAY, c"%Y-%m-%d.jsonl", true);
+                let tomorrow = clock(at + DAY, "%Y-%m-%d.jsonl", true);
                 remove(&dir, |n| n > tomorrow.as_str());
             }
             apps = desk::Apps::load();

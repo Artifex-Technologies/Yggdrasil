@@ -138,7 +138,7 @@ pub fn kind_name(icon: &str) -> &'static str {
 }
 
 /// A still "searching" mark beside "Other Devices" while looking: an open circle and the word, drawn once. A turning spinner
-/// would redraw the whole window four or more times a second for as long as the page is open (15 % of a core with software
+/// would redraw the whole window four or more times a second for as long as the page is open (15% of a core with software
 /// drawing), so it stands still.
 fn searching(ui: &mut egui::Ui, pal: &Palette) {
     let (r, _) = ui.allocate_exact_size(vec2(14.0, 14.0), Sense::hover());
@@ -241,7 +241,7 @@ impl App {
             .corner_radius(egui::CornerRadius::same(12))
             .inner_margin(egui::Margin::symmetric(14, 6))
             .show(ui, |ui| {
-                ui.set_width((ui.available_width() - 2.0).max(0.0));
+                ui.set_width(ui.available_width().max(0.0));
                 if found.is_empty() {
                     ui::row(ui, pal, true, "Looking for devices…", Some("Put the device in pairing mode"), |_| {});
                 }
@@ -465,7 +465,7 @@ impl App {
                 }
             }
             for (i, d) in off.iter().enumerate() {
-                ui::row(ui, pal, i == 0 && b.pads.is_empty(), &d.name, Some("Not connected · press its PS, Xbox, or Home button"), |ui| {
+                ui::row(ui, pal, i == 0 && b.pads.is_empty(), &d.name, Some("Not connected. Press its PS, Xbox, or Home button"), |ui| {
                     if ui::quiet(ui, pal, "Forget").clicked() {
                         todo = Some(Do::Bt(d.mac.clone(), "remove"));
                     }

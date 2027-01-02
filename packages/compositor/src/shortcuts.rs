@@ -198,8 +198,8 @@ pub fn describe(a: &Action) -> String {
         Action::Fullscreen => "Full screen".into(),
         Action::Minimize => "Minimize".into(),
         Action::ShowMinimized => "Show minimized windows".into(),
-        Action::SnapLeft => "Left half".into(),
-        Action::SnapRight => "Right half".into(),
+        Action::SnapLeft => "Snap left".into(),
+        Action::SnapRight => "Snap right".into(),
         Action::NextWindow => "Switch windows".into(),
         Action::PrevWindow => "Switch windows in reverse".into(),
         Action::CommitSwitcher | Action::CancelSwitcher => "Window switcher".into(),
@@ -232,7 +232,7 @@ fn exec(cmd: &str) -> Action {
 pub fn defaults() -> Vec<Binding> {
     const ASK: &str = "Talk to the assistant (tap to talk hands-free, tap again to end)";
     const CLOSE: &str = "Close the window (or hide it, for apps that keep running)";
-    const SHOT: &str = "Screenshot (area, window or screen)";
+    const SHOT: &str = "Screenshot (area, window, or screen)";
     const FIND: &str = "Find my mouse (press Ctrl twice)";
     let mut v = vec![
         b("Super+Super_L", Action::ToggleStart, "Start menu"),
@@ -252,12 +252,12 @@ pub fn defaults() -> Vec<Binding> {
         b("Alt+F4", Action::Close, CLOSE),
         b("Super+Q", Action::Close, CLOSE),
         b("Super+F", Action::Fullscreen, "Full screen"),
-        b("Super+Up", Action::Maximize, "Maximize or restore, or focus up on a tiling screen"),
-        b("Super+Down", Action::Minimize, "Minimize, or focus down on a tiling screen"),
-        b("Super+W", Action::Close, "Close the window (as in Omarchy)"),
+        b("Super+Up", Action::Maximize, "Maximize or restore, or select the window above when tiling"),
+        b("Super+Down", Action::Minimize, "Minimize, or select the window below when tiling"),
+        b("Super+W", Action::Close, CLOSE),
         b("Super+Shift+M", Action::ShowMinimized, "Show minimized windows"),
-        b("Super+Left", Action::SnapLeft, "Left half, or focus left on a tiling screen"),
-        b("Super+Right", Action::SnapRight, "Right half, or focus right on a tiling screen"),
+        b("Super+Left", Action::SnapLeft, "Snap left, or select the window on the left when tiling"),
+        b("Super+Right", Action::SnapRight, "Snap right, or select the window on the right when tiling"),
         b("Super+T", Action::ToggleFloat, "Tile or float the window"),
         b("Alt+Tab", Action::NextWindow, "Next window"),
         b("Alt+Shift+Tab", Action::PrevWindow, "Previous window"),
@@ -272,7 +272,7 @@ pub fn defaults() -> Vec<Binding> {
     v.extend([
         b("Print", exec("yggdrasil-shot"), SHOT),
         b("Super+Shift+S", exec("yggdrasil-shot"), SHOT),
-        b("Super+Shift+T", exec("yggdrasil-shot --text"), "Copy text from the screen (area, window or screen)"),
+        b("Super+Shift+T", exec("yggdrasil-shot --text"), "Copy text from the screen (area, window, or screen)"),
         b("Super+Shift+C", exec("yggdrasil-colorpicker"), "Color picker"),
         b("Super+Ctrl+Shift+M", exec("yggdrasil-colorpicker --ruler"), "Screen ruler"),
         b("Super+slash", exec("yggdrasil-panelctl shortcuts"), "Keyboard shortcuts"),

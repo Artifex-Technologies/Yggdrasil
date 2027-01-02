@@ -183,7 +183,7 @@ pub fn group_len(n: usize) -> f32 {
     BTN + n as f32 * (BTN + GAP)
 }
 
-/// The short date for a side taskbar: "2 Dec" from the bar's "Tue 2 Dec".
+/// The short date for a side taskbar: "Dec 2" from the bar's "Tue Dec 2".
 fn short_date(date: &str) -> &str {
     date.split_once(' ').map(|(_, d)| d).unwrap_or(date)
 }
@@ -952,7 +952,7 @@ mod tests {
 
     #[test]
     fn a_side_taskbar_shows_the_short_date() {
-        assert_eq!(short_date("Tue 2 Dec"), "2 Dec");
+        assert_eq!(short_date("Tue Dec 2"), "Dec 2");
         assert_eq!(short_date("2.12."), "2.12.");
     }
 }

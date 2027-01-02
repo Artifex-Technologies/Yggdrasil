@@ -9,8 +9,8 @@ A file, a disk and a download have the same size everywhere: counted in steps of
 
 ## Settings
 
-Every setting of the desktop and the computer in one window: Wi-Fi & Network, Bluetooth, Displays, Sound, Peripherals, Power,
-Appearance, Apps, Games, Security, Users, Date & Time and the rest. Pages for what the operating system adds (an assistant, a
+Every setting of the desktop and the computer in one window: Wi-Fi & network, Bluetooth, Displays, Sound, Peripherals, Power,
+Appearance, Apps, Games, Security, Users, Date & time and the rest. Pages for what the operating system adds (an assistant, a
 security monitor) appear only when it provides them. Every page with a picture: [APPS_SETTINGS.md](APPS_SETTINGS.md).
 
 ![Settings > Appearance](../assets/screenshots/settings-appearance.png)
@@ -18,7 +18,7 @@ security monitor) appear only when it provides them. Every page with a picture: 
 ## Minos, the file manager
 
 Tabs, places, details with chosen columns, colored tags, a preview pane, queued copies and moves, and cloud drives. It's also
-every app's open and save dialog (through the portal). Right-click > Remove hidden info and Scrub location sounds write a cleaned
+every app's open and save dialog (through the portal). Right-click > Remove hidden info and Remove location sounds write a cleaned
 copy beside a file, and Convert to one in another format, without sending it anywhere. If a drive can't be ejected, Minos lists the
 apps that are still using it, and you can show or end them. Keys and menus: [keys/minos.md](keys/minos.md).
 
@@ -26,7 +26,7 @@ apps that are still using it, and you can show or end them. Keys and menus: [key
 
 ![Minos: right-click > Tags, and the tags in the left pane](../assets/screenshots/minos-tags.png)
 
-![Minos: right-click > Scrub location sounds and Remove hidden info](../assets/screenshots/minos-privacy-menu.png)
+![Minos: right-click > Remove location sounds and Remove hidden info](../assets/screenshots/minos-privacy-menu.png)
 
 ![Minos's own settings](../assets/screenshots/minos-settings.png)
 
@@ -66,7 +66,7 @@ In a wider window it has the scientific keys and the history beside them.
 ## Task Manager
 
 Ctrl + Shift + Esc: the whole computer in live tiles above the list of apps (beside a card, integrated
-graphics are iGPU), the selected app beside it, network and GPU columns, Efficiency mode, a Performance page for every graphics card, every app's connections and open ports, what was busy earlier (a record that's off until you turn it on), startup apps, users, details, and services: [packages/taskmanager](../packages/taskmanager/README.md).
+graphics are iGPU), the selected app beside it, network and GPU columns, Efficiency mode, a Performance page for every graphics card, every app's connections and open ports, what was busy over time (a history that's off until you turn it on), startup apps, users, details, and services: [packages/taskmanager](../packages/taskmanager/README.md).
 
 ![The Task Manager: Performance, a graphics card's page](../assets/screenshots/taskmanager.png)
 
@@ -74,7 +74,7 @@ graphics are iGPU), the selected app beside it, network and GPU columns, Efficie
 
 ![The Task Manager: Connections](../assets/screenshots/taskmanager-connections.png)
 
-![The Task Manager: What was busy](../assets/screenshots/taskmanager-history.png)
+![The Task Manager: Over time](../assets/screenshots/taskmanager-history.png)
 
 ![The Task Manager: Performance, a disk's page](../assets/screenshots/taskmanager-disk.png)
 

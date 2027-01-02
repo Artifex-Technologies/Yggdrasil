@@ -1,4 +1,4 @@
-//! What nearby Wi-Fi networks broadcast, for Settings > Wi-Fi & Network.
+//! What nearby Wi-Fi networks broadcast, for Settings > Wi-Fi & network.
 //!
 //! The kernel keeps the last scan's results, with every access point's information elements as they came over the air.
 //! `nl80211::scan_dump` reads that list (NL80211_CMD_GET_SCAN, a dump any user may ask for): it sends nothing on the radio and

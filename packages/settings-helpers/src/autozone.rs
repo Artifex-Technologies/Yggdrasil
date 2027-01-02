@@ -1,4 +1,4 @@
-//! autozone: Settings > Date & Time > "Set time zone automatically". Run by `yggdrasil-autozone.timer` (a user timer that the
+//! autozone: Settings > Date & time > "Set time zone automatically". Run by `yggdrasil-autozone.timer` (a user timer that the
 //! switch enables): finds roughly where this computer is from its IP address, through beaconDB (an open, non-profit location
 //! service, as the weather's "Automatic" place does; packages/geolocate), asks Open-Meteo which time zone those coordinates
 //! are in (real zone borders, not the nearest city), and sets that zone when it differs.

@@ -213,7 +213,7 @@ fn services_of_the_same_name_are_told_apart() {
 fn a_tile_opens_its_page_and_the_pane_ends_a_program() {
     let mut w = open(Tab::Processes);
     let tile = w.nodes().find(|n| n.role() == Role::Button && n.label() == Some("Memory")).expect("a tile for the memory");
-    assert_eq!(tile.description(), Some("100 %, 16.0 GB of 16.0 GB"));
+    assert_eq!(tile.description(), Some("100%, 16.0 GB of 16.0 GB"));
     assert!(w.nodes().all(|n| n.label() != Some("End task")), "nothing is chosen");
     w.tab_to("Paint (3)");
     w.press(Key::Space);
@@ -746,7 +746,9 @@ fn a_connection_leads_to_its_program() {
         both,
         ["Connected, 198.51.100.4, port 22 (SSH), TCP, 2.9 MB received, 2.0 KB sent", "Waiting, open to The network, port 8080, TCP"]
     );
-    let foreign = w.nodes().filter_map(|n| n.label()).filter(|l| l.starts_with("An app run by")).count();
+    // (CI's own account is root, and the next one the system's)
+    let foreign = ["App of another user (", "System app ("];
+    let foreign = w.nodes().filter_map(|n| n.label()).filter(|l| foreign.iter().any(|f| l.starts_with(f))).count();
     assert_eq!(foreign, 1);
     let can = |w: &Window<App>| !w.nodes().find(|n| n.label() == Some("Go to details")).expect("the button").is_disabled();
     assert!(!can(&w), "nothing is chosen");
@@ -858,15 +860,15 @@ fn the_record_is_gone_through_with_the_keyboard() {
     let shown = |w: &Window<App>| w.app.busy_shown;
     assert_eq!(shown(&w), None);
     w.node("Paint");
-    w.tab_to("What was busy");
+    w.tab_to("Over time");
     w.press(Key::Enter);
     assert_eq!(shown(&w), Some(true));
     let has = |w: &Window<App>, words: &str| w.nodes().any(|n| [n.label(), n.value()].into_iter().flatten().any(|t| t.contains(words)));
-    assert!(has(&w, "it stays on your computer") && !has(&w, "Delete the record"));
+    assert!(has(&w, "it stays on your computer") && !has(&w, "Delete history"));
     w.all_named();
     // (the switch asks systemd in the real window; here nothing is done)
     w.app.made_up = true;
-    w.tab_to("Keep a record");
+    w.tab_to("Keep history");
     w.press(Key::Space);
     assert!(w.app.note.as_ref().is_some_and(|n| n.0.contains("nothing is changed")));
     w.app.made_up = false;
@@ -922,11 +924,32 @@ fn the_record_is_gone_through_with_the_keyboard() {
     assert!(w.app.view == day && w.app.wider.is_empty());
 
     // its end is asked first
-    w.tab_to("Delete the record");
+    w.tab_to("Delete history");
     w.press(Key::Enter);
-    assert!(w.app.confirm.as_ref().is_some_and(|c| c.title == "Delete the record?"));
+    assert!(w.app.confirm.as_ref().is_some_and(|c| c.title == "Delete history?"));
     w.press(Key::Escape);
     assert!(w.app.confirm.is_none());
+}
+
+/// The made-up day ends now and not in the evening, and a game is in it only when the evening is.
+#[test]
+fn the_made_up_day_has_no_hours_that_are_still_to_come() {
+    // (a Friday at half past four in the afternoon, where the computer is)
+    let at = |hour, minute| {
+        let mut tm: libc::tm = unsafe { std::mem::zeroed() };
+        (tm.tm_year, tm.tm_mon, tm.tm_mday, tm.tm_hour, tm.tm_min, tm.tm_isdst) = (127, 0, 1, hour, minute, -1);
+        unsafe { libc::mktime(&mut tm) }
+    };
+    for (now, build_ago) in [(at(16, 30), 4 * 3600 + 50 * 60), (at(6, 0), 18 * 3600 + 20 * 60)] {
+        let kept = demo::record(demo::DAY, now);
+        let busy = |ago: i64| kept.bars.at(Some(now - ago)).and_then(|i| kept.bars.all[i].as_ref());
+        assert_eq!(kept.now, now);
+        let last = kept.bars.all.iter().rposition(Option::is_some).unwrap();
+        assert!(kept.bars.begins(last) <= now, "{last}");
+        assert_eq!(demo::build(now), now - build_ago);
+        let first = busy(build_ago).unwrap().busy.iter().max_by(|a, b| a.cpu.total_cmp(&b.cpu)).unwrap();
+        assert_eq!(first.name, "cargo", "the build before noon");
+    }
 }
 
 /// The made-up system of `--demo` has its day in shorter bars as well.

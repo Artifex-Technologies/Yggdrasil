@@ -3,7 +3,7 @@
 An app store laid out like the macOS one: **Discover** (featured cards, then picks for Create, Work, Play and Develop), the four tabs, **Categories** (every sub-category with its count), **Updates**, search, and an app page with a Get / Open button, the source, review notes and what installing will run.
 
 ## The window
-In a window under 760 points wide (a small one, or a larger one with large text: at 200 % a point is two pixels) there is no sidebar.
+In a window under 760 points wide (a small one, or a larger one with large text: at 200% a point is two pixels) there is no sidebar.
 Its pages are tabs in the top strip then, level with the window buttons, and the search is below them. What has no room goes sideways
 or on below, and nothing is cut short with dots: the tabs (the wheel, two fingers, a drag), the featured cards, the categories, an
 app's buttons and the lists of packages go sideways (two fingers, a drag, Shift and the wheel), and names and descriptions go on in a
@@ -12,7 +12,7 @@ window opens as many times larger as the text, as far as the screen has room, an
 screen is.
 
 `every_page_fits_every_window` (`packages/market/src/sizes.rs`) lays out every page with made-up apps in six window sizes, with text from
-100 to 250 % and in a font as wide as OpenDyslexic, and finds words or controls that overlap, are cut off or cannot be reached, by
+100 to 250% and in a font as wide as OpenDyslexic, and finds words or controls that overlap, are cut off or cannot be reached, by
 mouse or by keyboard. A page or a dialog that is new belongs in its list (`places`). The tabs and the rows that go sideways are
 `packages/yggdrasil-ui/src/sideways.rs`, which the Task Manager uses too.
 
@@ -230,7 +230,7 @@ The Updates page does not trust pacman's local database, which is only as fresh 
 in the background and again every half hour while the window is open: the repositories through a private pacman database (like
 `checkupdates`; kept between checks in the session's runtime folder, `$XDG_RUNTIME_DIR/yggdrasil-updates`, the user's alone
 (used only when that runtime folder is a real folder of the user's with no group or other permission bits, never by root; in
-memory when it is logind's, `/run/user/UID`), and shared with Settings > General > Software Update; each of its lists that the
+memory when it is logind's, `/run/user/UID`), and shared with Settings > General > Software update; each of its lists that the
 system's own is up to date for is a link to the system's list, as pacman asks a mirror only for a list newer than its file,
 which for a link is the system list's time, so only the lists the mirrors changed since the system synced are downloaded, and
 only those take memory; one check at a time, and one that waits over two minutes for the other reads the private database as the
@@ -254,7 +254,7 @@ unrelated packages with the same names (a different `heimdall-git`, a different 
 
 - **A package that takes the place of an old one is an update too.** When a repository's package replaces an installed one
   (pacman's "Replace X with os/Y?"), the page has one line for it: the new name, the versions, and "replaces X". It counts like
-  any other, here and in Settings > General > Software Update ([packages/updates](../packages/updates/README.md)).
+  any other, here and in Settings > General > Software update ([packages/updates](../packages/updates/README.md)).
 - **yay asks the AUR only about what no repository has**, by the lists the look has just fetched. When nothing of that kind is
   installed, yay is not started. When a repository has no list, every package installed from it would pass for one of the AUR's:
   then the AUR is not asked at all, and the page says so.
@@ -326,7 +326,7 @@ new to the system, so what became part of the operating system later would not c
 `packages` integration names the packages that belong to the system and are not on this computer
 ([INTEGRATIONS.md](INTEGRATIONS.md)). The page lists them above the updates, each with the app's name and line from the system's
 catalog, or with the package's own name and description when the catalog does not have it. They are counted neither in the badge
-nor in "N packages can be updated". When there is no update, Settings > General > Software Update says how many wait.
+nor in "N packages can be updated". When there is no update, Settings > General > Software update says how many wait.
 
 - **Update all installs them after the update**, as the second step of the same job: one `pacman -S --needed` with their names,
   through the same root helper, so the password is asked once, and as packages installed on purpose. What joined is asked

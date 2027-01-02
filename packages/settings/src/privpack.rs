@@ -117,7 +117,7 @@ pub const VIEWERS_ABOUT: &str =
      secretly tell a server that you did";
 pub const LOOKALIKE_TITLE: &str = "Warn about look-alike names";
 pub const LOOKALIKE_ABOUT: &str = "Marks app names that imitate others with letters from another alphabet or hidden characters, and shows \
-                                   what they really start";
+                                   which app really opens";
 
 /// The folders' row note: None when it can be switched (Check downloads on). Its row is there only with the guard installed.
 pub fn folders_note(guard_on: bool) -> Option<&'static str> {

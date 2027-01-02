@@ -1,7 +1,7 @@
 # Cloud drives (yggdrasil-clouddrives)
 
-The cloud drives that Settings > Cloud Storage adds, mounts and removes, and that Minos lists under Cloud
-Storage in its sidebar. A library shared by both; it has no window of its own.
+The cloud drives that Settings > Cloud storage adds, connects and removes, and that Minos lists under Cloud
+storage in its sidebar. A library shared by both; it has no window of its own.
 
 ## What a drive is
 
@@ -10,7 +10,7 @@ Linux has no single cloud API, so a drive is one of two things:
 - **An rclone remote mounted as a folder.** rclone signs in to the provider and `rclone mount NAME: FOLDER --vfs-cache-mode
   full --dir-cache-time 5m` shows its files as a folder (`~/Cloud/NAME` unless another one is chosen). The mount runs as a
   systemd *user* service, `~/.config/systemd/user/yggdrasil-cloud-NAME.service`, so it stays up when Minos and Settings are
-  closed. That file is written only when Mount or "Mount at sign-in" is used for the first time, and removed with the drive.
+  closed. That file is written only when Connect or "Connect at sign-in" is used for the first time, and removed with the drive.
   Proton Drive's remote `proton` is mounted by the service that ships with Minos (`proton-drive.service`, at `~/ProtonDrive`), so
   Minos's own Proton Drive sign-in and this list agree. rclone keeps the files of a mount in `~/.cache/rclone`, under the
   remote's name. A remote that is an alias of a folder in another one would have them among the files of that one, so Minos'
@@ -29,7 +29,8 @@ The sign-in is always the provider's own, through rclone; no account of ours is 
 | An existing rclone remote | any | added to the list as it is |
 
 A remote's name is 1 to 32 letters, digits, `-` and `_` (it also names the unit and the folder). A new one does not end
-in `-`: rclone mounts none with such a name.
+in `-`: rclone mounts none with such a name. Settings and Minos show `proton` as Proton Drive and `GoogleDrive` as Google
+Drive (the names it gets with a 2 or 3 as Google Drive 2 and 3), every other drive by its name.
 
 ## The list
 
@@ -49,8 +50,8 @@ A section with a name or folder that is not allowed (a relative path, `..`, quot
 
 ## State
 
-Mounted (the folder, or what it leads to as a link, is in `/proc/self/mountinfo`), Mounting (the unit is starting),
-Error (the unit failed), Not signed in (a browser sign-in that was not finished: the remote has no token), Not mounted;
+Connected (the folder, or what it leads to as a link, is in `/proc/self/mountinfo`), Connecting (the unit is starting),
+Couldn't connect (the unit failed), Not signed in (a browser sign-in that was not finished: the remote has no token), Not connected;
 a sync app's folder is Ready or Folder missing. Settings reads the mount table and one `systemctl --user show` every 3
 seconds while its page is open and in front, and rclone's remotes when the page opens, after a change and while a
 sign-in is awaited. Minos reads the mount table and the line that says why a drive stays off, on a thread every 3

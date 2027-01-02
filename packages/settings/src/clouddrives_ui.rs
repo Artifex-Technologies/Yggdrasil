@@ -1,5 +1,5 @@
-//! Settings > Cloud Storage (YGG-170): the cloud drives Minos lists under Cloud Storage, with their state (mounted,
-//! not mounted, an error), Add, Mount / Unmount, "Mount at sign-in" and Remove. The drives, their units and rclone's remotes are
+//! Settings > Cloud storage (YGG-170): the cloud drives Minos lists under Cloud storage, with their state (connected,
+//! not connected, an error), Add, Connect / Disconnect, "Connect at sign-in" and Remove. The drives, their units and rclone's remotes are
 //! `yggdrasil_clouddrives`; this is the page.
 //!
 //! - Add: the provider's own sign-in through rclone. Google Drive, OneDrive, Dropbox and Box: `rclone config create NAME TYPE`
@@ -89,7 +89,7 @@ enum Msg {
 struct Work {
     /// Its answer comes with this number.
     id: u64,
-    /// "Mounting Google Drive"
+    /// "Connecting Google Drive"
     what: String,
     /// It is being mounted, which can be stopped.
     start: bool,
@@ -146,7 +146,7 @@ pub struct Panel {
     open: Option<String>,
 }
 
-const ADDED: &str = "was added. You'll find it in Minos under Cloud Storage";
+const ADDED: &str = "was added. You'll find it in Minos under Cloud storage";
 
 /// The drives with their states, read on a thread. rclone's remotes are asked for when `cached` has none (the page opened, a
 /// change was made, a sign-in is awaited); in between the last answer is used, so the quick reads start no rclone.
@@ -228,7 +228,7 @@ impl Panel {
         p
     }
 
-    /// The open drive's name for the header's path (Cloud Storage › Google Drive), while a drive's page is open.
+    /// The open drive's name for the header's path (Cloud storage › Google Drive), while a drive's page is open.
     pub fn open_label(&self) -> Option<String> {
         let name = self.open.as_ref()?;
         let shown = self.drives.iter().flatten().find(|s| &s.drive.name == name);
@@ -371,7 +371,7 @@ impl Panel {
             ui.label(RichText::new("Loading your cloud drives...").color(pal.dim));
             return;
         };
-        // a drive's own page, from its row or its (i): what it is, its folder, its state, Mount / Unmount, Mount at sign-in, Remove
+        // a drive's own page, from its row or its (i): what it is, its folder, its state, Connect / Disconnect, Connect at sign-in, Remove
         match self.open.as_ref().and_then(|n| drives.iter().find(|s| &s.drive.name == n)).cloned() {
             Some(s) => {
                 let (mount, login) = self.drive_page(ui, pal, &s);
@@ -391,7 +391,7 @@ impl Panel {
                     pal,
                     true,
                     "No cloud drives yet",
-                    Some("Add one below and it will appear in Minos under Cloud Storage"),
+                    Some("Add one below and it will appear in Minos under Cloud storage"),
                     |_| {},
                 );
             }
@@ -411,8 +411,7 @@ impl Panel {
         ui::footnote(
             ui,
             pal,
-            "Mounted drives appear in Minos under Cloud Storage. Select a drive's (i) to mount it, mount it at sign-in, or remove it from \
-             your computer.",
+            "Connected drives appear in Minos under Cloud storage. To connect, disconnect, or remove a drive, select its info button.",
         );
 
         ui.add_space(10.0);
@@ -458,29 +457,29 @@ impl Panel {
         }
     }
 
-    /// Runs a Mount / Unmount and an At sign-in change asked for on a drive's page.
+    /// Runs a Connect / Disconnect and an At sign-in change asked for on a drive's page.
     fn apply(&mut self, ctx: &egui::Context, mount: Option<Change>, login: Option<Change>) {
         if let Some((d, up)) = mount {
-            self.act(ctx, d, if up { "Mounting" } else { "Unmounting" }, up, move |d| {
+            self.act(ctx, d, if up { "Connecting" } else { "Disconnecting" }, up, move |d| {
                 let r = if up { cd::mount(&SettingsSys, &cd::Paths::user(), &d) } else { cd::unmount(&SettingsSys, &d) };
-                r.map(|()| format!("{} is {}", d.label(), if up { "mounted" } else { "unmounted" }))
+                r.map(|()| format!("{} is {}", d.label(), if up { "connected" } else { "disconnected" }))
             });
         }
         if let Some((d, on)) = login {
             self.act(ctx, d, "Changing", false, move |d| {
                 cd::set_at_login(&SettingsSys, &cd::Paths::user(), &d, on).map(|()| {
                     if on {
-                        format!("{} will be mounted when you sign in", d.label())
+                        format!("{} will connect when you sign in", d.label())
                     } else {
-                        format!("{} won't be mounted when you sign in", d.label())
+                        format!("{} won't connect when you sign in", d.label())
                     }
                 })
             });
         }
     }
 
-    /// A drive's own page: what it is, its folder (open it in Minos), its state, Mount / Unmount and At sign-in (rclone
-    /// remotes), and Remove. Returns the Mount / Unmount and At sign-in asked for.
+    /// A drive's own page: what it is, its folder (open it in Minos), its state, Connect / Disconnect and At sign-in (rclone
+    /// remotes), and Remove. Returns the Connect / Disconnect and At sign-in asked for.
     fn drive_page(&mut self, ui: &mut egui::Ui, pal: &Palette, s: &Shown) -> (Option<Change>, Option<Change>) {
         let d = &s.drive;
         let work = self.busy.get(&d.name);
@@ -510,29 +509,22 @@ impl Panel {
                 ui.label(RichText::new(s.state.label()).color(colour));
             });
         });
-        // mounting is rclone's: without it there is no Mounting group
+        // connecting a drive is rclone's: without it there is no such group
         if remote && rclone {
-            ui::group(ui, pal, Some("Mounting"), |ui| {
-                let (now, label) = match s.state {
-                    State::Mounted => ("Mounted", "Unmount"),
-                    State::Starting => ("Mounting...", "Stop"),
-                    _ => ("Not mounted", "Mount"),
+            ui::group(ui, pal, Some("Connection"), |ui| {
+                let (now, about, label) = match s.state {
+                    State::Mounted => ("Connected", Some("Your files are in Minos and download when you open them"), "Disconnect"),
+                    State::Starting => ("Connecting...", None, "Stop"),
+                    _ => ("Not connected", Some("Connect to see your files in Minos. They download when you open them"), "Connect"),
                 };
                 let up = matches!(s.state, State::Mounted | State::Starting);
-                ui::row(
-                    ui,
-                    pal,
-                    true,
-                    now,
-                    Some("When it's mounted, its files appear in Minos. rclone downloads each one when you open it"),
-                    |ui| {
-                        // (systemd has the start by now, so that stopping the unit ends it)
-                        if ui.add_enabled_ui(!busy || starting && up, |ui| ui::quiet(ui, pal, label)).inner.clicked() {
-                            mount = Some((d.clone(), !up));
-                        }
-                    },
-                );
-                ui::row(ui, pal, false, "Mount at sign-in", None, |ui| {
+                ui::row(ui, pal, true, now, about, |ui| {
+                    // (systemd has the start by now, so that stopping the unit ends it)
+                    if ui.add_enabled_ui(!busy || starting && up, |ui| ui::quiet(ui, pal, label)).inner.clicked() {
+                        mount = Some((d.clone(), !up));
+                    }
+                });
+                ui::row(ui, pal, false, "Connect at sign-in", None, |ui| {
                     let mut on = s.at_login;
                     if ui.add_enabled_ui(!busy, |ui| ui::switch(ui, pal, &mut on)).inner.changed() {
                         login = Some((d.clone(), on));
@@ -543,9 +535,9 @@ impl Panel {
         let mut remove = false;
         ui::group(ui, pal, None, |ui| {
             let what = if remote {
-                "This removes its sign-in and mount from your computer. Your files in the cloud stay"
+                "Signs you out and removes the drive from your computer. Your files stay in the cloud"
             } else {
-                "This removes it from the list. The folder and its files stay"
+                "Removes it from the list. The folder and its files stay on your computer"
             };
             ui::row(ui, pal, true, "Remove from your computer", Some(what), |ui| {
                 remove = ui.add_enabled_ui(!busy, |ui| ui::quiet(ui, pal, "Remove")).inner.clicked();
@@ -563,10 +555,9 @@ impl Panel {
             ui,
             pal,
             if remote {
-                "Mounted with rclone (rclone mount --vfs-cache-mode full) by a service in your account, so it stays mounted when you close \
-                 Minos."
+                "The drive stays connected when you close Minos."
             } else {
-                "The cloud's own desktop app syncs this folder. Minos only lists it, and it's never mounted."
+                "The cloud's own app syncs this folder. Minos only shows it."
             },
         );
         (mount, login)
@@ -605,7 +596,7 @@ impl Panel {
             };
             let mut picked: Option<Choice> = None;
             ui::line(ui, |ui| {
-                ui.label(RichText::new("What to add").color(pal.dim));
+                ui.label(RichText::new("Provider").color(pal.dim));
                 ui.add_space(8.0);
                 ui.add_enabled_ui(!running, |ui| {
                     let width = 260.0_f32.min(ui.available_width());
@@ -630,13 +621,15 @@ impl Panel {
                         let on = f.choice == Some(Choice::Folder);
                         if ui
                             .selectable_label(on, FOLDER)
-                            .on_hover_text("The folder of a cloud's own desktop app (Proton Drive, Nextcloud...). It's listed, not mounted")
+                            .on_hover_text(
+                                "The folder of a cloud's own desktop app (Proton Drive, Nextcloud...), which keeps it up to date",
+                            )
                             .clicked()
                         {
                             picked = Some(Choice::Folder);
                         }
                     });
-                    what.response.accessible_name("What to add");
+                    what.response.accessible_name("Provider");
                 });
             });
             match picked {
@@ -697,7 +690,7 @@ impl Panel {
                 });
             }
             ui.horizontal(|ui| {
-                let what = if choice == Choice::Folder { "Folder" } else { "Mounted at" };
+                let what = if choice == Choice::Folder { "Folder" } else { "Folder on your computer" };
                 ui.label(what);
                 let r = ui.add_enabled_ui(!running && !proton, |ui| ui::field(ui, pal, &mut f.folder, "~/Cloud/Name", 320.0, false)).inner;
                 if r.accessible_name(what).changed() {
@@ -745,7 +738,7 @@ impl Panel {
                         Choice::Existing(r) => {
                             let provider = existing.iter().find(|x| x.name == *r).map(|x| x.provider.clone()).unwrap_or_default();
                             if !cd::valid_new_name(r) {
-                                f.error = "This remote can't be mounted because of its name. It can only have letters, numbers, -, and _, and no - at the end. Rename it in rclone first"
+                                f.error = "This remote can't be connected because of its name. It can only have letters, numbers, -, and _, and no - at the end. Rename it in rclone first"
                                     .into();
                             } else if !cd::valid_path(&folder) {
                                 f.error = "Enter the folder's full path (~/ is your home folder)".into();
@@ -915,12 +908,12 @@ impl Panel {
         f.run = None;
         self.add = None;
         if provider.kind == cd::PROTON_TYPE {
-            self.status.insert(cd::PROTON_REMOTE.into(), Ok("Proton Drive was added. Mount it to see its files".into()));
+            self.status.insert(cd::PROTON_REMOTE.into(), Ok("Proton Drive was added. Connect it to see its files".into()));
             self.loading = false;
             self.refresh(ctx, true);
         } else {
             let d = Drive { name, kind: Kind::Remote { provider: provider.kind.into(), mount } };
-            self.add_drive(ctx, d, "was added. Mount it to see its files");
+            self.add_drive(ctx, d, "was added. Connect it to see its files");
         }
     }
 
@@ -931,8 +924,8 @@ impl Panel {
         let escaped = ui::dialog(format!("Remove {}?", d.label())).width(420.0).show(ctx, |ui| {
             let what = match d.kind {
                 Kind::Remote { .. } => format!(
-                    "{} will be unmounted, and its rclone sign-in and mount service will be removed from your computer. Your files in the \
-                     cloud won't be changed. To see them again, add the drive again.",
+                    "You'll be signed out of {}, and it will be removed from your computer. Your files stay in the cloud. To see them \
+                     here, add the drive again.",
                     d.label()
                 ),
                 Kind::Folder { .. } => {
@@ -1106,7 +1099,7 @@ mod tests {
         frame().into_iter().map(|(t, _)| t).collect()
     }
 
-    /// A drive's own page: Mount and At sign-in are rclone's, so without rclone there is no Mounting group (nothing greyed out).
+    /// A drive's own page: Connect and At sign-in are rclone's, so without rclone there is no Connection group (nothing greyed out).
     #[test]
     fn without_rclone_a_drive_has_no_mounting() {
         let draw = |rclone| {
@@ -1114,10 +1107,21 @@ mod tests {
             words(|ui, pal| _ = p.drive_page(ui, pal, &shown()))
         };
         let with = draw(true);
-        assert!(with.iter().any(|t| t == "Mounting") && with.iter().any(|t| t == "Mount at sign-in"), "{with:?}");
+        assert!(with.iter().any(|t| t == "Connection") && with.iter().any(|t| t == "Connect at sign-in"), "{with:?}");
         let without = draw(false);
-        assert!(!without.iter().any(|t| t == "Mounting" || t == "Mount" || t == "Mount at sign-in"), "{without:?}");
+        assert!(!without.iter().any(|t| t == "Connection" || t == "Connect" || t == "Connect at sign-in"), "{without:?}");
         assert!(without.iter().any(|t| t == "Remove"), "the drive's own page is there: {without:?}");
+    }
+
+    /// Nothing of a drive that isn't connected is in Minos, so the page doesn't say so.
+    #[test]
+    fn the_page_says_the_files_are_in_minos_only_when_they_are() {
+        let mut p = panel(true);
+        for (state, there, connect) in [(State::Mounted, 1, 0), (State::Starting, 0, 0), (State::NotMounted, 0, 1), (State::Failed, 0, 1)] {
+            let said = words(|ui, pal| _ = p.drive_page(ui, pal, &Shown { state, ..shown() }));
+            let n = |words: &str| said.iter().filter(|t| t.starts_with(words)).count();
+            assert_eq!((n("Your files are in Minos"), n("Connect to see your files in Minos")), (there, connect), "{state:?} {said:?}");
+        }
     }
 
     #[test]
@@ -1147,19 +1151,19 @@ mod tests {
     fn each_drive_is_changed_by_itself() {
         let mut p = panel(true);
         p.drives = Some(vec![shown(), one_drive()]);
-        p.begin("GoogleDrive", "Removing GoogleDrive".into(), false);
-        assert_eq!((asked(&mut p, &shown(), "Mount"), asked(&mut p, &one_drive(), "Mount")), (None, Some(true)));
+        p.begin("GoogleDrive", "Removing Google Drive".into(), false);
+        assert_eq!((asked(&mut p, &shown(), "Connect"), asked(&mut p, &one_drive(), "Connect")), (None, Some(true)));
         // a mount can be stopped from when systemd has it, and there is no second one
-        p.begin("GoogleDrive", "Mounting GoogleDrive".into(), true);
+        p.begin("GoogleDrive", "Connecting Google Drive".into(), true);
         for (state, button, stopped) in
-            [(State::NotMounted, "Mount", None), (State::Starting, "Stop", Some(false)), (State::Mounted, "Unmount", Some(false))]
+            [(State::NotMounted, "Connect", None), (State::Starting, "Stop", Some(false)), (State::Mounted, "Disconnect", Some(false))]
         {
             assert_eq!(asked(&mut p, &Shown { state, ..shown() }, button), stopped, "{button}");
         }
         // what is done with it is said on its own page and in the list
         let mut on = |open: Option<&str>| {
             p.open = open.map(String::from);
-            words(|ui, pal| p.show(ui, pal, &ui.ctx().clone())).iter().any(|t| t == "Mounting GoogleDrive...")
+            words(|ui, pal| p.show(ui, pal, &ui.ctx().clone())).iter().any(|t| t == "Connecting Google Drive...")
         };
         assert_eq!([on(Some("GoogleDrive")), on(None), on(Some("OneDrive"))], [true, true, false]);
         // the name of one that is being added is taken
@@ -1181,23 +1185,23 @@ mod tests {
                 cd::save(&cd::Paths::user(), &[Drive { kind, ..shown().drive }]).unwrap();
                 let (mut p, ctx) = (panel(true), egui::Context::default());
                 p.open = Some("GoogleDrive".into());
-                let said = click(&mut p, &ctx, "Mount");
-                assert!(said.iter().any(|t| t == "Mounting GoogleDrive..."), "{said:?}");
+                let said = click(&mut p, &ctx, "Connect");
+                assert!(said.iter().any(|t| t == "Connecting Google Drive..."), "{said:?}");
                 click(&mut p, &ctx, "Stop");
-                until(&mut p, &ctx, "GoogleDrive is unmounted");
+                until(&mut p, &ctx, "Google Drive is disconnected");
                 // (its state is read again after that)
-                let said = until(&mut p, &ctx, "Mount");
+                let said = until(&mut p, &ctx, "Connect");
                 assert!(!said.iter().any(|(t, _)| t.contains("canceled")), "{said:?}");
             },
         );
         // what a mount says that was stopped is no news, also when it says it late
         let mut p = panel(true);
         p.drives = Some(vec![shown()]);
-        let start = p.begin("GoogleDrive", "Mounting GoogleDrive".into(), true);
-        let stop = p.begin("GoogleDrive", "Unmounting GoogleDrive".into(), false);
+        let start = p.begin("GoogleDrive", "Connecting Google Drive".into(), true);
+        let stop = p.begin("GoogleDrive", "Disconnecting Google Drive".into(), false);
         p.tx.send(Msg::Done(start, Err("Job canceled.".into()))).unwrap();
         let said = words(|ui, pal| p.show(ui, pal, &ui.ctx().clone()));
-        assert!(said.iter().any(|t| t == "Unmounting GoogleDrive...") && !said.iter().any(|t| t == "Job canceled."), "{said:?}");
+        assert!(said.iter().any(|t| t == "Disconnecting Google Drive...") && !said.iter().any(|t| t == "Job canceled."), "{said:?}");
         assert_eq!(p.over(stop).as_deref(), Some("GoogleDrive"));
     }
 
@@ -1205,12 +1209,12 @@ mod tests {
     fn a_drive_that_was_signed_in_to_is_added_while_another_is_being_mounted() {
         with_programs(&[("rclone", "echo {}"), ("systemctl", ""), ("minos-cloud", "exit 2")], |home| {
             let (mut p, ctx) = (panel(true), egui::Context::default());
-            p.begin("OneDrive", "Mounting OneDrive".into(), true);
+            p.begin("OneDrive", "Connecting OneDrive".into(), true);
             let (provider, mount) = (cd::provider("drive").unwrap(), home.join("Cloud/work"));
             let child = Command::new("true").spawn().unwrap();
             let run = SignInRun { child, name: "work".into(), provider, mount, lines: Default::default(), started: Instant::now() };
             p.add = Some(AddForm { run: Some(run), ..form(Choice::Provider(provider), "work", home) });
-            click(&mut p, &ctx, "work was added. Mount it to see its files");
+            click(&mut p, &ctx, "work was added. Connect it to see its files");
             assert_eq!(cd::load(&cd::Paths::user()).iter().map(|d| d.name.as_str()).collect::<Vec<_>>(), ["work"]);
             assert!(p.add.is_none() && p.busy.contains_key("OneDrive"));
         });
@@ -1274,7 +1278,7 @@ mod tests {
         let asks_on = |page: &str, left| {
             let mut p = panel(true);
             (p.drives, p.open) = (Some(vec![shown(), one_drive()]), Some(page.into()));
-            let id = p.begin("GoogleDrive", "Looking for files that are not in GoogleDrive yet".into(), false);
+            let id = p.begin("GoogleDrive", "Looking for files that are not in Google Drive yet".into(), false);
             p.tx.send(Msg::Ask(id, d.clone(), left)).unwrap();
             let said = words(|ui, pal| p.show(ui, pal, &ui.ctx().clone()));
             assert!(p.busy.is_empty(), "the buttons work again");
@@ -1283,18 +1287,18 @@ mod tests {
         let asks = |left| asks_on("GoogleDrive", left);
         let (one, two) = ("/home/me/Cloud/GoogleDrive (not uploaded)", "/data/GoogleDrive (not uploaded)");
         let said = asks(left(3, &[one, two]));
-        let line = "3 files aren't in GoogleDrive yet. They will be moved to ~/Cloud/GoogleDrive (not uploaded) and /data/GoogleDrive (not uploaded).";
+        let line = "3 files aren't in Google Drive yet. They will be moved to ~/Cloud/GoogleDrive (not uploaded) and /data/GoogleDrive (not uploaded).";
         assert!(said.iter().any(|t| t == line), "{said:?}");
         let said = asks(left(1, &[one]));
         assert!(
-            said.iter().any(|t| t == "1 file isn't in GoogleDrive yet. It will be moved to ~/Cloud/GoogleDrive (not uploaded)."),
+            said.iter().any(|t| t == "1 file isn't in Google Drive yet. It will be moved to ~/Cloud/GoogleDrive (not uploaded)."),
             "{said:?}"
         );
         for none in [None, left(0, &[])] {
             let said = asks(none);
-            assert!(said.iter().any(|t| t == "Remove GoogleDrive?") && !said.iter().any(|t| t.contains("yet")), "{said:?}");
+            assert!(said.iter().any(|t| t == "Remove Google Drive?") && !said.iter().any(|t| t.contains("yet")), "{said:?}");
         }
-        assert!(!asks_on("OneDrive", None).iter().any(|t| t == "Remove GoogleDrive?"), "its page was left meanwhile");
+        assert!(!asks_on("OneDrive", None).iter().any(|t| t == "Remove Google Drive?"), "its page was left meanwhile");
         let home = Path::new("/home/me");
         assert_eq!(
             moved(home, left(3, &[one]), "it"),
@@ -1314,7 +1318,7 @@ mod tests {
         p.remotes = Some(Ok(vec![Remote { name: "work".into(), provider: "drive".into(), signed_in: true }]));
         p.add = Some(form(Choice::Existing("work".into()), "work", &folder));
         // (another drive that is being mounted keeps nobody from adding one)
-        p.begin("OneDrive", "Mounting OneDrive".into(), true);
+        p.begin("OneDrive", "Connecting OneDrive".into(), true);
         let (ctx, pal) = (egui::Context::default(), yggdrasil_ui::theme::palette(true));
         let mut frame = |events| headless::frame(&ctx, events, |ui| p.show(ui, &pal, &ctx));
         let add = headless::at(&frame(vec![]), "Add");

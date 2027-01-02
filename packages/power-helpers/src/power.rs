@@ -11,17 +11,17 @@
 //! Isolation. A part's thread has its own Ctx (its own dry-run memory, clock and stop), and the parts share nothing they
 //! change, only the graphics card (nvml::Slot: one nvmlInit, no lock of ours around NVML's thread-safe calls).
 //!  - A part's loop that fails is that part's business, as with its own unit: its old ExecStopPost runs in its thread
-//!    (casefan: every port 100 %; gpufan: the fans back to the card), and it starts again after its old RestartSec, until its
+//!    (casefan: every port 100%; gpufan: the fans back to the card), and it starts again after its old RestartSec, until its
 //!    old start limit (casefan and gpufan: 10 in 120 s; then it stays off at its failure stop, and its unit is stopped). The
 //!    other parts go on.
 //!  - A part's loop that panics: the panic is caught on its thread, the part's failure stop is made there, every other part
 //!    is stopped with its failure stop, and the service ends with exit code 1, so ExecStopPost (`power stopped`) makes the
 //!    stop of every part that was on once more from a new process and systemd starts the service again.
 //!  - casefan's loop that stops moving (no round for STALL_S seconds: a call into NVML or a driver that never returns): the
-//!    supervisor, which never calls NVML, puts every Commander Pro port at 100 % through sysfs and ends the service with
+//!    supervisor, which never calls NVML, puts every Commander Pro port at 100% through sysfs and ends the service with
 //!    exit code 1 (the process exits, stuck thread and all, and systemd starts it again).
 //!  - If NVML cannot be opened or the card is lost, only the parts that read the card see it, each as before: casefan's
-//!    temperatures cannot both be read, so every port goes to 100 % (and it tries again every 5 s); gpufan gives the fans
+//!    temperatures cannot both be read, so every port goes to 100% (and it tries again every 5 s); gpufan gives the fans
 //!    back; tune goes on with the processor and reports the card's error; powerlimit asks nvidia-smi on its own.
 
 use std::collections::VecDeque;
@@ -45,7 +45,7 @@ Commands:
   power on PART             switch a part on (the unit yggdrasil-PART starts this), and wait until the service has it
   power off PART            switch a part off (the unit's stop) and wait until it has made its clean stop
   power stopped             after the service ended (its ExecStopPost): each part that was on makes its stop again from a new
-                            process (casefan: fans 60 %, the pump 100 %, everything 100 % after a failure; gpufan: the fans
+                            process (casefan: fans 60%, the pump 100%, everything 100% after a failure; gpufan: the fans
                             back to the card)
   power status              the parts' states, as JSON
   power adopt               after an upgrade from the separate services (the package's pacman hook): restarts each old unit

@@ -1,4 +1,4 @@
-//! Cloud Storage in the sidebar (YGG-170): every cloud drive Settings > Cloud Storage keeps
+//! Cloud storage in the sidebar (YGG-170): every cloud drive Settings > Cloud storage keeps
 //! (`yggdrasil_clouddrives`), with its state. The list is read again when the settings folder changes (Settings wrote it); whether
 //! a drive is mounted is read from /proc/self/mountinfo by a thread every few seconds, and only a change wakes the window. The same
 //! thread counts now and then how many files are not in it yet, and looks after Proton Drive, whose row is in main.rs.
@@ -171,7 +171,7 @@ impl CloudDrives {
                                 if wants_open && up {
                                     open = Some(d.path().to_path_buf());
                                 }
-                                say = Some(format!("{} is {}", d.label(), if up { "mounted" } else { "unmounted" }));
+                                say = Some(format!("{} is {}", d.label(), if up { "connected" } else { "disconnected" }));
                             }
                         }
                         Err(e) => {
@@ -230,7 +230,8 @@ impl CloudDrives {
         if proton.label() == label {
             return Some(proton);
         }
-        self.list.iter().find(|d| d.label() == label).cloned()
+        // (a sync app's folder may have the name of a remote: nothing waits for it)
+        self.list.iter().find(|d| d.provider().is_some() && d.label() == label).cloned()
     }
 
     /// How much of a file of a mounted drive is on this computer: none, as long as that is not known. None for a file of no such drive.
@@ -263,7 +264,7 @@ impl CloudDrives {
                         }
                         std::thread::sleep(Duration::from_millis(500));
                     }
-                    Err(format!("Couldn't mount {}. To see why, go to Settings > Cloud Storage", d.label()))
+                    Err(format!("Couldn't connect {}. To see why, go to Settings > Cloud storage", d.label()))
                 })
             } else {
                 cd::unmount(&sys, &d)
@@ -409,7 +410,7 @@ fn usage_view(u: &cd::Usage) -> (Option<f32>, Option<String>) {
     }
 }
 
-/// Opens Settings on its Cloud Storage page.
+/// Opens Settings on its Cloud storage page.
 pub(crate) fn open_settings() -> Result<(), String> {
     std::process::Command::new("yggdrasil-settings")
         .arg("cloudstorage")
@@ -493,8 +494,8 @@ impl App {
         self.wait_list = (mode != "closed").then(|| waitlist::WaitList::demo(drive, mode));
     }
 
-    /// The cloud drives' rows under Cloud Storage: a mounted drive (or a sync app's folder that is there) opens on a click; one not
-    /// mounted is greyed and mounts on a click or with Mount on right-click.
+    /// The cloud drives' rows under Cloud storage: a mounted drive (or a sync app's folder that is there) opens on a click; one not
+    /// mounted is greyed and mounts on a click or with Connect on right-click.
     pub(crate) fn cloud_drive_rows(&self, ui: &mut egui::Ui, pal: &Palette, actions: &mut Vec<Action>) {
         for d in &self.cloud_drives.list {
             let state = self.cloud_drives.state(d);
@@ -508,7 +509,7 @@ impl App {
                 p.tabs[p.active].dir() == d.path()
             };
             let label = if busy {
-                format!("{} ({})", d.label(), if state.usable() { "unmounting..." } else { "mounting..." })
+                format!("{} ({})", d.label(), if state.usable() { "disconnecting..." } else { "connecting..." })
             } else {
                 d.label().to_string()
             };
@@ -543,7 +544,7 @@ impl App {
                     None => format!("{kind}: {}\n{}", s.label(), d.path().display()),
                 },
                 (None, cd::State::Missing) => format!("{kind}: the folder {} can't be found", d.path().display()),
-                (None, s) => format!("{kind}: {}. Click or right-click > Mount", s.label()),
+                (None, s) => format!("{kind}: {}. Click to connect", s.label()),
             };
             let r = r.on_hover_text(tip);
             if r.clicked() && !busy {
@@ -568,11 +569,11 @@ impl App {
                 }
                 if is_remote {
                     let mounted = state == cd::State::Mounted;
-                    if ui.add_enabled(!busy && !mounted, egui::Button::new("Mount")).clicked() {
+                    if ui.add_enabled(!busy && !mounted, egui::Button::new("Connect")).clicked() {
                         actions.push(Action::CloudMount(d.name.clone(), false));
                         ui.close();
                     }
-                    if ui.add_enabled(!busy && mounted, egui::Button::new("Unmount")).clicked() {
+                    if ui.add_enabled(!busy && mounted, egui::Button::new("Disconnect")).clicked() {
                         actions.push(Action::CloudUnmount(d.name.clone()));
                         ui.close();
                     }

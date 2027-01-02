@@ -23,7 +23,7 @@ yggdrasil-daylight = { path = "../daylight" }
 yggdrasil-scenes = { path = "../scenes" }
 # About > Report a problem: the zip of what went wrong and what the computer is, for the system's support
 yggdrasil-report = { path = "../report" }
-# Software Update: what the repositories can update (Agora's checker, shared)
+# Software update: what the repositories can update (Agora's checker, shared)
 yggdrasil-updates = { path = "../updates" }
 # the compositor: screens, reload, shortcuts, focusing a window
 yggdrasil-wm = { path = "../wm" }
@@ -36,7 +36,7 @@ yggdrasil-colorpicker = { path = "../colorpicker", default-features = false }
 yggdrasil-appusage = { path = "../appusage" }
 # Battery and the wallpaper preview: days and the clock in the computer's time zone (in the tree through yggdrasil-tzpicker)
 jiff = { version = "0.2", default-features = false, features = ["std", "tz-system", "tzdb-zoneinfo"] }
-# Wi-Fi & Network: what nearby networks broadcast (the kernel's scan list, read without root or sending anything)
+# Wi-Fi & network: what nearby networks broadcast (the kernel's scan list, read without root or sending anything)
 yggdrasil-wifiscan = { path = "../wifiscan" }
 # who made an access point, and the company a vendor extra belongs to: Heimdall's maker lookup (all four IEEE registries, no
 # dependencies), pinned to a commit
@@ -57,7 +57,7 @@ skrifa = "0.49"
 tiny-skia = "0.12"
 # Date & time's map and short list of time zones (shared with the installer)
 yggdrasil-tzpicker = { path = "../tzpicker" }
-# Cloud Storage: the drives Minos lists under Cloud Storage, their rclone remotes and mount units (shared with Minos)
+# Cloud storage: the drives Minos lists under Cloud storage, their rclone remotes and mount units (shared with Minos)
 yggdrasil-clouddrives = { path = "../clouddrives" }
 # Storage > Free up space: what counts and removes; and the names of what counts as a game (counting waits for one)
 yggdrasil-cleanup = { path = "../cleanup" }

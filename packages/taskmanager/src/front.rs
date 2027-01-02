@@ -88,7 +88,7 @@ fn tiles(data: &Data, t: &Tones) -> Vec<Tile> {
         Tile {
             to: PerfItem::Cpu,
             name: "CPU".into(),
-            value: format!("{:.0} %", sys.cpu),
+            value: format!("{:.0}%", sys.cpu),
             line: speed_and_heat(data),
             color: t.cpu,
             past: h.cpu.clone(),
@@ -97,7 +97,7 @@ fn tiles(data: &Data, t: &Tones) -> Vec<Tile> {
         Tile {
             to: PerfItem::Mem,
             name: "Memory".into(),
-            value: format!("{:.0} %", sys.mem.used() as f64 / sys.mem.total.max(1) as f64 * 100.0),
+            value: format!("{:.0}%", sys.mem.used() as f64 / sys.mem.total.max(1) as f64 * 100.0),
             line: format!("{} of {}", gib(sys.mem.used()), gib(sys.mem.total)),
             color: t.mem,
             past: h.mem.clone(),
@@ -111,7 +111,7 @@ fn tiles(data: &Data, t: &Tones) -> Vec<Tile> {
             to: PerfItem::Disk(busiest(&sys.disks, |d| d.active as f64)),
             name: "Disk".into(),
             value: rate(read + write),
-            line: format!("{:.0} % busy", sys.disks.iter().map(|d| d.active).fold(0.0, f32::max)),
+            line: format!("{:.0}% busy", sys.disks.iter().map(|d| d.active).fold(0.0, f32::max)),
             color: t.disk,
             most: rate_scale(peak(&past)),
             past,
@@ -137,7 +137,7 @@ fn tiles(data: &Data, t: &Tones) -> Vec<Tile> {
             to: PerfItem::Gpu(i),
             name,
             // (a card that does not say how busy it is says so, not 0)
-            value: g.util.map_or("\u{2014}".into(), |u| format!("{u:.0} %")),
+            value: g.util.map_or("\u{2014}".into(), |u| format!("{u:.0}%")),
             line: more.into_iter().flatten().collect::<Vec<_>>().join("  "),
             color: t.gpu,
             past: h.gpus.get(&g.key).map(|q| q.util.clone()).unwrap_or_default(),
@@ -263,7 +263,7 @@ fn share(ui: &mut egui::Ui, pal: &Palette, color: Color32, what: &str, value: &s
 /// "8 cores, 16 threads, 3.60 GHz".
 fn cores(c: &sys::CpuInfo) -> String {
     let base = c.base_mhz.map(|m| format!(", {:.2} GHz", m as f32 / 1000.0)).unwrap_or_default();
-    format!("{} cores, {} threads{base}", c.cores, c.logical)
+    format!("{}, {}{base}", count(c.cores, "core", "cores"), count(c.logical, "thread", "threads"))
 }
 
 /// From this width on there is room for the pane beside the programs.

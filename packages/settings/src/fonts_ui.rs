@@ -465,7 +465,7 @@ impl Kind {
     /// What it is used for (the line at the top of its page).
     pub fn what(self) -> &'static str {
         match self {
-            Kind::Text => "The font for menus, windows, documents, and web pages, here and on the login screen.",
+            Kind::Text => "The font for menus, windows, documents, and web pages.",
             Kind::Code => "The font for terminals and code editors, where every letter has the same width.",
         }
     }
@@ -891,8 +891,8 @@ impl App {
         ui::footnote(
             ui,
             pal,
-            "The font you choose becomes the system font. Yggdrasil's apps and the top bar change right away, and other apps change when \
-             you reopen them. The login screen changes too (this asks for an administrator's password).",
+            "Yggdrasil's apps change right away, and other apps when you reopen them. Changing the login screen, too, needs an \
+             administrator's password.",
         );
         let mut click = None;
         if busy {

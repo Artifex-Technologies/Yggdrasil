@@ -9,19 +9,20 @@ use crate::appmgr;
 /// One row: a kind of file and the types that go with it. The first type is the one asked about.
 pub struct Kind {
     pub name: &'static str,
-    pub what: &'static str,
+    /// Which files these are, where the name does not say it.
+    pub what: Option<&'static str>,
     pub mimes: &'static [&'static str],
 }
 
 pub const KINDS: &[Kind] = &[
     Kind {
         name: "Text and Markdown",
-        what: "Notes, .md files, and .txt files",
+        what: Some("Notes, .md files, and .txt files"),
         mimes: &["text/markdown", "text/x-markdown", "text/plain"],
     },
     Kind {
         name: "Documents",
-        what: "Word, OpenDocument, and RTF files",
+        what: Some("Word, OpenDocument, and RTF files"),
         mimes: &[
             "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
             "application/msword",
@@ -29,30 +30,34 @@ pub const KINDS: &[Kind] = &[
             "application/rtf",
         ],
     },
-    Kind { name: "PDF", what: "PDF files", mimes: &["application/pdf"] },
-    Kind { name: "Web browser", what: "Links and web pages", mimes: &["x-scheme-handler/http", "x-scheme-handler/https", "text/html"] },
+    Kind { name: "PDF", what: None, mimes: &["application/pdf"] },
+    Kind {
+        name: "Web browser",
+        what: Some("Links and web pages"),
+        mimes: &["x-scheme-handler/http", "x-scheme-handler/https", "text/html"],
+    },
     Kind {
         name: "Pictures",
-        what: "PNG, JPEG, GIF, WebP, SVG, and other formats the app can open",
+        what: Some("PNG, JPEG, GIF, WebP, SVG, and other formats the app can open"),
         mimes: &["image/png", "image/jpeg", "image/gif", "image/webp", "image/svg+xml"],
     },
     Kind {
         name: "Music",
-        what: "MP3, FLAC, Ogg, WAV, and other formats the app can open",
+        what: Some("MP3, FLAC, Ogg, WAV, and other formats the app can open"),
         mimes: &["audio/mpeg", "audio/flac", "audio/ogg", "audio/x-wav"],
     },
     Kind {
         name: "Video",
-        what: "MP4, Matroska, WebM, and other formats the app can open",
+        what: Some("MP4, Matroska, WebM, and other formats the app can open"),
         mimes: &["video/mp4", "video/x-matroska", "video/webm"],
     },
     Kind {
         name: "Archives",
-        what: "ZIP, tar, 7z, and gzip",
+        what: Some("ZIP, tar, 7z, and gzip"),
         mimes: &["application/zip", "application/x-tar", "application/x-7z-compressed", "application/gzip"],
     },
-    Kind { name: "Folders", what: "Opening a folder", mimes: &["inode/directory"] },
-    Kind { name: "Email", what: "Email links (mailto:)", mimes: &["x-scheme-handler/mailto"] },
+    Kind { name: "Folders", what: None, mimes: &["inode/directory"] },
+    Kind { name: "Email", what: Some("Email links"), mimes: &["x-scheme-handler/mailto"] },
 ];
 
 /// A program that can be chosen: its desktop file name and the name shown.

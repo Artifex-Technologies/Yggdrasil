@@ -8,7 +8,7 @@
 //! A password of a length no WPA or WPA2 network takes is told apart first (`never_taken`): NetworkManager is not asked. A refused
 //! one ends the join at once, and no other password is asked for elsewhere (nobody.rs).
 //!
-//! Used by Settings (Wi-Fi & Network) and the installer's Network step.
+//! Used by Settings (Wi-Fi & network) and the installer's Network step.
 
 use std::collections::HashMap;
 use std::pin::Pin;

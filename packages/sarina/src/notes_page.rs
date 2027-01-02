@@ -335,7 +335,9 @@ impl App {
         let used: HashSet<u32> = self.used_here().into_iter().collect();
         let open = self.opened();
         let page = &mut self.notes;
-        let says = format!("Map of {} notes in {} folders. The list shows the same notes.", page.paths.len(), page.tree.topics.len());
+        let count = |n: usize, one: &str| format!("{n} {one}{}", if n == 1 { "" } else { "s" });
+        let (notes, folders) = (count(page.paths.len(), "note"), count(page.tree.topics.len(), "folder"));
+        let says = format!("Map of {notes} in {folders}. The list shows the same notes.");
         let shown = Shown {
             tree: &page.tree,
             titles: &page.titles,

@@ -322,7 +322,7 @@ fn stopped_makes_the_stop_of_each_part_still_switched_on() {
     assert_eq!((pwm(1), pwm(6)), (String::new(), String::new()), "casefan not switched on: its ports are left alone");
     d.files("run/yggdrasil/power/on", &[("casefan", "t1")]);
     stopped(&c, false);
-    assert_eq!((pwm(1), pwm(6)), ("255".into(), "153".into()), "a clean stop: the pump 100 %, fans 60 %");
+    assert_eq!((pwm(1), pwm(6)), ("255".into(), "153".into()), "a clean stop: the pump 100%, fans 60%");
     stopped(&c, true);
-    assert_eq!((pwm(1), pwm(6)), ("255".into(), "255".into()), "after a failure: everything 100 %");
+    assert_eq!((pwm(1), pwm(6)), ("255".into(), "255".into()), "after a failure: everything 100%");
 }

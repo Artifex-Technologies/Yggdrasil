@@ -76,7 +76,7 @@ scroll bar shows all the time, beside the content, not only under the pointer; B
    ![The installer's optional parts page](../assets/screenshots/installer-extras.png)
 
 10. **Summary**: every choice on one page. The Disk page's confirmation already started the disk part, so the rows it fixed
-    (Language, Keyboard, Time zone, Disk, Encryption, Layout, Font) say "set" and cannot be changed (Back stops at the Account
+    (Language, Keyboard, Time zone, Disk, Encryption, Layout, Font) say "Locked" and cannot be changed (Back stops at the Account
     page; the question before the disk work says so); the others can still be changed with Back. No box has to be ticked: that
     question was the confirmation. Install finishes the work, then Installing shows the progress and Done offers Restart now and
     Save the log. `--demo summary` shows the page in that state; test: `the_summary_marks_the_rows_the_disk_step_fixed`.
@@ -105,7 +105,7 @@ scroll bar shows all the time, beside the content, not only under the pointer; B
 
     ![The Done page](../assets/screenshots/installer-done.png)
 
-    ![The Installing page after the copy stopped (sample)](../assets/screenshots/installer-failed.png)
+    ![The page that says why it couldn't be installed (sample)](../assets/screenshots/installer-failed.png)
 
 ## yggdrasil-install-system
 
@@ -165,8 +165,8 @@ layouts of that kind by name, Dvorak and Colemak being variants; the live sessio
 page tries it) → Time zone (a world map with the zone bands, click your part of it, and a short list of about 80 friendly zones
 grouped by UTC offset, searchable by city, country or offset: packages/tzpicker, the same picker as Settings'; the live system's
 zone first, no location service asked) → Disk (the disk, then how: install beside Windows when the disk holds it, erase all of it, or choose partitions by hand; encryption on by default, with its password
-twice; Next asks "Erase <model> (<size>) and start copying?" (beside Windows: "Install alongside Windows on <model> (<size>) and
-start copying?", or "Shrink Windows and install alongside it on <model> (<size>)?" when Windows is shrunk to make room): confirmed, the disk is prepared, the system copied and the
+twice; Next asks "Erase <model> (<size>) and install <OS>?" (beside Windows: "Install alongside Windows on <model> (<size>)?", or
+"Shrink Windows and install alongside it on <model> (<size>)?" when Windows is shrunk to make room): confirmed, the disk is prepared, the system copied and the
 start-up image built while the remaining pages are answered, their progress beside the buttons, and there is no way back to
 the Disk page; closing the installer then leaves the disk erased (beside Windows: the new partition unfinished, Windows as it
 was); below) → Your account (name,
@@ -187,8 +187,8 @@ where the type is not known an NTFS partition labelled "recovery" or an unlabell
 partition Windows makes) is left out, a bigger one is "unknown data". A disk with nothing on it is "empty".
 
 How to install is chosen for the person only on an empty disk (Erase). When the disk holds anything (Windows, BitLocker,
-another system, data), no way to install is chosen, the page says what the disk holds, and Next waits ("Choose how to install: erase
-the disk, or choose partitions"; on a disk with Windows "Choose how to install: alongside Windows, erase the disk, or choose partitions").
+another system, data), no way to install is chosen, the page says what the disk holds, and Next waits ("Choose how to install": the page
+shows the ways, so they are not listed a second time).
 Choosing another disk starts over; partitions by hand can go on more than one ("Partitions on more than one disk", below).
 
 **Install alongside Windows** (YGG-66) is the first way to install when the chosen disk holds Windows: a GPT
@@ -199,18 +199,17 @@ partition for / (btrfs, encrypted when encryption is on; no swap, as Erase makes
 before it, below), and Windows' EFI partition is used as it is (its free space checked as for any kept EFI partition,
 below). Nothing on the disk is deleted or formatted; on GRUB the only file written on the EFI partition is GRUB's own. It is
 a manual plan made for the person, so the install program runs it as it runs one
-chosen by hand. The button's description says what it does ("Labyrinth OS uses the 530 GB of free space after Windows.
-Windows and its files are kept"), the page says it again once chosen, with where the boot menu goes ("on Windows' EFI
-partition (/dev/nvme0n1p1), next to Windows' own"), and the question before the disk work and the Summary's "Changes to the
-disk" start with the same line. Windows is then in the new system's boot menu ("Windows in the boot menu", below). The free
+chosen by hand. The button's description says what it does ("Labyrinth OS will use the 530 GB of free space.
+Windows and your files stay as they are"), the page says it again once chosen, with how each of the two starts ("Each time your
+computer starts, you can choose Labyrinth OS or Windows."), and the question before the disk work and the Summary's "Changes to the
+disk" start with the same line. The question also says where the boot menu goes, and the Summary names that partition. Windows is then in the new system's boot menu ("Windows in the boot menu", below). The free
 space needed is what Erase needs of a whole disk (the OS's `min_size_gb`, 30 GB by default, and never less than the 20 GB /
 needs). On systemd-boot the free space holds a 1 GiB boot partition (`/boot`, FAT, for the start-up images) first and /
 after it, so 1 GiB more is needed; systemd-boot's program, its `loader/loader.conf` and `loader/entries.srel` are what the
 install writes on Windows' EFI partition, after the Install click (step 9, "On systemd-boot", below). The line on the page
-says "A 1 GB boot partition is created for Labyrinth OS's startup files, and its boot loader goes on Windows' EFI partition
-(/dev/nvme0n1p1), next to Windows' own. To choose Windows, hold the space bar while your computer starts.", and the question
-before the disk work says "A 1 GB boot partition and the new partition are created now, ... Its boot loader goes on Windows'
-EFI partition, next to Windows' own, when you click Install." `--demo disk-beside` shows it chosen,
+says "A 1 GB boot partition is created, too. To choose Windows, hold the space bar while your computer starts.", and the question
+before the disk work says "A 1 GB boot partition and the new partition are created right away, ... The boot loader goes on the EFI
+partition that Windows uses, next to Windows' own, when you click Install." `--demo disk-beside` shows it chosen,
 `--demo summary-beside` its Summary. Tests:
 `install_beside_windows_is_offered_only_for_a_disk_that_holds_windows` (sample disks and `--disks` output: Windows, BitLocker,
 an MBR Windows, NTFS without an EFI partition, an NTFS stick, a recovery partition alone, Linux, empty),
@@ -226,9 +225,9 @@ manager is on the EFI partition.
 ![The Summary page, installing beside Windows, in the light style](../assets/screenshots/installer-summary-beside-light.png)
 
 **Too little free space beside Windows** (YGG-274): Install alongside Windows stays offered, its description says how much is
-needed and how much there is, Next waits ("Installing alongside Windows needs 30 GB of free space. Make room in Windows first"),
-and a panel on the page says how to make room in Windows first: turn off Fast Startup (Control Panel > Power Options > Choose
-what the power buttons do) and hibernation (`powercfg /h off`, as administrator), so Windows closes its disk fully; then in
+needed and how much there is, Next waits ("Not enough free space"),
+and a panel on the page says the same two sizes and how to make room in Windows: turn off Fast Startup (Control Panel > Power Options > Choose
+what the power buttons do) and hibernation (`powercfg /h off`, as administrator), so that Windows closes its disk fully; then in
 Disk Management right-click C:, choose Shrink Volume and enter at least the number of MB it names (30800 for 30 GB: a little more than
 needed, since the free space is counted from one whole MB to another); then start
 from the USB stick again. The panel shows also with Choose partitions, and not once Erase the disk is chosen. Where the
@@ -250,18 +249,18 @@ that cannot be read leaves the choice as the partitions look.
 
 **Windows shrunk to make room** (YGG-309). With too little free space beside an unencrypted Windows, the
 window asks the install program to read the disk as root (`pkexec COMMAND --probe DISK`, on a thread of its own: "Checking
-if Windows' C: drive can be shrunk to make room…" with a spinner, Next waiting) as soon as the disk is chosen and Install alongside
+if the Windows C: drive can be shrunk to make room…" with a spinner, Next waiting) as soon as the disk is chosen and Install alongside
 Windows is chosen or no way is chosen yet. Windows' C: is its NTFS partition with a `Windows` folder at its root (else the
 largest NTFS partition of Windows'). When nothing stands against it, Install alongside Windows shrinks C:: the page says what is
-shrunk and why ("There isn't enough free space next to Windows, so Windows' C: drive (/dev/nvme0n1p3, 925 GB, 180 GB used) is shrunk
-to make room. Windows keeps its files, and at least 20 GB or 10% of the drive stays free."), and a slider "Space for Labyrinth
+shrunk and why ("There isn't enough free space, so the Windows C: drive (/dev/nvme0n1p3, 925 GB, 180 GB used) will be made
+smaller. Your Windows files are kept, and at least 20 GB or 10% of the drive stays free."), and a slider "Space for Labyrinth
 OS", as wide as the page, and a field beside it to type the size in set the room in whole GB (the arrow keys step 1 GB in both,
 Page Up and Page Down 10), from what installing beside Windows needs (the OS's `min_size_gb`) to the most Windows can give,
 half of that to start with. The new system goes into the room made between C:'s new end and the next partition (Windows'
 recovery partition, usually), laid out as for free space (one / partition, Windows' EFI partition kept). The button's
 description, the slider's description, the line on the page, the question before the disk work and the Summary's first change
-all say the same: "Windows' C: drive shrinks from 925 GB to 600 GB, Labyrinth OS uses the 325 GB this frees up, and Windows checks its disk the
-next time it starts". The question's button is "Shrink Windows and start copying", the Summary's changes to the disk list it first,
+all say the same: "The Windows C: drive goes from 925 GB to 600 GB, and Labyrinth OS gets 325 GB. Windows will check its disk the
+next time it starts". The question's button is "Shrink Windows and install", the Summary's changes to the disk list it first,
 and the Done page says that Windows checks its disk the next time it starts and to
 let it finish.
 
@@ -284,8 +283,8 @@ Startup steps once: after a reason that gives them, it goes on "You can also mak
 - Windows marked it to be checked (ntfsresize: "Volume is scheduled for check"; "Start Windows, let it check its disk, shut it
   down, then start from this USB stick again");
 - it is mounted, ntfsresize cannot read it (its own words), or Windows cannot give as much as installing beside it needs
-  ("Windows' C: drive can free up at most 9.1 GB. Windows uses 440 GB of it, and 20 GB or 10% of it stays free");
-- the read as root failed ("Couldn't check Windows' C: drive (administrator permission wasn't given)"); Look again reads
+  ("The Windows C: drive can free up at most 9.1 GB. Windows uses 440 GB of it, and 20 GB or 10% of it stays free");
+- the read as root failed ("Couldn't check the Windows C: drive (administrator permission wasn't given)"); Refresh reads
   it again.
 
 The first two are libntfs-3g's own rules, which ntfs-3g applies before it mounts a partition for writing (ntfsresize does not
@@ -327,7 +326,7 @@ it is left alone, and neither the question nor the Summary names it.
   that cannot be used as it is (an encrypted one without its password, below, or one with Windows' file system as /home) and an old partition table that cannot take
   the change stop the install with nothing changed. When a disk fails after that, while it is partitioned, encrypted, formatted or mounted, the
   install ends, and the reason names it and says whether the others were already changed; nothing is undone. Back then reads the disks again and the partitions are chosen anew.
-- *Look again* keeps the choices on the disks that are as they were. What was chosen on a disk that was taken out, or that is another one now under the
+- *Refresh* keeps the choices on the disks that are as they were. What was chosen on a disk that was taken out, or that is another one now under the
   same name, is gone, and the page says so. With Erase or Install alongside Windows, another disk under the chosen one's name starts over as one just
   clicked does. It waits while step 1 runs.
 - *Without one of its disks* the installed system does not start as usual: its emergency screen says so (the OS's own words, Labyrinth's names a disk taken out).
@@ -352,7 +351,7 @@ with BitLocker is the one chosen, erased or changed by hand. Tested on the sampl
 Windows: its firmware keeps the drive behind "RAID On", Intel RST or VMD, where Linux cannot see it. It names the switch (the
 storage mode to AHCI, VMD off) and, for a Windows that is to stay, the step before it, since Windows set up under RAID does not
 start after the switch otherwise: `bcdedit /set {current} safeboot minimal` in Windows, the switch, one start in Safe Mode,
-`bcdedit /deletevalue {current} safeboot`; with BitLocker, the recovery key first. "Look again" stays, and Next waits. A list
+`bcdedit /deletevalue {current} safeboot`; with BitLocker, the recovery key first. "Refresh" stays, and Next waits. A list
 that could not be read at all says only that. `--demo disk-none` shows it
 (`no_disk_found_names_the_ahci_switch_and_what_windows_needs_first`).
 
@@ -467,8 +466,8 @@ its networks. With two Wi-Fi adapters the list is what either one hears (the pag
 that hears the chosen network best.
 
 Nothing on the page holds Next back. While offline, Next reads Skip, and the page says, in amber, that without a network the
-system may not get everything it needs: drivers and software for the devices found (Razer, Corsair, mice and keyboards),
-browsers that are not on the medium, and the latest updates; they come once it is connected in Settings > Wi-Fi & Network.
+system may not get everything it needs: drivers and software for the devices found (such as Razer and Corsair mice and keyboards),
+browsers that are not on the medium, and the latest updates; they come once it is connected in Settings > Wi-Fi & network.
 
 Whether the page is shown is decided as Welcome's Next is pressed, from NetworkManager's adapters right then (so the page never
 disappears while on screen):
@@ -506,7 +505,7 @@ network is made a home network with the real address in Heimdall there (`sudo he
 while connected). Since Heimdall's trust levels, plain `sudo heimdall-wifi-guard trust` only makes a network
 **trusted**: no "untrusted" notices, every protection kept, a private address. `trust --home` is a home network (the device list
 and discovery on), and `heimdall-wifi-guard discoverable on|off` lets others on one network find this computer whatever its
-level (the switch on the network's page in Settings > Wi-Fi & Network). Heimdall's docs/WIFI_TRUST.md. The demo's addresses are
+level (the switch on the network's page in Settings > Wi-Fi & network). Heimdall's docs/WIFI_TRUST.md. The demo's addresses are
 made up (`02:00:00:00:00:01`).
 
 **A network that turns up later.** After the Network step every page up to the summary watches the adapters (the adapter list
@@ -539,10 +538,13 @@ go first and the log then says how many, and a line is cut at 4 KiB. The plan is
 program's standard input.
 
 When the program ends without `DONE` or an `ERROR` line, the failure page says why from what it wrote on standard error: a
-Rust panic's message and where it happened ("the installer stopped unexpectedly: index out of bounds: ...
+Rust panic's message and where it happened ("the installer stopped unexpectedly. It said: index out of bounds: ...
 (src/install.rs:120:9)"), else pkexec's refusal (exit code 126 or 127: "administrator permission wasn't given"), else its last
 line there. A panic inside the install itself is caught by the program and comes as `ERROR unexpected: ...`. The reason on the
-failure page can be selected and copied.
+failure page can be selected and copied. It is one sentence for a person, and what the program that failed wrote is under it, small, as
+"Details: ..."; an error that is only such words ("mkfs.btrfs ... failed: ...") is named by the step it came in, "Something went wrong at step 4 of 10,
+“...”". The log has all of it. The page has no progress bar and no step any more. Tests: `why_it_stopped_is_a_sentence_and_a_programs_words_are_its_details`,
+`the_failure_page_says_it_once`.
 
 "Save the log", on the failure page and on Done, lists where the log can go: the removable drives (USB, or a disk the kernel calls
 removable, such as an SD card; `/sys/dev/block`), by their name, then the home folder (on the live system it is in memory until
@@ -620,7 +622,7 @@ killed. So the install program holds a lock of its own (YGG-299): an exclusive l
 before anything runs ("another installation is already running (process N), possibly from an installer window that was closed.
 Wait for it to finish, then open the installer again ..."), and so does `--preflight`, so the Disk page says it before the
 question. A new installer window looks at the lock as it opens and, while an install runs, shows "An installation is still running"
-instead of the installer: the install program goes on without its window and ends by itself; Look again says when it has
+instead of the installer: the install program goes on without its window and ends by itself; Refresh says when it has
 ended; Close (`--demo still-installing` shows it). Tests: `a_second_install_refuses_while_the_first_runs` (two processes, the
 holder then killed), `one_install_at_a_time_and_the_window_sees_it` (src/lock.rs) and the window's
 `an_install_still_running_is_said_instead_of_starting`.
@@ -664,13 +666,16 @@ as well, and that a question keeps Tab and the arrow keys on its own buttons. A 
 `a_look_at_the_networks_takes_the_keyboard_from_nothing`, `a_page_that_grows_keeps_the_keyboard_in_sight` and
 `the_small_windows_show_the_keyboard_too` are the rest.
 
+The same file measures how the pages look, each of them in the window as it opens and with large text: `the_words_on_a_button_keep_away_from_its_edge`,
+`a_question_has_room_around_its_words_and_answers`, `the_line_beside_back_keeps_away_from_its_ring`, `what_is_beside_a_control_is_level_with_it`
+and `both_password_fields_of_the_disk_page_are_in_sight`.
+
 ### Screen readers
 
 A screen reader (Orca, over AT-SPI) hears every page by name and state, also what the installer
 draws by hand. On every page: the window "Install", the step it is on as "Step 3 of 10" (the bars in the window's top strip are only a
 picture of it), and Next (or Skip, or Install) with, while it is greyed out, the reason as its description: the line beside it
-on screen comes after the buttons, so the reason is heard on Next itself ("Choose how to install: erase the disk, or choose partitions",
-"The passwords don't match", "Checking the network…"). Page by page:
+on screen comes after the buttons, so the reason is heard on Next itself ("Choose how to install", "The passwords don't match", "Checking the network…"). Page by page:
 
 - **Welcome** and **Keyboard**: the languages and the keyboards are lists, "Language" and "Keyboard layout", whose items are the
   lines, the one chosen selected. The keyboard's arrangement (QWERTY, QWERTZ, AZERTY, Dvorak, Colemak, other alphabets) is a
@@ -695,7 +700,7 @@ on screen comes after the buttons, so the reason is heard on Next itself ("Choos
   description) and "Confirm encryption password" (what is wrong with it its description). Install alongside Windows, when offered, is the first of the ways to install, what it does
   (or how much free space it needs) its description; the note on making room in Windows is a label. By hand, the pieces of the disk are the list "Partitions" (what the layout still misses its description), each item named after its
   device (or "New partition", "Free space") and size, what is on it and its use the description ("EFI system partition
-  (FAT32), as /boot/efi, kept"), the one chosen selected; the drop-downs are combo boxes "Use as", "File system" and "File
+  (FAT32), as /boot/efi, not formatted"), the one chosen selected; the drop-downs are combo boxes "Use as", "File system" and "File
   system if formatted", a new partition's size is "Size", and Windows' once shrunk the slider and the field "Size of Windows"
   (what the shrink does their description). The question before the disk work is a dialog named after it
   (above).
@@ -776,7 +781,7 @@ yet.
   - It says `UPDATES n total bytes total_bytes` (packages and bytes that are in; also every two seconds while pacman loads),
     then `UPDATES READY` or `UPDATES OFF why`. The install says `UPDATES 0 0 0 0` when it starts it, and `UPDATES INSTALLED`
     once they are in the new system. The window shows how far they are on the Summary. When some are still missing at the
-    Install click, it asks: how much is left and about how long that takes at the current speed (that of the last half minute), and **Wait
+    Install click, it asks, and says how much is left and about how long that takes at the current speed (that of the last half minute), and **Wait
     for updates** or **Install now and update later**. While it waits, that second way stays open; the install begins
     by itself when they are ready or cannot be had. The install program notices nothing of it: it gets the whole plan later. The
     Done page says in one line whether they are in. `--demo summary-updates` and `summary-updates-waiting` show the question.
@@ -811,7 +816,7 @@ yet.
 - `COMMAND --check-medium` (as root, when the integration says `check_medium = yes`; the window starts it as it opens and
   closes its standard input when it closes, which stops it; what it writes on standard output and standard error goes into
   the installer's log as `check-medium: ...` and `check-medium stderr: ...`, and when it fails the Summary says why in a quiet
-  line, "Couldn't check the USB stick (...). Installation continues without the check":
+  line, "Couldn't check the USB stick. WHY. Installation continues without the check":
   `a_failed_check_of_the_medium_keeps_standard_error_and_says_why`) reads the image the install would copy and checks it against the
   checksum beside it (mkarchiso's `airootfs.sha512`, sha512sum's line). It reads only when the free memory (`MemAvailable`)
   holds the image and 2 GiB more, so the copy later reads the image from memory and the stick is read once; at nice 19 and in
@@ -825,7 +830,8 @@ yet.
   the USB stick may be damaged or the image written incompletely (and, when the check was skipped for lack of memory, why it
   could not be checked), to write the ISO to the stick again, another stick if this one is old, after checking the ISO file
   against its published checksum, and then unsquashfs's own words; with a medium checked whole, or an image archiso copied
-  into memory, it says unsquashfs's words alone (YGG-281, `a_failed_copy_from_an_unchecked_stick_says_it_may_be_damaged`).
+  into memory, it says unsquashfs's words alone (YGG-281, `a_failed_copy_from_an_unchecked_stick_says_it_may_be_damaged`). A disk that
+  is full is no fault of the stick's: then it says that, whatever the check found (`a_copy_that_fills_the_disk_says_so`).
 - `COMMAND --preflight` is the install's step 1 alone, changing nothing on any disk; the window asks it so that what step 1 would refuse is
   said before anything is agreed. With nothing on standard input and without root it checks only that the computer started with
   UEFI: `DONE`, or `ERROR your computer started without UEFI, and ...` (exit code 2); the window asks this as it opens and says it on
@@ -835,7 +841,7 @@ yet.
   read again, a manual layout that fits in the room (on each of its disks), and that nothing holds a disk or partition it is to
   change or mount (an encrypted partition that an earlier try left open under one of the installer's names, and that nobody uses, is closed); `DONE`, or `ERROR why` (exit code 1). The Disk page's Next runs it on the
   plan the confirmation would send ("Checking your computer…" beside Next, or "Checking your computer: " and the check's latest
-  `INFO` line once it wrote one; Back waits meanwhile); a refusal is said on the Disk page ("Can't start installing: ...", gone
+  `INFO` line once it wrote one; Back waits meanwhile); a refusal is said on the Disk page ("Couldn't start installing. ...", gone
   when another disk is chosen or Next is clicked again) and the question before the disk work does not open; a pass opens it,
   only while the Disk page is shown and the disk it checked is still the chosen one. Choosing another disk or way while it runs
   drops the check: its late answer opens nothing. Step 1 of the install still runs the same checks. Tests: `preflight_finds_what_step_1_finds_and_changes_nothing`
@@ -851,7 +857,7 @@ yet.
   `pacman -Syu` fallback runs only when the mirrors have moved on; it fetches each list the mirrors have a newer one of
   (pacman asks with the file's time, so the copies keep the live system's: dated at the copy, every list would be "up to
   date"). One browser never brings all the updates on a metered connection (nor newer ones, when the updates are in already),
-  when the person chose "Install now" (the window's plan then has `"updates": false`), or when the updates were to go in and
+  when the person chose "Install now and update later" (the window's plan then has `"updates": false`), or when the updates were to go in and
   could not: it is left out, and a `WARN` says why and to get it from Agora after the first update
   (`a_browser_never_brings_updates_that_are_not_wanted`, `a_browser_does_not_bring_updates_after_they_were_tried`). Where the fallback worked, the install says `UPDATES
   INSTALLED`, and the last page that the updates are in. The lists are for the install's own downloads only (YGG-494): at the end of step 8, after the optional parts (the
@@ -1019,8 +1025,9 @@ yet.
   is in setup mode and the rest of "Secure Boot" in this document holds). Its switch keeps its place meanwhile: encryption turned off
   takes the entry out of the page, the summary and the plan, and turned on again brings it back as it was. The install program asks
   once more, of the system it makes (it also sees another system's boot loader on the EFI partition), and leaves such a part out;
-  the last page says so. A word it does not know, or anything but a list of words, leaves the entry out. Offline, each part and
-  browser that the medium does not carry says that it needs the internet. The plan carries `"extras": [ids chosen]`; with
+  the last page says so. A word it does not know, or anything but a list of words, leaves the entry out. Offline, one line
+  above the parts (and above the browsers) says that they need the internet to be installed now and that Agora has them later; when the medium
+  carries some of them, the others are marked "Needs internet" and the line is about those. The plan carries `"extras": [ids chosen]`; with
   no file there is no page and no key. (Labyrinth installs what the medium does not carry at the first login, online.) A part
   left off takes its component's packages from the new system, except those a chosen part needs and those in `base_packages`.
 

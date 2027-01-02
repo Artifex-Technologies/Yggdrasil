@@ -229,16 +229,19 @@ impl Win {
     }
 }
 
-/// Windows of ours that open to ask or tell something and are in no app list: they go by their title ("Authentication required").
-const NO_APP: &[&str] = &["yggdrasil-polkit", "yggdrasil-logout", "yggdrasil-share-picker", "minos-empty-trash"];
+/// Whether a window is one of ours. Those that only ask or tell something are in no app list ("Authentication required", the keyring's),
+/// nor is the installer where the operating system brings no entry for it: they go by their title, never by the program's name.
+fn is_ours(app_id: &str) -> bool {
+    app_id.starts_with("yggdrasil-") || app_id.starts_with("minos-")
+}
 
-/// What a window that belongs to no app here is called: its guest's name, a box's title, else its app id.
+/// What a window that belongs to no app here is called: its guest's name, the title of one of ours, else its app id.
 pub fn name_of(w: &Win) -> String {
     w.guest().map_or_else(|| without_app(&w.app_id, &w.title), |(name, _)| name).to_string()
 }
 
 fn without_app<'a>(app_id: &'a str, title: &'a str) -> &'a str {
-    if NO_APP.contains(&app_id) && !title.is_empty() {
+    if is_ours(app_id) && !title.is_empty() {
         title
     } else {
         app_id
@@ -255,7 +258,7 @@ pub struct Model {
     pub pinned: Vec<String>,
     pub wins: Vec<Win>,
     pub dock: dock::Memory,
-    /// The time (24 hours) and the date ("Sun 19 Dec").
+    /// The time (24 hours) and the date ("Sat Dec 19").
     pub clock: String,
     /// The time for the calendar: seconds too in 24-hour mode ("16:41:23").
     pub clock_secs: String,
@@ -2865,6 +2868,9 @@ pub(crate) mod tests {
     #[test]
     fn the_password_box_asks_and_nothing_else_does() {
         assert_eq!(without_app("yggdrasil-polkit", "Authentication required"), "Authentication required");
+        assert_eq!(without_app("yggdrasil-installer", "Install"), "Install");
+        assert_eq!(without_app("yggdrasil-keyring-sync", "Keyring"), "Keyring");
+        assert_eq!(without_app("minos-empty-trash", "Empty Trash"), "Empty Trash");
         assert_eq!(without_app("yggdrasil-polkit", ""), "yggdrasil-polkit");
         assert_eq!(without_app("org.example.Editor", "Notes.txt"), "org.example.Editor");
         assert!(asks("yggdrasil-polkit"));
@@ -2925,7 +2931,7 @@ pub(crate) mod tests {
             dock: Default::default(),
             clock: "12:34".into(),
             clock_secs: "12:34:56".into(),
-            date: "Wed 2 Dec".into(),
+            date: "Wed Dec 2".into(),
             today: (2026, 12, 2),
             user: String::new(),
             notch_open: false,

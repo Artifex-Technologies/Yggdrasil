@@ -1214,7 +1214,7 @@ impl<'a> Ctx<'a> {
         match r.code {
             0 => Ok(()),
             WRONG_PASSWORD => stop(format!("the password you entered for {dev} ({role}) doesn't unlock it")),
-            _ => stop(format!("couldn't unlock {dev} ({role}): {}", tail_chars(pycompat::strip(&r.stderr), 400))),
+            _ => stop(format!("couldn't unlock {dev} ({role}). cryptsetup said: {}", tail_chars(pycompat::strip(&r.stderr), 400))),
         }
     }
 
@@ -1781,9 +1781,12 @@ impl<'a> Ctx<'a> {
         };
         if code != 0 {
             let details = tail_chars(pycompat::strip(&err), 400);
+            // (a full disk is no fault of the stick's)
+            let full = err.contains("No space left on device");
             return stop(match self.stick_may_be_damaged() {
+                _ if full => format!("couldn't copy the system: there isn't enough free space on the disk. unsquashfs said: {details}"),
                 Some(why) => format!("couldn't copy the system: {why} unsquashfs said: {details}"),
-                None => format!("couldn't copy the system: {details}"),
+                None => format!("couldn't copy the system. unsquashfs said: {details}"),
             });
         }
         Ok(())
@@ -2269,7 +2272,7 @@ impl<'a> Ctx<'a> {
             self.with_dns(&mut |me: &mut Self| {
                 if !missing.is_empty() {
                     me.stretch(until(1), "getting ready to download")?;
-                    me.say("INFO", &format!("installing {} (from the internet)", missing.join(", ")))?;
+                    me.say("INFO", &format!("downloading and installing {}", missing.join(", ")))?;
                     me.ready_pacman()?;
                     let mut argv = strings(&["pacman", "-S", "--needed", "--noconfirm"]);
                     argv.extend(missing.iter().cloned());
@@ -2570,7 +2573,7 @@ impl<'a> Ctx<'a> {
         if r.code != 0 {
             let said = if r.stderr.is_empty() { &r.stdout } else { &r.stderr };
             return stop(format!(
-                "couldn't remove the installer's own key from the encrypted disk {luks}: {}",
+                "couldn't remove the installer's own key from the encrypted disk {luks}. cryptsetup said: {}",
                 tail_chars(pycompat::strip(said), 400)
             ));
         }

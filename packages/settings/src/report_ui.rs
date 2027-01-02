@@ -102,7 +102,7 @@ impl ReportUi {
         } else {
             for (p, on) in &mut self.pictures {
                 let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-                ui.checkbox(on, name);
+                ui::tick(ui, pal, on, &name);
             }
         }
         if ui::quiet(ui, pal, "Refresh").clicked() {

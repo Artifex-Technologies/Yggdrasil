@@ -30,7 +30,7 @@ fn refusal(root: &Path, name: &str) -> Option<(String, Vec<String>)> {
 /// How far it is with `of` items: the words, and the part that is done, which one item alone does not tell.
 fn progress(work: &Work, of: usize) -> (String, Option<f32>) {
     let (items, entries) = (work.items.load(Relaxed), work.entries.load(Relaxed));
-    let so_far = format!("{entries} files and folders so far");
+    let so_far = format!("{entries} {} so far", if entries == 1 { "file or folder" } else { "files and folders" });
     if of < 2 {
         return (so_far, None);
     }
@@ -273,6 +273,8 @@ mod tests {
         assert_eq!(progress(&work, 4), ("Item 2 of 4, 1204 files and folders so far".into(), Some(0.25)));
         work.items.store(4, Relaxed);
         assert_eq!(progress(&work, 4).0, "Item 4 of 4, 1204 files and folders so far");
+        work.entries.store(1, Relaxed);
+        assert_eq!(progress(&work, 1).0, "1 file or folder so far");
     }
 
     #[test]
