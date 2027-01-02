@@ -33,7 +33,7 @@ pub struct Picker<'a> {
 }
 
 impl Picker<'_> {
-    /// What the box says for item `i`: "Yggdrasil session", or the account's name.
+    /// What the box says for item `i`: "Yggdrasil session", or how the account is shown.
     fn label(&self, i: usize) -> String {
         let name = self.items.get(i).map(String::as_str).unwrap_or("");
         match self.kind {
@@ -41,6 +41,35 @@ impl Picker<'_> {
             Pick::Account => name.to_string(),
         }
     }
+
+    /// What the closed box shows for item `i` in a sign-in `w` wide.
+    pub fn in_box(&self, i: usize, fonts: &Fonts, w: f32, k: f32) -> String {
+        short(fonts, &self.label(i), w, k)
+    }
+
+    /// What its row in the open list shows.
+    fn in_row(&self, i: usize, fonts: &Fonts, w: f32, k: f32) -> String {
+        short(fonts, self.items.get(i).map_or("", String::as_str), w, k)
+    }
+}
+
+/// `name` no longer than `LONGEST`, or than the sign-in's width `w` allows.
+fn short(fonts: &Fonts, name: &str, w: f32, k: f32) -> String {
+    let room = (LONGEST * POWER_TEXT * k).min(w - (2.0 * (POWER_MARGIN + PAD) + ARROW) * k);
+    cut(&fonts.bold, POWER_TEXT * k, name, room)
+}
+
+/// `text`, or as much of its beginning as takes no more than `room` with an ellipsis after it. What stands in brackets at its end stays
+/// if there is room for it: the account's name, where two people have the same one (names.rs).
+fn cut(font: &ab_glyph::FontVec, size: f32, text: &str, room: f32) -> String {
+    let fits = |s: &String| draw::text_width(font, size, s) <= room;
+    let end = text.rfind(" (").filter(|_| text.ends_with(')')).unwrap_or(text.len());
+    let shorter = |text: &str, end: &str| -> Option<String> {
+        let starts = text.char_indices().rev().map(|(i, _)| text[..i].trim_end()).filter(|start| end.is_empty() || !start.is_empty());
+        starts.map(|start| format!("{start}…{end}")).find(fits)
+    };
+    let whole = Some(text.to_string()).filter(fits);
+    whole.or_else(|| shorter(&text[..end], &text[end..])).or_else(|| shorter(text, "")).unwrap_or_else(|| "…".into())
 }
 
 /// Where the drop-downs were drawn: what a tap hits.
@@ -72,6 +101,10 @@ pub fn inside((rx, ry, rw, rh): Rect, x: f32, y: f32) -> bool {
 const ARROW: f32 = 22.0;
 /// The room before the text in a box or a row.
 const PAD: f32 = 18.0;
+/// The longest name that is shown whole, in text sizes: about 36 letters.
+const LONGEST: f32 = 20.0;
+/// How much of the width the boxes may take in one row: the designs need the rest for the person's name.
+const ROW: f32 = 0.7;
 /// How much of what an open list stands on hides the design.
 const LIST: u8 = 242;
 
@@ -83,7 +116,8 @@ pub fn layout(fonts: &Fonts, w: f32, h: f32, pickers: &[Picker], open: Option<Pi
     let size = POWER_TEXT * k;
     let widest = |p: &Picker, label: bool| {
         (0..p.items.len())
-            .map(|i| draw::text_width(&fonts.bold, size, &if label { p.label(i) } else { p.items[i].clone() }))
+            .map(|i| if label { p.in_box(i, fonts, w, k) } else { p.in_row(i, fonts, w, k) })
+            .map(|name| draw::text_width(&fonts.bold, size, &name))
             .fold(0.0f32, f32::max)
     };
     let mut hits = Hits::default();
@@ -91,7 +125,7 @@ pub fn layout(fonts: &Fonts, w: f32, h: f32, pickers: &[Picker], open: Option<Pi
     for p in pickers {
         // as wide as its longest choice, so the box keeps its size whichever is chosen
         let bw = (widest(p, true) + (2.0 * PAD + ARROW) * k).ceil().min((w - 2.0 * m).max(1.0));
-        if x > m && x + bw > w - m {
+        if x > m && x + bw > (w - m).min(w * ROW) {
             (x, y) = (m, y + bh + gap);
         }
         hits.boxes.push((p.kind, (x.round(), y.round(), bw, bh)));
@@ -110,7 +144,9 @@ pub fn layout(fonts: &Fonts, w: f32, h: f32, pickers: &[Picker], open: Option<Pi
         per_column = fits(top);
     }
     let columns = n.div_ceil(per_column).max(1);
-    let names = (widest(p, false) + 2.0 * PAD * k).ceil();
+    // (as wide as the longest name, or as the columns may be to stand beside each other)
+    let most = ((w - 2.0 * m - (columns - 1) as f32 * gap) / columns as f32).floor().max(1.0);
+    let names = (widest(p, false) + 2.0 * PAD * k).ceil().min(most);
     let rw = if columns == 1 { names.max(b.2) } else { names };
     let total = columns as f32 * rw + (columns - 1) as f32 * gap;
     // under its box, moved left when the columns would leave the picture
@@ -150,7 +186,7 @@ pub fn draw(pix: &mut Pixmap, fonts: &Fonts, pickers: &[Picker], hits: &Hits, op
     } else {
         (look.tones.text, accent, design::on(accent))
     };
-    let size = POWER_TEXT * k;
+    let (size, wide) = (POWER_TEXT * k, pix.width() as f32);
     for (p, &(kind, (x, y, w, h))) in pickers.iter().zip(&hits.boxes) {
         fill_rounded(pix, x, y, w, h, h / 2.0, if hc { (0, 0, 0, 255) } else { (255, 255, 255, 26) });
         if hc {
@@ -160,7 +196,7 @@ pub fn draw(pix: &mut Pixmap, fonts: &Fonts, pickers: &[Picker], hits: &Hits, op
             let (o, width) = if hc { (5.0, 3.0) } else { (3.0, 2.0) };
             stroke_rounded(pix, (x - o, y - o, w + 2.0 * o, h + 2.0 * o), (h + 2.0 * o) / 2.0, width, (accent.0, accent.1, accent.2, 255));
         }
-        draw::draw_text(pix, &fonts.regular, size, x + PAD * k, y + h / 2.0, text, &p.label(p.chosen));
+        draw::draw_text(pix, &fonts.regular, size, x + PAD * k, y + h / 2.0, text, &p.in_box(p.chosen, fonts, wide, k));
         arrow(pix, x + w - (PAD + 4.0) * k, y + h / 2.0, 5.0 * k, text);
     }
     let Some(p) = open.and_then(|o| pickers.iter().find(|p| p.kind == o)) else { return };
@@ -190,8 +226,8 @@ pub fn draw(pix: &mut Pixmap, fonts: &Fonts, pickers: &[Picker], hits: &Hits, op
             );
         }
         let font = if chosen { &fonts.bold } else { &fonts.regular };
-        let name = p.items.get(item).map(String::as_str).unwrap_or("");
-        draw::draw_text(pix, font, size, x + PAD * k, y + h / 2.0, if chosen { on_accent } else { text }, name);
+        let name = cut(&fonts.bold, size, &p.in_row(item, fonts, wide, k), w - 2.0 * PAD * k);
+        draw::draw_text(pix, font, size, x + PAD * k, y + h / 2.0, if chosen { on_accent } else { text }, &name);
     }
 }
 
@@ -215,6 +251,7 @@ mod tests {
     use super::*;
     use crate::design::{paint_all, power_layout, power_scale, Scene, ALL};
     use crate::osk;
+    use crate::readable::tests::PLACES;
 
     fn overlap(a: Rect, b: Rect) -> bool {
         a.0 < b.0 + b.2 && b.0 < a.0 + a.2 && a.1 < b.1 + b.3 && b.1 < a.1 + a.3
@@ -347,9 +384,10 @@ mod tests {
             labels.iter().map(|label| design::PowerButton { label, question: "Shut down now?", focused: false, asking: false }).collect();
         let sessions: Vec<String> = ["Yggdrasil", "Plasma (Wayland)", "Sway", "A session with a long name"].map(String::from).to_vec();
         let accounts: Vec<String> = ["example", "demo"].map(String::from).to_vec();
-        let pickers =
-            [Picker { kind: Pick::Session, items: &sessions, chosen: 0 }, Picker { kind: Pick::Account, items: &accounts, chosen: 1 }];
-        for (_, d) in ALL {
+        let long: Vec<String> = ["example", "Maximiliana Wilhelmina Montgomery-Wolkenstein von Hohenwalde"].map(String::from).to_vec();
+        for ((_, d), accounts) in ALL.into_iter().flat_map(|d| [(d, &accounts), (d, &long)]) {
+            let pickers =
+                [Picker { kind: Pick::Session, items: &sessions, chosen: 0 }, Picker { kind: Pick::Account, items: accounts, chosen: 1 }];
             for look in [
                 Look::default(),
                 Look { text: 1.5, high_contrast: true, ..Look::default() },
@@ -365,17 +403,23 @@ mod tests {
                         let buttons = power_layout(&fonts, w as f32, drawn.design_h, &labels, k);
                         for open in [None, Some(Pick::Session), Some(Pick::Account)] {
                             let hits = layout(&fonts, w as f32, drawn.design_h, &pickers, open, k);
-                            let what = format!("{d:?} {look:?} {w}x{h} keyboard {} open {open:?}", kb.shown);
+                            let what = format!("{d:?} {look:?} {w}x{h} keyboard {} open {open:?} {}", kb.shown, accounts[1]);
                             assert_eq!(hits.boxes.len(), 2, "{what}");
                             assert_eq!(hits.rows.len(), open.map_or(0, |o| if o == Pick::Session { 4 } else { 2 }), "{what}");
                             let mut parts: Vec<Rect> = hits.boxes.iter().map(|b| b.1).collect();
                             parts.extend(hits.rows.iter().map(|r| r.1));
-                            for r in &parts {
+                            // (but for the keyboard's button, which the open list may cover where a name is long)
+                            let apart = if accounts == &long && look.text > 1.0 && (w, h) != (1920, 1080) { 2 } else { parts.len() };
+                            for (i, r) in parts.iter().enumerate() {
                                 assert!(
                                     r.0 >= 0.0 && r.1 >= 0.0 && r.0 + r.2 <= w as f32 && r.1 + r.3 <= drawn.design_h,
                                     "{what}: {r:?} inside"
                                 );
-                                assert!(!overlap(*r, drawn.osk_button), "{what}: {r:?} on the keyboard's button {:?}", drawn.osk_button);
+                                assert!(
+                                    i >= apart || !overlap(*r, drawn.osk_button),
+                                    "{what}: {r:?} on the keyboard's button {:?}",
+                                    drawn.osk_button
+                                );
                                 for b in &buttons {
                                     assert!(!overlap(*r, *b), "{what}: {r:?} on a power button {b:?}");
                                 }
@@ -391,6 +435,44 @@ mod tests {
                             draw(&mut pix, &fonts, &pickers, &hits, open, &look, s.accent);
                         }
                     }
+                }
+            }
+        }
+    }
+
+    /// Where little room is left above the keyboard the accounts stand in several columns, and all of them are in the picture.
+    #[test]
+    fn every_account_can_be_tapped_when_there_are_many_with_long_names() {
+        let Some(fonts) = Fonts::load() else {
+            eprintln!("skipped: no fonts (fc-match)");
+            return;
+        };
+        let long = "Maximiliana Wilhelmina Montgomery-Wolkenstein von Hohenwalde";
+        let accounts =
+            ["Example User", "Maria Fernanda Rodriguez", long, "demo", &format!("{} (a)", &long[..45]), &format!("{} (b)", &long[..45])];
+        let accounts = accounts.map(String::from);
+        for (n, (w, h)) in (2..=accounts.len()).flat_map(|n| [(1024u32, 330u32), (1280, 400), (768, 560), (1920, 600)].map(|at| (n, at))) {
+            for text in [1.0, 1.5, 1.75, 2.5] {
+                let look = Look { text, high_contrast: true, ..Look::default() };
+                let (k, what) = (power_scale(&look), format!("{n} accounts, {w}x{h}, text {text}"));
+                let pickers = [Picker { kind: Pick::Account, items: &accounts[accounts.len() - n..], chosen: 0 }];
+                let hits = layout(&fonts, w as f32, h as f32, &pickers, Some(Pick::Account), k);
+                assert_eq!(hits.rows.len(), n, "{what}");
+                PLACES.set(Some(vec![]));
+                draw(&mut Pixmap::new(w, h).unwrap(), &fonts, &pickers, &hits, Some(Pick::Account), &look, (40, 160, 120, 255));
+                let words = PLACES.take().unwrap();
+                let mut said: Vec<&str> = vec![];
+                for (i, (_, r)) in hits.rows.iter().enumerate() {
+                    assert!(r.0 >= 0.0 && r.0 + r.2 <= w as f32 && r.1 + r.3 <= h as f32, "{what}: {r:?} leaves the picture");
+                    assert!(hits.rows[i + 1..].iter().all(|b| !overlap(*r, b.1)), "{what}: {r:?} on another row");
+                    // (the last: the list may lie on its box)
+                    let name = words
+                        .iter()
+                        .rfind(|(_, _, at)| at.0 >= r.0 && at.1 >= r.1 - 1.0 && at.1 + at.3 <= r.1 + r.3 + 1.0 && at.0 < r.0 + r.2);
+                    let (name, _, at) = name.unwrap_or_else(|| panic!("{what}: no name on {r:?}: {words:?}"));
+                    assert!(at.0 + at.2 <= r.0 + r.2, "{what}: {name:?} goes past its row {r:?}");
+                    assert!(!said.contains(&name.as_str()), "{what}: {name:?} twice");
+                    said.push(name);
                 }
             }
         }
@@ -424,5 +506,30 @@ mod tests {
         assert_eq!((c.red(), c.green(), c.blue()), (a.0, a.1, a.2), "the chosen row in the accent made readable");
         let c = pix.pixel((second.0 + second.2 - 12.0) as u32, (second.1 + second.3 / 2.0) as u32).unwrap();
         assert_eq!((c.red(), c.green(), c.blue()), (0, 0, 0), "the other on black");
+    }
+
+    #[test]
+    fn what_is_too_long_ends_in_an_ellipsis() {
+        let Some(fonts) = Fonts::load() else {
+            eprintln!("skipped: no fonts (fc-match)");
+            return;
+        };
+        let (font, text) = (&fonts.bold, "Example Zo\u{eb} User");
+        let long = draw::text_width(font, 16.0, text);
+        assert_eq!(cut(font, 16.0, text, long), text);
+        let mut before = text.len() + 1;
+        for room in (1..8).rev().map(|i| long * i as f32 / 8.0) {
+            let short = cut(font, 16.0, text, room);
+            let start = short.strip_suffix('…').unwrap();
+            assert!(text.starts_with(start) && !start.ends_with(' ') && start.len() < before, "{short:?}");
+            assert!(draw::text_width(font, 16.0, &short) <= room || start.is_empty(), "{short:?} in {room}");
+            before = start.len() + 1;
+        }
+        assert_eq!(cut(font, 16.0, text, 0.0), "…");
+        // what tells two people of the same name apart stays
+        let two = ["a", "b"].map(|account| cut(font, 16.0, &format!("{text} ({account})"), long));
+        assert!(two[0].ends_with("… (a)") && two[1].ends_with("… (b)") && two[0].starts_with("Example"), "{two:?}");
+        assert!(cut(font, 16.0, &format!("{text} ({text} {text})"), long).starts_with("Example"));
+        assert_eq!(cut(font, 16.0, "", 0.0), "");
     }
 }

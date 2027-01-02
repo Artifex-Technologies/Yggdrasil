@@ -1,6 +1,6 @@
 //! The login screen in cage with three made-up screens (wlroots' headless outputs, side by side): the sign-in is on the main
 //! display only and every other screen is plain black. Without a choice the main display is the top-left screen; with one (a
-//! system copy naming HEADLESS-2) it is the middle one; a copy that cannot be trusted is ignored.
+//! system copy naming HEADLESS-2) it is the middle one; a copy that cannot be trusted is ignored. And the name that it shows.
 //!
 //! With the test build (`--features test-auth`, its own target folder, as CI builds it) also the power buttons (YGG-34): drawn
 //! bottom right on the main display only, Tab reaching them, a press asking once and the second press reaching the stand-in
@@ -229,6 +229,30 @@ fn at((w, _, rgb): &(usize, usize, Vec<u8>), x: usize, y: usize) -> (u8, u8, u8)
     (rgb[p], rgb[p + 1], rgb[p + 2])
 }
 
+/// The name under the picture is the full one (YGG-862), and the account's where there is none that the font can write.
+#[test]
+fn the_login_screen_names_the_person() {
+    let Some(_turn) = tools() else { return };
+    let tmp = std::env::temp_dir().join(format!("ygg-greeter-name-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    std::fs::create_dir_all(&tmp).unwrap();
+    // the name's row on the first screen, where the Split design writes it (design.rs)
+    let row = |name: &str, users: &str| -> Vec<u8> {
+        let g = Greeter::start(&tmp, name, &tmp.join("none"), &[("YGGDRASIL_GREETER_USERS", users)]);
+        let (w, h, rgb) = g.wait_for(|_| true);
+        let sw = w / SCREENS;
+        let left = sw - (sw as f32 * 0.34).clamp(420.0, 560.0) as usize + 50;
+        (h / 2 - 34..h / 2 - 2).flat_map(|y| rgb[(y * w + left) * 3..(y * w + sw - 10) * 3].to_vec()).collect()
+    };
+    let account = row("account", "example");
+    assert!(account.iter().any(|v| *v > 200), "the name is there");
+    assert!(row("full", "example:Wilhelmina Montgomery") != account, "the full name, not the account's");
+    assert!(row("same", "wilhelmina:example") == account, "the full name alone");
+    // (a letter that no font has)
+    assert!(row("odd", "example:\u{f8ff0}") == account, "the account's name for one that can't be written");
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
 #[cfg(feature = "test-auth")]
 #[test]
 fn the_power_buttons_and_the_picture_of_an_account_without_one_are_on_the_main_display() {
@@ -364,7 +388,8 @@ fn the_login_screens_copy_of_the_accessibility_settings_is_read_and_a_finger_pic
     std::fs::create_dir_all(&sessions).unwrap();
     std::fs::write(sessions.join("a-first.desktop"), "[Desktop Entry]\nName=First\nExec=start-first\nDesktopNames=First\n").unwrap();
     std::fs::write(sessions.join("b-second.desktop"), "[Desktop Entry]\nName=Second\nExec=start-second %U\nDesktopNames=Second\n").unwrap();
-    let two = [("YGGDRASIL_GREETER_SESSIONS", sessions.to_str().unwrap()), ("YGGDRASIL_GREETER_USERS", "example,demo")];
+    let two =
+        [("YGGDRASIL_GREETER_SESSIONS", sessions.to_str().unwrap()), ("YGGDRASIL_GREETER_USERS", "example:Example User,demo:Second User")];
     let g = Greeter::start(&tmp, "untrusted-copy", &chosen, &[&two[..], &[("YGGDRASIL_GREETER_ACCESSIBILITY", copy_s)]].concat());
     let usual = g.wait_for(|_| true);
     drop(g);
@@ -392,7 +417,11 @@ fn the_login_screens_copy_of_the_accessibility_settings_is_read_and_a_finger_pic
     let got = greetd.join().unwrap();
     drop(g);
     assert_eq!(got.len(), 3, "a sign-in and a session started: {got:?}");
-    assert_eq!((got[0]["type"].as_str(), got[0]["username"].as_str()), (Some("create_session"), Some("demo")), "the account tapped");
+    assert_eq!(
+        (got[0]["type"].as_str(), got[0]["username"].as_str()),
+        (Some("create_session"), Some("demo")),
+        "the account tapped, by its own name"
+    );
     assert_eq!(got[2]["type"].as_str(), Some("start_session"));
     assert_eq!(got[2]["cmd"], serde_json::json!(["start-second"]), "the session tapped: {got:?}");
     assert!(got[2]["env"].as_array().is_some_and(|e| e.iter().any(|v| v == "XDG_CURRENT_DESKTOP=Second")), "{got:?}");

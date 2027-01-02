@@ -27,6 +27,7 @@ mod design;
 mod draw;
 mod greetd;
 mod lights;
+mod names;
 mod notice;
 mod osk;
 mod picker;
@@ -83,10 +84,10 @@ use greetd::{Fail, Greetd};
 use state::{Action, Key, Lock};
 
 struct User {
+    /// The account's own name: greetd's, and its picture's.
     name: String,
+    who: names::Named,
     avatar: Option<Pixmap>,
-    /// Drawn in place of a missing picture (yggdrasil_conf::people::initials).
-    initials: Option<String>,
 }
 
 /// What the work done off the drawing thread answers.
@@ -826,10 +827,10 @@ impl App {
             .collect();
         let labels: Vec<&str> = buttons.iter().map(design::PowerButton::says).collect();
         let sessions: Vec<String> = self.sessions.iter().map(|s| s.name.clone()).collect();
-        let accounts: Vec<String> = self.users.iter().map(|u| u.name.clone()).collect();
+        let accounts: Vec<String> = self.users.iter().map(|u| u.who.shown.clone()).collect();
         let scene = design::Scene {
             fonts: &self.fonts,
-            user: &user.name,
+            user: &user.who.shown,
             dots: self.lock_state.dots(),
             waiting: self.lock_state.waiting(Instant::now()),
             message: &message,
@@ -840,7 +841,7 @@ impl App {
             wall: self.walls.get(&key).map(|x| &x.0),
             blurred: self.walls.get(&key).map(|x| &x.1),
             avatar: user.avatar.as_ref(),
-            initials: user.initials.as_deref(),
+            initials: user.who.initials.as_deref(),
             accent: design::accent(None),
             power: &buttons,
             drops: picker::reach(&self.fonts, w as f32, &self.pickers(&sessions, &accounts), design::power_scale(&self.look)),
@@ -871,7 +872,7 @@ impl App {
         });
         self.a11y.show(a11y::Shown {
             window: "Sign in".into(),
-            user: user.name.clone(),
+            user: user.who.shown.clone(),
             buttons: labels.iter().map(|l| l.to_string()).collect(),
             focus: self.focus,
             osk: self.kb.shown,
@@ -1017,24 +1018,12 @@ fn conf(key: &str) -> Option<String> {
         .map(|(_, v)| v.trim().to_string())
 }
 
-/// Normal accounts a person can sign in to, with their full names: user ids from 1000, with a real shell.
-/// `YGGDRASIL_GREETER_USERS=a,b:Full Name` names them for tests.
+/// The accounts a person can sign in to, with their full names. `YGGDRASIL_GREETER_USERS=a,b:Full Name` names them for tests.
 fn list_users() -> Vec<(String, String)> {
-    if let Ok(v) = std::env::var("YGGDRASIL_GREETER_USERS") {
-        return users_named(&v);
+    match std::env::var("YGGDRASIL_GREETER_USERS") {
+        Ok(v) => users_named(&v),
+        Err(_) => names::accounts(&std::fs::read_to_string("/etc/passwd").unwrap_or_default()),
     }
-    let mut out = vec![];
-    for l in std::fs::read_to_string("/etc/passwd").unwrap_or_default().lines() {
-        let p: Vec<&str> = l.split(':').collect();
-        if p.len() > 6
-            && p[2].parse::<u32>().map(|u| (1000..60000).contains(&u)).unwrap_or(false)
-            && !p[6].ends_with("nologin")
-            && !p[6].ends_with("false")
-        {
-            out.push((p[0].to_string(), p[4].split(',').next().unwrap_or("").trim().to_string()));
-        }
-    }
-    out
 }
 
 /// `a,b:Full Name`: accounts named for a test, each with its full name after a colon or none.
@@ -1229,10 +1218,9 @@ fn main() {
     let wm: XdgWmBase = globals.bind(&qh, 1..=6, ()).unwrap_or_else(|_| die("no xdg_wm_base"));
     let fonts = draw::Fonts::load().unwrap_or_else(|| die("no fonts found (fc-match sans-serif)"));
 
-    let users: Vec<User> = list_users()
-        .into_iter()
-        .map(|(name, full)| User { avatar: avatar_of(&name), initials: yggdrasil_conf::people::initials(&full, &name), name })
-        .collect();
+    let users = list_users();
+    let named = names::named(&fonts, &users);
+    let users: Vec<User> = users.into_iter().zip(named).map(|((name, _), who)| User { avatar: avatar_of(&name), name, who }).collect();
     if users.is_empty() {
         die("no accounts to sign in to");
     }
@@ -1270,7 +1258,8 @@ fn main() {
         let _ = offer.send(Msg::Offered(power::available()));
     });
     let (click_tx, clicks) = channel::<a11y::Clicked>();
-    let a11y = a11y::A11y::new(a11y::Shown { window: "Sign in".into(), user: users[0].name.clone(), ..Default::default() }, Some(click_tx));
+    let a11y =
+        a11y::A11y::new(a11y::Shown { window: "Sign in".into(), user: users[0].who.shown.clone(), ..Default::default() }, Some(click_tx));
     let design = conf("design").and_then(|d| design::Design::parse(&d)).unwrap_or(design::Design::Split);
     let mut event_loop: EventLoop<App> = EventLoop::try_new().unwrap_or_else(|_| die("no event loop"));
     let access = accessibility();
@@ -1644,7 +1633,7 @@ mod session_tests {
     }
 
     #[test]
-    fn test_accounts_may_carry_a_full_name_for_their_initials() {
+    fn test_accounts_may_carry_a_full_name() {
         assert_eq!(
             users_named("example, second:Example User ,,"),
             vec![("example".to_string(), String::new()), ("second".to_string(), "Example User".to_string())]

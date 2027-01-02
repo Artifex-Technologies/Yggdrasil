@@ -95,6 +95,7 @@ pub fn chosen() -> Design {
 /// Everything a design needs to draw one frame.
 pub struct Scene<'a> {
     pub fonts: &'a Fonts,
+    /// The name to show (names.rs).
     pub user: &'a str,
     pub dots: usize,
     pub waiting: bool,
@@ -499,17 +500,6 @@ fn person(pix: &mut Pixmap, cx: f32, cy: f32, r: f32, c: Rgba) {
         paint.anti_alias = true;
         pix.fill_path(&path, &paint, tiny_skia::FillRule::Winding, Transform::identity(), None);
     }
-}
-
-/// An account's full name: the first part of its comment in /etc/passwd ("Example User,,,": "Example User"), else "".
-pub fn full_name(account: &str) -> String {
-    let passwd = std::fs::read_to_string("/etc/passwd").unwrap_or_default();
-    passwd
-        .lines()
-        .map(|l| l.split(':').collect::<Vec<_>>())
-        .find(|p| p.len() > 4 && p[0] == account)
-        .map(|p| p[4].split(',').next().unwrap_or("").trim().to_string())
-        .unwrap_or_default()
 }
 
 /// The password field: dots, or a hint. In high contrast: black, outlined in white.
@@ -975,7 +965,7 @@ fn split_sheet<'a>(s: &'a Scene, ink: &Ink, (w, h): (f32, f32), px: f32, with_cl
         clock: vec![],
         names: vec![
             line(regular, 17.0 * t, h / 2.0 - 52.0 * t, ink.dim, s.greeting.as_str()),
-            line(bold, 30.0 * t, h / 2.0 - 18.0 * t, ink.text, s.user),
+            line(bold, fitting(bold, 30.0 * t, s.user, w - room::EDGE - left), h / 2.0 - 18.0 * t, ink.text, s.user),
         ],
         face: Some((left + 42.0 * t, h / 2.0 - 130.0 * t, 42.0 * t + 3.0)),
         logo: None,
@@ -1058,7 +1048,7 @@ fn classic(pix: &mut Pixmap, s: &Scene) -> Place {
             line(&f.bold, 104.0 * k, h * 0.26, clock, s.time.as_str(), LARGE),
             line(&f.regular, 24.0 * k, h * 0.26 + 76.0 * k, date, s.date.as_str(), SMALL),
         ],
-        names: vec![line(&f.bold, 18.0 * k * t, fy - 26.0 * k * t, name, s.user, SMALL)],
+        names: vec![line(&f.bold, fitting(&f.bold, 18.0 * k * t, s.user, w - 2.0 * room::EDGE), fy - 26.0 * k * t, name, s.user, SMALL)],
         face: None,
         logo: None,
         field: (fx, fy, fw, fh),
@@ -1663,7 +1653,9 @@ fn leaves(pix: &mut Pixmap, s: &Scene, parts: &Doors, ink: &Ink, t: f32) -> Area
         field: (left, mid - 22.0 * t, room - 48.0 * t, 54.0 * t),
         said: Said { room, ..Said::new(Side::Left(left), said_y, 16.0 * t, 0.0) },
     };
-    let (sheet, quiet) = if free.holds(s, &usual) {
+    // (beside the picture is less room for a long name than under it)
+    let long = usual.names.last().is_some_and(|l| l.size < room::LEAST);
+    let (sheet, quiet) = if !long && free.holds(s, &usual) {
         (usual, if small { (0.0, lh) } else { (clock_y - clock * 0.6 - top, mid + below - top) })
     } else {
         let mut rows = Vec::from(clock_rows(s, ink, clock, 19.0 * t.min(1.5)));
