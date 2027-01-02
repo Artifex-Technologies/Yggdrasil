@@ -47,7 +47,7 @@ fn full() -> App {
     {
         let mut e = own()[1].clone();
         (e.id, e.name, e.subtitle) = (format!("more-{i}"), name.to_string(), subtitle.to_string());
-        (e.category, e.subcategory) = ("Create".into(), ["Graphics & Design", "Reverse Engineering", "Film"][i].into());
+        (e.category, e.subcategory) = ("Create".into(), ["Graphics & design", "Reverse Engineering", "Film"][i].into());
         (e.from, e.publisher) = (catalog::os_name().into(), "The Foundation for Long Names".into());
         (e.source, e.preinstalled) = (Source::Pacman(vec![format!("more-{i}")]), false);
         app.apps.push(e);
@@ -139,7 +139,7 @@ fn places() -> Vec<(&'static str, Page, Setup)> {
         ("", Page::Tab("Create"), none),
         ("", Page::Tab("Develop"), none),
         ("", Page::Categories, none),
-        ("", Page::Sub("Create".into(), "Graphics & Design".into()), none),
+        ("", Page::Sub("Create".into(), "Graphics & design".into()), none),
         ("", Page::Updates, updates),
         ("at work", Page::Updates, |app| {
             app.jobs = vec![job(0)];
@@ -162,7 +162,7 @@ fn places() -> Vec<(&'static str, Page, Setup)> {
         }),
         ("empty", Page::History, |app| app.installs.clear()),
         ("", Page::Carry, |app| app.carry_news(carry_page::News::Saved(Ok(Some(words(2)))))),
-        ("at work", Page::Carry, |app| app.carry.busy = Some("Checking what's installed...")),
+        ("at work", Page::Carry, |app| app.carry.busy = Some("Checking what's installed…")),
         ("a list", Page::Carry, |app| {
             let item = |source: Source| Item { name: String::new(), source };
             let pacman = |name: &str| item(Source::Pacman(vec![name.into()]));

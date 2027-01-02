@@ -1,0 +1,649 @@
+{
+  "_comment": "Optional software for Labyrinth. Everything not listed here is the base system. Used by /usr/bin/labyrinth-apps on an installed system and by scripts/gen-packages.py when building an ISO. Package names marked unverified were not found in Arch's repos (CachyOS repo or AUR). enable_global: user services enabled for every user (systemctl --global); enable_system: system services (systemctl enable --now). iso_packages: also on an ISO that carries the component, never installed with it (every vendor's driver, which labyrinth-hardware-setup then trims to the computer's chips). online_only: in the component but never on an ISO (downloaded at the first login when the installer's choice is on).",
+  "components": [
+    {
+      "id": "steam",
+      "name": "Steam and Proton",
+      "description": "Steam with Proton, Proton-CachyOS, umu, GameMode, MangoHud, and the 32-bit Vulkan driver for your graphics card.",
+      "proprietary": true,
+      "packages": [
+        "steam",
+        "lib32-vulkan-icd-loader",
+        "gamemode",
+        "mangohud",
+        "proton-cachyos",
+        "umu-launcher"
+      ],
+      "unverified_packages": [
+        "proton-cachyos"
+      ],
+      "installed_as": {
+        "proton-cachyos": [
+          "proton-cachyos-native",
+          "proton-cachyos-slr"
+        ]
+      },
+      "vulkan_driver_for": "steam",
+      "notes": "Open Steam and sign in once, then run: labyrinth-gaming setup",
+      "after_install": [
+        [
+          "labyrinth-hardware-setup"
+        ]
+      ],
+      "iso_packages": [
+        "lib32-nvidia-utils",
+        "lib32-vulkan-radeon",
+        "lib32-vulkan-intel"
+      ],
+      "online_only": [
+        "proton-cachyos"
+      ]
+    },
+    {
+      "id": "kairos",
+      "name": "Kairos frame generation (preview)",
+      "description": "Labyrinth's own frame generation for Vulkan and Proton games, both 64-bit and 32-bit. It shows more frames than the game draws, so motion looks smoother. There's nothing else to buy. Turn it on for each game in Settings > Games (2x, 3x, or 4x). This is an early preview. Fast motion may smear, and it adds about one game frame of delay.",
+      "proprietary": false,
+      "pkgbuild": "kairos-git",
+      "notes": "Choose your games and 2x, 3x, or 4x in Settings > Games. For a Steam game, also put this in Properties > Launch options once: kairos %command%"
+    },
+    {
+      "id": "frame-generation",
+      "name": "Lossless Scaling frame generation (lsfg-vk)",
+      "description": "Brings Lossless Scaling's frame generation to Linux games with lsfg-vk. You choose the games in its window. It's built from its author's source in the AUR, and Agora keeps it up to date. Its license (CC BY-NC-ND 4.0) doesn't allow it to be part of Labyrinth itself. Also installs gamescope, which can send the extra frames to a second graphics card (Settings > Games, experimental).",
+      "proprietary": false,
+      "packages": [
+        "gamescope"
+      ],
+      "aur": [
+        "lsfg-vk"
+      ],
+      "notes": "Needs Lossless Scaling, a paid Windows app on Steam. You only need to install it, not open it. Then open Configure lsfg-vk and add your games. To see what's set up, go to Settings > Games."
+    },
+    {
+      "id": "spotify",
+      "name": "Spotify",
+      "description": "Spotify's own app for Linux, downloaded from Spotify the first time you open it. Spotify says it doesn't officially support Linux. You can control playback from the top bar.",
+      "proprietary": true,
+      "packages": [
+        "spotify-launcher"
+      ],
+      "notes": "Open Spotify once to download it, then sign in."
+    },
+    {
+      "id": "obsidian",
+      "name": "Obsidian",
+      "description": "A note-taking app for linked Markdown files. It isn't open source, but it's free for personal use. Don't sync the same vault with both Obsidian Sync and a cloud folder.",
+      "proprietary": true,
+      "packages": [
+        "obsidian"
+      ]
+    },
+    {
+      "id": "vscode",
+      "name": "Visual Studio Code",
+      "description": "Microsoft's official code editor, with the Microsoft extension marketplace. It's downloaded from Microsoft when you install it (the AUR's visual-studio-code-bin), and Agora keeps it up to date. It can't be installed together with `code`, the open-source build in the Arch repositories, which uses the Open VSX marketplace and doesn't have Microsoft-only extensions.",
+      "proprietary": true,
+      "notes": "Microsoft's license doesn't allow others to distribute the app, so it isn't in Labyrinth's own repository.",
+      "aur": [
+        "visual-studio-code-bin"
+      ]
+    },
+    {
+      "id": "weather",
+      "name": "Weather (forecast and rain alerts)",
+      "description": "Shows the temperature in the top bar, and \"rain in 20 min\" when a shower is coming, with one notification before it starts. Official severe weather warnings in the United States and Canada come the same way. The forecast combines the GFS, ECMWF, and ICON models with a 30-member ensemble, compares them with measured airport temperatures over time, and shows how certain it is. Only your location's coordinates are sent to Open-Meteo, aviationweather.gov, and, for warnings, the National Weather Service or Environment Canada. Your location comes from your time zone until you search for a place or let it use your computer's location (based only on your IP address, looked up at beaconDB, an open nonprofit database, and never while a VPN is on).",
+      "proprietary": false,
+      "pkgbuild": "yggdrasil-weather",
+      "enable_global": [
+        "yggdrasil-weather-record.timer",
+        "yggdrasil-weather-nowcast.timer"
+      ],
+      "notes": "Starts with your time zone's main city. To change it, go to Settings > General > Weather and turn on \"Use your computer's location\" (your IP address, looked up at beaconDB) or search for a place."
+    },
+    {
+      "id": "proton-pass",
+      "name": "Proton Pass",
+      "description": "Proton's official password manager app. It's downloaded from Proton when you install it (the AUR's proton-pass-bin), and Agora keeps it up to date.",
+      "proprietary": true,
+      "notes": "To use Proton Pass in your browser, install its extension from your browser's store.",
+      "aur": [
+        "proton-pass-bin"
+      ],
+      "installed_as": {
+        "proton-pass-bin": [
+          "proton-pass"
+        ]
+      }
+    },
+    {
+      "id": "proton-mail",
+      "name": "Proton Mail",
+      "description": "Proton's official app for Proton Mail and Proton Calendar. It's downloaded from Proton when you install it (the AUR's proton-mail-bin), and Agora keeps it up to date.",
+      "proprietary": false,
+      "aur": [
+        "proton-mail-bin"
+      ],
+      "notes": "Sign in with your Proton account. To use Thunderbird or another mail app instead, install Proton Mail Bridge (paid plans only)."
+    },
+    {
+      "id": "proton-vpn",
+      "name": "Proton VPN",
+      "description": "Proton's official VPN app for Linux, with split tunneling, from the Arch repositories. Needs a Proton account. Your sign-in is kept in the system keyring.",
+      "proprietary": false,
+      "packages": [
+        "proton-vpn-gtk-app"
+      ],
+      "notes": "Open Proton VPN from the start menu and sign in. Split tunneling needs systemd-resolved, which is off by default. To turn it on, which changes how DNS is set up, run `sudo systemctl enable --now systemd-resolved`. Proton says its Arch support is maintained by the community. Apps set to Ask or Block in Settings > Apps still follow those rules while the VPN is on."
+    },
+    {
+      "id": "accessibility",
+      "name": "Screen reader and speech",
+      "description": "The Orca screen reader, speech with Speech Dispatcher and eSpeak NG, and support for braille displays (brltty). Settings, Minos, and the administrator password window work with screen readers. The top bar, dock, start menu, and lock screen don't yet (see docs/ACCESSIBILITY.md).",
+      "proprietary": false,
+      "packages": [
+        "orca",
+        "speech-dispatcher",
+        "espeak-ng",
+        "brltty"
+      ],
+      "notes": "Press Super+Alt+S to start Orca, or run `orca` in a terminal."
+    },
+    {
+      "id": "creative",
+      "name": "Creative apps",
+      "description": "Darktable for photos and OBS Studio for recording and streaming. Krita, GIMP, Ardour, and more are available separately in Agora.",
+      "proprietary": false,
+      "packages": [
+        "darktable",
+        "obs-studio"
+      ]
+    },
+    {
+      "id": "reverse-engineering",
+      "name": "Reverse engineering (REA and Ghidra, sandboxed)",
+      "description": "REA, an open-source (MIT) tool for reverse engineering, with the NSA's Ghidra. Use them yourself, or let Sarina use them with its reverse_engineer tool. They run in a sandbox with no network, no access to your home folder, and read-only files. They only analyze drivers, firmware, and suspicious files, and never run them. Sarina already includes these tools, so install this only if you don't use Sarina.",
+      "proprietary": false,
+      "packages": [
+        "jdk21-openjdk",
+        "nodejs",
+        "npm",
+        "bubblewrap"
+      ],
+      "notes": "Run labyrinth-rea-setup once. It downloads REA from npm (a fixed version) and Ghidra from GitHub (verified with a checksum), about 700 MB in total. Put the files you want to examine in ~/Documents/Samples."
+    },
+    {
+      "id": "local-ai",
+      "name": "Local AI runtime",
+      "description": "Ollama, the model server that Sarina uses, with Labyrinth's settings for it. On NVIDIA cards it uses CUDA (about 6 GB), and on others Vulkan. It isn't included with the installer, and Sarina offers to install it the first time it's needed. AI models and games share your graphics card's memory.",
+      "proprietary": false,
+      "packages": [
+        "ollama-cuda",
+        "labyrinth-ollama-tuning"
+      ]
+    },
+    {
+      "id": "containers",
+      "name": "Fedora / Debian containers (Distrobox)",
+      "description": "Podman and Distrobox let you run Fedora, Debian, or Ubuntu inside your desktop, for software that only comes as .rpm or .deb. Its apps appear in your app menu and can use your home folder. To create one, run: distrobox create --name fedora --image fedora:latest --nvidia",
+      "proprietary": false,
+      "packages": [
+        "podman",
+        "distrobox"
+      ],
+      "notes": "Containers share your system's kernel and, with --nvidia, the graphics driver. Labyrinth hasn't tested this."
+    },
+    {
+      "id": "flatpak",
+      "name": "Flatpak",
+      "description": "The app format that Flathub uses, which works on any Linux distribution. Many apps that list only Fedora or Debian are also on Flathub.",
+      "proprietary": false,
+      "packages": [
+        "flatpak"
+      ],
+      "notes": "Add the Flathub store once: flatpak remote-add --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo"
+    },
+    {
+      "id": "sarina",
+      "name": "Sarina (local AI agent)",
+      "description": "Labyrinth's own AI assistant. It works with Ollama or any other model server that's compatible with OpenAI's API, can use tools, and saves your conversations on your computer. Includes the reverse-engineering tools (REA and Ghidra, run in a sandbox) and eSpeak NG, which Sarina's voice needs. If you remove the screen reader, eSpeak NG stays.",
+      "proprietary": false,
+      "pkgbuild": "sarina-git",
+      "notes": "Needs a model server. Install Ollama (the local-ai component, or the `ollama` package if you don't have an NVIDIA card) and download a model. Then run `sarina chat --interactive`, or `sarina gui` for the web console.",
+      "packages": [
+        "jdk21-openjdk",
+        "nodejs",
+        "npm",
+        "bubblewrap",
+        "espeak-ng"
+      ]
+    },
+    {
+      "id": "daedalus-cad",
+      "name": "Daedalus CAD",
+      "description": "A 3D modeling app that works like SketchUp, with drawing tools, push/pull, a solid inspector, and flat patterns for sheet metal (DXF with cut and bend layers). It comes from Labyrinth's signed package repository, or is built from source if the repository can't be reached.",
+      "proprietary": false,
+      "pkgbuild": "daedalus-cad-git",
+      "notes": "This is early software. Opens and saves STEP, STL, OBJ, DXF, and DAE files, and its own .ddls format. Works in millimeters, centimeters, meters, inches, or feet and inches."
+    },
+    {
+      "id": "icarus",
+      "name": "Icarus",
+      "description": "Vehicle diagnostics and tuning. Use an OBD adapter to see a vehicle's modules, trouble codes, and live data, and to run actuator tests. You can also open ECU maps and see what a tune changed. It comes from Labyrinth's signed package repository, or is built from source if the repository can't be reached.",
+      "proprietary": false,
+      "pkgbuild": "icarus-git",
+      "notes": "This is early software. It doesn't delete emissions equipment or change immobilizers or odometers. If a tuner without its own Linux driver is already connected, unplug it and plug it in again so that Icarus can use it."
+    },
+    {
+      "id": "boreas",
+      "name": "Boreas (weather and northern lights)",
+      "description": "See the weather now, for the next 36 hours, and for the next ten days. Find out whether you could see the northern or southern lights tonight and why, with a map of the lights, the clouds, and the night. It comes from Labyrinth's signed package repository, or is built from source if the repository can't be reached.",
+      "proprietary": false,
+      "pkgbuild": "boreas-git",
+      "notes": "Set your location and units in Settings > General > Weather. While it's open, Boreas gets its data from Open-Meteo, aviationweather.gov, and NOAA. You don't need an account or a key. The northern lights notification is off until you turn it on."
+    },
+    {
+      "id": "heimdall",
+      "name": "Heimdall (security watcher)",
+      "description": "Watches your computer for attacks: changed files, open ports and connections, firewall and SSH logins, known vulnerabilities in installed packages and kernels, Wi-Fi and network impersonation, and malware. Every alert says in plain language what happened and what to do. See alerts and held files in Settings > Security. Works on its own. With Sarina, it can also explain things in conversation and watch Sarina's sessions for prompt injection. Includes ClamAV for malware scanning and keeps its signatures up to date.",
+      "proprietary": false,
+      "pkgbuild": "heimdall-git",
+      "notes": "Turns on when you install it. Alerts appear as notifications and in Settings > Security.",
+      "packages": [
+        "clamav"
+      ],
+      "enable_system": [
+        "clamav-freshclam-once.timer"
+      ]
+    },
+    {
+      "id": "dev",
+      "name": "Developer tools",
+      "description": "Common tools for Claude Code and command-line development: Node.js and npm (for MCP servers that run with npx), jq, the GitHub CLI, pip, fd, and bubblewrap and socat (for Claude Code's sandbox). Git is already part of the system.",
+      "proprietary": false,
+      "packages": [
+        "nodejs",
+        "npm",
+        "jq",
+        "github-cli",
+        "python-pip",
+        "fd",
+        "bubblewrap",
+        "socat"
+      ],
+      "notes": "Claude Code is installed separately for each user: curl -fsSL https://claude.ai/install.sh | bash (see docs/CLAUDE_CODE.md)"
+    },
+    {
+      "id": "coolercontrol",
+      "name": "CoolerControl",
+      "description": "Set fan curves and pump speeds for AIO coolers and fan controllers (Corsair Commander and iCUE coolers, NZXT, Lian Li, EK, and many motherboards), based on the temperatures you choose. Uses liquidctl.",
+      "proprietary": false,
+      "packages": [
+        "coolercontrol",
+        "coolercontrold",
+        "liquidctl"
+      ],
+      "enable_system": [
+        "coolercontrold.service"
+      ],
+      "notes": "Open CoolerControl, choose a device, and draw its curve. Your settings apply from startup, even when the app isn't open."
+    },
+    {
+      "id": "openrgb",
+      "name": "OpenRGB",
+      "description": "Control RGB lighting from many brands in one app: Corsair, Razer, ASUS Aura, MSI, Gigabyte, G.Skill memory, and many keyboards, mice, and fans.",
+      "proprietary": false,
+      "packages": [
+        "openrgb"
+      ],
+      "notes": "Some motherboard and memory lighting needs the i2c modules. If a device is missing, OpenRGB explains what to do."
+    },
+    {
+      "id": "ckb-next",
+      "name": "Corsair keyboards and mice (ckb-next)",
+      "description": "Set up lighting and macros, and remap keys on Corsair keyboards and mice, as iCUE does on Windows.",
+      "proprietary": false,
+      "packages": [
+        "ckb-next"
+      ],
+      "enable_system": [
+        "ckb-next-daemon.service"
+      ],
+      "notes": "Open ckb-next. Your device appears once the ckb-next service is running."
+    },
+    {
+      "id": "logitech",
+      "name": "Logitech devices (Solaar)",
+      "description": "Pair Logitech Unifying and Bolt receivers, see battery levels, and set up Logitech mice and keyboards.",
+      "proprietary": false,
+      "packages": [
+        "solaar"
+      ]
+    },
+    {
+      "id": "gaming-mice",
+      "name": "Gaming mice (Piper)",
+      "description": "Set up the buttons, DPI, and lights on gaming mice from Logitech, SteelSeries, Roccat, and others. Uses Piper and libratbag.",
+      "proprietary": false,
+      "packages": [
+        "piper",
+        "libratbag"
+      ]
+    },
+    {
+      "id": "east-asian-fonts",
+      "name": "Japanese, Chinese, and Korean fonts",
+      "description": "Without these fonts (Noto CJK), text in these languages shows as empty boxes. 190 MB to download, 300 MB on disk.",
+      "proprietary": false,
+      "packages": [
+        "noto-fonts-cjk"
+      ]
+    },
+    {
+      "id": "hp-printers",
+      "name": "HP printers and scanners (HPLIP)",
+      "description": "HP's own drivers and tools for its printers and scanners. Other printers work with the drivers already included.",
+      "proprietary": false,
+      "packages": [
+        "hplip"
+      ]
+    },
+    {
+      "id": "fingerprint",
+      "name": "Fingerprint reader (fprintd)",
+      "description": "Add your fingerprints in Settings > Users. You can add one only if the installer set up Secure Boot and encrypted your disk, because a fingerprint is only as secure as the system that checks it. Using it for sudo is off until you turn it on there. The lock screen, password prompts, and login screen still need your password.",
+      "proprietary": false,
+      "packages": [
+        "fprintd",
+        "libfprint"
+      ],
+      "notes": "To see whether you can add a fingerprint on your computer, go to Settings > Users > Fingerprint. To use it in the terminal, turn on \"Use for sudo\" there. Nothing changes until you do."
+    },
+    {
+      "id": "firmware-updates",
+      "name": "Firmware updates (fwupd)",
+      "description": "Firmware updates for the BIOS, Thunderbolt, docks, fingerprint readers, SSDs, and more from the Linux Vendor Firmware Service (LVFS), where Lenovo, Dell, HP, and others publish them. Nothing is shared with other computers on your network.",
+      "proprietary": false,
+      "packages": [
+        "fwupd"
+      ],
+      "after_install": [
+        [
+          "fwupdtool",
+          "modify-config",
+          "fwupd",
+          "P2pPolicy",
+          "nothing"
+        ]
+      ],
+      "notes": "Find and install updates in Settings > General > Software update > Firmware. In a terminal, run `fwupdmgr refresh`, then `fwupdmgr get-updates` to see them and `fwupdmgr update` to install them. Some updates finish the next time you restart."
+    },
+    {
+      "id": "thunderbolt",
+      "name": "Thunderbolt docks (bolt)",
+      "description": "Lets you connect Thunderbolt and USB4 docks, external graphics, and storage on computers that ask before connecting a device (the \"user\" security level in the firmware). You approve a device once, and it connects by itself after that.",
+      "proprietary": false,
+      "packages": [
+        "bolt"
+      ],
+      "notes": "To approve a new device, run `boltctl list`, then `boltctl enroll --policy auto UUID`."
+    },
+    {
+      "id": "thermald",
+      "name": "Intel laptop cooling (thermald)",
+      "description": "Intel's cooling service for laptops. It keeps your laptop under the temperature limits in its firmware and follows your power mode. ThinkPads that control cooling in their firmware don't need it, and it stops by itself on those.",
+      "proprietary": false,
+      "packages": [
+        "thermald"
+      ],
+      "enable_system": [
+        "thermald.service"
+      ],
+      "notes": "Runs by itself after you install it. There's nothing to set up. On ThinkPads that control cooling in their firmware (DYTC), it stops and your power mode does the work."
+    },
+    {
+      "id": "on-screen-keyboard",
+      "name": "On-screen keyboard (wvkbd)",
+      "description": "On a 2-in-1, a small keyboard appears when you fold the screen into a tablet and no keyboard is connected.",
+      "proprietary": false,
+      "packages": [],
+      "aur": [
+        "wvkbd"
+      ],
+      "notes": "Appears in tablet mode. You can turn that off in Settings > Displays."
+    },
+    {
+      "id": "razer",
+      "name": "Razer keyboards and mice",
+      "description": "Set lighting, DPI, and polling rate in Settings > Peripherals, with no separate app. Comes with the OpenRazer driver, and with Input Remapper to give extra mouse buttons any key, shortcut, or macro.",
+      "proprietary": false,
+      "packages": [
+        "openrazer-daemon",
+        "openrazer-driver-dkms",
+        "python-openrazer",
+        "dkms",
+        "linux-cachyos-headers",
+        "linux-cachyos-lts-headers"
+      ],
+      "aur": [
+        "input-remapper-bin"
+      ],
+      "enable_system": [
+        "input-remapper.service"
+      ],
+      "add_groups": [
+        "openrazer"
+      ],
+      "notes": "After you install this, log out and sign in again once. Then set lighting, DPI, and polling rate in Settings > Peripherals, and the extra buttons in Input Remapper."
+    },
+    {
+      "id": "waydroid",
+      "name": "Android apps (Waydroid)",
+      "description": "Run Android apps in their own windows next to your other apps, at near-native speed. Waydroid runs a full Android system in a container, not an emulator. Setup downloads the Android image (about 1 GB) from Waydroid's servers.",
+      "proprietary": false,
+      "packages": [
+        "waydroid"
+      ],
+      "enable_system": [
+        "waydroid-container.service"
+      ],
+      "after_install": [
+        [
+          "waydroid",
+          "init"
+        ]
+      ],
+      "notes": "Open Waydroid from the start menu. It takes a minute to start the first time. Install Android apps from an APK (waydroid app install FILE.apk) or an open store such as F-Droid. For Google Play, install the image with Google apps: sudo waydroid init -s GAPPS -f. If Android has no internet, the firewall is blocking it. To allow it, run: sudo ufw allow in on waydroid0 && sudo ufw route allow in on waydroid0"
+    },
+    {
+      "id": "agent-usage",
+      "name": "Agent usage (bar add-on)",
+      "description": "The top bar shows how much of Claude's weekly limit you've used. Click it to see Claude's limits, when they reset, and how your week compares with an even pace, and every running AI agent (Claude Code sessions, Sarina, and others) with its state, usage, and last activity.",
+      "proprietary": false,
+      "pkgbuild": "yggdrasil-agent-usage-git",
+      "notes": "To see Claude's limits, sign in to Claude Code on your account. The numbers come from Anthropic, using Claude Code's sign-in."
+    },
+    {
+      "id": "proton-lumo",
+      "name": "Lumo (Proton's AI assistant)",
+      "description": "Proton's official app for its AI assistant, Lumo. It's downloaded from Proton when you install it (the AUR's lumo-bin), and Agora keeps it up to date. Proton says your chats are stored with zero-access encryption and aren't used to train models.",
+      "proprietary": false,
+      "aur": [
+        "lumo-bin"
+      ],
+      "notes": "Sign in with your Proton account. Free accounts have limits, and Lumo Plus is a paid add-on. Lumo answers questions, writes, summarizes files you give it, and can write and explain code in the chat. Unlike a coding agent, it doesn't work on a project's files by itself."
+    },
+    {
+      "id": "proton-meet",
+      "name": "Proton Meet",
+      "description": "Proton's official app for end-to-end encrypted video calls. It's downloaded from Proton when you install it (the AUR's proton-meet-bin), and Agora keeps it up to date.",
+      "proprietary": false,
+      "aur": [
+        "proton-meet-bin"
+      ],
+      "notes": "Sign in with your Proton account to start a meeting."
+    },
+    {
+      "id": "proton-mail-bridge",
+      "name": "Proton Mail Bridge",
+      "description": "Use Proton Mail in Thunderbird and other mail apps. It runs on your computer and connects your mail app over IMAP and SMTP, while your mail stays encrypted by Proton. From the Arch repositories.",
+      "proprietary": false,
+      "packages": [
+        "protonmail-bridge"
+      ],
+      "notes": "Needs a paid Proton Mail plan. Open Proton Mail Bridge and sign in, then enter the address and password it shows in your mail app."
+    },
+    {
+      "id": "proton-pass-cli",
+      "name": "Proton Pass command line",
+      "description": "Proton's official command-line tool for Proton Pass, pass-cli. Use your vaults, items, and secrets in scripts and the terminal, without the app. It's Proton's own release from GitHub (the AUR's proton-pass-cli-bin).",
+      "proprietary": false,
+      "aur": [
+        "proton-pass-cli-bin"
+      ],
+      "notes": "Run `pass-cli login` in a terminal first."
+    },
+    {
+      "id": "standard-notes",
+      "name": "Standard Notes",
+      "description": "End-to-end encrypted notes. It's the app's own release from GitHub (the AUR's standardnotes-bin). Standard Notes has been part of Proton since 2024, but it has its own accounts.",
+      "proprietary": false,
+      "aur": [
+        "standardnotes-bin"
+      ],
+      "notes": "Sign in with a Standard Notes account, not your Proton account. Without an account, your notes stay on your computer."
+    },
+    {
+      "id": "proton-authenticator",
+      "name": "Authenticator (Proton Authenticator codes)",
+      "description": "Search your Proton 2FA codes and press Enter to copy one. Installs Proton's official Authenticator app (Proton's own release, from the AUR) and Yggdrasil's Authenticator window. The window reads the app's data on your computer without changing it, using devSviat's pa-helper, and never goes online.",
+      "proprietary": false,
+      "aur": [
+        "proton-authenticator-bin"
+      ],
+      "pkgbuild": "yggdrasil-authenticator-git",
+      "notes": "Open Proton Authenticator once, sign in, and let it sync. Your codes then appear in the Authenticator window."
+    },
+    {
+      "id": "timer",
+      "name": "Timer (top bar)",
+      "description": "Start a countdown from the top bar. Choose a preset from 1 to 45 minutes or set your own time, then pause it, add a minute, or reset it. When the time is up, you get a notification and a sound.",
+      "proprietary": false,
+      "pkgbuild": "yggdrasil-timer-git",
+      "notes": "You can also start one from a terminal or a shortcut: yggdrasil-timer start 25m Tea"
+    },
+    {
+      "id": "health-mode",
+      "name": "Health Mode (reminders)",
+      "description": "Get reminders to rest your eyes (20-20-20), move, drink water, and breathe, plus a meal and a wind-down reminder at set times. You won't get any while you're away or your screen is locked, and you can set quiet hours or pause them. The top bar counts down to the next one.",
+      "proprietary": false,
+      "pkgbuild": "yggdrasil-health-git",
+      "enable_global": [
+        "yggdrasil-health.service"
+      ],
+      "notes": "To choose your reminders and how often they appear, click the heart in the top bar."
+    },
+    {
+      "id": "browser-warm",
+      "name": "Browser warm start",
+      "description": "Keeps your default browser running in the background without a window, so new windows open right away. Works with Chromium-based browsers (Chromium, Brave, Vivaldi, Chrome, and Edge), but not with Firefox. Uses about 0.5 to 0.8 GB of memory. A browser you run in a sandbox is never kept running. After an update, the browser restarts only when it has no windows open.",
+      "proprietary": false,
+      "pkgbuild": "yggdrasil-browser-warm-git",
+      "enable_global": [
+        "yggdrasil-browser-warm.service"
+      ],
+      "notes": "If you quit the browser from its menu, it starts again in the background within a minute. To stop that, remove this plugin."
+    },
+    {
+      "id": "controllers",
+      "name": "Controller support (top bar)",
+      "description": "See your controller's battery level in the top bar while it's connected. Click it to test the rumble, disconnect the controller, or change the light bar color. You get a notification when it connects, runs low, or is fully charged, and your color comes back each time it connects. Works with PlayStation 4 and 5, Xbox (with Xbox controller support), Switch Pro, and other controllers that Linux supports.",
+      "proprietary": false,
+      "pkgbuild": "yggdrasil-controllers-git",
+      "enable_global": [
+        "yggdrasil-controllers.service"
+      ],
+      "notes": "Pair a controller in Settings > Bluetooth > Controllers. If your controller is already connected, reconnect it once before you change its lights."
+    },
+    {
+      "id": "xbox-controllers",
+      "name": "Xbox and 8BitDo controller support (xpadneo)",
+      "description": "The xpadneo driver for Xbox One and Series controllers over Bluetooth, and for 8BitDo controllers in Xbox mode. Adds rumble, trigger rumble, battery level, and the correct buttons. The driver is built on your computer.",
+      "proprietary": false,
+      "packages": [
+        "xpadneo-dkms",
+        "dkms",
+        "linux-cachyos-headers",
+        "linux-cachyos-lts-headers"
+      ],
+      "notes": "Reconnect the controller after you install this. Xbox controllers connected by USB, and 8BitDo controllers connected by USB or in Switch mode, work without it."
+    },
+    {
+      "id": "xbox-wireless-adapter",
+      "name": "Xbox Wireless Adapter support (xone)",
+      "description": "The xone driver for Microsoft's Xbox Wireless Adapter for Windows. Connects Xbox One and Series controllers, chatpads, and headsets through the USB adapter instead of Bluetooth, with rumble and battery level. The driver is built on your computer. The adapter's firmware comes from Microsoft and is not free software. While this is installed, xone also runs Xbox One and Series controllers on a cable (Xbox 360 controllers work as before), and USB Wi-Fi adapters with MediaTek's MT7612U chip don't work.",
+      "proprietary": true,
+      "packages": [
+        "xone-dkms",
+        "xone-dongle-firmware",
+        "dkms",
+        "linux-cachyos-headers",
+        "linux-cachyos-lts-headers"
+      ],
+      "notes": "Restart after you install this. To pair, press the button on the adapter, then hold the controller's pair button until its light blinks fast."
+    },
+    {
+      "id": "game-2048",
+      "name": "2048",
+      "description": "Slide tiles and merge equal numbers to reach 2048. Includes undo, stats, four modes (Classic, Fibonacci, Evil, and Daily), and boards from 3x3 to 6x6. Colors match your accent color.",
+      "proprietary": false,
+      "pkgbuild": "yggdrasil-2048-git"
+    },
+    {
+      "id": "sudoku",
+      "name": "Sudoku",
+      "description": "Easy, Medium, and Hard puzzles that always have one solution, and a Survival Challenge that gets harder as you go. Includes notes, hints, undo, and redo, with the mouse or keyboard.",
+      "proprietary": false,
+      "pkgbuild": "yggdrasil-sudoku-git"
+    }
+  ],
+  "presets": {
+    "minimal": [],
+    "gaming": [
+      "steam",
+      "dev"
+    ],
+    "creative": [
+      "creative",
+      "obsidian",
+      "dev"
+    ],
+    "everything": [
+      "steam",
+      "weather",
+      "proton-pass",
+      "proton-vpn",
+      "accessibility",
+      "creative",
+      "vscode",
+      "containers",
+      "flatpak",
+      "sarina",
+      "heimdall",
+      "dev"
+    ],
+    "full": [
+      "steam",
+      "weather",
+      "proton-pass",
+      "proton-vpn",
+      "accessibility",
+      "creative",
+      "vscode",
+      "containers",
+      "flatpak",
+      "heimdall",
+      "dev"
+    ]
+  }
+}

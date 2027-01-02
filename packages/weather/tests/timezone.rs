@@ -75,18 +75,18 @@ fn a_press_on_from_time_zone_takes_the_zones_city() {
 fn a_zone_without_a_city_and_spoiled_tables_are_told_plainly() {
     let m = Made::new("none");
     for zone in ["Etc/UTC", "Etc/GMT+5"] {
-        assert_eq!(m.press(zone), (None, format!("{zone} has no location in the time zone table")));
+        assert_eq!(m.press(zone), (None, format!("Your time zone, {zone}, doesn't have a city.")));
     }
     // cut in the middle of a line
     m.table("zone1970.tab", b"US\t+394421-1045");
     m.table("zone.tab", b"NO\t+5955+01045\tEurope/Os");
-    assert_eq!(m.press("Europe/Oslo"), (None, "Europe/Oslo has no location in the time zone table".into()));
+    assert_eq!(m.press("Europe/Oslo"), (None, "Your time zone, Europe/Oslo, doesn't have a city.".into()));
     // not text
     for table in ["zone1970.tab", "zone.tab", "tzdata.zi"] {
         m.table(table, b"\xff\xfe\0\t\t\t\n");
     }
     let (place, said) = m.press("Europe/Oslo");
-    assert!(place.is_none() && said.starts_with("no time zone table: ") && said.contains("UTF-8"), "{said}");
+    assert!(place.is_none() && said.starts_with("Couldn't read the list of time zones (") && said.contains("UTF-8"), "{said}");
 }
 
 #[test]

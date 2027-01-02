@@ -36,6 +36,8 @@ case "$(basename "$0") $*" in
 "lsblk -J -b -o "*)
   echo '{"blockdevices":[{"name":"nvme0n1","type":"disk","size":2000398934016,"model":"Sample NVMe 2TB","fstype":null,"label":null,"partlabel":null,"parttype":null,"mountpoints":[null],"rm":false,"hotplug":false,"tran":"nvme","children":[{"name":"nvme0n1p1","type":"part","size":536870912,"model":null,"fstype":"vfat","label":null,"partlabel":"EFI","parttype":"c12a7328-f81f-11d2-ba4b-00a0c93ec93b","mountpoints":["/boot"],"rm":false,"hotplug":false,"tran":"nvme"},{"name":"nvme0n1p2","type":"part","size":1999844147200,"model":null,"fstype":"btrfs","label":null,"partlabel":"Root","parttype":"4f68bce3-e8cd-4db1-96e7-fbcaf984b709","mountpoints":["/"],"rm":false,"hotplug":false,"tran":"nvme"}]}]}' ;;
 "df -B1 --output=used,size /") printf '%s\n' '        Used     1B-blocks' '712386146304 1999844147200' ;;
+# the bar's weather: its icon alone
+"standin weather") echo '{"text":"","state":"ok","icon":"weather-few-clouds-symbolic","help":"Partly cloudy","lines":[{"title":"Now"}]}' ;;
 "heimdall-strip --can "*) exit 0 ;;
 *) exit 1 ;;
 esac

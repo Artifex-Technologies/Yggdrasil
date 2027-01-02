@@ -219,13 +219,13 @@ pub fn stays_low_for(pid: u32, nice: i32) -> bool {
 pub fn off_note(name: &str, back: Back, failed: bool) -> String {
     if back.nice_refused {
         format!(
-            "Turned off Efficiency mode for {name}. Its processor priority stays low until it restarts, because this system's \"Max nice \
+            "Turned off Efficiency mode for {name}. Its CPU priority stays low until it restarts, because this system's \"Max nice \
              priority\" limit (RLIMIT_NICE) doesn't let it go back up."
         )
     } else if failed {
         format!("Turned off Efficiency mode for {name}, but some of its processes couldn't be changed back")
     } else if let Some(n) = back.nice_capped {
-        format!("Turned off Efficiency mode for {name}. Its processor priority only went back up as far as its limit allows (nice {n}).")
+        format!("Turned off Efficiency mode for {name}. Its CPU priority only went back up as far as its limit allows (nice {n}).")
     } else {
         format!("Turned off Efficiency mode for {name}")
     }

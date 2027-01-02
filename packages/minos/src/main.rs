@@ -219,8 +219,8 @@ fn privacy_menu(ui: &mut menu::Menu, e: &Entry, actions: &mut Vec<Action>) {
     };
     let list = privacy::entries(facts);
     let waiting: Vec<(privacy::Entry, &str)> = [
-        (has_audio.is_none(), privacy::Entry::ScrubSounds, "Checking for sound..."),
-        (strippable.is_none(), privacy::Entry::RemoveHidden, "Checking the file type..."),
+        (has_audio.is_none(), privacy::Entry::ScrubSounds, "Checking for sound…"),
+        (strippable.is_none(), privacy::Entry::RemoveHidden, "Checking the file type…"),
     ]
     .into_iter()
     .filter_map(|(w, en, why)| w.then_some((en, why)))
@@ -498,7 +498,7 @@ enum Action {
     OpenTrash {
         in_tab: bool,
     },
-    /// Menu > Settings..., and the left pane's: Minos's own settings window (settings_win.rs).
+    /// Menu > Settings, and the left pane's: Minos's own settings window (settings_win.rs).
     OpenSettings,
     /// Menu > Event Viewer: the system's logs (yggdrasil-events), in a window of its own.
     OpenEventViewer,
@@ -1328,22 +1328,22 @@ pub(crate) fn file_entries(
             (
                 throwaway::Way::Open,
                 "Open in a throwaway guest",
-                "For files you don't trust. Opens in a sealed guest that's deleted when you close it",
+                "For files you don't trust. Opens in a sealed guest that's deleted when you close it.",
             ),
             (
                 throwaway::Way::OpenWithInternet,
                 "Open in a throwaway guest with internet",
-                "The same, but the file can load anything from the internet. Asks for your password",
+                "The same, but the file can load anything from the internet. Asks for your password.",
             ),
             (
                 throwaway::Way::HarmlessCopy,
                 "Make a harmless copy",
-                "For files you don't trust. Saves a copy next to it with only pictures of its pages, safe to keep and share",
+                "For files you don't trust. Saves a copy next to it with only pictures of its pages, safe to keep and share.",
             ),
             (
                 throwaway::Way::HarmlessCopyWithText,
                 "Make a harmless copy with text",
-                "The same, but searchable. The text is recognized from the pictures and can have mistakes, so rely on the pictures",
+                "The same, but searchable. The text is recognized from the pictures and can have mistakes, so rely on the pictures.",
             ),
         ] {
             // (in the Trash there is no room for a copy)
@@ -1369,7 +1369,7 @@ pub(crate) fn file_entries(
     if !in_bin && ui.entry_if(cx.clip_has, "Paste", "") {
         actions.push(Action::Paste(cx.pi));
     }
-    if !in_bin && ui.entry(if targets.len() == 1 { "Rename" } else { "Rename..." }) {
+    if !in_bin && ui.entry(if targets.len() == 1 { "Rename" } else { "Rename…" }) {
         actions.push(Action::rename(targets.to_vec()));
     }
     if in_bin {
@@ -1432,7 +1432,7 @@ pub(crate) fn file_entries(
             convert_menu(ui, cx.st, shown, targets, actions);
         }
     }
-    // one's own actions (Menu > Settings...)
+    // one's own actions (Menu > Settings)
     if e.usage.is_none() && !in_bin && !targets.iter().any(|t| archive::inside(t)) {
         let chosen = || shown.iter().filter(|s| targets.contains(&s.path)).map(|s| (s.name.as_str(), s.is_dir));
         let fit: Vec<&OwnAction> = cx.st.own_actions.iter().filter(|a| a.is_for(chosen())).collect();
@@ -1800,10 +1800,10 @@ fn paint_avail(p: &egui::Painter, center: egui::Pos2, a: cloud::Avail, pal: &Pal
 fn avail_tip(a: cloud::Avail) -> &'static str {
     match a {
         cloud::Avail::Local => "On your computer and in Proton Drive",
-        cloud::Avail::Partial => "Partly downloaded. The rest downloads when you open it",
-        cloud::Avail::Cloud => "Only in Proton Drive. Downloads when you open it",
+        cloud::Avail::Partial => "Partly downloaded. The rest downloads when you open it.",
+        cloud::Avail::Cloud => "Only in Proton Drive. Downloads when you open it.",
         cloud::Avail::Syncing => "Syncing to Proton Drive",
-        cloud::Avail::Failed => "Couldn't sync to Proton Drive (for a folder, something inside it). Right-click it and choose Retry sync",
+        cloud::Avail::Failed => "Couldn't sync to Proton Drive (for a folder, something inside it). Right-click it and choose Retry sync.",
     }
 }
 
@@ -2038,7 +2038,7 @@ fn breadcrumb(ui: &mut egui::Ui, pal: &Palette, t: &mut TabView, pi: usize, widt
     let mut x = rect.left() + 10.0;
     let cy = rect.center().y;
     if start > 0 {
-        ui.painter().text(pos2(x, cy), Align2::LEFT_CENTER, "...", font.clone(), pal.dim);
+        ui.painter().text(pos2(x, cy), Align2::LEFT_CENTER, "…", font.clone(), pal.dim);
         x += 20.0;
     }
     for i in start..segs.len() {
@@ -2130,6 +2130,12 @@ fn widest_digits(s: &str, widest: char) -> String {
     s.chars().map(|c| if c.is_ascii_digit() { widest } else { c }).collect()
 }
 
+/// How wide a date with its time can be in `font`.
+fn date_width(ui: &egui::Ui, font: &FontId) -> f32 {
+    let digit = widest_digit(ui, font);
+    fmt::widest().map(|d| text_width(ui, &widest_digits(&d, digit), font)).fold(0.0, f32::max)
+}
+
 /// A side pane's width this frame, through its `PaneDrag` kept in egui's memory under `key`: the width to save once a drag of
 /// its edge has ended, else None.
 fn pane_dragged(ctx: &egui::Context, key: &str, width: f32) -> Option<f32> {
@@ -2142,7 +2148,7 @@ fn pane_dragged(ctx: &egui::Context, key: &str, width: f32) -> Option<f32> {
 fn preview_min(ui: &egui::Ui) -> f32 {
     let font = FontId::proportional(12.5);
     let label = ["Type", "Size", "Modified", "Location", "Contains"].map(|l| text_width(ui, l, &font)).into_iter().fold(0.0, f32::max);
-    let date = text_width(ui, &widest_digits("2026-01-01 00:00", widest_digit(ui, &font)), &font);
+    let date = date_width(ui, &font);
     // the frame's margins (14 a side), the grid's gap (10), and a few points so nothing touches the edge
     (28.0 + label + 10.0 + date + 6.0).ceil().clamp(PREVIEW_MIN, PREVIEW_MAX)
 }
@@ -2154,7 +2160,8 @@ fn preview_min(ui: &egui::Ui) -> f32 {
 fn fitted_widths(ui: &egui::Ui, pi: usize, shown: &[Entry], order: &[usize]) -> [f32; 3] {
     let listed = || order.iter().filter_map(|&i| shown.get(i));
     // what the listing is, cheaply: a change in it (another folder, a file added or grown, hidden items shown) measures again
-    let print = listed().fold(order.len() as u64, |h, e| {
+    // (and so does the other clock)
+    let print = listed().fold(order.len() as u64 ^ (theme::clock().len() as u64) << 32, |h, e| {
         h.rotate_left(7) ^ e.size ^ ((e.name.len() as u64) << 32) ^ u64::from(e.is_dir) ^ u64::from(e.usage.is_some()) << 1
     });
     let id = egui::Id::unique(("minos-fit", pi));
@@ -2177,7 +2184,7 @@ fn fitted_widths(ui: &egui::Ui, pi: usize, shown: &[Entry], order: &[usize]) -> 
             sizes.insert(shape(&listing::human_size(e.size)));
         }
     }
-    let date = width(&shape("2026-01-01 00:00")).max(head("Date modified", true));
+    let date = date_width(ui, &font).max(head("Date modified", true));
     let kind = types.iter().map(|t| width(t)).fold(head("Type", false), f32::max).min(320.0);
     let size = sizes.iter().map(|s| width(s)).fold(head("Size", true), f32::max);
     // a little air after the longest text, so it never touches the next column
@@ -2198,7 +2205,7 @@ fn header_cell(
 ) {
     ui.horizontal(|ui| {
         let arrow = key.is_some_and(|k| sort.key == k);
-        // the words give way to the sort arrow in a narrow column, shortened with "..."
+        // the words give way to the sort arrow in a narrow column, shortened with "…"
         let room = (ui.available_width() - if arrow { 12.0 + ui.spacing().item_spacing.x } else { 0.0 }).max(0.0);
         let r = ui
             .allocate_ui(vec2(room, ui.available_height()), |ui| {
@@ -2703,7 +2710,7 @@ fn draw_pane(
                             let mut shown_name = e.name.clone();
                             let max_chars = ((size + 12.0) / 7.0) as usize;
                             if shown_name.chars().count() > max_chars {
-                                shown_name = shown_name.chars().take(max_chars.saturating_sub(1)).collect::<String>() + "...";
+                                shown_name = shown_name.chars().take(max_chars.saturating_sub(1)).collect::<String>() + "…";
                             }
                             let name_rect = Rect::from_min_max(
                                 pos2(rect.left() + 2.0, rect.bottom() - 28.0),
@@ -2938,7 +2945,7 @@ impl PreviewState {
                     Some([p]) => p.file_name().unwrap_or_default().to_string_lossy().into_owned(),
                     k => format!("{} items selected", k.unwrap_or_default().len()),
                 };
-                self.set(ctx, Arc::new(preview::message(&name, "Loading...", "")));
+                self.set(ctx, Arc::new(preview::message(&name, "Loading…", "")));
             } else {
                 ctx.request_repaint_after(left);
             }
@@ -2965,7 +2972,7 @@ fn draw_preview_body(ui: &mut egui::Ui, pal: &Palette, ps: &PreviewState) {
     ui.add(egui::Label::new(RichText::new(&d.title).strong().size(15.0).color(pal.text)).truncate());
     ui.add(egui::Label::new(RichText::new(&d.subtitle).size(12.5).color(pal.dim)).truncate());
     if ps.loading {
-        ui.label(RichText::new("Loading...").color(pal.dim));
+        ui.label(RichText::new("Loading…").color(pal.dim));
     }
     ui.add_space(8.0);
 
@@ -2984,7 +2991,7 @@ fn draw_preview_body(ui: &mut egui::Ui, pal: &Palette, ps: &PreviewState) {
                 ui.set_width(w - 16.0);
                 let mut shown = text.clone();
                 if *truncated {
-                    shown.push_str("\n...");
+                    shown.push_str("\n…");
                 }
                 ui.add(egui::Label::new(RichText::new(shown).monospace().size(11.5).color(pal.text)).wrap_mode(egui::TextWrapMode::Wrap));
             });
@@ -3080,7 +3087,7 @@ struct App {
     /// Proton Drive sign-in form: email, password, mailbox password, 2FA code.
     proton_form: Option<[String; 4]>,
     proton_busy: bool,
-    /// Menu > Settings...: Minos's own settings, while the window is open.
+    /// Menu > Settings: Minos's own settings, while the window is open.
     settings_win: Option<settings_win::SettingsWin>,
     /// Whether Proton Drive was added (cloud::proton_added): read at start, after a sign-in and when Settings changed something.
     proton_added: bool,
@@ -3370,7 +3377,7 @@ impl App {
             Ok(then) => then(self),
             Err(rx) => {
                 if !what.is_empty() {
-                    self.status = format!("{what}...");
+                    self.status = format!("{what}…");
                 }
                 self.asked.push(rx);
             }
@@ -3513,7 +3520,7 @@ impl App {
         let items = fileops::items_word(paths.len());
         let ahead = self.transfers.push(ctx, paths, dest, mv);
         let verb = if mv { "Moving" } else { "Copying" };
-        self.status = if ahead == 0 { format!("{verb} {items}...") } else { format!("{verb} {items} after the current transfers") };
+        self.status = if ahead == 0 { format!("{verb} {items}…") } else { format!("{verb} {items} after the current transfers") };
     }
 
     /// Sends things to the trash of their drive.
@@ -3586,7 +3593,7 @@ impl App {
             c.request_repaint();
         });
         self.scrub_next += 1;
-        self.status = format!("Removing location sounds from {name}...");
+        self.status = format!("Removing location sounds from {name}…");
         self.scrubs.push(ScrubJob { id: self.scrub_next, name, frac, pid, rx, result: None, stopped: false });
     }
 
@@ -3625,7 +3632,7 @@ impl App {
                         yggdrasil_ui::widgets::progress(ui, egui::ProgressBar::new(f).text(format!("{:.0}%", f * 100.0)).animate(f == 0.0));
                         ui.add_space(4.0);
                         ui.label(
-                            RichText::new("Removing aircraft sounds and power line hum. The original won't change").small().color(pal.dim),
+                            RichText::new("Removing aircraft sounds and power line hum. The original won't change.").small().color(pal.dim),
                         );
                         if smallwin::answers(ui, pal, [smallwin::quiet("Stop", ())]).is_some() && !job.stopped {
                             job.stopped = true;
@@ -3710,7 +3717,7 @@ impl App {
         });
         // one counter for both kinds of job: their windows' ids stay apart
         self.scrub_next += 1;
-        self.status = format!("Removing hidden info from {name}...");
+        self.status = format!("Removing hidden info from {name}…");
         self.strips.push(StripJob { id: self.scrub_next, name, pid, rx, result: None, stopped: false });
     }
 
@@ -3778,7 +3785,7 @@ impl App {
     fn start_extract(&mut self, ctx: &egui::Context, jobs: Vec<ExtractSpec>) {
         if jobs.iter().any(|j| j.put != Put::Open) {
             let checked = jobs.iter().all(|j| archive::checked(&j.archive));
-            self.status = if checked { "Extracting (Heimdall checks each file)..." } else { "Extracting..." }.into();
+            self.status = if checked { "Extracting (Heimdall checks each file)…" } else { "Extracting…" }.into();
         }
         for j in jobs {
             self.transfers.push_extract(ctx, j);
@@ -3826,7 +3833,7 @@ impl App {
                         None => {
                             ui.horizontal(|ui| {
                                 ui.spinner();
-                                ui.label("Saving a clean copy. The original won't change");
+                                ui.label("Saving a clean copy. The original won't change.");
                             });
                             if smallwin::answers(ui, pal, [smallwin::quiet("Stop", ())]).is_some() && !job.stopped {
                                 job.stopped = true;
@@ -4091,7 +4098,7 @@ impl App {
             self.status = format!("Still in progress: {b}");
             return;
         }
-        self.status = format!("{what}...");
+        self.status = format!("{what}…");
         self.dev_busy = Some(what);
         let (tx, c) = (self.dev_tx.clone(), ctx.clone());
         self.dev_jobs.start(move || {
@@ -4789,13 +4796,13 @@ impl App {
                 }
                 Action::Compress(paths, format) => self.start_compress(ctx, paths, format),
                 Action::Convert(spec) => {
-                    self.status = format!("Converting {}...", spec.what());
+                    self.status = format!("Converting {}…", spec.what());
                     self.transfers.push_convert(ctx, spec);
                 }
                 // nothing is cut out of the trash
                 Action::Cut(v) if v.iter().any(|p| in_trash(p) || in_trash_tree(p)) => {}
                 Action::Cut(v) if v.iter().any(|p| archive::inside(p)) => {
-                    self.status = "Items in an archive can't be cut. Copy them instead".into();
+                    self.status = "Items in an archive can't be cut. Copy them instead.".into();
                 }
                 Action::Cut(v) => {
                     self.status = format!("{} cut", fileops::items_word(v.len()));
@@ -4819,7 +4826,7 @@ impl App {
                         continue;
                     }
                     if archive::split(&dest).is_some() {
-                        self.status = "Archives are read-only here. To add files, extract the archive first".into();
+                        self.status = "Archives are read-only here. To add files, extract the archive first.".into();
                         continue;
                     }
                     if cut {
@@ -4846,7 +4853,7 @@ impl App {
                         continue;
                     }
                     if archive::split(&dest).is_some() {
-                        self.status = "Archives are read-only here. To add files, extract the archive first".into();
+                        self.status = "Archives are read-only here. To add files, extract the archive first.".into();
                         continue;
                     }
                     // Like Windows: the same drive moves, another drive copies; Shift forces a move, Ctrl a copy.
@@ -4981,8 +4988,8 @@ impl App {
                             move || cloud::retry_sync(&root, &p),
                             move |app, tried| {
                                 app.status = match tried {
-                                    Ok(1) => format!("Uploading {name} to Proton Drive again..."),
-                                    Ok(n) => format!("Uploading {n} files in {name} to Proton Drive again..."),
+                                    Ok(1) => format!("Uploading {name} to Proton Drive again…"),
+                                    Ok(n) => format!("Uploading {n} files in {name} to Proton Drive again…"),
                                     Err(e) if e.starts_with("Couldn't retry") => e,
                                     Err(e) => format!("Couldn't retry the sync: {e}"),
                                 };
@@ -4992,7 +4999,7 @@ impl App {
                 }
                 Action::Download(paths) => {
                     let (shared, c) = (self.download_status.clone(), ctx.clone());
-                    *shared.lock().unwrap_or_else(|e| e.into_inner()) = Some("Downloading from Proton Drive...".into());
+                    *shared.lock().unwrap_or_else(|e| e.into_inner()) = Some("Downloading from Proton Drive…".into());
                     std::thread::spawn(move || {
                         let say = |t: String| {
                             *shared.lock().unwrap_or_else(|e| e.into_inner()) = Some(t);
@@ -5000,7 +5007,7 @@ impl App {
                         };
                         let failed = cloud::download(&paths, |done, total| {
                             if total > 1 && done < total {
-                                say(format!("Downloading from Proton Drive: {done} of {total} files..."));
+                                say(format!("Downloading from Proton Drive: {done} of {total} files…"));
                             }
                         });
                         say(if failed == 0 {
@@ -5293,16 +5300,16 @@ impl App {
                 ui.close();
             }
             ui.separator();
-            if ui.add_enabled(!busy, egui::Button::new("Format...")).clicked() {
+            if ui.add_enabled(!busy, egui::Button::new("Format…")).clicked() {
                 actions.push(Action::FormatAsk(d.name.clone()));
                 ui.close();
             }
             let (prog, pkg) = devices::PARTITIONER;
             if ui
                 .button(if devices::installed(prog) {
-                    "Partition... (GParted)".to_string()
+                    "Partition with GParted".to_string()
                 } else {
-                    "Partition... (installs GParted)".to_string()
+                    "Partition with GParted (installs it)".to_string()
                 })
                 .clicked()
             {
@@ -5403,7 +5410,7 @@ impl App {
                             pal.dim.gamma_multiply(0.5),
                         );
                         let label = if self.proton_busy {
-                            format!("{} (connecting...)", c.label)
+                            format!("{} (connecting…)", c.label)
                         } else {
                             format!("{} (click to connect)", c.label)
                         };
@@ -5430,7 +5437,7 @@ impl App {
                     cloud::badge_for(&l.local, std::slice::from_ref(l), &self.reports)
                 };
                 let tip = if self.verifying.contains(&l.name) {
-                    "Verifying...".to_string()
+                    "Verifying…".to_string()
                 } else {
                     badge.map(badge_tip).unwrap_or("Not verified yet").to_string()
                 };
@@ -5645,7 +5652,7 @@ impl eframe::App for App {
             self.proton_busy = false;
             match res {
                 Ok(()) => {
-                    self.status = "Connecting to Proton Drive. Your files will appear in a few seconds".into();
+                    self.status = "Connecting to Proton Drive. Your files will appear in a few seconds.".into();
                     self.proton_form = None;
                 }
                 Err(e) => match e.strip_prefix(cloud::SIGN_IN_AGAIN) {
@@ -5907,7 +5914,7 @@ impl eframe::App for App {
                     }
                     ui.separator();
                     undoing::menu(ui, &self.st, &mut actions);
-                    if ui.button("Recent changes...").clicked() {
+                    if ui.button("Recent changes").clicked() {
                         actions.push(Action::RecentChanges);
                     }
                     ui.separator();
@@ -5939,7 +5946,7 @@ impl eframe::App for App {
                         actions.push(Action::ToggleSidebar);
                     }
                     ui.separator();
-                    if ui.button("Settings...").clicked() {
+                    if ui.button("Settings").clicked() {
                         actions.push(Action::OpenSettings);
                     }
                     // the system's tools: the Event Viewer, when it is installed
@@ -5972,7 +5979,7 @@ impl eframe::App for App {
         // (in the open and save dialog only while it has a message or a transfer, and without the counts: the dialog's
         // file-type filter hides files the counts would include)
         if let Some(what) = self.dev_busy.as_ref().filter(|_| self.status.is_empty() && !self.bar.has_message()) {
-            self.status = format!("{what}..."); // a job can take longer than a message stays
+            self.status = format!("{what}…"); // a job can take longer than a message stays
         }
         self.bar.say(std::mem::take(&mut self.status));
         let picking = self.picker.is_some();
@@ -6331,7 +6338,7 @@ impl eframe::App for App {
                         .small()
                         .color(pal.dim),
                 );
-                let connect = smallwin::main(if busy { "Connecting..." } else { "Connect" }, true);
+                let connect = smallwin::main(if busy { "Connecting…" } else { "Connect" }, true);
                 let connect = connect.on(!busy && !f[0].is_empty() && !f[1].is_empty());
                 proton = smallwin::answers(ui, &pal, [smallwin::quiet("Cancel", false).on(!busy), connect]);
             });

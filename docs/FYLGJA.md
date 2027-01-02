@@ -16,11 +16,11 @@ pointer away to close; or open it by a shortcut and use it with the keyboard alo
   tab just stays as it is; the wheel or a click on the tab still opens the full notch.
 - The wheel (or a click on the card) opens the full notch. All six section titles are always shown in
   the black band along the top, the current one lit; scroll to move on, or click a title to go there. Moving the pointer away slides it back up.
-- Opened by a shortcut it stays until Esc or a click outside, and it takes the keyboard: **Super+N** on Notifications, any
+- Opened by a shortcut it stays until Esc or a click outside, and it takes the keyboard: **Win + N** on Notifications, any
   section by a binding of my own (`fylgja N` in `shortcuts.conf`, N from 0 Controls to 5 Power; `yggdrasil-panelctl fylgja N`
-  does the same). **Super+S**, a question for Sarina, grows a pill with a voice wave out of the notch instead (see Labyrinth's
+  does the same). **Win + S**, a question for Sarina, grows a pill with a voice wave out of the notch instead (see Labyrinth's
   [SARINA_VOICE.md](https://github.com/Artifex-Technologies/Labyrinth_OS/blob/main/docs/SARINA_VOICE.md)); the clipboard
-  history (**Super+V**) is a window of its own now (below).
+  history (**Win + V**) is a window of its own now (below).
 - While open, the bar's black tab widens into the card so there is no separate bar or step.
 
 ## The keyboard
@@ -56,7 +56,7 @@ focus on "Fylgja, Stats"; closed, the panel holds no focus).
 ## Sections
 
 Controls, Today, Stats, Notifications, Wallpaper, Power (in that order). The clipboard history, once a section here, is a window
-of its own: `yggdrasil-clipboard` (Super+V), see [packages/clipboard/README.md](../packages/clipboard/README.md).
+of its own: `yggdrasil-clipboard` (Win + V), see [packages/clipboard/README.md](../packages/clipboard/README.md).
 
 | Section | State |
 | --- | --- |
@@ -201,7 +201,7 @@ reads "The Castle, current", the title of a picture named b-test.png, over AT-SP
   (the test reads it from an accessibility bus of its own), the Wi-Fi and Bluetooth toggles with a real adapter, Night light on
   a real screen (the schedule, the fades, the hand switch and the file are tested, and the compositor's tint through its
   control socket headless), choosing another sound output, the media buttons and keys, the volume sliders and the per-app volume
-  rows against a real player, Super+V and Super+S on a real keyboard (`packages/compositor/src/shortcuts.rs` binds them), and
+  rows against a real player, Win + V and Win + S on a real keyboard (`packages/compositor/src/shortcuts.rs` binds them), and
   Hibernate.
 - The progress bar is display only: clicking it does not seek.
 - Stats: the NVIDIA readings come from `nvidia-smi` (only the parsing is tested, against a sample line); AMD is read from

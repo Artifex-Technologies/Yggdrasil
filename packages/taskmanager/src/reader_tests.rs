@@ -614,8 +614,8 @@ fn the_network_is_counted_once() {
         tile.description().unwrap().to_string()
     };
     let (card, vpn) = (net("enp5s0", "Ethernet", true, 1.25e6), net("wg0", "VPN", false, 1.2e6));
-    assert_eq!(says(vec![card.clone(), vpn.clone()]), "10.0 Mbps, 10.0 Mbps in, 0 Kbps out");
-    assert_eq!(says(vec![vpn]), "9.6 Mbps, 9.6 Mbps in, 0 Kbps out", "no card there: what there is");
+    assert_eq!(says(vec![card.clone(), vpn.clone()]), "10.0 Mbps, 10.0 Mbps in, 0 kbps out");
+    assert_eq!(says(vec![vpn]), "9.6 Mbps, 9.6 Mbps in, 0 kbps out", "no card there: what there is");
 
     let mut d = data();
     d.sys.adapters = vec![card, net("enp6s0", "Ethernet", true, 0.0), net("wlan0", "Wi-Fi", true, 0.0)];
@@ -830,7 +830,7 @@ fn the_pane_opens_the_properties() {
 #[test]
 fn no_list_of_connections_is_said() {
     let mut w = open(Tab::Connections);
-    for (refused, words) in [(false, "Loading..."), (true, "Linux doesn't list connections on this system.")] {
+    for (refused, words) in [(false, "Loading…"), (true, "Linux doesn't list connections on this system.")] {
         {
             let mut d = w.app.shared.data.lock().unwrap();
             (d.links, d.links_refused) = (None, refused);
@@ -882,11 +882,7 @@ fn the_record_is_gone_through_with_the_keyboard() {
     w.rest();
     w.all_named();
     let value = |w: &Window<App>| w.node("Moment").value().unwrap().to_string();
-    assert!(
-        value(&w).ends_with("Processor 40%, memory 8.0 GB of 32.0 GB, disk 0.0 MB/s, network 0 Kbps in and 0 Kbps out"),
-        "{}",
-        value(&w)
-    );
+    assert!(value(&w).ends_with("CPU 40%, memory 8.0 GB of 32.0 GB, disk 0.0 MB/s, network 0 kbps in and 0 kbps out"), "{}", value(&w));
     w.node("Paint");
     w.tab_to("Moment");
     let times: Vec<i64> = [Key::ArrowLeft, Key::ArrowLeft, Key::ArrowLeft, Key::ArrowRight, Key::Home]
@@ -969,4 +965,45 @@ fn a_closer_look_at_the_made_up_day() {
     w.press(Key::Enter);
     w.rest();
     assert_eq!(secs(&w.app), Some((600, day)));
+}
+
+/// What is painted in the next frame.
+fn painted(w: &mut Window<App>, size: egui::Vec2) -> Vec<yggdrasil_ui::testing::Paint> {
+    let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, size)), focused: true, ..Default::default() };
+    let app = &mut w.app;
+    let mut out = w.ctx.run_ui(input, |ui| eframe::App::ui(app, ui, &mut eframe::Frame::_new_kittest()));
+    out.textures_delta.clear();
+    yggdrasil_ui::testing::paints(&out.shapes)
+}
+
+/// A long command line was cut through a letter at the window's side.
+#[test]
+fn a_command_line_that_does_not_fit_ends_in_dots() {
+    let mut d = data();
+    let long = format!("/usr/bin/paint --open {}", "a-long-name/".repeat(40));
+    d.procs.iter_mut().find(|p| p.pid == 100).unwrap().cmd = long.clone();
+    let mut w = Window::open(App::showing(Arc::new(Shared::new(d, Tab::Details, PerfItem::Cpu)), Tab::Details, PerfItem::Cpu), SCREEN);
+    let all = painted(&mut w, SCREEN);
+    let line = all.iter().find(|p| p.words.as_deref() == Some(&long)).expect("its command line");
+    assert!(line.cut_short && line.rect.right() <= SCREEN.x - 12.0, "{:?}", line.rect);
+}
+
+/// The pane over a narrow window's list: the number is said first (the end of that line was cut off), and the keyboard's ring
+/// around the line below it does not come out at its other side.
+#[test]
+fn the_pane_covers_the_line_below_it() {
+    let (mut d, size) = (data(), vec2(600.0, 700.0));
+    d.procs[0].exe = "/usr/bin/paint".into();
+    let mut w = Window::open(App::showing(Arc::new(Shared::new(d, Tab::Processes, PerfItem::Cpu)), Tab::Processes, PerfItem::Cpu), size);
+    w.tab_to("Paint (3)");
+    w.press(Key::Enter);
+    (0..8).for_each(|_| w.rest());
+    let line = spot(&w, "Paint (3)", Role::ListBoxOption).unwrap();
+    let all = painted(&mut w, size);
+    let says = |t: &str| all.iter().any(|p| p.words.as_deref() == Some(t));
+    assert!(says("PID 100 · 3 processes") && says("Location"));
+    let beside = egui::pos2(line.right() + 2.0, line.center().y);
+    let at: Vec<_> = all.iter().filter(|p| p.rect.contains(beside) && p.clip.contains(beside) && p.rect.width() < 590.0).collect();
+    assert!(at.iter().any(|p| !p.solid && (p.rect.height() - line.height()).abs() < 12.0), "the ring is there");
+    assert!(at.last().unwrap().solid, "the ring comes out beside the pane");
 }

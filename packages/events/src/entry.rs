@@ -186,6 +186,14 @@ pub fn time_text(time_us: i64, tz: &TimeZone) -> String {
     }
 }
 
+/// A time outside a list of entries, for a sentence: "Nov 30, 2026, 10:15", as the region and the chosen clock have it.
+pub fn time_said(time_us: i64, tz: &TimeZone) -> String {
+    match jiff::Timestamp::from_microsecond(time_us) {
+        Ok(t) => t.to_zoned(tz.clone()).strftime(&yggdrasil_ui::theme::day_and_time()).to_string(),
+        Err(_) => String::new(),
+    }
+}
+
 /// The same with the offset from UTC (exports and details): 2026-11-30T10:15:22.123456-07:00.
 pub fn time_full(time_us: i64, tz: &TimeZone) -> String {
     match jiff::Timestamp::from_microsecond(time_us) {

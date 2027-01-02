@@ -428,7 +428,7 @@ impl State {
                                 let tip = if f.screen.is_empty() {
                                     String::new()
                                 } else {
-                                    format!("For your {} screen. The game's files are backed up first", f.screen.replace('x', "\u{d7}"))
+                                    format!("For your {} screen. The game's files are backed up first.", f.screen.replace('x', "\u{d7}"))
                                 };
                                 if ui::action(ui, pal, "Apply").on_hover_text(tip).clicked() {
                                     run = Some(("apply", f.appid.clone()));
@@ -539,7 +539,7 @@ impl State {
                 true,
                 "lsfg-vk",
                 Some(if info.lsfg {
-                    "Installed. Lossless Scaling's frame generation for Linux games"
+                    "Installed. Lossless Scaling's frame generation for Linux games."
                 } else {
                     "Brings Lossless Scaling's frame generation to Linux games. Available in Agora."
                 }),
@@ -560,9 +560,9 @@ impl State {
             // Lossless Scaling comes from Steam: without Steam (and without the app) it has no row; with Steam, where to get it
             if info.lossless || info.steam {
                 let sub = if info.lossless {
-                    "Installed in Steam. lsfg-vk uses its files"
+                    "Installed in Steam. lsfg-vk uses its files."
                 } else {
-                    "Not installed. lsfg-vk needs this paid Windows app from Steam. You only have to install it, not run it"
+                    "Not installed. lsfg-vk needs this paid Windows app from Steam. You only have to install it, not run it."
                 };
                 ui::row(ui, pal, false, "Lossless Scaling", Some(sub), |ui| {
                     if !info.lossless && ui::action(ui, pal, "Open in Steam").clicked() {

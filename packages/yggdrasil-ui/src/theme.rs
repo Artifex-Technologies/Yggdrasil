@@ -78,6 +78,27 @@ pub fn reduce_motion() -> bool {
     REDUCE_MOTION.load(Ordering::Relaxed)
 }
 
+/// The clock as last read from Settings > Date & time (`apply_accessibility`): 24 hours, or 12 with AM and PM.
+static CLOCK_24H: AtomicBool = AtomicBool::new(true);
+
+/// The pattern (strftime) of a time of day on the clock that the person has chosen: "19:10" or "7:10 PM".
+pub fn clock() -> &'static str {
+    clock_of(CLOCK_24H.load(Ordering::Relaxed))
+}
+
+fn clock_of(h24: bool) -> &'static str {
+    if h24 {
+        "%H:%M"
+    } else {
+        "%-I:%M %p"
+    }
+}
+
+/// The pattern of a day and the time on it: "Jan 1, 2027, 19:10".
+pub fn day_and_time() -> String {
+    format!("{}, {}", yggdrasil_conf::dates::day_year(), clock())
+}
+
 /// The default palette (Minos's own purple).
 pub fn palette(dark: bool) -> Palette {
     palette_for(dark, None)
@@ -346,6 +367,10 @@ pub fn edges(ui: &mut egui::Ui) {
     }
 }
 
+/// The room beside a button's words, so that its frame does not touch them (menus and buttons without a frame have their own), and
+/// egui 0.36's above and below them.
+const BUTTON_PADDING: egui::Vec2 = egui::vec2(10.0, 1.0);
+
 /// A text box as egui draws it, but with the accent around it while it is in use: egui takes that line from the same setting as the
 /// letters of selected text (YGG-830).
 struct TextBox {
@@ -360,6 +385,11 @@ impl StyleProvider<TextEditStyle> for TextBox {
         // (not where a page has its own colours for what is selected)
         if args.state == WidgetState::Active && *line == args.style.visuals.selection.stroke && line.color == self.text {
             line.color = self.accent;
+        }
+        // (egui gives a field a button's room at its sides; many are just wide enough for what goes in with less)
+        if args.style.spacing.button_padding == BUTTON_PADDING {
+            let margin = &mut style.atom_layout.frame.inner_margin;
+            (margin.left, margin.right) = (margin.left - 6, margin.right - 6);
         }
         style
     }
@@ -434,8 +464,8 @@ pub fn apply_opacity(ctx: &egui::Context, dark: bool, accent: Option<[u8; 3]>, p
         v.window_corner_radius = CornerRadius::same(12);
         v.menu_corner_radius = CornerRadius::same(10);
         style.spacing.item_spacing = egui::vec2(8.0, 6.0);
-        // egui 0.36's button padding and widget height, which every page is laid out for (egui 0.37 made both larger)
-        style.spacing.button_padding = egui::vec2(4.0, 1.0);
+        // (egui 0.36's height, which every page is laid out for: egui 0.37 made it larger)
+        style.spacing.button_padding = BUTTON_PADDING;
         style.spacing.interact_size = egui::vec2(40.0, 18.0);
         // Anything clickable (buttons, links like "Show details", rows) shows the pointing hand; text is not selectable, so it never
         // shows the typing cursor. Text boxes still show it, where typing happens.
@@ -499,6 +529,9 @@ fn apply_settings(ctx: &egui::Context, c: &yggdrasil_conf::PanelConf, scheme: &s
         ctx.set_zoom_factor(zoom);
     }
     if REDUCE_MOTION.swap(c.still(), Ordering::Relaxed) != c.still() {
+        ctx.request_repaint();
+    }
+    if CLOCK_24H.swap(c.clock_24h, Ordering::Relaxed) != c.clock_24h {
         ctx.request_repaint();
     }
     let anim = if c.still() { 0.0 } else { 1.0 / 12.0 };
@@ -699,6 +732,25 @@ mod tests {
             });
             out.textures_delta.clear();
         }
+    }
+
+    /// A button's frame touched its words in every window that did not pad its buttons itself. One without a frame is as wide as its
+    /// words, and what is chosen does not move the one beside it.
+    #[test]
+    fn a_framed_button_has_room_beside_its_words() {
+        let ctx = egui::Context::default();
+        apply(&ctx, true, None);
+        let mut out = ctx.run_ui(Default::default(), |ui| {
+            ui.horizontal(|ui| {
+                let words = ui.label("Refresh").rect.width();
+                assert_eq!(ui.button("Refresh").rect.width(), words + 20.0);
+                assert_eq!(ui.add(egui::Button::new("Refresh").frame(false)).rect.width(), words);
+                assert_eq!([true, false].map(|on| ui.selectable_label(on, "Refresh").rect.width()), [words + 20.0; 2]);
+                let field = egui::TextEdit::singleline(&mut String::new()).show(ui);
+                assert_eq!(field.text_clip_rect.left() - field.response.rect.left(), 4.0, "a field is no button");
+            });
+        });
+        out.textures_delta.clear();
     }
 
     /// YGG-830: selected text had the accent's colour on a ground mixed from the accent, 2.6:1 for the usual one. The line around the
@@ -1006,7 +1058,7 @@ mod tests {
     }
 
     #[test]
-    fn a_text_size_written_in_settings_is_applied_without_polling() {
+    fn a_text_size_and_a_clock_written_in_settings_are_applied_without_polling() {
         use super::*;
         // a watch of its own on a folder of its own (the environment is the whole test process's)
         let dir = std::env::temp_dir().join(format!("ygg-ui-watch-{}", std::process::id()));
@@ -1018,7 +1070,7 @@ mod tests {
         assert!(!changed_on(watch, &ctx, "accessibility"), "nothing changed: nothing to read again");
         assert!(changed_on(watch, &ctx, "another reader"), "a reader's first call reads");
         let conf = dir.join("panel.conf");
-        std::fs::write(&conf, "text_scale = 150\n").unwrap();
+        std::fs::write(&conf, "clock_24h = no\ntext_scale = 150\n").unwrap();
         let start = std::time::Instant::now();
         while !changed_on(watch, &ctx, "accessibility") {
             assert!(start.elapsed() < std::time::Duration::from_secs(5), "the watch did not see the write");
@@ -1040,6 +1092,7 @@ mod tests {
         };
         std::fs::remove_dir_all(&dir).unwrap();
         assert!((zoom - 1.5).abs() < 0.001, "{zoom}");
+        assert_eq!((clock(), clock_of(true)), ("%-I:%M %p", "%H:%M"));
     }
 
     #[test]

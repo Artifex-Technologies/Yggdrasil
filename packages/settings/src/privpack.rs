@@ -104,7 +104,7 @@ pub fn set_viewers(on: bool) -> Result<(), String> {
 /// The rows' titles and grey lines.
 pub const GUARD_TITLE: &str = "Check downloads";
 pub const GUARD_ABOUT: &str = "Tells you when a finished download would contact a server as soon as you open it (remote templates, PDF \
-                               actions, and playlists and shortcuts that point online). The file itself is never changed";
+                               actions, and playlists and shortcuts that point online). The file itself is never changed.";
 pub const FOLDERS_TITLE: &str = "Check new files in my folders";
 pub const FOLDERS_ABOUT: &str = "Also checks files that appear in Desktop, Documents, Pictures, Music, and Videos, and offers a scan when \
                                  a drive is connected";

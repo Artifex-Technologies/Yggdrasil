@@ -310,7 +310,7 @@ fn draw(ui: &mut egui::Ui, d: &mut Dialog, pal: &theme::Palette, early: &Early, 
             // or hides it again, while it is installed
             if d.confirming.is_none() && yggdrasil_conf::osk::installed() {
                 let kb = ui.add(button(RichText::new("Keyboard"), 90.0));
-                if kb.on_hover_text("Show or hide the on-screen keyboard (Super+Ctrl+O)").clicked() {
+                if kb.on_hover_text("Show or hide the on-screen keyboard (Win + Ctrl + O)").clicked() {
                     toggle_keyboard();
                 }
             }
@@ -340,7 +340,7 @@ fn details(ui: &mut egui::Ui, d: &Dialog, pal: &theme::Palette) {
 fn field(ui: &mut egui::Ui, d: &mut Dialog, pal: &theme::Palette, early: &Early) {
     let Some((prompt, echo, _)) = &d.asking else {
         ui.allocate_ui_with_layout(vec2(ui.available_width(), d.field_high), Layout::left_to_right(Align::Center), |ui| {
-            ui.label(RichText::new("Checking...").color(pal.dim));
+            ui.label(RichText::new("Checking…").color(pal.dim));
         });
         return;
     };
@@ -520,7 +520,7 @@ mod early_tests {
         assert_eq!(answer.try_recv(), Ok(None));
         let seen: Vec<String> = d.frame(Duration::ZERO, vec![]).into_iter().map(|t| t.0).collect();
         let whose = "Enter the password for tester to allow this.";
-        assert_eq!(seen, ["An app is asking for administrator rights", whose, "Checking...", "Authenticate", "Deny"]);
+        assert_eq!(seen, ["An app is asking for administrator rights", whose, "Checking…", "Authenticate", "Deny"]);
     }
 
     /// The box is as high as its words, and none of its buttons is below its end.

@@ -431,7 +431,8 @@ impl Picker {
         let mut inner = ui.new_child(egui::UiBuilder::new().max_rect(outer.shrink2(vec2(6.0, 6.0))));
         let scroll_to = (changed || self.search.is_empty() && search.changed())
             .then(|| items.iter().find(|(_, _, r, _)| r.is_some_and(|(g, _)| Some(g) == cur_group)).map(|(y, h, ..)| (*y, *h)))
-            .flatten();
+            .flatten()
+            .map(|row| from_a_whole_row(items.iter().map(|(y, h, ..)| (*y, *h)), row, inner.max_rect().height()));
         if rows.is_empty() {
             inner.add_space(10.0);
             inner.label(egui::RichText::new("No matching time zones").color(pal.dim));
@@ -439,8 +440,8 @@ impl Picker {
         let mut area = egui::ScrollArea::vertical().id_salt("tz-list").auto_shrink([false, false]);
         // (`scroll_to_rect` goes by the part of the list that shows: with none, under the edge of a low window, by nothing)
         let in_sight = inner.clip_rect().intersect(outer).is_positive();
-        if let Some((y, h)) = scroll_to.filter(|_| !in_sight) {
-            area = area.vertical_scroll_offset((y + (h - inner.max_rect().height()) / 2.0).max(0.0));
+        if let Some(top) = scroll_to.filter(|_| !in_sight) {
+            area = area.vertical_scroll_offset(top);
         }
         focus::list(&mut inner, area, |ui, viewport| {
             ui.ctx().accesskit_node_builder(ui.unique_id(), |node| {
@@ -511,9 +512,21 @@ impl Picker {
             if let Some(to) = stopped.and_then(|r| focus::line(&r, at, rows.len())) {
                 ui.memory_mut(|m| m.request_focus(row_id(rows[to].0)));
             }
-            scroll_to.filter(|_| in_sight).map(|(y, h)| Rect::from_min_size(origin + vec2(0.0, y), vec2(width, h)))
+            scroll_to.filter(|_| in_sight).map(|top| Rect::from_min_size(origin + vec2(0.0, top), viewport.size()))
         });
         picked
+    }
+}
+
+/// How far down the list is scrolled to have `row` (its top and height, as `all` the rows) near the middle of `view`: to the top of a
+/// row or heading, so that none is cut in two up there, unless `row` would then not be whole.
+fn from_a_whole_row(all: impl Iterator<Item = (f32, f32)>, row: (f32, f32), view: f32) -> f32 {
+    let middle = (row.0 + (row.1 - view) / 2.0).max(0.0);
+    let cut = all.take_while(|(y, _)| *y <= middle).last().map_or(0.0, |(y, _)| y);
+    if row.0 + row.1 <= cut + view {
+        cut
+    } else {
+        middle
     }
 }
 
@@ -794,6 +807,17 @@ mod tests {
             assert!(named || !n.supports_action(Action::Click) || n.role() == Role::ScrollBar, "a {:?} without a name", n.role());
         }
         assert_eq!(row_said(-7 * 3600, "", "14:05"), "UTC-07:00 · 14:05", "a zone of one city: nothing more to say of it");
+    }
+
+    /// The list opens at the top of a row or a heading, with the chosen zone in sight; where that would cut the zone off, the zone
+    /// comes first.
+    #[test]
+    fn the_list_opens_at_a_whole_row() {
+        let rows = || (0..40).map(|n| (n as f32 * 56.0, 56.0));
+        assert_eq!(from_a_whole_row(rows(), (20.0 * 56.0, 56.0), 300.0), 17.0 * 56.0);
+        assert_eq!(from_a_whole_row(rows(), (56.0, 56.0), 300.0), 0.0, "near the top there is nothing to scroll");
+        let tall = from_a_whole_row(rows(), (20.0 * 56.0, 56.0), 60.0);
+        assert!(tall <= 20.0 * 56.0 && tall + 60.0 >= 21.0 * 56.0, "a view hardly higher than a row has all of it: {tall}");
     }
 
     /// In a window so low that the list is under its edge (the text at 250 %, say) the list is at the chosen zone too.

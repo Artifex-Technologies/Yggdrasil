@@ -366,7 +366,7 @@ impl Panel {
             let why = reasons(now.reasons);
             let (text, hot) = match now.reasons {
                 0 => ("Nothing is limiting the clocks".to_string(), false),
-                0x1 => ("Idle. The clocks are low because the card has nothing to do".to_string(), false),
+                0x1 => ("Idle. The clocks are low because the card has nothing to do.".to_string(), false),
                 bits => (
                     format!("Limited by {}", why.iter().copied().filter(|w| *w != "nothing to do").collect::<Vec<_>>().join(", ")),
                     bits & 0x68 != 0,
@@ -447,7 +447,7 @@ impl Panel {
                 "Clock cap",
                 Some(
                     "Limits the core clock. With a core offset, the card reaches this clock at a lower voltage, so it runs cooler and \
-                     quieter, and often just as fast (undervolting)",
+                     quieter, and often just as fast (undervolting).",
                 ),
                 |ui| {
                     if ui::switch(ui, pal, &mut capped).changed() {

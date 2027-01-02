@@ -108,7 +108,7 @@ pub struct Scene<'a> {
     pub wall: Option<&'a Pixmap>,
     pub blurred: Option<&'a Pixmap>,
     pub avatar: Option<&'a Pixmap>,
-    /// The letters drawn in place of a missing picture (`initials`); None draws a person.
+    /// The letters drawn in place of a missing picture (`yggdrasil_conf::people::initials`); None draws a person.
     pub initials: Option<&'a str>,
     pub accent: Rgba,
     /// The login screen's power buttons (the lock has none), drawn bottom right.
@@ -501,21 +501,6 @@ fn person(pix: &mut Pixmap, cx: f32, cy: f32, r: f32, c: Rgba) {
     }
 }
 
-/// The letters for an account without a picture: the first letters of the first and the last word of its full name
-/// ("Example User": "EU"), else the first letter of the account's name ("example": "E"), in capitals. Only letters and
-/// digits count; None when neither name has one (a person is drawn then).
-pub fn initials(full_name: &str, account: &str) -> Option<String> {
-    let first_letter = |w: &str| w.chars().find(|c| c.is_alphanumeric());
-    let words: Vec<&str> = full_name.split_whitespace().filter(|w| first_letter(w).is_some()).collect();
-    let letters: Vec<char> = match words.as_slice() {
-        [] => first_letter(account).into_iter().collect(),
-        [one] => first_letter(one).into_iter().collect(),
-        [first, .., last] => [first_letter(first), first_letter(last)].into_iter().flatten().collect(),
-    };
-    let s: String = letters.into_iter().flat_map(char::to_uppercase).collect();
-    (!s.is_empty()).then_some(s)
-}
-
 /// An account's full name: the first part of its comment in /etc/passwd ("Example User,,,": "Example User"), else "".
 pub fn full_name(account: &str) -> String {
     let passwd = std::fs::read_to_string("/etc/passwd").unwrap_or_default();
@@ -529,7 +514,7 @@ pub fn full_name(account: &str) -> String {
 
 /// The password field: dots, or a hint. In high contrast: black, outlined in white.
 fn field(pix: &mut Pixmap, s: &Scene, ink: &Ink, (x, y, w, h): Area) {
-    let text = if s.waiting { "Please wait..." } else { "Password" };
+    let text = if s.waiting { "Please wait…" } else { "Password" };
     let hint = Words { font: &s.fonts.regular, size: h * 0.36, x: x + h * 0.5, cy: y + h / 2.0, ink: ink.dim, text, least: SMALL };
     if ink.hc {
         fill_rounded(pix, x, y, w, h, h / 2.6, BLACK);
@@ -556,7 +541,11 @@ fn field(pix: &mut Pixmap, s: &Scene, ink: &Ink, (x, y, w, h): Area) {
     // a thick one, or none)
     let a = ink.accent;
     match (ink.hc, s.field_focus) {
-        (false, focus) => fill_rounded(pix, x, y + h - 2.0, w, 2.0, 1.0, (a.0, a.1, a.2, if focus { 200 } else { 60 })),
+        // (between the round corners: under them it would stick out)
+        (false, focus) => {
+            let color = (a.0, a.1, a.2, if focus { 200 } else { 60 });
+            fill_rounded(pix, x + h / 2.6, y + h - 2.0, w - h / 1.3, 2.0, 1.0, color)
+        }
         (true, true) => fill_rounded(pix, x + h / 4.0, y + h - 4.0, w - h / 2.0, 4.0, 2.0, a),
         (true, false) => {}
     }
@@ -1854,18 +1843,6 @@ mod tests {
         assert!(pix.data().iter().all(|b| *b == 0));
     }
 
-    #[test]
-    fn initials_come_from_the_full_name_else_the_account() {
-        assert_eq!(initials("Example User", "example").as_deref(), Some("EU"));
-        assert_eq!(initials("Example Middle User", "example").as_deref(), Some("EU"), "first and last word");
-        assert_eq!(initials("example", "x").as_deref(), Some("E"));
-        assert_eq!(initials("", "example").as_deref(), Some("E"), "no full name: the account's first letter");
-        assert_eq!(initials("- (example) user", "x").as_deref(), Some("EU"), "only letters and digits count");
-        assert_eq!(initials("  ", "ñandú").as_deref(), Some("Ñ"));
-        assert_eq!(initials("", "_1x").as_deref(), Some("1"));
-        assert_eq!(initials("--", "___"), None, "no letter at all: a person is drawn");
-    }
-
     /// A Split scene without a wallpaper, for `user`'s picture or initials.
     fn split_with(fonts: &Fonts, avatar: Option<&Pixmap>, initials: Option<&str>, look: Look) -> Pixmap {
         let mut pix = Pixmap::new(1280, 720).unwrap();
@@ -2044,6 +2021,22 @@ mod tests {
             characters: None,
             falling: false,
             evening: false,
+        }
+    }
+
+    #[test]
+    fn the_line_under_the_field_stays_between_its_round_corners() {
+        let Some(fonts) = Fonts::load() else {
+            eprintln!("skipped: no fonts (fc-match)");
+            return;
+        };
+        for field_focus in [true, false] {
+            let s = Scene { field_focus, ..usual(&fonts, Look::default()) };
+            let (mut drawn, mut shape) = (Pixmap::new(300, 80).unwrap(), Pixmap::new(300, 80).unwrap());
+            field(&mut drawn, &s, &ink(&s), (10.0, 10.0, 280.0, 54.0));
+            fill_rounded(&mut shape, 10.0, 10.0, 280.0, 54.0, 54.0 / 2.6, BLACK);
+            let outside = drawn.pixels().iter().zip(shape.pixels()).filter(|(d, s)| d.alpha() > 0 && s.alpha() == 0).count();
+            assert_eq!(outside, 0, "focus {field_focus}");
         }
     }
 

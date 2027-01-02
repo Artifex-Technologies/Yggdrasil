@@ -382,18 +382,6 @@ pub fn service_name(s: &str) -> Option<&'static str> {
     })
 }
 
-/// "3 min ago", "2 h ago", "yesterday", "12 days ago".
-pub fn ago(now: i64, t: i64) -> String {
-    let s = (now - t).max(0);
-    match s {
-        0..=89 => "just now".into(),
-        90..=3599 => format!("{} min ago", s / 60),
-        3600..=86_399 => format!("{} h ago", s / 3600),
-        86_400..=172_799 => "yesterday".into(),
-        _ => format!("{} days ago", s / 86_400),
-    }
-}
-
 /// The owner's own names for devices, by hardware address (~/.config/yggdrasil/device-names: "MAC=name" lines).
 pub fn names_path() -> std::path::PathBuf {
     let base = std::env::var_os("XDG_CONFIG_HOME")
@@ -563,9 +551,6 @@ mod tests {
         let parsed = parse_names(text);
         assert_eq!(parsed.len(), 1);
         assert_eq!(parsed["DA:00:00:00:00:01"], "Sam's phone");
-        assert_eq!(ago(1000, 1000 - 30), "just now");
-        assert_eq!(ago(10_000, 10_000 - 600), "10 min ago");
-        assert_eq!(ago(200_000, 200_000 - 7200), "2 h ago");
         assert_eq!(service_name("_googlecast._tcp"), Some("Chromecast"));
         assert_eq!(service_name("_weird._tcp"), None);
     }

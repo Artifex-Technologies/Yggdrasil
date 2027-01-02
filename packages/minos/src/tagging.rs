@@ -56,7 +56,7 @@ pub(crate) fn submenu(ui: &mut menu::Menu, files: &[&Entry], known: &Registry, a
             }
         }
         ui.line();
-        if ui.entry("New tag...") {
+        if ui.entry("New tag…") {
             actions.push(Action::NewTag(paths()));
         }
     });
@@ -114,7 +114,7 @@ impl TagAsk {
                     let same = |a: &str, b: &str| a.to_lowercase() == b.to_lowercase();
                     let there = clean.as_deref().and_then(|n| known.find(n)).filter(|t| !of.as_deref().is_some_and(|of| same(of, &t.name)));
                     let said = match (there, &of) {
-                        (Some(_), Some(_)) => "A tag with this name already exists. The two will be merged",
+                        (Some(_), Some(_)) => "A tag with this name already exists. The two will be merged.",
                         // the names on a file are kept with one between them
                         _ if name.contains(',') => "The comma will be removed",
                         _ => "",
@@ -375,11 +375,11 @@ impl App {
                 actions.push(Action::Tag(files.0.clone(), tag.name.clone(), true));
             }
             r.context_menu(|ui| {
-                if ui.button("Change name or color...").clicked() {
+                if ui.button("Change name or color…").clicked() {
                     actions.push(Action::ChangeTag(tag.name.clone()));
                     ui.close();
                 }
-                if ui.button("Delete tag...").clicked() {
+                if ui.button("Delete tag…").clicked() {
                     actions.push(Action::DeleteTag(tag.name.clone()));
                     ui.close();
                 }

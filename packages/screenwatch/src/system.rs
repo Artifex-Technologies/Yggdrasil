@@ -187,7 +187,7 @@ impl World for System {
         let text = format!("{what} frozen because the graphics driver isn't responding. Save your work, then restart your computer.");
         let mut c = Command::new("notify-send");
         c.args(["-t", "0", "-a", "Desktop", "-u", "critical", "-i", "dialog-warning"]);
-        c.args(["-A", "restart=Restart...", "-A", "later=Not now", "A screen is frozen", &text]);
+        c.args(["-A", "restart=Restart", "-A", "later=Not now", "A screen is frozen", &text]);
         let Ok(mut child) = c.stdin(Stdio::null()).stdout(Stdio::piped()).spawn() else { return };
         let answer = child.stdout.take();
         // (its own for each notice, so an older one's end takes nothing from this one)

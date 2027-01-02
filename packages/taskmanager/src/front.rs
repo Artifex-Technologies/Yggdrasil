@@ -337,6 +337,9 @@ impl App {
         let layer = egui::Area::new(egui::Id::unique("pane-layer")).order(egui::Order::Middle).interactable(left <= 0.0);
         layer.fixed_pos(side.min).constrain(false).show(&ctx, |ui| {
             ui.set_clip_rect(all.expand2(vec2(12.0, 0.0)));
+            // (the keyboard's ring around a line under it reaches a little past its right side)
+            let beside = Rect::from_x_y_ranges(side.right() - 10.0..=side.right() + 6.0, side.y_range());
+            ui.painter().rect_filled(beside, CornerRadius::ZERO, pal.bg);
             let shadow = egui::Shadow { offset: [-4, 0], blur: 18, spread: 0, color: Color32::from_black_alpha(90) };
             let frame = egui::Frame::new().fill(pal.field).corner_radius(CornerRadius::same(10)).inner_margin(Margin::same(14));
             frame.stroke(Stroke::new(1.0, pal.border)).shadow(shadow).show(ui, |ui| {
@@ -392,7 +395,7 @@ impl App {
         let t = tones(pal);
         ui.label(RichText::new("Your computer").size(17.0).strong());
         ui.add_space(10.0);
-        part(ui, pal, t.cpu, "Processor", &self.cpu_info.model, &cores(&self.cpu_info));
+        part(ui, pal, t.cpu, "CPU", &self.cpu_info.model, &cores(&self.cpu_info));
         let m = &data.sys.mem;
         let swap = if m.swap_total > 0 { format!(", {} swap", gib(m.swap_total)) } else { String::new() };
         part(ui, pal, t.mem, "Memory", &gib(m.total), &format!("{} free{swap}", gib(m.available)));
@@ -438,8 +441,9 @@ impl App {
                 ui.set_width(room);
                 ui.spacing_mut().item_spacing.y = 0.0;
                 ui.add(egui::Label::new(RichText::new(&g.name).size(16.0).strong()).truncate());
-                let many = if g.pids.len() > 1 { format!("{} processes, first ", g.pids.len()) } else { String::new() };
-                ui.add(egui::Label::new(RichText::new(format!("{many}PID {}", g.root)).size(12.0).color(pal.dim)).truncate());
+                // (the number first: what is cut off in a narrow pane is not that)
+                let many = if g.pids.len() > 1 { format!(" · {} processes", g.pids.len()) } else { String::new() };
+                ui.add(egui::Label::new(RichText::new(format!("PID {}{many}", g.root)).size(12.0).color(pal.dim)).truncate());
             });
             if widgets::icon_button(ui, pal, widgets::Glyph::Info, "Properties", "Properties").clicked() {
                 self.props = Some(g.root);
@@ -503,7 +507,7 @@ impl App {
             ("Account", first.user.clone()),
             ("Running for", duration(data.sys.uptime - first.started)),
             ("Threads", g.threads.to_string()),
-            ("Program", first.exe.clone()),
+            ("Location", first.exe.clone()),
         ];
         // two beside each other, as the buttons above them
         let half = (ui.available_width() - 8.0) / 2.0;

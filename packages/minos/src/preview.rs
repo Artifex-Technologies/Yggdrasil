@@ -407,7 +407,7 @@ fn build_archive(arc: &Path, title: &str, stop: &Progress) -> PreviewData {
     let mut details = common_details(arc, meta.as_ref(), &label);
     let subtitle = meta.as_ref().map(|m| format!("{label} \u{2022} {}", listing::human_size(m.len()))).unwrap_or_else(|| label.clone());
     if archive::long_to_list(arc) {
-        let body = Body::Message("This archive is too large to preview. Open it to see what's inside".into());
+        let body = Body::Message("This archive is too large to preview. Open it to see what's inside.".into());
         return PreviewData { title: title.to_string(), subtitle, details, body };
     }
     let body = match archive::list_until(arc, stop) {
@@ -418,7 +418,7 @@ fn build_archive(arc: &Path, title: &str, stop: &Progress) -> PreviewData {
             let tops = archive::top_level_names(&list);
             let mut lines: Vec<String> = tops.iter().take(14).cloned().collect();
             if tops.len() > 14 {
-                lines.push(format!("... and {} more", tops.len() - 14));
+                lines.push(format!("… and {} more", tops.len() - 14));
             }
             Body::Lines(lines)
         }

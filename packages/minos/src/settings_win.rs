@@ -1,4 +1,4 @@
-//! Minos's own settings (Menu > Settings...): where new windows and tabs open, searching, hidden items, Proton Drive's file
+//! Minos's own settings (Menu > Settings): where new windows and tabs open, searching, hidden items, Proton Drive's file
 //! marks and the see-through window. They live in the desktop's settings file (yggdrasil_conf::PanelConf) as before; each change
 //! is written at once, alone (`PanelConf::save`), so nothing another program changed meanwhile is undone, and every
 //! open Minos window follows within a second (they watch the settings folder). Cloud drives are managed in Settings > Cloud
@@ -81,7 +81,7 @@ impl SettingsWin {
                 ui,
                 pal,
                 "Remember visited folders",
-                "Go to folder (Ctrl+K) lists them first. Turning this off clears the list",
+                "Go to folder (Ctrl+K) lists them first. Turning this off clears the list.",
                 &mut c.minos_visited,
             );
             if proton {
@@ -93,7 +93,7 @@ impl SettingsWin {
                     &mut c.drive_status,
                 );
             }
-            if ui.button("Custom right-click actions...").clicked() {
+            if ui.button("Custom right-click actions").clicked() {
                 *actions = true;
             }
 
@@ -104,7 +104,8 @@ impl SettingsWin {
                     ui.label("Opacity");
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         let mut v = c.minos_opacity.clamp(MINOS_OPACITY_MIN, 100);
-                        if ui.add(egui::Slider::new(&mut v, MINOS_OPACITY_MIN..=100).trailing_fill(true).suffix("%")).changed() {
+                        let slider = egui::Slider::new(&mut v, MINOS_OPACITY_MIN..=100).trailing_fill(true).suffix("%");
+                        if ui.add(slider).accessible_name("Opacity").changed() {
                             c.minos_opacity = v;
                             changed = true;
                         }
@@ -114,7 +115,7 @@ impl SettingsWin {
 
             heading(ui, pal, "Cloud storage", false);
             help(ui, pal, "Add, connect, and remove cloud drives in Settings > Cloud storage");
-            if ui.button("Manage cloud drives...").clicked() {
+            if ui.button("Manage cloud drives").clicked() {
                 *manage = true;
             }
             if let Some(e) = error {
@@ -189,7 +190,7 @@ fn toggle(ui: &mut egui::Ui, pal: &Palette, label: &str, explain: &str, v: &mut 
     let mut changed = false;
     ui.horizontal(|ui| {
         ui.label(label);
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| changed = switch(ui, pal, v).changed());
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| changed = switch(ui, pal, v).accessible_name(label).changed());
     });
     help(ui, pal, explain);
     ui.add_space(4.0);
@@ -213,4 +214,34 @@ fn choice<T: PartialEq + Copy>(ui: &mut egui::Ui, pal: &Palette, label: &str, ex
     help(ui, pal, explain);
     ui.add_space(4.0);
     changed
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use egui::accesskit::Role;
+
+    /// A screen reader said "switch, on" of each, and nothing of what it is for.
+    #[test]
+    fn every_switch_and_the_slider_are_called_what_stands_beside_them() {
+        struct Alone(SettingsWin);
+        impl eframe::App for Alone {
+            fn ui(&mut self, ui: &mut egui::Ui, _: &mut eframe::Frame) {
+                let pal = yggdrasil_ui::theme::palette(true);
+                self.0.show(ui.ctx(), &pal, true, &mut false, &mut vec![], &|| Ok(()));
+            }
+        }
+        let conf = PanelConf { minos_transparent: true, ..Default::default() };
+        let alone = Alone(SettingsWin { conf, error: None, actions: false });
+        let w = yggdrasil_ui::testing::Window::open(alone, egui::vec2(700.0, 1200.0));
+        let named = |role: Role| {
+            let mut all: Vec<_> = w.nodes().filter(|n| n.role() == role).map(|n| n.label().unwrap_or_default()).collect();
+            all.sort();
+            all
+        };
+        let switches =
+            ["Remember visited folders", "Search subfolders", "Show Proton Drive file status", "Show hidden items", "Transparent window"];
+        assert_eq!(named(Role::Switch), switches);
+        assert_eq!(named(Role::Slider), ["Opacity"]);
+    }
 }

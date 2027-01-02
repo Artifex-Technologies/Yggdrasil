@@ -117,7 +117,7 @@ impl Log {
         match self {
             Log::System => "The system journal: services, devices, and the kernel",
             Log::Application => "Your own apps and services",
-            Log::Security => "Sign-ins, sudo, polkit, password checks, and remote logins",
+            Log::Security => "Sign-ins, sudo, polkit, password checks, and remote sign-ins",
             Log::Setup => "Software installed, updated, and removed by the package manager",
             Log::Kernel => "Kernel messages: hardware, drivers, and file systems",
             Log::Program { .. } => "A desktop component",

@@ -500,7 +500,7 @@ fn with_a_slow_drive(d: &Path) {
             w.click(w.row(&one), Primary);
             std::thread::sleep(later::MOMENT);
             w.draw(vec![]);
-            assert!(w.says("Loading...") && !w.says("2 folders, 3 files"), "the preview goes on showing the folder");
+            assert!(w.says("Loading…") && !w.says("2 folders, 3 files"), "the preview goes on showing the folder");
         },
         |w| w.says("words"),
     );
@@ -536,7 +536,7 @@ fn with_a_slow_drive(d: &Path) {
             std::thread::sleep(later::MOMENT);
             w.draw(vec![]);
             let words: Vec<&str> = w.words.iter().map(|(w, _)| w.as_str()).collect();
-            assert!(w.says("Loading..."), "the preview goes on showing the file before: {words:?}");
+            assert!(w.says("Loading…"), "the preview goes on showing the file before: {words:?}");
         },
         |w| w.lists(&all) && w.says("Only in Proton Drive"),
     );
@@ -650,7 +650,7 @@ fn with_a_slow_drive(d: &Path) {
         "Move to trash",
         |w| {
             w.act(vec![Action::Trash(vec![new.clone(), at.join("trips")])]);
-            assert!(w.says("Moving to the Trash..."), "nothing is said meanwhile");
+            assert!(w.says("Moving to the Trash…"), "nothing is said meanwhile");
         },
         |w| w.says("Moved 2 items to the Trash") && w.lists(&all),
     );

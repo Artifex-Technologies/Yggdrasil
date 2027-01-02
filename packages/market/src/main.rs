@@ -328,7 +328,7 @@ impl App {
 
     fn fetch_repo(&mut self, i: usize, ctx: &egui::Context) {
         let (url, tx, ctx) = (self.repos[i].url.clone(), self.tx.clone(), ctx.clone());
-        self.repo_status[i] = "downloading...".into();
+        self.repo_status[i] = "downloading…".into();
         std::thread::spawn(move || {
             let _ = tx.send(Msg::Fetched(i, catalog::fetch(&url)));
             ctx.request_repaint();
@@ -739,14 +739,14 @@ impl App {
             if j.status == install::Status::Queued {
                 "Waiting".to_string()
             } else {
-                j.whole().map(|f| format!("{}%", (f * 100.0) as u32)).unwrap_or_else(|| "...".into())
+                j.whole().map(|f| format!("{}%", (f * 100.0) as u32)).unwrap_or_else(|| "…".into())
             }
         });
         let (label, kind) = if let Some(l) = running_label {
             (l, "busy")
         } else if self.busy.contains(&e.id) || catalog::parent_of(&self.apps, e).is_some_and(|p| self.leaving(&self.apps[p].id)) {
             // in a terminal; or an add-on whose parent is being removed: nothing is done to it meanwhile (`must_wait`)
-            ("...".to_string(), "busy")
+            ("…".to_string(), "busy")
         } else {
             match catalog::offer(&self.apps, &self.installed, e) {
                 Offer::View => ("VIEW".to_string(), "view"),
@@ -770,7 +770,7 @@ impl App {
         resp.widget_info(|| {
             if kind == "busy" {
                 // (how far it is, and nothing to press)
-                let how = if label == "..." { "in progress" } else { &label };
+                let how = if label == "…" { "in progress" } else { &label };
                 return egui::WidgetInfo::labeled(egui::Role::Button, false, format!("{}: {how}", e.name));
             }
             button(format!("{} {}", capitalized(&label.to_lowercase()), e.name))
@@ -1171,7 +1171,7 @@ impl App {
     }
 
     fn page_history(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
-        if ui.button("Take your apps with you...").on_hover_text("Save a list of your apps, or open one from another computer").clicked() {
+        if ui.button("Take your apps with you").on_hover_text("Save a list of your apps, or open one from another computer").clicked() {
             self.go(Page::Carry);
         }
         ui.add_space(8.0);
@@ -1662,7 +1662,7 @@ impl App {
         let n = self.update_list.len();
         let held = self.held_list.len();
         let text = if self.checking {
-            "Checking for updates...".to_string()
+            "Checking for updates…".to_string()
         } else {
             updates_line(n, held, self.updates_asked, self.aur_silent.as_deref())
         };
@@ -2035,7 +2035,7 @@ impl App {
                                                     ui.painter().text(
                                                         r.center(),
                                                         Align2::CENTER_CENTER,
-                                                        if self.img_loading.contains(&s.url) { "Loading..." } else { "No picture" },
+                                                        if self.img_loading.contains(&s.url) { "Loading…" } else { "No picture" },
                                                         FontId::proportional(13.0),
                                                         self.pal.dim,
                                                     );
@@ -2050,7 +2050,7 @@ impl App {
                             });
                         }
                     } else if self.details_loading.contains(&e.id) {
-                        ui.label(RichText::new("Loading screenshots...").color(self.pal.dim));
+                        ui.label(RichText::new("Loading screenshots…").color(self.pal.dim));
                     }
                 }
                 Some(false) => {}
@@ -2250,7 +2250,7 @@ impl App {
         });
         ui.horizontal(|ui| {
             cell(ui, column, 24.0, "Address");
-            let hint = ["https://example.org/catalog.json", "https://..."];
+            let hint = ["https://example.org/catalog.json", "https://…"];
             let hint = hint[usize::from(wide(ui, hint[0]) + 12.0 > ui.available_width())];
             ui.add(egui::TextEdit::singleline(&mut self.add_url).hint_text(hint).desired_width(420.0)).accessible_name("Address");
         });
@@ -2863,17 +2863,10 @@ fn remove_words(name: &str, addons: &[String]) -> String {
     format!("{name} has {n} installed: {list}. {they} removed first, then {name}.")
 }
 
-/// "just now", "5 minutes ago", "3 hours ago", "2 days ago" for a time in seconds since 1970.
+/// How long ago `at` (seconds since 1970) was.
 fn ago(at: i64) -> String {
-    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(at);
-    let s = (now - at).max(0);
-    let (n, unit) = match s {
-        0..=59 => return "just now".into(),
-        60..=3599 => (s / 60, "minute"),
-        3600..=86_399 => (s / 3600, "hour"),
-        _ => (s / 86_400, "day"),
-    };
-    format!("{n} {unit}{} ago", if n == 1 { "" } else { "s" })
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(at, |d| d.as_secs() as i64);
+    yggdrasil_conf::dates::ago(at, now)
 }
 
 /// The line at the top of Updates: what a full update takes, and how many it holds back (listed below the rest, YGG-224);
@@ -3028,10 +3021,7 @@ mod tests {
         assert_eq!(super::stalled_text(q, false), "No progress for 5 minutes. Choose Retry to run it again, or Cancel to stop it.");
         assert!(super::stalled_text(q, true).contains("might still be working"));
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs() as i64;
-        assert_eq!(super::ago(now), "just now");
-        assert_eq!(super::ago(now - 60), "1 minute ago");
-        assert_eq!(super::ago(now - 3 * 3600), "3 hours ago");
-        assert_eq!(super::ago(now - 2 * 86_400), "2 days ago");
+        assert_eq!([now, now - 60, now - 3 * 3600].map(super::ago), ["just now", "1 min ago", "3 hours ago"]);
     }
 
     /// YGG-402: the question before an app goes with its add-ons names each of them and says the order.

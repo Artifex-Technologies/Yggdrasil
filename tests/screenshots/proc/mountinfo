@@ -1,0 +1,2 @@
+25 1 0:22 / / rw,relatime - btrfs /dev/nvme0n1p2 rw
+99 25 0:77 / /home/example/Cloud/GoogleDrive rw,nosuid,nodev,relatime - fuse.rclone GoogleDrive: rw,user_id=1000,group_id=1000

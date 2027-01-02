@@ -57,8 +57,8 @@ impl Amounts {
 
 /// The 15-minute steps of a reply.
 pub fn parse(text: &str) -> Result<Vec<Step>, String> {
-    let r: Raw = serde_json::from_str(text).map_err(|e| format!("cannot parse Open-Meteo nowcast: {e}"))?;
-    let m = r.minutely_15.ok_or("reply has no minutely_15 data")?;
+    let r: Raw = serde_json::from_str(text).map_err(|e| format!("Couldn't read Open-Meteo's rain forecast ({e})."))?;
+    let m = r.minutely_15.ok_or("Open-Meteo didn't send a rain forecast.")?;
     Ok(m.steps(r.utc_offset_seconds, STEP_S))
 }
 

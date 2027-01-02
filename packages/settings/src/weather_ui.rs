@@ -155,7 +155,7 @@ impl App {
         ui::group(ui, pal, Some("Location"), |ui| {
             let sub =
                 "Based only on your IP address, looked up at beaconDB every few hours. Nearby Wi-Fi networks aren't used. Nothing is looked up \
-                 while a VPN is on";
+                 while a VPN is on.";
             ui::row(ui, pal, true, "Use your computer's location", Some(sub), |ui| {
                 if ui::switch(ui, pal, &mut follows).changed() && !st.busy {
                     // off: back to the place that was chosen once, else to the time zone's
@@ -190,7 +190,7 @@ impl App {
             if !chosen {
                 return;
             }
-            ui::row(ui, pal, false, "Another place", Some("Enter a city. What you type is sent to Open-Meteo when you search"), |ui| {
+            ui::row(ui, pal, false, "Another place", Some("Enter a city. What you type is sent to Open-Meteo when you search."), |ui| {
                 let go = ui::action(ui, pal, "Search").clicked();
                 let field = ui::field(ui, pal, &mut st.query, "Search for a city", 200.0, false).accessible_name("City");
                 let enter = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
@@ -222,7 +222,7 @@ impl App {
         if let Some(by) = &w.warned_by {
             ui::group(ui, pal, Some("Severe weather"), |ui| {
                 let about = format!(
-                    "Issued by: {by}. The weather card lists them. You get one notification for each severe warning, even during a game"
+                    "Issued by: {by}. They're listed on the weather card, and you get one notification for each severe warning, even during a game."
                 );
                 let now = WARNINGS.iter().position(|s| *s == w.warnings).unwrap_or(2);
                 ui::row(ui, pal, true, "Official warnings", Some(&about), |ui| {
@@ -237,7 +237,7 @@ impl App {
         ui::group(ui, pal, Some("Northern and southern lights"), |ui| {
             let about =
                 "Shown to the right of the weather. It measures how disturbed the Earth's magnetic field is, from 0 to 9. The higher it \
-                 is, the farther from the poles the lights reach. It's requested from NOAA only while this is on";
+                 is, the farther from the poles the lights reach. It's requested from NOAA only while this is on.";
             let now = KP_SHOW.iter().position(|s| *s == w.kp.show).unwrap_or(0);
             ui::row(ui, pal, true, "Kp index in the top bar", Some(about), |ui| {
                 if let Some(i) = ui::segmented(ui, pal, &["Off", "Always", "Only when high"], now) {

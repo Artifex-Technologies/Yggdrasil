@@ -330,7 +330,7 @@ impl Panel {
                     "No fan controller found",
                     Some(
                         "Controlling case fans needs a Corsair Commander Pro. Fans connected to the motherboard follow the settings in its \
-                         firmware setup",
+                         firmware setup.",
                     ),
                     |_| {},
                 );
@@ -351,7 +351,7 @@ impl Panel {
             let sub = if st.running {
                 "Adjusts to the temperature".to_string()
             } else {
-                "Stopped. The fans stay at their last speed. Select Apply to start it again".to_string()
+                "Stopped. The fans stay at their last speed. Select Apply to start it again.".to_string()
             };
             ui::row(ui, pal, false, "Fan control", Some(&sub), |ui| {
                 ui.label(if st.running { "On" } else { "Off" });
@@ -404,7 +404,7 @@ impl Panel {
                         ui.label(speed);
                     },
                 );
-                ui::row(ui, pal, false, "Type", Some("A pump runs at one speed. A fan speeds up as it gets warmer"), |ui| {
+                ui::row(ui, pal, false, "Type", Some("A pump runs at one speed. A fan speeds up as it gets warmer."), |ui| {
                     let sel = (p.role != "pump") as usize;
                     if let Some(i) = ui::segmented(ui, pal, &["Pump", "Fan"], sel) {
                         if i != sel {
@@ -479,7 +479,7 @@ impl Panel {
                 }
                 let sel = profile_of(&p, min).unwrap_or(3);
                 let sub = match sel {
-                    0 => "Slow until the parts are warm. Good for everyday work and movies",
+                    0 => "Slow until the parts are warm. Good for everyday work and movies.",
                     1 => "Quiet when idle, faster under load",
                     2 => "Speeds up sooner for cooler parts, but makes more noise",
                     _ => "Your own curves",
@@ -502,7 +502,7 @@ impl Panel {
                     "Uses whichever curve asks for more speed, so it follows the part that's working hardest".to_string()
                 } else {
                     format!(
-                        "Uses whichever curve asks for more speed. {} also use{} these curves",
+                        "Uses whichever curve asks for more speed. {} also use{} these curves.",
                         followers.join(" and "),
                         if followers.len() == 1 { "s" } else { "" }
                     )

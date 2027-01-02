@@ -374,6 +374,21 @@ fn card_height(ui: &egui::Ui, lib: &mut Library, f: &Family) -> f32 {
     sample + ui.spacing().item_spacing.y + CARD_GAP + lib.sizes.lines(ui, f) + 2.0 * CARD_EDGE.y
 }
 
+/// Lets what is drawn in `line` fade into the ground `to` at its right end.
+fn fade_out(painter: &egui::Painter, line: egui::Rect, to: egui::Color32) {
+    let [clear, full] = [line.right() - 28.0, line.right() - 4.0];
+    let mut mesh = egui::Mesh::default();
+    for (x, color) in [(clear, egui::Color32::TRANSPARENT), (full, to), (line.right(), to)] {
+        mesh.colored_vertex(egui::pos2(x, line.top()), color);
+        mesh.colored_vertex(egui::pos2(x, line.bottom()), color);
+    }
+    for i in [0, 2] {
+        mesh.add_triangle(i, i + 1, i + 2);
+        mesh.add_triangle(i + 1, i + 2, i + 3);
+    }
+    painter.add(mesh);
+}
+
 /// One installed family as a card: its sample, its name, how many styles, and "···" (Remove, for one you added).
 fn card(ui: &mut egui::Ui, pal: &Palette, lib: &mut Library, f: &Family, size: egui::Vec2) -> Option<Family> {
     let mut remove = None;
@@ -399,11 +414,15 @@ fn card(ui: &mut egui::Ui, pal: &Palette, lib: &mut Library, f: &Family, size: e
     child.set_clip_rect(inner.intersect(ui.clip_rect()));
     match lib.textures.get(&f.name) {
         Some(Some(tex)) => {
-            // as much of the line as the card has room for (the rest cut off, not squeezed)
+            // as much of the line as the card has room for (not squeezed: it fades away, so that no letter is cut)
             let size = tex.resolution_vec2() / ppp;
             let w = size.x.min(inner.width());
             let uv = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(w / size.x.max(1.0), 1.0));
-            child.add(egui::Image::new(tex).uv(uv).maintain_aspect_ratio(false).fit_to_exact_size(vec2(w, size.y)).tint(pal.text));
+            let line =
+                child.add(egui::Image::new(tex).uv(uv).maintain_aspect_ratio(false).fit_to_exact_size(vec2(w, size.y)).tint(pal.text));
+            if w < size.x {
+                fade_out(child.painter(), line.rect, pal.field);
+            }
         }
         Some(None) => {
             child.label(RichText::new("No preview").size(16.0).color(pal.dim));
@@ -429,7 +448,7 @@ fn card(ui: &mut egui::Ui, pal: &Palette, lib: &mut Library, f: &Family, size: e
                     }
                 } else {
                     ui.add_enabled(false, egui::Button::new("Remove"))
-                        .on_disabled_hover_text("This font comes with the system. It can only be removed with its package, not here");
+                        .on_disabled_hover_text("This font comes with the system. It can only be removed with its package, not here.");
                 }
             });
         });
@@ -891,7 +910,7 @@ impl App {
         ui::footnote(
             ui,
             pal,
-            "Yggdrasil's apps change right away, and other apps when you reopen them. Changing the login screen, too, needs an \
+            "Yggdrasil's apps change right away, and other apps when you reopen them. To change the login screen too, you'll need an \
              administrator's password.",
         );
         let mut click = None;
@@ -1264,6 +1283,28 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A sample that is wider than its card fades into the card at the end instead of being cut in the middle of a letter; one that
+    /// fits is all there.
+    #[test]
+    fn a_sample_too_wide_for_its_card_fades_away() {
+        let pal = yggdrasil_ui::theme::palette(true);
+        let family = Family { name: "Example Sans".into(), faces: 1, files: vec![], yours: false, sample: None };
+        for (wide, fades) in [(600, true), (100, false)] {
+            let ctx = egui::Context::default();
+            let mut lib = Library::default();
+            let img = egui::ColorImage::filled([wide, 30], egui::Color32::WHITE);
+            lib.textures.insert(family.name.clone(), Some(ctx.load_texture("sample", img, egui::TextureOptions::LINEAR)));
+            let out = ctx.run_ui(Default::default(), |ui| {
+                card(ui, &pal, &mut lib, &family, vec2(200.0, 100.0));
+            });
+            let meshes = out.shapes.iter().filter_map(|s| if let egui::Shape::Mesh(m) = &s.shape { Some(m) } else { None });
+            let fade = meshes.into_iter().find(|m| m.vertices.iter().any(|v| v.color == pal.field) && m.texture_id == Default::default());
+            let end = fade.map(|m| m.calc_bounds().right());
+            out.drop_without_applying_deltas();
+            assert_eq!(end, fades.then_some(200.0 - CARD_EDGE.x), "a sample {wide} wide");
+        }
+    }
 
     #[test]
     fn choosing_keeps_the_other_family() {

@@ -42,7 +42,7 @@ fn nums(v: &serde_json::Value) -> Vec<Option<f64>> {
 }
 
 fn raw(text: &str) -> Result<Raw, String> {
-    serde_json::from_str(text).map_err(|e| format!("cannot parse Open-Meteo reply: {e}"))
+    serde_json::from_str(text).map_err(|e| format!("Couldn't read Open-Meteo's answer ({e})."))
 }
 
 fn times_of(r: &Raw) -> Result<Vec<String>, String> {
@@ -50,7 +50,7 @@ fn times_of(r: &Raw) -> Result<Vec<String>, String> {
         .get("time")
         .and_then(|t| t.as_array())
         .map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect())
-        .ok_or_else(|| "reply has no hourly times".to_string())
+        .ok_or_else(|| "Open-Meteo didn't send an hourly forecast.".to_string())
 }
 
 /// Parse a `models=a,b,c` forecast. With several models Open-Meteo suffixes each
@@ -84,7 +84,7 @@ pub fn parse_multi(text: &str) -> Result<Forecast, String> {
     }
     let models: Vec<Series> = by_source.into_values().filter(|s| !s.temp_c.is_empty()).collect();
     if models.is_empty() {
-        return Err("reply contains no temperature series".into());
+        return Err("Open-Meteo didn't send any temperatures.".into());
     }
     Ok(Forecast { times, utc_offset_s: r.utc_offset_seconds, models })
 }
@@ -100,7 +100,7 @@ pub fn parse_ensemble(text: &str) -> Result<Ensemble, String> {
     let members: Vec<Vec<Option<f64>>> =
         r.hourly.iter().filter(|(k, _)| *k == "temperature_2m" || k.starts_with("temperature_2m_member")).map(|(_, v)| nums(v)).collect();
     if members.is_empty() {
-        return Err("reply contains no ensemble members".into());
+        return Err("Open-Meteo didn't send its ensemble forecast.".into());
     }
     Ok((times, members))
 }
@@ -135,7 +135,7 @@ pub fn parse_places(text: &str) -> Result<Vec<Place>, String> {
         #[serde(default)]
         results: Vec<Place>,
     }
-    serde_json::from_str::<R>(text).map(|r| r.results).map_err(|e| format!("cannot parse place search: {e}"))
+    serde_json::from_str::<R>(text).map(|r| r.results).map_err(|e| format!("Couldn't read Open-Meteo's answer to the search ({e})."))
 }
 
 /// "latitude=45.68&longitude=-111.04": every place goes to Open-Meteo with two decimals (about 1 km), whichever way it was found.

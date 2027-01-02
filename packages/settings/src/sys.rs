@@ -87,7 +87,8 @@ pub fn os_logo(os_release: &str) -> String {
         .unwrap_or_default()
 }
 
-/// The system's name with its version, as About shows it: "Labyrinth OS 1.0" from PRETTY_NAME (or NAME) and VERSION. A
+/// The system's name with its version, as About shows it: "Labyrinth OS 1.0" from PRETTY_NAME (or NAME) and VERSION_ID,
+/// the number that Software update and a report name too (else VERSION). A
 /// PRETTY_NAME that already names the version ("Fedora Linux 40 (Workstation Edition)") is shown as it is.
 pub fn os_name(os_release: &str) -> String {
     let kv: BTreeMap<&str, &str> = os_release
@@ -99,10 +100,10 @@ pub fn os_name(os_release: &str) -> String {
     let version = kv.get("VERSION").copied().unwrap_or_default();
     let id = kv.get("VERSION_ID").copied().unwrap_or_default();
     let named = [version, id].iter().any(|v| !v.is_empty() && name.contains(v));
-    if name.is_empty() || version.is_empty() || named {
+    if name.is_empty() || version.is_empty() && id.is_empty() || named {
         name.to_string()
     } else {
-        format!("{name} {version}")
+        format!("{name} {}", if id.is_empty() { version } else { id })
     }
 }
 
@@ -2041,7 +2042,8 @@ mod tests {
         assert_eq!(os_name("NAME=\"Some OS\"\nPRETTY_NAME=\"Some OS 1\"\n"), "Some OS 1");
         let labyrinth =
             "NAME=\"Labyrinth OS\"\nPRETTY_NAME=\"Labyrinth OS\"\nID=labyrinth\nVERSION=\"1.0\"\nVERSION_ID=1.0.0\nBUILD_ID=rolling\n";
-        assert_eq!(os_name(labyrinth), "Labyrinth OS 1.0", "the system version from VERSION");
+        assert_eq!(os_name(labyrinth), "Labyrinth OS 1.0.0", "the whole version, as elsewhere in Settings");
+        assert_eq!(os_name("NAME=\"Some OS\"\nVERSION=\"7\"\n"), "Some OS 7", "VERSION where there is no VERSION_ID");
         assert_eq!(
             os_name("NAME=\"Labyrinth OS\"\nVERSION=\"1.1.1\"\nVERSION_ID=1.1.1\n"),
             "Labyrinth OS 1.1.1",

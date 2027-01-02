@@ -250,9 +250,9 @@ pub fn delete_all(conn: &zbus::blocking::Connection) -> Result<(), String> {
 pub fn words(result: &str) -> &'static str {
     match result {
         "enroll-completed" => "Fingerprint added",
-        "enroll-stage-passed" => "Good. Lift your finger and touch the reader again",
+        "enroll-stage-passed" => "Good. Lift your finger and touch the reader again.",
         "enroll-retry-scan" | "enroll-swipe-too-short" | "enroll-finger-not-centered" | "enroll-remove-and-retry" => {
-            "Not quite. Lift your finger and touch the reader again"
+            "Not quite. Lift your finger and touch the reader again."
         }
         "enroll-data-full" => "This reader can't store any more fingerprints",
         "enroll-duplicate" => "This fingerprint has already been added",

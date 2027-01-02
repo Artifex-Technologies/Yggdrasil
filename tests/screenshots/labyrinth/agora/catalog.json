@@ -1,0 +1,2729 @@
+{
+ "name": "Labyrinth",
+ "apps": [
+  {
+   "id": "krita",
+   "name": "Krita",
+   "subtitle": "Digital painting and illustration",
+   "description": "A full painting studio with brushes, layers, and animation.",
+   "category": "Create",
+   "subcategory": "Graphics & design",
+   "source": {
+    "type": "pacman",
+    "packages": [
+     "krita"
+    ]
+   },
+   "icon": "krita",
+   "reviewed": true,
+   "tags": [],
+   "flathub": "org.kde.krita",
+   "publisher": "Krita Foundation"
+  },
+  {
+   "id": "gimp",
+   "name": "GIMP",
+   "subtitle": "Photo editing and image manipulation",
+   "description": "The classic free image editor, for retouching, composition, and converting formats.",
+   "category": "Create",
+   "subcategory": "Photography",
+   "source": {
+    "type": "pacman",
+    "packages": [
+     "gimp"
+    ]
+   },
+   "icon": "gimp",
+   "reviewed": true,
+   "tags": [
+    "photoshop"
+   ],
+   "flathub": "org.gimp.GIMP",
+   "publisher": "The GIMP team"
+  },
+  {
+   "id": "inkscape",
+   "name": "Inkscape",
+   "subtitle": "Vector graphics",
+   "description": "Draw logos, icons, and illustrations as scalable vector art.",
+   "category": "Create",
+   "subcategory": "Graphics & design",
+   "source": {
+    "type": "pacman",
+    "packages": [
+     "inkscape"
+    ]
+   },
+   "icon": "inkscape",
+   "reviewed": true,
+   "tags": [
+    "illustrator"
+   ],
+   "flathub": "org.inkscape.Inkscape",
+   "publisher": "The Inkscape Community"
+  },
+  {
+   "id": "blender",
+   "name": "Blender",
+   "subtitle": "3D modeling, animation, and rendering",
+   "description": "Modeling, sculpting, rigging, animation, simulation, rendering, and video editing in one app.",
+   "category": "Create",
+   "subcategory": "3D & CAD",
+   "source": {
+    "type": "pacman",
+    "packages": [
+     "blender"
+    ]
+   },
+   "icon": "blender",
+   "reviewed": true,
+   "tags": [
+    "3d",
+    "maya"
+   ],
+   "flathub": "org.blender.Blender",
+   "publisher": "Blender Foundation"
+  },
+  {
+   "id": "darktable",
+   "name": "darktable",
+   "subtitle": "Raw photo editing",
+   "description": "A virtual light table and darkroom for photographers. Develop raw photos without changing the originals.",
+   "category": "Create",
+   "subcategory": "Photography",
+   "source": {
+    "type": "pacman",
+    "packages": [
+     "darktable"
+    ]
+   },
+   "icon": "darktable",
+   "reviewed": true,
+   "tags": [],
+   "flathub": "org.darktable.Darktable",
+   "publisher": "darktable developers"
+  },
+  {
+   "id": "obs-studio",
+   "name": "OBS Studio",
+   "subtitle": "Recording and streaming",
+   "description": "Record your screen or stream live with scenes, sources, and filters.",
+   "category": "Create",
+   "subcategory": "Video",
+   "source": {
+    "type": "pacman",
+    "packages": [
+     "obs-studio"
+    ]
+   },
+   "icon": "com.obsproject.Studio",
+   "reviewed": true,
+   "tags": [
+    "obs",
+    "streaming",
+    "recording"
+   ],
+   "flathub": "com.obsproject.Studio",
+   "publisher": "OBS Project"
+  },
+  {
+   "id": "handbrake",
+   "name": "HandBrake",
+   "subtitle": "Video converter",
+   "description": "Convert videos between formats, with presets for phones, tablets, and the web.",
+   "category": "Create",
+   "subcategory": "Video",
+   "source": {
+    "type": "pacman",
+    "packages": [
+     "handbrake"
+    ]
+   },
+   "icon": "handbrake",
+   "reviewed": true,
+   "tags": [],
+   "flathub": "fr.handbrake.ghb",
+   "publisher": "HandBrake Team"
+  },
+  {
+   "id": "audacity",
+   "name": "Audacity",
+   "subtitle": "Audio recording and editing",
+   "description": "Record, cut, mix, and clean up sound.",
+   "category": "Create",
+   "subcategory": "Music & audio",
+   "source": {
+    "type": "pacman",
+    "packages": [
+     "audacity"
+    ]
+   },
+   "icon": "audacity",
+   "reviewed": true,
+   "tags": [],
+   "flathub": "org.audacityteam.Audacity",
+   "publisher": "Muse Group"
+  },
+  {
+   "id": "ardour",
+   "name": "Ardour",
+   "subtitle": "Digital audio workstation",
+   "description": "Record, edit, and mix music, with support for plug-ins.",
+   "category": "Create",
+   "subcategory": "Music & audio",
+   "source": {
+    "type": "pacman",
+    "packages": [
+     "ardour"
+    ]
+   },
+   "icon": "ardour",
+   "reviewed": true,
+   "tags": [],
+   "flathub": "org.ardour.Ardour",
+   "publisher": "Ardour Developers"
+  },
+  {
+   "id": "lmms",
+   "name": "LMMS",
+   "subtitle": "Music production",
+   "description": "Make beats and melodies with synthesizers, samples, and a piano roll.",
+   "category": "Create",
+   "subcategory": "Music & audio",
+   "source": {
+    "type": "pacman",
+    "packages": [
+     "lmms"
+    ]
+   },
+   "icon": "lmms",
+   "reviewed": true,
+   "tags": [],
+   "flathub": "io.lmms.LMMS",
+   "publisher": "LMMS Developers"
+  },
+  {
+   "id": "freecad",
+   "name": "FreeCAD",
+   "subtitle": "Parametric 3D CAD",
+   "description": "Design real-world objects with a parametric modeler.",
+   "category": "Create",
+   "subcategory": "3D & CAD",
+   "source": {
+    "type": "pacman",
+    "packages": [
+     "freecad"
+    ]
+   },
+   "icon": "freecad",
+   "reviewed": true,
+   "tags": [],
+   "flathub": "org.freecad.FreeCAD",
+   "publisher": "The FreeCAD Team"
+  },
+  {
+   "id": "kicad",
+   "name": "KiCad",
+   "subtitle": "Electronics design",
+   "description": "Draw schematics and design circuit boards, with a 3D viewer.",
+   "category": "Create",
+   "subcategory": "3D & CAD",
+   "source": {
+    "type": "pacman",
+    "packages": [
+     "kicad"
+    ]
+   },
+   "icon": "kicad",
+   "reviewed": true,
+   "tags": [],
+   "flathub": "org.kicad.KiCad",
+   "publisher": "The KiCad Developers"
+  },
+  {
+   "id": "godot",
+   "name": "Godot Engine",
+   "subtitle": "Game engine",
+   "description": "Make 2D and 3D games with a friendly editor.",
+   "category": "Create",
+   "subcategory": "Game making",
+   "source": {
+    "type": "pacman",
+    "packages": [
+     "godot"
+    ]
+   },
+   "icon": "godot",
+   "reviewed": true,
+   "tags": [],
+   "flathub": "org.godotengine.Godot",
+   "publisher": "The Godot Engine Community"
+  },
+  {
+   "id": "artcraft",
+   "name": "ArtCraft",
+   "publisher": "ArtCraft",
+   "subtitle": "AI pictures and video (records how you use it)",
+   "description": "Create pictures, video, and 3D scenes with the online AI services you connect. ArtCraft also calls this app ArtCraft Studio. The other ArtCraft apps work without it.",
+   "category": "Create",
+   "subcategory": "Graphics & design",
+   "source": {
+    "type": "aur",
+    "packages": [
+     "artcraft-bin"
+    ]
+   },
+   "icon": "artcraft",
+   "icon_url": "https://raw.githubusercontent.com/storytold/artcraft/07ebde1454d4bc99f0d9add90618fb4d871f6b1d/crates/desktop/artcraft/icons/128x128.png",
+   "reviewed": true,
+   "tags": [
+    "artcraft"
+   ],
+   "caution": "ArtCraft records what you do in its window with Microsoft Clarity, so its developers can play it back. Recording starts when you open the app. ArtCraft doesn't ask first, and there's no setting to turn it off. Once you sign in, it also tells its developers how long you use it and how much you make with it. What you write and the pictures you add are sent to the online AI services you connect.",
+   "note": "Reviewed December 30, 2026. A prebuilt release (0.41.1) from github.com/storytold, verified with checksums. We read its source code and files but didn't run it. It also contains code for Google Analytics and PostHog, but the app's own rules for its window block both. It loads its fonts from Google. This is new software, largely written by AI.",
+   "launch": "ai.artcraft.app",
+   "appstream": "ai.artcraft.app",
+   "repo": "https://github.com/storytold/artcraft"
+  },
+  {
+   "id": "designcraft",
+   "name": "DesignCraft",
+   "publisher": "ArtCraft",
+   "subtitle": "Page layout and publishing (ArtCraft)",
+   "description": "A page layout app, similar to Adobe InDesign.",
+   "category": "Create",
+   "subcategory": "Graphics & design",
+   "source": {
+    "type": "aur",
+    "packages": [
+     "designcraft-bin"
+    ]
+   },
+   "icon": "ai.storyteller.designcraft",
+   "icon_url": "https://raw.githubusercontent.com/storytold/designcraft/278aba4a1428f67196dcbc0afed676d78d6e9b3c/assets/app-icon/hicolor/128x128/apps/ai.storyteller.designcraft.png",
+   "reviewed": true,
+   "tags": [
+    "artcraft"
+   ],
+   "note": "Reviewed. A prebuilt release from github.com/storytold, verified with checksums. Static analysis found only these connections: GitHub, getartcraft.com, and optional model downloads. This is new software, largely written by AI.",
+   "launch": "ai.storyteller.designcraft",
+   "appstream": "ai.storyteller.designcraft",
+   "repo": "https://github.com/storytold/designcraft"
+  },
+  {
+   "id": "vectorcraft",
+   "name": "VectorCraft",
+   "publisher": "ArtCraft",
+   "subtitle": "Vector illustration (ArtCraft)",
+   "description": "A vector drawing app, similar to Adobe Illustrator.",
+   "category": "Create",
+   "subcategory": "Graphics & design",
+   "source": {
+    "type": "aur",
+    "packages": [
+     "vectorcraft-bin"
+    ]
+   },
+   "icon": "ai.storyteller.vectorcraft",
+   "icon_url": "https://raw.githubusercontent.com/storytold/vectorcraft/cad4bb0c6e8f15bdc6f94fb1820507b5a7b6d1af/assets/app-icon/hicolor/128x128/apps/ai.storyteller.vectorcraft.png",
+   "reviewed": true,
+   "tags": [
+    "artcraft"
+   ],
+   "note": "Reviewed. A prebuilt release from github.com/storytold, verified with checksums. Static analysis found only these connections: GitHub, getartcraft.com, and optional model downloads. This is new software, largely written by AI.",
+   "launch": "ai.storyteller.vectorcraft",
+   "appstream": "ai.storyteller.vectorcraft",
+   "repo": "https://github.com/storytold/vectorcraft"
+  },
+  {
+   "id": "photocraft",
+   "name": "PhotoCraft",
+   "publisher": "ArtCraft",
+   "subtitle": "Photo editing (ArtCraft)",
+   "description": "A photo editor, similar to Adobe Photoshop.",
+   "category": "Create",
+   "subcategory": "Photography",
+   "source": {
+    "type": "aur",
+    "packages": [
+     "photocraft-bin"
+    ]
+   },
+   "icon": "ai.storyteller.photocraft",
+   "icon_url": "https://raw.githubusercontent.com/storytold/photocraft/51e8a99bf07199c6728512920c84514fef44e760/assets/app-icon/hicolor/128x128/apps/ai.storyteller.photocraft.png",
+   "reviewed": true,
+   "tags": [
+    "artcraft"
+   ],
+   "note": "Reviewed. A prebuilt release from github.com/storytold, verified with checksums. Static analysis found only these connections: GitHub, getartcraft.com, and optional model downloads. This is new software, largely written by AI.",
+   "launch": "ai.storyteller.photocraft",
+   "appstream": "ai.storyteller.photocraft",
+   "repo": "https://github.com/storytold/photocraft"
+  },
+  {
+   "id": "lightcraft",
+   "name": "LightCraft",
+   "publisher": "ArtCraft",
+   "subtitle": "Photo library and raw development (ArtCraft)",
+   "description": "Sort photos and develop raw files without changing the originals. Similar to Adobe Lightroom.",
+   "category": "Create",
+   "subcategory": "Photography",
+   "source": {
+    "type": "aur",
+    "packages": [
+     "lightcraft-bin"
+    ]
+   },
+   "icon": "ai.storyteller.lightcraft",
+   "icon_url": "https://raw.githubusercontent.com/storytold/lightcraft/9539e5ad6a614cb7e718108d3332f1b2fb74d36a/assets/app-icon/hicolor/128x128/apps/ai.storyteller.lightcraft.png",
+   "reviewed": true,
+   "tags": [
+    "artcraft"
+   ],
+   "note": "Reviewed December 30, 2026. A prebuilt release from github.com/storytold, verified with checksums. We checked its files but didn't run it. Apart from help links, its files mention only GitHub, getartcraft.com, map and place-name services, and optional model downloads from Hugging Face. This is new software, largely written by AI.",
+   "launch": "ai.storyteller.lightcraft",
+   "appstream": "ai.storyteller.lightcraft",
+   "repo": "https://github.com/storytold/lightcraft"
+  },
+  {
+   "id": "filmcraft",
+   "name": "FilmCraft",
+   "publisher": "ArtCraft",
+   "subtitle": "Video editing (ArtCraft)",
+   "description": "A video editor, similar to Adobe Premiere. Optional speech and voice models are downloaded from Hugging Face.",
+   "category": "Create",
+   "subcategory": "Video",
+   "source": {
+    "type": "aur",
+    "packages": [
+     "filmcraft-bin"
+    ]
+   },
+   "icon": "ai.storyteller.filmcraft",
+   "icon_url": "https://raw.githubusercontent.com/storytold/filmcraft/892126cb72ab0c8ae5f668ed1928bf61713d142a/assets/app-icon/hicolor/128x128/apps/ai.storyteller.filmcraft.png",
+   "reviewed": true,
+   "tags": [
+    "artcraft"
+   ],
+   "note": "Reviewed. A prebuilt release from github.com/storytold, verified with checksums. Static analysis found only these connections: GitHub, getartcraft.com, and optional model downloads. This is new software, largely written by AI.",
+   "launch": "ai.storyteller.filmcraft",
+   "appstream": "ai.storyteller.filmcraft",
+   "repo": "https://github.com/storytold/filmcraft"
+  },
+  {
+   "id": "effectcraft",
+   "name": "EffectCraft",
+   "publisher": "ArtCraft",
+   "subtitle": "Motion graphics and effects (ArtCraft)",
+   "description": "An app for motion graphics and compositing, similar to Adobe After Effects.",
+   "category": "Create",
+   "subcategory": "Video",
+   "source": {
+    "type": "aur",
+    "packages": [
+     "effectcraft-bin"
+    ]
+   },
+   "icon": "ai.storyteller.effectcraft",
+   "icon_url": "https://raw.githubusercontent.com/storytold/effectcraft/79446981c6bf38da8fb0c72d77704d0ea68b823e/assets/app-icon/hicolor/128x128/apps/ai.storyteller.effectcraft.png",
+   "reviewed": true,
+   "tags": [
+    "artcraft"
+   ],
+   "note": "Reviewed December 30, 2026. A prebuilt release from github.com/storytold, verified with checksums. We checked its files but didn't run it. Apart from help links, its files mention only GitHub, getartcraft.com, and optional model downloads from Hugging Face. This is new software, largely written by AI.",
+   "launch": "ai.storyteller.effectcraft",
+   "appstream": "ai.storyteller.effectcraft",
+   "repo": "https://github.com/storytold/effectcraft"
+  },
+  {
+   "id": "soundcraft",
+   "name": "SoundCraft",
+   "publisher": "ArtCraft",
+   "subtitle": "Audio production (ArtCraft)",
+   "description": "An audio production app, similar to Pro Tools.",
+   "category": "Create",
+   "subcategory": "Music & audio",
+   "source": {
+    "type": "aur",
+    "packages": [
+     "soundcraft-bin"
+    ]
+   },
+   "icon": "ai.storyteller.soundcraft",
+   "icon_url": "https://raw.githubusercontent.com/storytold/soundcraft/4898ff03eed9c2a44914d2cd2415c1ea9a5e9427/assets/app-icon/hicolor/128x128/apps/ai.storyteller.soundcraft.png",
+   "reviewed": true,
+   "tags": [
+    "artcraft"
+   ],
+   "note": "Reviewed. A prebuilt release from github.com/storytold, verified with checksums. Static analysis found only these connections: GitHub, getartcraft.com, and optional model downloads. This is new software, largely written by AI.",
+   "launch": "ai.storyteller.soundcraft",
+   "appstream": "ai.storyteller.soundcraft",
+   "repo": "https://github.com/storytold/soundcraft"
+  },
+  {
+   "id": "cadcraft",
+   "name": "CADCraft",
+   "publisher": "ArtCraft",
+   "subtitle": "CAD (ArtCraft)",
+   "description": "A technical drawing app, similar to AutoCAD.",
+   "category": "Create",
+   "subcategory": "3D & CAD",
+   "source": {
+    "type": "aur",
+    "packages": [
+     "cadcraft-bin"
+    ]
+   },
+   "icon": "ai.storyteller.cadcraft",
+   "icon_url": "https://raw.githubusercontent.com/storytold/cadcraft/0e3f62f50d6230406f5bfb6cb12ba93445cdaa0a/assets/app-icon/hicolor/128x128/apps/ai.storyteller.cadcraft.png",
+   "reviewed": true,
+   "tags": [
+    "artcraft"
+   ],
+   "note": "Reviewed. A prebuilt release from github.com/storytold, verified with checksums. Static analysis found only these connections: GitHub, getartcraft.com, and optional model downloads. This is new software, largely written by AI.",
+   "launch": "ai.storyteller.cadcraft",
+   "appstream": "ai.storyteller.cadcraft",
+   "repo": "https://github.com/storytold/cadcraft"
+  },
+  {
+   "id": "texturecraft",
+   "name": "TextureCraft",
+   "publisher": "ArtCraft",
+   "subtitle": "3D texture painting (ArtCraft)",
+   "description": "Paint textures directly on 3D models. Similar to Substance Painter.",
+   "category": "Create",
+   "subcategory": "3D & CAD",
+   "source": {
+    "type": "aur",
+    "packages": [
+     "texturecraft-bin"
+    ]
+   },
+   "icon": "ai.storyteller.texturecraft",
+   "icon_url": "https://raw.githubusercontent.com/storytold/texturecraft/d81788b0e8e431c416235079887fe5954e028123/assets/app-icon/hicolor/128x128/apps/ai.storyteller.texturecraft.png",
+   "reviewed": true,
+   "tags": [
+    "artcraft"
+   ],
+   "note": "Reviewed December 30, 2026. A prebuilt release from github.com/storytold, verified with checksums. We checked its files but didn't run it. Apart from help links, its files mention only GitHub and getartcraft.com. This is new software, largely written by AI.",
+   "launch": "ai.storyteller.texturecraft",
+   "appstream": "ai.storyteller.texturecraft",
+   "repo": "https://github.com/storytold/texturecraft"
+  },
+  {
+   "id": "materialcraft",
+   "name": "MaterialCraft",
+   "publisher": "ArtCraft",
+   "subtitle": "3D material design (ArtCraft)",
+   "description": "Design materials for 3D models by connecting nodes. Similar to Substance Designer.",
+   "category": "Create",
+   "subcategory": "3D & CAD",
+   "source": {
+    "type": "aur",
+    "packages": [
+     "materialcraft-bin"
+    ]
+   },
+   "icon": "ai.storyteller.materialcraft",
+   "icon_url": "https://raw.githubusercontent.com/storytold/materialcraft/02bde1ccd064f3dd856048b128cc9a522f0b89f0/assets/app-icon/hicolor/128x128/apps/ai.storyteller.materialcraft.png",
+   "reviewed": true,
+   "tags": [
+    "artcraft"
+   ],
+   "note": "Reviewed December 30, 2026. A prebuilt release from github.com/storytold, verified with checksums. We checked its files but didn't run it. Apart from help links, its files mention only GitHub, getartcraft.com, and its manual at craft.wiki. This is new software, largely written by AI.",
+   "launch": "ai.storyteller.materialcraft",
+   "appstream": "ai.storyteller.materialcraft",
+   "repo": "https://github.com/storytold/materialcraft"
+  },
+  {
+   "id": "figcraft",
+   "name": "FigCraft",
+   "publisher": "ArtCraft",
+   "subtitle": "Interface design (ArtCraft)",
+   "description": "An interface design app, similar to Figma. It's built from source on your computer, so it takes a while to install.",
+   "category": "Create",
+   "subcategory": "Graphics & design",
+   "source": {
+    "type": "aur",
+    "packages": [
+     "figcraft"
+    ]
+   },
+   "icon": "ai.storyteller.figcraft",
+   "icon_url": "https://raw.githubusercontent.com/storytold/figcraft/b025312aa1967f0b9dbbab99ecb750fa1506d9a8/assets/app-icon/hicolor/128x128/apps/ai.storyteller.figcraft.png",
+   "reviewed": true,
+   "tags": [
+    "artcraft"
+   ],
+   "note": "Reviewed. Built from the release at github.com/storytold, verified with a checksum. Static analysis found only these connections: GitHub, getartcraft.com, and optional model downloads. This is new software, largely written by AI.",
+   "launch": "ai.storyteller.figcraft",
+   "appstream": "ai.storyteller.figcraft",
+   "repo": "https://github.com/storytold/figcraft"
+  },
+  {
+   "id": "anicraft",
+   "name": "AniCraft",
+   "publisher": "ArtCraft",
+   "subtitle": "2D animation (ArtCraft)",
+   "description": "Draw and animate on a timeline. Similar to Adobe Animate.",
+   "category": "Create",
+   "subcategory": "Graphics & design",
+   "source": {
+    "type": "aur",
+    "packages": [
+     "anicraft-bin"
+    ]
+   },
+   "icon": "ai.storyteller.anicraft",
+   "icon_url": "https://raw.githubusercontent.com/storytold/anicraft/5e07c6a5dd9e360c762e60dbca1ccca1f30be4a7/assets/app-icon/hicolor/128x128/apps/ai.storyteller.anicraft.png",
+   "reviewed": true,
+   "tags": [
+    "artcraft"
+   ],
+   "note": "Reviewed December 30, 2026. A prebuilt release from github.com/storytold, verified with checksums. We checked its files but didn't run it. Apart from help links, its files mention only GitHub and getartcraft.com. This is new software, largely written by AI.",
+   "launch": "ai.storyteller.anicraft",
+   "appstream": "ai.storyteller.anicraft",
+   "repo": "https://github.com/storytold/anicraft"
+  },
+  {
+   "id": "fontcraft",
+   "name": "FontCraft",
+   "publisher": "ArtCraft",
+   "subtitle": "Font manager (ArtCraft)",
+   "description": "Browse and install fonts, and turn them on or off. Its online library shows fonts from the internet.",
+   "category": "Create",
+   "subcategory": "Graphics & design",
+   "source": {
+    "type": "aur",
+    "packages": [
+     "fontcraft-bin"
+    ]
+   },
+   "icon": "ai.storyteller.fontcraft",
+   "icon_url": "https://raw.githubusercontent.com/storytold/fontcraft/af63e43c444e485d6799f44b2c87f5f243b57cd5/assets/app-icon/hicolor/128x128/apps/ai.storyteller.fontcraft.png",
+   "reviewed": true,
+   "tags": [
+    "artcraft"
+   ],
+   "note": "Reviewed December 30, 2026. A prebuilt release from github.com/storytold, verified with checksums. We checked its files but didn't run it. Apart from help links, its files mention only GitHub and, for its online font library, jsDelivr and fonts.artcraft.build. This is new software, largely written by AI.",
+   "launch": "ai.storyteller.fontcraft",
+   "appstream": "ai.storyteller.fontcraft",
+   "repo": "https://github.com/storytold/fontcraft"
+  },
+  {
+   "id": "artcraft-launcher",
+   "name": "ArtCraft Launcher",
+   "publisher": "ArtCraft",
+   "subtitle": "All ArtCraft apps in one place",
+   "description": "See every ArtCraft app and open the ones you have. Apps you install from Agora are updated in Agora. Apps you install from the launcher are updated in the launcher.",
+   "category": "Create",
+   "subcategory": "Graphics & design",
+   "source": {
+    "type": "aur",
+    "packages": [
+     "artcraft-launcher-bin"
+    ]
+   },
+   "icon": "ai.storyteller.artcraft-launcher",
+   "icon_url": "https://raw.githubusercontent.com/storytold/craft-launcher/231b36ba0dcac4ca71e9e41f8723e256d417eb47/assets/app-icon/hicolor/128x128/apps/ai.storyteller.artcraft-launcher.png",
+   "reviewed": true,
+   "tags": [
+    "artcraft"
+   ],
+   "note": "Reviewed December 30, 2026. A prebuilt release from github.com/storytold, verified with checksums. We checked its files but didn't run it. Apart from help links, its files mention only GitHub and getartcraft.com. It can install software, and asks for an administrator's password when it does. It also includes craft-ai-mcp, which lets AI apps use the ArtCraft apps. This is new software, largely written by AI.",
+   "launch": "ai.storyteller.artcraft-launcher",
+   "appstream": "ai.storyteller.artcraft-launcher",
+   "repo": "https://github.com/storytold/craft-launcher"
+  },
+  {
+   "id": "libreoffice",
+   "name": "LibreOffice",
+   "subtitle": "Office suite",
+   "description": "Writer, Calc, Impress, Draw, and Base, for documents, spreadsheets, presentations, and more. Works with Microsoft Office files.",
+   "category": "Work",
+   "subcategory": "Office",
+   "source": {
+    "type": "pacman",
+    "packages": [
+     "libreoffice-fresh"
+    ]
+   },
+   "icon": "libreoffice-startcenter",
+   "reviewed": true,
+   "tags": [
+    "word",
+    "excel",
+    "powerpoint",
+    "office"
+   ],
+   "flathub": "org.libreoffice.LibreOffice",
+   "publisher": "The Document Foundation"
+  },
+  {
+   "id": "pdfcraft",
+   "name": "PdfCraft",
+   "publisher": "ArtCraft",
+   "subtitle": "PDF editing (ArtCraft)",
+   "description": "Read and edit PDFs. Similar to Adobe Acrobat.",
+   "category": "Work",
+   "subcategory": "Office",
+   "source": {
+    "type": "aur",
+    "packages": [
+     "pdfcraft-bin"
+    ]
+   },
+   "icon": "ai.storyteller.pdfcraft",
+   "icon_url": "https://raw.githubusercontent.com/storytold/pdfcraft/e191b0ea69b7dcc4e554c1c4e51b6214bec1c590/assets/app-icon/hicolor/128x128/apps/ai.storyteller.pdfcraft.png",
+   "reviewed": true,
+   "tags": [
+    "artcraft"
+   ],
+   "note": "Reviewed. A prebuilt release from github.com/storytold, verified with checksums. Static analysis found only these connections: GitHub, getartcraft.com, and optional model downloads. This is new software, largely written by AI.",
+   "launch": "ai.storyteller.pdfcraft",
+   "appstream": "ai.storyteller.pdfcraft",
+   "repo": "https://github.com/storytold/pdfcraft"
+  },
+  {
+   "id": "wordcraft",
+   "name": "WordCraft",
+   "publisher": "ArtCraft",
+   "subtitle": "Word processing (ArtCraft)",
+   "description": "A word processor, similar to Microsoft Word.",
+   "category": "Work",
+   "subcategory": "Office",
+   "source": {
+    "type": "aur",
+    "packages": [
+     "wordcraft-bin"
+    ]
+   },
+   "icon": "ai.storyteller.wordcraft",
+   "icon_url": "https://raw.githubusercontent.com/storytold/wordcraft/cc90520b9d8fb0d1e6be2c2688e6f915319e850a/assets/app-icon/hicolor/128x128/apps/ai.storyteller.wordcraft.png",
+   "reviewed": true,
+   "tags": [
+    "artcraft"
+   ],
+   "note": "Reviewed. A prebuilt release from github.com/storytold, verified with checksums. Static analysis found only these connections: GitHub, getartcraft.com, and optional model downloads. This is new software, largely written by AI.",
+   "launch": "ai.storyteller.wordcraft",
+   "appstream": "ai.storyteller.wordcraft",
+   "repo": "https://github.com/storytold/wordcraft"
+  },
+  {
+   "id": "gridcraft",
+   "name": "GridCraft",
+   "publisher": "ArtCraft",
+   "subtitle": "Spreadsheets (ArtCraft)",
+   "description": "A spreadsheet app, similar to Microsoft Excel.",
+   "category": "Work",
+   "subcategory": "Office",
+   "source": {
+    "type": "aur",
+    "packages": [
+     "gridcraft-bin"
+    ]
+   },
+   "icon": "ai.storyteller.gridcraft",
+   "icon_url": "https://raw.githubusercontent.com/storytold/gridcraft/407e0e1fa9146df5ddf632750a93aabfbb079208/assets/app-icon/hicolor/128x128/apps/ai.storyteller.gridcraft.png",
+   "reviewed": true,
+   "tags": [
+    "artcraft"
+   ],
+   "note": "Reviewed. A prebuilt release from github.com/storytold, verified with checksums. Static analysis found only these connections: GitHub, getartcraft.com, and optional model downloads. This is new software, largely written by AI.",
+   "launch": "ai.storyteller.gridcraft",
+   "appstream": "ai.storyteller.gridcraft",
+   "repo": "https://github.com/storytold/gridcraft"
+  },
+  {
+   "id": "deckcraft",
+   "name": "DeckCraft",
+   "publisher": "ArtCraft",
+   "subtitle": "Presentations (ArtCraft)",
+   "description": "A presentation app, similar to Microsoft PowerPoint.",
+   "category": "Work",
+   "subcategory": "Office",
+   "source": {
+    "type": "aur",
+    "packages": [
+     "deckcraft-bin"
+    ]
+   },
+   "icon": "ai.storyteller.deckcraft",
+   "icon_url": "https://raw.githubusercontent.com/storytold/deckcraft/bb2c2254ee60761b2b4dab2053fe33d7190b6804/assets/app-icon/hicolor/128x128/apps/ai.storyteller.deckcraft.png",
+   "reviewed": true,
+   "tags": [
+    "artcraft"
+   ],
+   "note": "Reviewed. A prebuilt release from github.com/storytold, verified with checksums. Static analysis found only these connections: GitHub, getartcraft.com, and optional model downloads. This is new software, largely written by AI.",
+   "launch": "ai.storyteller.deckcraft",
+   "appstream": "ai.storyteller.deckcraft",
+   "repo": "https://github.com/storytold/deckcraft"
+  },
+  {
+   "id": "obsidian",
+   "name": "Obsidian",
+   "subtitle": "Notes that link together",
+   "description": "Markdown notes that link to each other, stored on your computer. Sarina can also keep its own vault there.",
+   "category": "Work",
+   "subcategory": "Notes & writing",
+   "source": {
+    "type": "component",
+    "id": "obsidian"
+   },
+   "icon": "obsidian",
+   "reviewed": true,
+   "tags": [],
+   "flathub": "md.obsidian.Obsidian",
+   "publisher": "Obsidian"
+  },
+  {
+   "id": "thunderbird",
+   "name": "Thunderbird",
+   "subtitle": "Email, calendar, and contacts",
+   "description": "Mozilla's mail app, with a built-in calendar.",
+   "category": "Work",
+   "subcategory": "Email & calendar",
+   "source": {
+    "type": "pacman",
+    "packages": [
+     "thunderbird"
+    ]
+   },
+   "icon": "thunderbird",
+   "reviewed": true,
+   "tags": [
+    "email",
+    "mail"
+   ],
+   "flathub": "org.mozilla.Thunderbird",
+   "publisher": "MZLA Technologies, part of the Mozilla Foundation"
+  },
+  {
+   "id": "proton-lumo",
+   "name": "Lumo",
+   "subtitle": "Proton's private AI assistant",
+   "description": "Ask questions, write, summarize, and get help with code in Proton's official desktop app. Proton says your chats are stored with zero-access encryption and are never used to train models.",
+   "category": "Develop",
+   "subcategory": "AI",
+   "source": {
+    "type": "component",
+    "id": "proton-lumo"
+   },
+   "icon": "lumo",
+   "logo": "proton",
+   "reviewed": true,
+   "tags": [
+    "proton",
+    "ai",
+    "assistant",
+    "chat",
+    "lumo"
+   ],
+   "flathub": "me.proton.Lumo",
+   "publisher": "Proton AG"
+  },
+  {
+   "id": "proton-meet",
+   "name": "Proton Meet",
+   "subtitle": "Encrypted video calls",
+   "description": "End-to-end encrypted video meetings in Proton's official desktop app.",
+   "category": "Internet",
+   "subcategory": "Chat",
+   "source": {
+    "type": "component",
+    "id": "proton-meet"
+   },
+   "icon": "proton-meet",
+   "logo": "proton",
+   "reviewed": true,
+   "tags": [
+    "proton",
+    "video",
+    "calls",
+    "meeting",
+    "conference"
+   ],
+   "publisher": "Proton AG"
+  },
+  {
+   "id": "proton-mail-bridge",
+   "name": "Proton Mail Bridge",
+   "subtitle": "Use Proton Mail in Thunderbird and other mail apps",
+   "description": "Runs on your computer and lets other mail apps read and send your Proton Mail, still encrypted by Proton. Needs a paid Proton Mail plan.",
+   "category": "Work",
+   "subcategory": "Email & calendar",
+   "source": {
+    "type": "component",
+    "id": "proton-mail-bridge"
+   },
+   "icon": "protonmail-bridge",
+   "logo": "protonmail",
+   "reviewed": true,
+   "tags": [
+    "proton",
+    "email",
+    "imap",
+    "smtp",
+    "thunderbird",
+    "bridge"
+   ],
+   "flathub": "ch.protonmail.protonmail-bridge",
+   "publisher": "Proton AG"
+  },
+  {
+   "id": "proton-pass-cli",
+   "name": "Proton Pass command line",
+   "subtitle": "Vaults and secrets in the terminal",
+   "description": "Proton's official command-line tool, pass-cli. Read and manage your Proton Pass vaults, items, and secrets from scripts and the terminal.",
+   "category": "Work",
+   "subcategory": "Passwords & privacy",
+   "source": {
+    "type": "component",
+    "id": "proton-pass-cli"
+   },
+   "icon": "proton-pass",
+   "logo": "proton",
+   "reviewed": true,
+   "tags": [
+    "proton",
+    "passwords",
+    "secrets",
+    "cli",
+    "terminal"
+   ],
+   "publisher": "Proton AG"
+  },
+  {
+   "id": "standard-notes",
+   "name": "Standard Notes",
+   "subtitle": "Encrypted notes, part of Proton",
+   "description": "End-to-end encrypted notes that sync between your devices. Standard Notes has been part of Proton since 2024, but it has its own accounts. Without an account, your notes stay on your computer.",
+   "category": "Work",
+   "subcategory": "Notes & writing",
+   "source": {
+    "type": "component",
+    "id": "standard-notes"
+   },
+   "icon": "standard-notes",
+   "reviewed": true,
+   "tags": [
+    "proton",
+    "notes",
+    "encrypted",
+    "writing"
+   ],
+   "flathub": "org.standardnotes.standardnotes",
+   "publisher": "Standard Notes Ltd."
+  },
+  {
+   "id": "proton-mail",
+   "name": "Proton Mail",
+   "subtitle": "Encrypted email and calendar",
+   "description": "End-to-end encrypted email, with Proton Calendar, in Proton's official desktop app.",
+   "category": "Work",
+   "subcategory": "Email & calendar",
+   "source": {
+    "type": "component",
+    "id": "proton-mail"
+   },
+   "icon": "proton-mail",
+   "logo": "protonmail",
+   "reviewed": true,
+   "tags": [
+    "proton",
+    "email",
+    "calendar"
+   ],
+   "flathub": "me.proton.Mail",
+   "publisher": "Proton AG"
+  },
+  {
+   "id": "proton-pass",
+   "name": "Proton Pass",
+   "subtitle": "Password manager",
+   "description": "Proton's end-to-end encrypted password manager.",
+   "category": "Work",
+   "subcategory": "Passwords & privacy",
+   "source": {
+    "type": "component",
+    "id": "proton-pass"
+   },
+   "icon": "proton-pass",
+   "reviewed": true,
+   "tags": [],
+   "flathub": "me.proton.Pass",
+   "publisher": "Proton AG"
+  },
+  {
+   "id": "keepassxc",
+   "name": "KeePassXC",
+   "subtitle": "Offline password manager",
+   "description": "A password manager that keeps its encrypted database in a file you control.",
+   "category": "Work",
+   "subcategory": "Passwords & privacy",
+   "source": {
+    "type": "pacman",
+    "packages": [
+     "keepassxc"
+    ]
+   },
+   "icon": "keepassxc",
+   "reviewed": true,
+   "tags": [],
+   "flathub": "org.keepassxc.KeePassXC",
+   "publisher": "KeePassXC Team"
+  },
+  {
+   "id": "proton-vpn",
+   "name": "Proton VPN",
+   "subtitle": "VPN",
+   "description": "Proton's official VPN app, with its own button in the top bar. Needs a Proton account.",
+   "category": "Work",
+   "subcategory": "Passwords & privacy",
+   "source": {
+    "type": "component",
+    "id": "proton-vpn"
+   },
+   "icon": "proton-vpn",
+   "reviewed": true,
+   "tags": [],
+   "logo": "protonvpn",
+   "flathub": "com.protonvpn.www",
+   "publisher": "Proton AG"
+  },
+  {
+   "id": "tor",
+   "name": "Tor",
+   "subtitle": "Anonymous network service",
+   "description": "Lets apps that support it send their traffic through the Tor network. To send a terminal command through it, use torsocks. Tor doesn't start by itself after you install it. To turn it on, run this in a terminal: sudo systemctl enable --now tor",
+   "category": "Work",
+   "subcategory": "Passwords & privacy",
+   "source": {
+    "type": "pacman",
+    "packages": [
+     "tor",
+     "torsocks"
+    ]
+   },
+   "icon": "security-high",
+   "reviewed": true,
+   "tags": [
+    "tor",
+    "anonymous",
+    "privacy",
+    "torsocks"
+   ],
+   "logo": "torproject"
+  },
+  {
+   "id": "joplin",
+   "name": "Joplin",
+   "subtitle": "Notes and to-dos",
+   "description": "Markdown notes with sync and end-to-end encryption.",
+   "category": "Work",
+   "subcategory": "Notes & writing",
+   "source": {
+    "type": "aur",
+    "packages": [
+     "joplin-desktop"
+    ]
+   },
+   "icon": "joplin",
+   "reviewed": true,
+   "tags": [],
+   "flathub": "net.cozic.joplin_desktop",
+   "publisher": "laurent22"
+  },
+  {
+   "id": "yggdrasil-notes",
+   "name": "Notes",
+   "publisher": "Artifex Technologies",
+   "subtitle": "Plain text and Markdown in tabs",
+   "description": "Saga, Yggdrasil's note-taking app. Everything you type is saved automatically, so you're never asked to save, and your tabs come back after a restart or a crash. Anything you paste becomes plain text. Markdown files open formatted, with headings, lists, tables, pictures, and code. Press Ctrl+E to see and edit the source. Pictures from the web are never downloaded, and HTML in a file never runs. Comes with Labyrinth and opens .md and .txt files by default.",
+   "category": "Work",
+   "subcategory": "Notes & writing",
+   "source": {
+    "type": "pacman",
+    "packages": [
+     "saga-git"
+    ]
+   },
+   "icon": "accessories-text-editor",
+   "reviewed": true,
+   "tags": [
+    "markdown",
+    "md",
+    "readme",
+    "notes",
+    "text",
+    "reader",
+    "notepad",
+    "editor"
+   ],
+   "repo": "https://github.com/Artifex-Technologies/Saga"
+  },
+  {
+   "id": "steam",
+   "name": "Steam and Proton",
+   "subtitle": "Games from Steam",
+   "description": "Steam with Proton, GameMode, MangoHud, and the 32-bit libraries that Windows games need. After you sign in to Steam for the first time, run this in a terminal: labyrinth-gaming setup",
+   "category": "Play",
+   "subcategory": "Game stores",
+   "source": {
+    "type": "component",
+    "id": "steam"
+   },
+   "icon": "steam",
+   "reviewed": true,
+   "tags": [
+    "valve",
+    "games"
+   ],
+   "flathub": "com.valvesoftware.Steam",
+   "recommends": [
+    "controllers",
+    "xbox-controllers"
+   ],
+   "publisher": "Valve Corporation"
+  },
+  {
+   "id": "kairos",
+   "name": "Kairos frame generation",
+   "publisher": "Artifex Technologies",
+   "subtitle": "More frames in your games (preview)",
+   "description": "Labyrinth's own frame generation for Vulkan and Proton games, including older 32-bit ones. Your graphics card draws extra frames between the ones the game draws, so motion looks smoother. There's nothing else to buy. Choose your games and 2x, 3x, or 4x in Settings > Games, which also shows the launch option that each Steam game needs once. This is an early preview.",
+   "category": "Play",
+   "subcategory": "Games",
+   "source": {
+    "type": "component",
+    "id": "kairos"
+   },
+   "icon": "applications-games",
+   "reviewed": true,
+   "tags": [
+    "frame generation",
+    "fps",
+    "gaming",
+    "fluid motion"
+   ],
+   "repo": "https://github.com/Artifex-Technologies/Kairos"
+  },
+  {
+   "id": "frame-generation",
+   "name": "Lossless Scaling frame generation",
+   "subtitle": "Lossless Scaling for Linux games (lsfg-vk)",
+   "description": "Get more frames in Vulkan and Proton games with Lossless Scaling's frame generation, through lsfg-vk. Needs Lossless Scaling, a paid app on Steam. Open lsfg-vk to choose your games. To see what's set up, go to Settings > Games.",
+   "category": "Play",
+   "subcategory": "Games",
+   "source": {
+    "type": "component",
+    "id": "frame-generation"
+   },
+   "icon": "gay.pancake.lsfg-vk-ui",
+   "reviewed": true,
+   "tags": [
+    "lossless scaling",
+    "lsfg",
+    "fps",
+    "frame generation",
+    "gaming"
+   ],
+   "launch": "gay.pancake.lsfg-vk-ui"
+  },
+  {
+   "id": "lutris",
+   "name": "Lutris",
+   "subtitle": "All your games in one place",
+   "description": "Play games from GOG, Epic, emulators, and Windows installers in one app.",
+   "category": "Play",
+   "subcategory": "Game stores",
+   "source": {
+    "type": "pacman",
+    "packages": [
+     "lutris"
+    ]
+   },
+   "icon": "lutris",
+   "reviewed": true,
+   "tags": [],
+   "flathub": "net.lutris.Lutris",
+   "publisher": "Lutris Team"
+  },
+  {
+   "id": "protonup-qt",
+   "name": "ProtonUp-Qt",
+   "subtitle": "More Proton versions for Steam and Lutris",
+   "description": "Install and update Proton-GE and other compatibility tools for Steam and Lutris, for games that run better with one of them.",
+   "category": "Play",
+   "subcategory": "Games",
+   "source": {
+    "type": "pacman",
+    "packages": [
+     "protonup-qt"
+    ]
+   },
+   "icon": "net.davidotek.pupgui2",
+   "reviewed": true,
+   "tags": []
+  },
+  {
+   "id": "protontricks",
+   "name": "Protontricks",
+   "subtitle": "Fixes for Steam games that use Proton",
+   "description": "Adds the extra Windows parts, such as fonts and runtimes, that a few Steam games need. It runs winetricks in the game's Proton prefix.",
+   "category": "Play",
+   "subcategory": "Games",
+   "source": {
+    "type": "pacman",
+    "packages": [
+     "protontricks"
+    ]
+   },
+   "icon": "wine",
+   "reviewed": true,
+   "tags": []
+  },
+  {
+   "id": "heroic",
+   "name": "Heroic Games Launcher",
+   "subtitle": "Epic, GOG, and Amazon games",
+   "description": "An open-source launcher for the Epic Games Store, GOG, and Amazon Prime Gaming.",
+   "category": "Play",
+   "subcategory": "Game stores",
+   "source": {
+    "type": "aur",
+    "packages": [
+     "heroic-games-launcher-bin"
+    ]
+   },
+   "icon": "heroic",
+   "reviewed": false,
+   "tags": [],
+   "flathub": "com.heroicgameslauncher.hgl",
+   "publisher": "Heroic Games Launcher"
+  },
+  {
+   "id": "retroarch",
+   "name": "RetroArch",
+   "subtitle": "Classic console games",
+   "description": "Play games from classic consoles in one app.",
+   "category": "Play",
+   "subcategory": "Emulation",
+   "source": {
+    "type": "pacman",
+    "packages": [
+     "retroarch"
+    ]
+   },
+   "icon": "retroarch",
+   "reviewed": true,
+   "tags": [],
+   "flathub": "org.libretro.RetroArch",
+   "publisher": "libretro"
+  },
+  {
+   "id": "prismlauncher",
+   "name": "Prism Launcher",
+   "subtitle": "Minecraft launcher",
+   "description": "Manage multiple Minecraft installations, mods, and accounts.",
+   "category": "Play",
+   "subcategory": "Games",
+   "source": {
+    "type": "pacman",
+    "packages": [
+     "prismlauncher"
+    ]
+   },
+   "icon": "prismlauncher",
+   "reviewed": true,
+   "tags": [],
+   "flathub": "org.prismlauncher.PrismLauncher",
+   "publisher": "Prism Launcher Contributors"
+  },
+  {
+   "id": "supertuxkart",
+   "name": "SuperTuxKart",
+   "subtitle": "Kart racing",
+   "description": "A free 3D kart racing game with many tracks and modes.",
+   "category": "Play",
+   "subcategory": "Games",
+   "source": {
+    "type": "pacman",
+    "packages": [
+     "supertuxkart"
+    ]
+   },
+   "icon": "supertuxkart",
+   "reviewed": true,
+   "tags": [],
+   "flathub": "net.supertuxkart.SuperTuxKart",
+   "publisher": "SuperTuxKart Team"
+  },
+  {
+   "id": "0ad",
+   "name": "0 A.D.",
+   "subtitle": "Ancient warfare strategy",
+   "description": "A historical real-time strategy game.",
+   "category": "Play",
+   "subcategory": "Games",
+   "source": {
+    "type": "pacman",
+    "packages": [
+     "0ad"
+    ]
+   },
+   "icon": "0ad",
+   "reviewed": true,
+   "tags": [],
+   "flathub": "com.play0ad.zeroad",
+   "publisher": "Wildfire Games"
+  },
+  {
+   "id": "game-2048",
+   "name": "2048",
+   "publisher": "Artifex Technologies",
+   "subtitle": "Slide and merge tiles to reach 2048",
+   "description": "The sliding-tile puzzle. Move with the arrow keys, WASD, HJKL, or your mouse, and merge equal tiles until you reach 2048. Undo moves, see your stats, and choose a board from 3x3 to 6x6. Play four modes: Classic, Fibonacci, Evil (each new tile lands in the worst place), and Daily (the same game for everyone each day). Colors match your accent color. Works offline. Based on Omarchy's 2048 plugin.",
+   "category": "Play",
+   "subcategory": "Games",
+   "source": {
+    "type": "component",
+    "id": "game-2048"
+   },
+   "icon": "yggdrasil-2048",
+   "reviewed": true,
+   "tags": [
+    "puzzle",
+    "2048",
+    "game"
+   ],
+   "launch": "yggdrasil-2048"
+  },
+  {
+   "id": "sudoku",
+   "name": "Sudoku",
+   "publisher": "Artifex Technologies",
+   "subtitle": "Classic puzzles and a survival challenge",
+   "description": "Easy, Medium, and Hard puzzles that always have exactly one solution. In the Survival Challenge, you have three lives. A wrong number costs one, and a solved board gives you two back and moves you up a level, all the way to Extreme. Add pencil notes, get hints, undo and redo, and track your best times, all with the mouse or keyboard. Works offline. Based on Omarchy's Sudoku plugin.",
+   "category": "Play",
+   "subcategory": "Games",
+   "source": {
+    "type": "component",
+    "id": "sudoku"
+   },
+   "icon": "yggdrasil-sudoku",
+   "reviewed": true,
+   "tags": [
+    "puzzle",
+    "sudoku",
+    "game"
+   ],
+   "launch": "yggdrasil-sudoku"
+  },
+  {
+   "id": "spotify",
+   "name": "Spotify",
+   "subtitle": "Music streaming",
+   "description": "Spotify's desktop app, downloaded from Spotify the first time you open it. Spotify doesn't officially support its app on Linux.",
+   "category": "Play",
+   "subcategory": "Music & video",
+   "source": {
+    "type": "component",
+    "id": "spotify"
+   },
+   "icon": "spotify",
+   "reviewed": true,
+   "tags": [
+    "music"
+   ],
+   "flathub": "com.spotify.Client",
+   "publisher": "Spotify"
+  },
+  {
+   "id": "vlc",
+   "name": "VLC",
+   "subtitle": "Media player",
+   "description": "Plays almost any audio file, video file, or stream.",
+   "category": "Play",
+   "subcategory": "Music & video",
+   "source": {
+    "type": "pacman",
+    "packages": [
+     "vlc"
+    ]
+   },
+   "icon": "vlc",
+   "reviewed": true,
+   "tags": [
+    "video player",
+    "media player"
+   ],
+   "flathub": "org.videolan.VLC",
+   "publisher": "VideoLAN et al."
+  },
+  {
+   "id": "mpv",
+   "name": "mpv",
+   "subtitle": "Minimal video player",
+   "description": "A small, fast player that you control with the keyboard.",
+   "category": "Play",
+   "subcategory": "Music & video",
+   "source": {
+    "type": "pacman",
+    "packages": [
+     "mpv"
+    ]
+   },
+   "icon": "mpv",
+   "reviewed": true,
+   "tags": [],
+   "flathub": "io.mpv.Mpv",
+   "publisher": "The mpv player contributors"
+  },
+  {
+   "id": "vscode",
+   "name": "Visual Studio Code",
+   "subtitle": "Code editor",
+   "description": "Microsoft's code editor, with extensions. Downloaded from Microsoft when you install it.",
+   "category": "Develop",
+   "subcategory": "Editors & IDEs",
+   "source": {
+    "type": "component",
+    "id": "vscode"
+   },
+   "icon": "visual-studio-code",
+   "reviewed": true,
+   "tags": [
+    "vs code",
+    "vscode",
+    "code",
+    "ide",
+    "microsoft"
+   ],
+   "flathub": "com.visualstudio.code",
+   "publisher": "Microsoft Corporation"
+  },
+  {
+   "id": "neovim",
+   "name": "Neovim",
+   "subtitle": "Modal text editor",
+   "description": "A fast, extensible Vim-based editor for the terminal.",
+   "category": "Develop",
+   "subcategory": "Editors & IDEs",
+   "source": {
+    "type": "pacman",
+    "packages": [
+     "neovim"
+    ]
+   },
+   "icon": "neovim",
+   "reviewed": true,
+   "tags": [
+    "vim",
+    "nvim"
+   ],
+   "flathub": "io.neovim.nvim",
+   "publisher": "Neovim contributors"
+  },
+  {
+   "id": "lazygit",
+   "name": "lazygit",
+   "subtitle": "Git in the terminal",
+   "description": "A simple way to use Git in the terminal.",
+   "category": "Develop",
+   "subcategory": "Version control",
+   "source": {
+    "type": "pacman",
+    "packages": [
+     "lazygit"
+    ]
+   },
+   "icon": "lazygit",
+   "reviewed": true,
+   "tags": [],
+   "logo": "git"
+  },
+  {
+   "id": "github-cli",
+   "name": "GitHub CLI",
+   "subtitle": "GitHub in the terminal",
+   "description": "Work with pull requests, issues, and releases from the command line.",
+   "category": "Develop",
+   "subcategory": "Version control",
+   "source": {
+    "type": "pacman",
+    "packages": [
+     "github-cli"
+    ]
+   },
+   "icon": "github-cli",
+   "reviewed": true,
+   "tags": [
+    "gh",
+    "github"
+   ],
+   "logo": "github"
+  },
+  {
+   "id": "docker",
+   "name": "Docker",
+   "subtitle": "Containers",
+   "description": "Build and run containers.",
+   "category": "Develop",
+   "subcategory": "Containers & VMs",
+   "source": {
+    "type": "pacman",
+    "packages": [
+     "docker",
+     "docker-compose"
+    ]
+   },
+   "icon": "docker",
+   "reviewed": true,
+   "tags": [],
+   "logo": "docker"
+  },
+  {
+   "id": "podman",
+   "name": "Podman",
+   "subtitle": "Containers without a daemon",
+   "description": "Run containers without administrator rights (rootless), using the same commands as Docker.",
+   "category": "Develop",
+   "subcategory": "Containers & VMs",
+   "source": {
+    "type": "pacman",
+    "packages": [
+     "podman"
+    ]
+   },
+   "icon": "podman",
+   "reviewed": true,
+   "tags": [],
+   "logo": "podman"
+  },
+  {
+   "id": "virt-manager",
+   "name": "Virtual Machine Manager",
+   "subtitle": "Virtual machines",
+   "description": "Create and manage virtual machines with QEMU and KVM.",
+   "category": "Develop",
+   "subcategory": "Containers & VMs",
+   "source": {
+    "type": "pacman",
+    "packages": [
+     "virt-manager"
+    ]
+   },
+   "icon": "virt-manager",
+   "reviewed": true,
+   "tags": [
+    "vm",
+    "kvm",
+    "qemu"
+   ],
+   "flathub": "org.virt_manager.virt-manager",
+   "publisher": "The Virtual Machine Manager contributors"
+  },
+  {
+   "id": "sarina",
+   "name": "Sarina",
+   "publisher": "Artifex Technologies",
+   "subtitle": "Local AI assistant",
+   "description": "Labyrinth's own AI assistant. It runs on your computer, and your files and your voice stay there.",
+   "category": "Develop",
+   "subcategory": "AI",
+   "source": {
+    "type": "component",
+    "id": "sarina"
+   },
+   "icon": "sarina",
+   "reviewed": true,
+   "tags": [],
+   "repo": "https://github.com/Artifex-Technologies/Sarina"
+  },
+  {
+   "id": "local-ai",
+   "name": "Local AI models",
+   "subtitle": "Run AI on your computer",
+   "description": "Ollama and the tools to run language models on your computer.",
+   "category": "Develop",
+   "subcategory": "AI",
+   "source": {
+    "type": "component",
+    "id": "local-ai"
+   },
+   "icon": "local-ai",
+   "reviewed": true,
+   "tags": [],
+   "logo": "ollama"
+  },
+  {
+   "id": "claude-desktop",
+   "name": "Claude",
+   "subtitle": "Anthropic's assistant: Chat, Cowork, and Code",
+   "description": "Anthropic's official desktop app, in beta on Linux. Chat with Claude, hand off tasks in Cowork, and use Claude Code. Cowork runs its tasks in a small virtual machine (QEMU). Computer use and dictation aren't available on Linux yet.",
+   "category": "Develop",
+   "subcategory": "AI",
+   "source": {
+    "type": "aur",
+    "packages": [
+     "claude-desktop"
+    ]
+   },
+   "icon": "claude-desktop",
+   "reviewed": true,
+   "note": "Reviewed November 19, 2026. The AUR package downloads Anthropic's own Debian package from downloads.claude.ai, verifies it with a SHA-256 checksum, and installs only its files, never its install scripts. It also installs qemu-system-x86 and edk2-ovmf for Cowork's virtual machine.",
+   "tags": [
+    "claude",
+    "anthropic",
+    "ai",
+    "assistant",
+    "chat",
+    "cowork",
+    "code"
+   ],
+   "logo": "claude"
+  },
+  {
+   "id": "craft-anything",
+   "name": "Craft Anything",
+   "publisher": "ArtCraft",
+   "subtitle": "Build your own version of an app with AI (ArtCraft)",
+   "description": "Studies a website, an app, or a game, then has an AI coding agent build your own version. Needs a coding agent or a key for an online AI service. Anything you give it is sent to that service.",
+   "category": "Develop",
+   "subcategory": "AI",
+   "source": {
+    "type": "aur",
+    "packages": [
+     "craft-anything-bin"
+    ]
+   },
+   "icon": "ai.storyteller.craft-anything",
+   "icon_url": "https://raw.githubusercontent.com/storytold/craft-anything/e4488ac96b7b5bc4fcce9bd6220607d77b067647/assets/app-icon/hicolor/128x128/apps/ai.storyteller.craft-anything.png",
+   "reviewed": true,
+   "tags": [
+    "artcraft"
+   ],
+   "note": "Reviewed December 30, 2026. A prebuilt release from github.com/storytold, verified with checksums. We checked its files but didn't run it. It connects to the AI service you choose, GitHub, and getartcraft.com, and its agent runs commands on your computer. This is new software, largely written by AI.",
+   "launch": "ai.storyteller.craft-anything",
+   "appstream": "ai.storyteller.craft-anything",
+   "repo": "https://github.com/storytold/craft-anything"
+  },
+  {
+   "id": "ghidra",
+   "name": "Ghidra and reverse engineering",
+   "subtitle": "Analyze software safely",
+   "description": "Ghidra and related tools, run in Labyrinth's sandbox.",
+   "category": "Develop",
+   "subcategory": "Reverse engineering",
+   "source": {
+    "type": "component",
+    "id": "reverse-engineering"
+   },
+   "icon": "ghidra",
+   "reviewed": true,
+   "tags": [],
+   "editions": [
+    "lykanos"
+   ]
+  },
+  {
+   "id": "wireshark",
+   "name": "Wireshark",
+   "subtitle": "Network analyzer",
+   "description": "See what's in your network traffic, packet by packet.",
+   "category": "Develop",
+   "subcategory": "Networking",
+   "source": {
+    "type": "pacman",
+    "packages": [
+     "wireshark-qt"
+    ]
+   },
+   "icon": "wireshark",
+   "reviewed": true,
+   "tags": [],
+   "flathub": "org.wireshark.Wireshark",
+   "editions": [
+    "lykanos"
+   ],
+   "publisher": "The Wireshark developer community"
+  },
+  {
+   "id": "heimdall",
+   "name": "Heimdall",
+   "publisher": "Artifex Technologies",
+   "subtitle": "Watches your computer for threats",
+   "description": "Labyrinth's security app. It watches for changed files, connections and open ports, logins, known vulnerabilities in your packages and kernels, network impersonation, and malware. Suspicious files are held, and every alert says in plain language what happened and what to do next. See and manage everything in Settings > Security. Works on its own. With Sarina, it can also explain things in conversation.",
+   "category": "Security",
+   "subcategory": "Protection",
+   "source": {
+    "type": "component",
+    "id": "heimdall"
+   },
+   "icon": "heimdall",
+   "reviewed": true,
+   "tags": [
+    "security",
+    "antivirus",
+    "firewall",
+    "alerts"
+   ],
+   "repo": "https://github.com/Artifex-Technologies/Heimdall"
+  },
+  {
+   "id": "limbo",
+   "name": "Limbo",
+   "publisher": "Artifex Technologies",
+   "subtitle": "Disposable virtual machines",
+   "description": "Open risky files and run risky apps in a virtual machine that's thrown away afterward.",
+   "category": "Security",
+   "subcategory": "Protection",
+   "source": {
+    "type": "pacman",
+    "packages": [
+     "limbo-git"
+    ]
+   },
+   "icon": "limbo",
+   "reviewed": true,
+   "tags": [],
+   "preinstalled": true,
+   "note": "Included with Labyrinth OS. You can't remove it here because parts of the system need it to hold and open risky files and apps.",
+   "repo": "https://github.com/Artifex-Technologies/Limbo"
+  },
+  {
+   "id": "clamav",
+   "name": "ClamAV",
+   "subtitle": "Malware scanner",
+   "description": "An open-source antivirus engine for scanning files and downloads.",
+   "category": "Security",
+   "subcategory": "Protection",
+   "source": {
+    "type": "pacman",
+    "packages": [
+     "clamav"
+    ]
+   },
+   "icon": "clamav",
+   "reviewed": true,
+   "tags": []
+  },
+  {
+   "id": "vivaldi",
+   "name": "Vivaldi",
+   "subtitle": "Web browser",
+   "description": "A fast, customizable browser.",
+   "category": "Internet",
+   "subcategory": "Browsers",
+   "source": {
+    "type": "pacman",
+    "packages": [
+     "vivaldi"
+    ]
+   },
+   "icon": "vivaldi",
+   "reviewed": true,
+   "tags": [
+    "browser"
+   ],
+   "flathub": "com.vivaldi.Vivaldi",
+   "publisher": "Vivaldi Technologies"
+  },
+  {
+   "id": "firefox",
+   "name": "Firefox",
+   "subtitle": "Web browser",
+   "description": "Mozilla's privacy-minded browser.",
+   "category": "Internet",
+   "subcategory": "Browsers",
+   "source": {
+    "type": "pacman",
+    "packages": [
+     "firefox"
+    ]
+   },
+   "icon": "firefox",
+   "reviewed": true,
+   "tags": [
+    "browser"
+   ],
+   "flathub": "org.mozilla.firefox",
+   "publisher": "Mozilla"
+  },
+  {
+   "id": "brave",
+   "name": "Brave",
+   "subtitle": "Blocks ads and trackers",
+   "description": "A Chromium-based browser that blocks ads and trackers by default. Works with Chrome extensions and has private windows with Tor. Its rewards and AI features are optional and off until you turn them on.",
+   "category": "Internet",
+   "subcategory": "Browsers",
+   "source": {
+    "type": "pacman",
+    "packages": [
+     "brave-bin"
+    ]
+   },
+   "icon": "brave-browser",
+   "logo": "brave",
+   "reviewed": true,
+   "tags": [
+    "browser",
+    "chromium",
+    "privacy"
+   ],
+   "launch": "brave",
+   "flathub": "com.brave.Browser",
+   "publisher": "Brave Software"
+  },
+  {
+   "id": "librewolf",
+   "name": "LibreWolf",
+   "subtitle": "Firefox, hardened for privacy",
+   "description": "Firefox without telemetry, with uBlock Origin included and stricter privacy settings from the start. Works with Firefox extensions.",
+   "category": "Internet",
+   "subcategory": "Browsers",
+   "source": {
+    "type": "pacman",
+    "packages": [
+     "librewolf"
+    ]
+   },
+   "icon": "librewolf",
+   "logo": "librewolf",
+   "reviewed": true,
+   "tags": [
+    "browser",
+    "firefox",
+    "privacy"
+   ],
+   "launch": "librewolf",
+   "flathub": "io.gitlab.librewolf-community",
+   "publisher": "LibreWolf Community"
+  },
+  {
+   "id": "mullvad-browser",
+   "name": "Mullvad Browser",
+   "subtitle": "Tor Browser's privacy, without Tor",
+   "description": "Made by Mullvad and the Tor Project. It has Tor Browser's protections against tracking and fingerprinting, but you use it with a VPN instead of the Tor network. To websites, every user looks the same.",
+   "category": "Internet",
+   "subcategory": "Browsers",
+   "source": {
+    "type": "pacman",
+    "packages": [
+     "mullvad-browser-bin"
+    ]
+   },
+   "icon": "mullvad-browser",
+   "logo": "mullvad",
+   "reviewed": true,
+   "tags": [
+    "browser",
+    "privacy",
+    "firefox"
+   ],
+   "launch": "mullvad-browser",
+   "flathub": "net.mullvad.MullvadBrowser",
+   "publisher": "Mullvad VPN AB"
+  },
+  {
+   "id": "waterfox",
+   "name": "Waterfox",
+   "subtitle": "An independent Firefox-based browser",
+   "description": "A privacy-minded browser based on Firefox, with no telemetry. Works with Firefox extensions and has an optional classic look.",
+   "category": "Internet",
+   "subcategory": "Browsers",
+   "source": {
+    "type": "pacman",
+    "packages": [
+     "waterfox-bin"
+    ]
+   },
+   "icon": "waterfox",
+   "reviewed": true,
+   "tags": [
+    "browser",
+    "firefox"
+   ],
+   "launch": "waterfox",
+   "flathub": "net.waterfox.waterfox",
+   "publisher": "BrowserWorks"
+  },
+  {
+   "id": "tor-browser",
+   "name": "Tor Browser",
+   "subtitle": "Private web browser",
+   "description": "Browse through the Tor network, so websites can't see where you are and your network can't see which websites you visit. The launcher downloads Tor Browser from the Tor Project, checks its signature before it first runs, and keeps it up to date.",
+   "category": "Internet",
+   "subcategory": "Browsers",
+   "source": {
+    "type": "pacman",
+    "packages": [
+     "torbrowser-launcher"
+    ]
+   },
+   "icon": "org.torproject.torbrowser-launcher",
+   "reviewed": true,
+   "tags": [
+    "tor",
+    "anonymous",
+    "privacy"
+   ],
+   "launch": "org.torproject.torbrowser-launcher",
+   "flathub": "org.torproject.torbrowser-launcher",
+   "publisher": "Tor Project"
+  },
+  {
+   "id": "discord",
+   "name": "Discord",
+   "subtitle": "Chat",
+   "description": "Voice, video, and text chat for communities.",
+   "category": "Internet",
+   "subcategory": "Chat",
+   "source": {
+    "type": "pacman",
+    "packages": [
+     "discord"
+    ]
+   },
+   "icon": "discord",
+   "reviewed": true,
+   "tags": [],
+   "flathub": "com.discordapp.Discord",
+   "publisher": "Discord Inc."
+  },
+  {
+   "id": "element",
+   "name": "Element",
+   "subtitle": "Matrix chat",
+   "description": "Private, decentralized chat and calls.",
+   "category": "Internet",
+   "subcategory": "Chat",
+   "source": {
+    "type": "pacman",
+    "packages": [
+     "element-desktop"
+    ]
+   },
+   "icon": "element",
+   "reviewed": true,
+   "tags": [],
+   "flathub": "im.riot.Riot",
+   "publisher": "Element Creations Ltd"
+  },
+  {
+   "id": "qbittorrent",
+   "name": "qBittorrent",
+   "subtitle": "Torrent client",
+   "description": "A simple BitTorrent client.",
+   "category": "Internet",
+   "subcategory": "Downloads",
+   "source": {
+    "type": "pacman",
+    "packages": [
+     "qbittorrent"
+    ]
+   },
+   "icon": "qbittorrent",
+   "reviewed": true,
+   "tags": [],
+   "flathub": "org.qbittorrent.qBittorrent",
+   "publisher": "The qBittorrent Project"
+  },
+  {
+   "id": "bolttorrent",
+   "name": "BoltTorrent",
+   "publisher": "Piwqust",
+   "subtitle": "Torrent client",
+   "description": "A BitTorrent client with a dashboard view and a classic list view. It can send all its traffic through a VPN using a WireGuard file, and wait while the VPN is down. New versions reach Agora a few days after they come out.",
+   "category": "Internet",
+   "subcategory": "Downloads",
+   "source": {
+    "type": "pacman",
+    "packages": [
+     "bolttorrent"
+    ]
+   },
+   "icon": "bolttorrent",
+   "icon_url": "https://raw.githubusercontent.com/Piwqust/BoltTorrent/2452bc341b943350de93553400227571c262c1a4/crates/bolttorrent_services/src/webui/assets/icon.svg",
+   "reviewed": true,
+   "note": "A new project by one person, first released in December 2026. Search plugins are made by other people and can do anything on your computer that you can, so add only ones you trust. The app may tell you about a new version before Agora has it.",
+   "tags": [
+    "torrent",
+    "bittorrent",
+    "vpn"
+   ],
+   "repo": "https://github.com/Piwqust/BoltTorrent"
+  },
+  {
+   "id": "deluge",
+   "name": "Deluge",
+   "subtitle": "Torrent client",
+   "description": "A lightweight BitTorrent client with plugins, encryption, and speed limits for each torrent.",
+   "category": "Internet",
+   "subcategory": "Downloads",
+   "source": {
+    "type": "pacman",
+    "packages": [
+     "deluge-gtk"
+    ]
+   },
+   "icon": "deluge",
+   "reviewed": true,
+   "tags": [
+    "torrent",
+    "bittorrent"
+   ],
+   "launch": "deluge",
+   "flathub": "org.deluge_torrent.deluge",
+   "publisher": "Deluge Team"
+  },
+  {
+   "id": "btop",
+   "name": "btop",
+   "subtitle": "Resource monitor",
+   "description": "See your CPU, memory, disks, network, and processes in the terminal.",
+   "category": "Utilities",
+   "subcategory": "System",
+   "source": {
+    "type": "pacman",
+    "packages": [
+     "btop"
+    ]
+   },
+   "icon": "btop",
+   "reviewed": true,
+   "tags": []
+  },
+  {
+   "id": "gparted",
+   "name": "GParted",
+   "subtitle": "Partition editor",
+   "description": "Create, resize, and move disk partitions.",
+   "category": "Utilities",
+   "subcategory": "System",
+   "source": {
+    "type": "pacman",
+    "packages": [
+     "gparted"
+    ]
+   },
+   "icon": "gparted",
+   "reviewed": true,
+   "tags": []
+  },
+  {
+   "id": "disktree",
+   "name": "disktree",
+   "publisher": "Tobi Lütke",
+   "subtitle": "See what's using your disk space",
+   "description": "Shows a disk or folder as a map, where each file and folder is as large as the space it uses. Select what you don't need and review the list before anything happens. Items go to the trash, or are permanently deleted after you confirm. Works only on your computer, unless you connect to another one over SSH.",
+   "category": "Utilities",
+   "subcategory": "System",
+   "source": {
+    "type": "pacman",
+    "packages": [
+     "disktree"
+    ]
+   },
+   "icon": "disktree",
+   "icon_url": "https://raw.githubusercontent.com/tobi/disktree/73bdbb305d86dc7dbea60041c0df7e6963903790/assets/disktree.svg",
+   "reviewed": true,
+   "note": "You may get back less space than it shows. Files that a restore point still holds use space until that restore point is deleted, and compressed files use less than their full size. Only your home folder and other disks have a trash, so files elsewhere on the system disk can only be permanently deleted.",
+   "tags": [
+    "disk",
+    "space",
+    "storage",
+    "cleanup",
+    "treemap"
+   ],
+   "repo": "https://github.com/tobi/disktree"
+  },
+  {
+   "id": "flatpak",
+   "name": "Flatpak apps",
+   "subtitle": "Apps from Flathub",
+   "description": "Adds Flatpak and the Flathub store, for apps that aren't in the Arch repositories.",
+   "category": "Utilities",
+   "subcategory": "System",
+   "source": {
+    "type": "component",
+    "id": "flatpak"
+   },
+   "icon": "flatpak",
+   "reviewed": true,
+   "tags": [],
+   "logo": "flatpak"
+  },
+  {
+   "id": "east-asian-fonts",
+   "name": "Japanese, Chinese, and Korean fonts",
+   "subtitle": "Noto CJK fonts for these languages",
+   "description": "Shows Japanese, Chinese, and Korean text in names, websites, and documents instead of empty boxes. 190 MB to download, 300 MB on disk. You might need to reopen some apps to see the new fonts. You can also install these in Settings > Appearance > Fonts.",
+   "category": "Utilities",
+   "subcategory": "System",
+   "source": {
+    "type": "component",
+    "id": "east-asian-fonts"
+   },
+   "icon": "preferences-desktop-font",
+   "reviewed": true,
+   "tags": ["font", "fonts", "japanese", "chinese", "korean", "cjk", "noto", "kanji", "hangul"]
+  },
+  {
+   "id": "text-recognition",
+   "name": "Text recognition",
+   "subtitle": "Copy text from anywhere on the screen",
+   "description": "Press Win + Shift + T, then select an area or click a window to copy the text in it, even from a video, a picture, or a scan. Tesseract reads the text on your computer, in a sandbox without network access. With English: 16 MB to download, 40 MB on disk. To add another language, install its package from the Arch repositories, such as tesseract-data-deu for German or tesseract-data-jpn for Japanese.",
+   "category": "Utilities",
+   "subcategory": "System",
+   "source": {
+    "type": "pacman",
+    "packages": ["tesseract", "tesseract-data-eng"]
+   },
+   "icon": "accessories-character-map",
+   "reviewed": true,
+   "tags": ["ocr", "text", "extractor", "screenshot", "tesseract", "scan"]
+  },
+  {
+   "id": "accessibility",
+   "name": "Accessibility tools",
+   "subtitle": "Screen reader, speech, and braille",
+   "description": "The Orca screen reader, with speech and support for braille displays.",
+   "category": "Utilities",
+   "subcategory": "Accessibility",
+   "source": {
+    "type": "component",
+    "id": "accessibility"
+   },
+   "icon": "accessibility",
+   "reviewed": true,
+   "tags": []
+  },
+  {
+   "id": "weather",
+   "name": "Weather",
+   "publisher": "Artifex Technologies",
+   "subtitle": "Forecast and rain alerts in the top bar",
+   "description": "See the temperature in the top bar, and click it for details. When rain is coming in the next two hours, the top bar says \"rain in 20 min\" and you get one notification before it starts. In the United States and Canada, you also get official severe weather warnings. The forecast combines three weather models and an ensemble, and trusts the ones that have been most accurate near you. It starts with your time zone's main city. To change that, go to Settings > General > Weather and use your computer's location (based only on your IP address, looked up at beaconDB) or search for a city. Only your location's coordinates are sent to Open-Meteo, aviationweather.gov, and, for warnings, the National Weather Service or Environment Canada. The rain view is based on Omarchy's weather-nowcast plugin.",
+   "category": "Plugins",
+   "subcategory": "Top bar",
+   "source": {
+    "type": "component",
+    "id": "weather"
+   },
+   "icon": "yggdrasil-weather",
+   "reviewed": true,
+   "tags": [
+    "weather",
+    "rain",
+    "forecast",
+    "bar"
+   ]
+  },
+  {
+   "id": "daedalus-cad",
+   "name": "Daedalus CAD",
+   "publisher": "Artifex Technologies",
+   "subtitle": "SketchUp-style 3D modeling and sheet metal",
+   "description": "Design buildings, layouts, and parts in 3D with tools that work like SketchUp's. Draw lines and shapes, then push or pull faces into solids. Check that a model is a valid solid, and repair it if it isn't. Turn bent sheet metal into flat patterns for laser, waterjet, and bending services (DXF with cut and bend layers). Opens and saves STEP, STL, OBJ, DXF, and DAE files, and its own .ddls format. Works in millimeters, centimeters, meters, inches, or feet and inches.",
+   "category": "Create",
+   "subcategory": "3D & CAD",
+   "source": {
+    "type": "component",
+    "id": "daedalus-cad"
+   },
+   "icon": "daedalus",
+   "reviewed": true,
+   "note": "Made by Artifex. This is early software.",
+   "tags": [
+    "artifex",
+    "cad"
+   ],
+   "repo": "https://github.com/Artifex-Technologies/Daedalus_CAD"
+  },
+  {
+   "id": "icarus",
+   "name": "Icarus",
+   "publisher": "Artifex Technologies",
+   "subtitle": "Vehicle diagnostics and tuning",
+   "description": "Plug an OBD adapter into a car or truck to see what its computers report: trouble codes from every module in plain language with where to start, live data, and freeze frames. Run tests that turn on the fan, pumps, or throttle while you hold a button. You can also open ECU maps and see what a tune changed.",
+   "category": "Utilities",
+   "subcategory": "Vehicles",
+   "source": {
+    "type": "component",
+    "id": "icarus"
+   },
+   "icon": "icarus",
+   "reviewed": true,
+   "note": "Made by Artifex. This is early software. It won't delete emissions equipment, bypass an immobilizer, or change an odometer, and it never writes to airbag modules. Before any change, it saves what was there so you can go back.",
+   "tags": [
+    "artifex",
+    "car",
+    "obd",
+    "obd2",
+    "ecu",
+    "tuning",
+    "diagnostics",
+    "check engine"
+   ],
+   "repo": "https://github.com/Artifex-Technologies/Icarus"
+  },
+  {
+   "id": "boreas",
+   "name": "Boreas",
+   "publisher": "Artifex Technologies",
+   "subtitle": "Weather and the northern lights",
+   "description": "Find out whether you can see the northern lights tonight, and if not, why. Boreas checks how dark and clear your night is and how close the lights come, then tells you in one sentence. A map shows the lights and the clouds for the next 24 hours. You also get the weather now, for the next 36 hours, and for the next ten days, from three models. It's called Weather in the menus.",
+   "category": "Utilities",
+   "subcategory": "Weather",
+   "source": {
+    "type": "component",
+    "id": "boreas"
+   },
+   "icon": "boreas",
+   "reviewed": true,
+   "note": "Made by Artifex. You don't need an account or a key. Your location is rounded to about a kilometer and sent to Open-Meteo and aviationweather.gov. NOAA doesn't receive it. Set your location and units in Settings > General > Weather.",
+   "tags": [
+    "artifex",
+    "weather",
+    "forecast",
+    "aurora",
+    "northern lights",
+    "southern lights",
+    "kp index",
+    "clouds"
+   ],
+   "repo": "https://github.com/Artifex-Technologies/Boreas"
+  },
+  {
+   "id": "coolercontrol",
+   "name": "CoolerControl",
+   "subtitle": "Fan curves and AIO coolers",
+   "description": "Set fan curves and pump speeds for AIO coolers and fan controllers, including Corsair Commander and iCUE coolers, based on the temperatures you choose. Works in the background from startup.",
+   "category": "Play",
+   "subcategory": "Gaming gear",
+   "source": {
+    "type": "component",
+    "id": "coolercontrol"
+   },
+   "icon": "org.coolercontrol.CoolerControl",
+   "reviewed": true,
+   "tags": [
+    "corsair",
+    "icue",
+    "commander",
+    "nzxt",
+    "fan",
+    "cooler",
+    "aio",
+    "liquidctl"
+   ]
+  },
+  {
+   "id": "openrgb",
+   "name": "OpenRGB",
+   "subtitle": "RGB lighting for many brands",
+   "description": "Control the lighting of keyboards, mice, fans, and motherboards from Corsair, Razer, ASUS Aura, MSI, Gigabyte, and many more in one app.",
+   "category": "Play",
+   "subcategory": "Gaming gear",
+   "source": {
+    "type": "component",
+    "id": "openrgb"
+   },
+   "icon": "OpenRGB",
+   "reviewed": true,
+   "tags": [
+    "rgb",
+    "lighting",
+    "corsair",
+    "razer",
+    "asus",
+    "aura"
+   ]
+  },
+  {
+   "id": "ckb-next",
+   "name": "Corsair keyboards and mice",
+   "subtitle": "Lighting and macros (ckb-next)",
+   "description": "Set up lighting and macros, and remap keys on Corsair keyboards and mice.",
+   "category": "Play",
+   "subcategory": "Gaming gear",
+   "source": {
+    "type": "component",
+    "id": "ckb-next"
+   },
+   "icon": "ckb-next",
+   "reviewed": true,
+   "tags": [
+    "corsair",
+    "icue",
+    "keyboard",
+    "mouse",
+    "rgb",
+    "macros"
+   ],
+   "logo": "corsair"
+  },
+  {
+   "id": "logitech",
+   "name": "Logitech devices",
+   "subtitle": "Receivers, battery levels, and settings (Solaar)",
+   "description": "Pair Logitech Unifying and Bolt receivers, see battery levels, and set up Logitech mice and keyboards.",
+   "category": "Utilities",
+   "subcategory": "System",
+   "source": {
+    "type": "component",
+    "id": "logitech"
+   },
+   "icon": "solaar",
+   "reviewed": true,
+   "tags": [
+    "logitech",
+    "mouse",
+    "keyboard",
+    "unifying",
+    "bolt"
+   ]
+  },
+  {
+   "id": "fingerprint",
+   "name": "Fingerprint reader",
+   "subtitle": "Use your fingerprint for sudo",
+   "description": "Works with the fingerprint readers in most laptops (Synaptics, Goodix, Elan, FPC, and others), using fprintd. You can add a fingerprint in Settings > Users only if the installer set up Secure Boot and encrypted your disk. Using it for sudo is off until you turn it on there. The lock screen, password prompts, and login screen still need your password.",
+   "category": "Utilities",
+   "subcategory": "System",
+   "source": {
+    "type": "component",
+    "id": "fingerprint"
+   },
+   "icon": "auth-fingerprint-symbolic",
+   "reviewed": true,
+   "tags": [
+    "fingerprint",
+    "fprintd",
+    "laptop",
+    "sudo",
+    "login"
+   ]
+  },
+  {
+   "id": "firmware-updates",
+   "name": "Firmware updates",
+   "subtitle": "Updates for your BIOS, docks, and devices",
+   "description": "Get firmware updates for the BIOS, Thunderbolt, docks, fingerprint readers, SSDs, and more from the Linux Vendor Firmware Service (LVFS), using fwupd. Nothing is shared with other computers on your network.",
+   "category": "Utilities",
+   "subcategory": "System",
+   "source": {
+    "type": "component",
+    "id": "firmware-updates"
+   },
+   "icon": "software-update-available-symbolic",
+   "reviewed": true,
+   "tags": [
+    "firmware",
+    "bios",
+    "fwupd",
+    "lvfs",
+    "laptop",
+    "update"
+   ]
+  },
+  {
+   "id": "thunderbolt",
+   "name": "Thunderbolt docks",
+   "subtitle": "Docks and devices over Thunderbolt and USB4",
+   "description": "Lets you connect Thunderbolt and USB4 docks, external graphics, and storage on computers that ask before connecting a device. You approve a device once, and it connects by itself after that. Uses bolt.",
+   "category": "Utilities",
+   "subcategory": "System",
+   "source": {
+    "type": "component",
+    "id": "thunderbolt"
+   },
+   "icon": "thunderbolt-symbolic",
+   "reviewed": true,
+   "tags": [
+    "thunderbolt",
+    "usb4",
+    "dock",
+    "bolt",
+    "laptop"
+   ]
+  },
+  {
+   "id": "thermald",
+   "name": "Intel laptop cooling",
+   "subtitle": "Keeps Intel laptops cool (thermald)",
+   "description": "Intel's cooling service for laptops. It uses the temperature limits in your laptop's firmware and follows your power mode. ThinkPads that control cooling in their firmware don't need it, and it stops by itself on those.",
+   "category": "Utilities",
+   "subcategory": "System",
+   "source": {
+    "type": "component",
+    "id": "thermald"
+   },
+   "icon": "temperature-symbolic",
+   "reviewed": true,
+   "tags": [
+    "thermald",
+    "intel",
+    "laptop",
+    "temperature",
+    "cooling",
+    "fans"
+   ]
+  },
+  {
+   "id": "on-screen-keyboard",
+   "name": "On-screen keyboard",
+   "subtitle": "A keyboard for tablet mode (wvkbd)",
+   "description": "On a 2-in-1, a small keyboard appears when you fold the screen into a tablet and no keyboard is connected.",
+   "category": "Utilities",
+   "subcategory": "Accessibility",
+   "source": {
+    "type": "component",
+    "id": "on-screen-keyboard"
+   },
+   "icon": "input-keyboard-virtual",
+   "reviewed": true,
+   "tags": [
+    "keyboard",
+    "on-screen",
+    "osk",
+    "tablet",
+    "touch",
+    "2-in-1"
+   ]
+  },
+  {
+   "id": "gaming-mice",
+   "name": "Gaming mice",
+   "subtitle": "Buttons, DPI, and lights (Piper)",
+   "description": "Set up the buttons, DPI, and lights on gaming mice from Logitech, SteelSeries, Roccat, and others. Uses Piper and libratbag.",
+   "category": "Play",
+   "subcategory": "Gaming gear",
+   "source": {
+    "type": "component",
+    "id": "gaming-mice"
+   },
+   "icon": "org.freedesktop.Piper",
+   "reviewed": true,
+   "tags": [
+    "mouse",
+    "dpi",
+    "rgb",
+    "piper",
+    "libratbag"
+   ]
+  },
+  {
+   "id": "hp-printers",
+   "name": "HP printers and scanners",
+   "subtitle": "HP's own drivers (HPLIP)",
+   "description": "HP's own drivers and tools for its printers and scanners. Other printers work with the drivers already included.",
+   "category": "Utilities",
+   "subcategory": "System",
+   "source": {
+    "type": "component",
+    "id": "hp-printers"
+   },
+   "icon": "hplip",
+   "reviewed": true,
+   "tags": [
+    "hp",
+    "printer",
+    "scanner",
+    "hplip"
+   ]
+  },
+  {
+   "id": "razer",
+   "name": "Razer keyboards and mice",
+   "subtitle": "Lighting, DPI, and extra buttons",
+   "description": "Set lighting, DPI, and polling rate in Settings > Peripherals, with no separate app. Comes with OpenRazer, and with Input Remapper to give extra mouse buttons any key, shortcut, or macro.",
+   "category": "Play",
+   "subcategory": "Gaming gear",
+   "source": {
+    "type": "component",
+    "id": "razer"
+   },
+   "icon": "razer",
+   "reviewed": true,
+   "tags": [
+    "razer",
+    "synapse",
+    "mouse",
+    "keyboard",
+    "rgb",
+    "dpi",
+    "buttons",
+    "macros"
+   ],
+   "logo": "razer"
+  },
+  {
+   "id": "waydroid",
+   "name": "Waydroid",
+   "subtitle": "Android apps on Labyrinth",
+   "description": "Run Android apps in their own windows at near-native speed. Waydroid runs a full Android system in a container, not an emulator. Setup downloads the Android image (about 1 GB).",
+   "category": "Utilities",
+   "subcategory": "Android",
+   "source": {
+    "type": "component",
+    "id": "waydroid"
+   },
+   "icon": "waydroid",
+   "reviewed": true,
+   "tags": [
+    "android",
+    "apk",
+    "apps",
+    "mobile",
+    "f-droid"
+   ],
+   "logo": "android"
+  },
+  {
+   "id": "agent-usage",
+   "name": "Agents",
+   "publisher": "Artifex Technologies",
+   "subtitle": "AI agents and Claude's limits in the top bar",
+   "description": "The top bar shows how much of Claude's weekly limit you've used, with a ring for the busiest limit. Click it to see each running AI agent (Claude Code sessions, Sarina, and others) with its state, usage, and last activity. You also see each of Claude's limits (weekly, 5-hour, and per model), when it resets, and how your week compares with an even pace.",
+   "category": "Plugins",
+   "subcategory": "Top bar",
+   "source": {
+    "type": "component",
+    "id": "agent-usage"
+   },
+   "icon": "agent-usage",
+   "reviewed": true,
+   "tags": [
+    "claude",
+    "ai",
+    "bar",
+    "usage"
+   ],
+   "logo": "claude"
+  },
+  {
+   "id": "proton-authenticator",
+   "name": "Authenticator",
+   "subtitle": "Copy your Proton 2FA codes",
+   "description": "Search your Proton Authenticator accounts and press Enter to copy a code. The clipboard is cleared after 20 seconds. Installs Proton's official Authenticator app, where you sign in and sync once, and Yggdrasil's Authenticator window. The window reads the app's data on your computer without changing it, gets the key from your keyring, and never goes online. Based on devSviat's Omarchy plugin.",
+   "category": "Plugins",
+   "subcategory": "Security",
+   "source": {
+    "type": "component",
+    "id": "proton-authenticator"
+   },
+   "icon": "proton-authenticator",
+   "logo": "proton",
+   "reviewed": true,
+   "tags": [
+    "2fa",
+    "totp",
+    "proton",
+    "security"
+   ],
+   "launch": "yggdrasil-authenticator",
+   "flathub": "me.proton.Authenticator",
+   "publisher": "Proton AG"
+  },
+  {
+   "id": "timer",
+   "name": "Timer",
+   "publisher": "Artifex Technologies",
+   "subtitle": "Countdowns in the top bar",
+   "description": "Start a countdown from the top bar. Choose a preset from 1 to 45 minutes or set your own time, then pause it, add a minute, or reset it. When the time is up, you get a notification and a sound. Based on Omarchy's timer plugin.",
+   "category": "Plugins",
+   "subcategory": "Top bar",
+   "source": {
+    "type": "component",
+    "id": "timer"
+   },
+   "icon": "yggdrasil-timer",
+   "reviewed": true,
+   "tags": [
+    "timer",
+    "countdown",
+    "pomodoro",
+    "bar"
+   ]
+  },
+  {
+   "id": "health-mode",
+   "name": "Health Mode",
+   "publisher": "Artifex Technologies",
+   "subtitle": "Breaks for your eyes and body",
+   "description": "Get reminders to rest your eyes (20-20-20), move, drink water, and breathe, plus a meal and a wind-down reminder at times you choose. You won't get any while you're away or your screen is locked, and you can set quiet hours or pause them. The top bar counts down to the next one. Based on Omarchy's health-mode plugin.",
+   "category": "Plugins",
+   "subcategory": "Top bar",
+   "source": {
+    "type": "component",
+    "id": "health-mode"
+   },
+   "icon": "yggdrasil-health",
+   "reviewed": true,
+   "tags": [
+    "health",
+    "breaks",
+    "eyes",
+    "reminders",
+    "bar"
+   ]
+  },
+  {
+   "id": "browser-warm",
+   "name": "Browser warm start",
+   "publisher": "Artifex Technologies",
+   "subtitle": "Open browser windows faster",
+   "description": "Keeps your default browser running in the background without a window, so new windows open right away. Works with Chromium-based browsers (Brave, Vivaldi, Chromium, Chrome, and Edge), but not with Firefox. Uses about 0.5 to 0.8 GB of memory. A browser you run in a sandbox is never kept running. After an update, the browser restarts only when it has no windows open. Based on Omarchy's speedup-browser-startup plugin.",
+   "category": "Plugins",
+   "subcategory": "Performance",
+   "source": {
+    "type": "component",
+    "id": "browser-warm"
+   },
+   "icon": "yggdrasil-browser-warm",
+   "reviewed": true,
+   "tags": [
+    "browser",
+    "speed",
+    "startup"
+   ]
+  },
+  {
+   "id": "controllers",
+   "name": "Controller support",
+   "publisher": "Artifex Technologies",
+   "subtitle": "Battery, lights, and alerts for game controllers",
+   "description": "See your controller's battery level in the top bar while it's connected. Click it to test the rumble, disconnect the controller, or change the light bar color. You get a notification when it connects, runs low, or is fully charged, and your color comes back each time it connects. Works with PlayStation 4 and 5 controllers, Xbox controllers (for Bluetooth, also install Xbox and 8BitDo controllers), and others that Linux supports. Pair controllers in Settings > Bluetooth > Controllers. Based on ideas from Omarchy's Bluechip, bt-battery, and DualSense plugins.",
+   "category": "Plugins",
+   "subcategory": "Top bar",
+   "source": {
+    "type": "component",
+    "id": "controllers"
+   },
+   "icon": "input-gaming",
+   "reviewed": true,
+   "tags": [
+    "controller",
+    "gamepad",
+    "dualshock",
+    "dualsense",
+    "xbox",
+    "battery",
+    "bar"
+   ]
+  },
+  {
+   "id": "xbox-wireless-adapter",
+   "name": "Xbox Wireless Adapter",
+   "subtitle": "Controllers and headsets on Microsoft's USB adapter (xone)",
+   "description": "The xone driver for Microsoft's Xbox Wireless Adapter for Windows. Connects Xbox One and Series controllers, chatpads, and headsets through the USB adapter instead of Bluetooth, with rumble and battery level. To pair, press the button on the adapter, then hold the controller's pair button until its light blinks fast. The adapter's firmware comes from Microsoft and isn't free software. While this is installed, xone also runs Xbox One and Series controllers on a cable. Xbox 360 controllers work as before. USB Wi-Fi adapters with MediaTek's MT7612U chip don't work while it's installed. You can use it together with Xbox and 8BitDo controllers (Bluetooth).",
+   "category": "Play",
+   "subcategory": "Gaming gear",
+   "source": {
+    "type": "component",
+    "id": "xbox-wireless-adapter"
+   },
+   "icon": "input-gaming",
+   "reviewed": true,
+   "tags": [
+    "xbox",
+    "controller",
+    "gamepad",
+    "headset",
+    "wireless",
+    "adapter",
+    "dongle"
+   ]
+  },
+  {
+   "id": "xbox-controllers",
+   "name": "Xbox and 8BitDo controllers",
+   "subtitle": "Xbox-mode controllers over Bluetooth (xpadneo)",
+   "description": "The xpadneo driver for Xbox One and Series controllers over Bluetooth, and for 8BitDo controllers in Xbox mode (hold Start + X while you turn the controller on). Adds rumble (including the trigger motors), battery level, and the correct button layout. Controllers connected by USB, and 8BitDo controllers in Switch mode, work without it. To update 8BitDo firmware, use 8BitDo's own updater at web.8bitdo.com in Vivaldi or another Chromium-based browser.",
+   "category": "Play",
+   "subcategory": "Gaming gear",
+   "source": {
+    "type": "component",
+    "id": "xbox-controllers"
+   },
+   "icon": "input-gaming",
+   "reviewed": true,
+   "tags": [
+    "xbox",
+    "controller",
+    "gamepad",
+    "bluetooth",
+    "driver",
+    "8bitdo"
+   ]
+  }
+ ],
+ "featured": [
+  {
+   "id": "libreoffice",
+   "tagline": "Documents, spreadsheets, and presentations",
+   "kicker": "Work"
+  },
+  {
+   "id": "krita",
+   "tagline": "Draw, paint, and animate",
+   "kicker": "Create"
+  },
+  {
+   "id": "steam",
+   "tagline": "Your games, ready to play",
+   "kicker": "Play"
+  },
+  {
+   "id": "sarina",
+   "tagline": "An AI assistant that runs on your computer",
+   "kicker": "Made for Labyrinth"
+  },
+  {
+   "id": "pdfcraft",
+   "tagline": "Read and edit PDFs",
+   "kicker": "ArtCraft"
+  }
+ ],
+ "tile_colors": {
+  "sarina": "#1f8f95"
+ },
+ "local_builds": [
+  "daedalus-cad-git",
+  "disktree",
+  "bolttorrent",
+  "icarus-git",
+  "boreas-git",
+  "heimdall-git",
+  "yggdrasil-calculator",
+  "saga-git",
+  "yggdrasil-taskmanager",
+  "yggdrasil-idle",
+  "yggdrasil-lights",
+  "yggdrasil-keyring-sync",
+  "yggdrasil-lock",
+  "yggdrasil-agora",
+  "yggdrasil-minos",
+  "yggdrasil-panel",
+  "yggdrasil-polkit",
+  "yggdrasil-portal",
+  "yggdrasil-settings",
+  "yggdrasil-weather",
+  "limbo-git",
+  "sarina-git"
+ ],
+ "aur_updates_ok": [
+  "visual-studio-code-bin",
+  "proton-pass-bin",
+  "proton-mail-bin",
+  "proton-authenticator-bin",
+  "lumo-bin",
+  "proton-meet-bin",
+  "proton-pass-cli-bin",
+  "standardnotes-bin",
+  "lsfg-vk"
+ ]
+}

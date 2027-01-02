@@ -19,7 +19,7 @@ Two cases are different, and stay visible:
   in plain words, with a way to fix it where there is one ("OpenRazer isn't running", with Start).
 - **Offers**: what exists so that a person can find something to install: Agora's listings, the installer's optional parts,
   the device-software offers, and rows whose whole purpose is installing something (Settings > Software update's Firmware
-  updates, Games' lsfg-vk "Get it in Agora", Minos' "Partition... (installs GParted)").
+  updates, Games' lsfg-vk "Get it in Agora", Minos' "Partition with GParted (installs it)").
 
 A feature that uses another program checks for it before drawing its option, and its tests draw both: with the program the
 option is there, without it nothing of it is. A package can lean on the same rule: a top bar add-on whose program is not
@@ -151,7 +151,7 @@ devices_kind = /usr/bin/heimdalld lan kind   # optional, with devices_scan: run 
 devices_look = /usr/bin/heimdalld lan look   # optional, with devices_scan: run as the user (no password) + --wait SECONDS UUID: one listen-only look at a network the monitor keeps no list for; prints JSON
 wifi_check = /usr/bin/heimdalld wifi-health --json   # optional: Wi-Fi & network > Wi-Fi checks; Settings adds --speed for the download test; prints the report as JSON
 scan_exclude = %h/.config/labyrinth/scan-exclude   # optional: what the OS's automatic scans skip, one folder, file or pattern per line (# starts a comment line); Settings > Security lists it with Add and Remove
-switch.a_auto_quarantine = Move certain malware to quarantine automatically | ... | /usr/local/bin/labyrinth-security-setting auto-quarantine
+switch.a_auto_quarantine = Automatically quarantine malware | ... | /usr/local/bin/labyrinth-security-setting auto-quarantine
 events = _SYSTEMD_UNIT=heimdall.service   # optional: journal matches (FIELD=value, space-separated) the Event Viewer adds to its Security log
 ```
 
@@ -436,8 +436,8 @@ account, which the window says). Without this file the report is made all the sa
 kind = recovery
 undo_update = /usr/bin/labyrinth-rollback last-update     # puts the system back to right before its last update
 rollback = /usr/bin/labyrinth-rollback     # optional: takes list, a restore point's number, undo
-boot_menu = the two newest restore points from before an update (the fresh install until there are two)   # optional
-boot_menu_grub = every restore point (those from before the update that added this come up read-only and without a desktop)   # optional
+boot_menu = the two newest restore points from before an update (and the fresh install until there are two)   # optional
+boot_menu_grub = every restore point (older ones might start read-only and without a desktop)   # optional
 start_once = /usr/bin/labyrinth-start-once     # optional: takes list, set with a restore point's number, cancel
 taken = labyrinth.taken     # optional: the word on an older version's kernel line that says when it was taken
 ```

@@ -477,7 +477,7 @@ pub fn note_words(n: &Note, h24: bool) -> (String, String) {
     match n {
         Note::Dnd => ("Do not disturb is on".into(), "Only critical alerts and questions pop up".into()),
         Note::Focus(end) => {
-            ("Do not disturb is on".into(), format!("Focus until {}: only critical alerts and questions", time_of(*end, h24)))
+            ("Do not disturb is on".into(), format!("Focus until {}. Only critical alerts and questions pop up.", time_of(*end, h24)))
         }
         Note::Quiet(to) => {
             ("Quiet hours are on".into(), format!("Until {}, only critical alerts and questions pop up", clock_of(*to, h24)))
@@ -1255,8 +1255,11 @@ mod tests {
         // the lines of its title, beside the time, and of the text, beside the caret and the red dot of a critical one
         let lines = |font, size, text: &str, room: f32| crate::fylgja::wrap(font, size, text, room, 99).0.len();
         let words = |room: f32| lines(&fonts.regular, 11.5, notify::WARNING, room - 22.0);
-        for (id, lines) in [(2, lines(&fonts.bold, 12.5, title, 316.0 - 32.0) + words(316.0)), (3, 1 + words(304.0)), (4, 1 + words(316.0))]
-        {
+        for (id, lines) in [
+            (2, lines(&fonts.bold, 12.5, title, 316.0 - notify::time_room(&fonts)) + words(316.0)),
+            (3, 1 + words(304.0)),
+            (4, 1 + words(316.0)),
+        ] {
             assert!(lines > 3, "{id}: {lines}");
             // pointed at, so that its x is there
             let closed = row(&draw(&mut m, (0.0, 0.0)), id);
@@ -1394,6 +1397,9 @@ mod tests {
         rules.quiet = true;
         assert_eq!(note(&m, &rules, now, 23 * 60), Some(Note::Quiet(7 * 60)), "22:00 to 07:00");
         assert_eq!(note(&m, &rules, now, 12 * 60), None);
+        let end = now + 1500;
+        let focus = format!("Focus until {}. Only critical alerts and questions pop up.", time_of(end, true));
+        assert_eq!(note_words(&Note::Focus(end), true).1, focus);
         assert_eq!(note_words(&Note::Quiet(7 * 60), true).1, "Until 07:00, only critical alerts and questions pop up");
         assert_eq!(note_words(&Note::Quiet(19 * 60 + 5), false).1, "Until 7:05 PM, only critical alerts and questions pop up");
         assert_eq!(clock_of(0, false), "12:00 AM");

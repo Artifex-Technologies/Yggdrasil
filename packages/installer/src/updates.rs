@@ -129,7 +129,7 @@ impl Updates {
         match &self.state {
             State::Fetching { packages, of, bytes, of_bytes } if self.in_system && packages < of => {
                 let (bytes, of_bytes) = (human_size(*bytes), human_size(*of_bytes));
-                format!("{IN}. What you chose: {packages} of {of} packages downloaded ({bytes} of {of_bytes})")
+                format!("{IN}. What you chose: {packages} of {of} packages downloaded ({bytes} of {of_bytes}).")
             }
             _ if self.in_system => IN.into(),
             State::None | State::Installed => String::new(),
@@ -139,7 +139,7 @@ impl Updates {
                 format!("Updates: {packages} of {of} packages downloaded ({} of {})", human_size(*bytes), human_size(*of_bytes))
             }
             State::Ready => "The updates are downloaded and will be installed with the system".into(),
-            State::Off(why) => format!("Without updates ({why}). You can install them after you restart"),
+            State::Off(why) => format!("Without updates ({why}). You can install them after you restart."),
         }
     }
 
@@ -278,7 +278,7 @@ mod tests {
             assert!(u.fetches() && !u.missing(), "{state:?}");
             assert!(u.done_line().is_some_and(|l| l.contains("are installed")), "{state:?}");
             let line = u.line();
-            let more = ". What you chose: 1 of 3 packages downloaded (19.1 MB of 85.8 MB)";
+            let more = ". What you chose: 1 of 3 packages downloaded (19.1 MB of 85.8 MB).";
             assert_eq!(line.strip_prefix("The updates are already installed"), Some(if state == some { more } else { "" }), "{state:?}");
         }
         assert!(u.tell_now("another browser", true, at));

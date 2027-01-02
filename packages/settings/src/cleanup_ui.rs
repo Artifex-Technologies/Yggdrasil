@@ -635,7 +635,8 @@ impl Panel {
             if yours {
                 let mut about = about(kind, items);
                 if kind == Kind::Big {
-                    about += &format!(" Disk images and virtual machine disks are listed after {} days.", cleanup::IMAGE_DAYS);
+                    about +=
+                        &format!(" Disk images and virtual machine disks are included after {} days without changes.", cleanup::IMAGE_DAYS);
                 }
                 // where the folder is the same for all of them, it is opened from here
                 let link = if all_over(kind) { "" } else { "View" };
@@ -650,7 +651,7 @@ impl Panel {
                     (Some(d), Kind::Trash) => format!("Moved to the trash on {}", day(d)),
                     _ if kind == Kind::Duplicates => item.note.clone(),
                     (Some(d), _) if item.note.is_empty() => format!("Last changed {}", day(d)),
-                    (Some(d), _) => format!("{}. Last changed {}", item.note, day(d)),
+                    (Some(d), _) => format!("{}. Last changed {}.", item.note, day(d)),
                     (None, Kind::Trash) => String::new(),
                     (None, _) if item.parts => format!("Only the cache in {}", self.short(&item.folder)),
                     (None, _) => self.short(&item.folder),
@@ -960,19 +961,19 @@ fn about(kind: Kind, items: &[Item]) -> String {
                 None => count,
             }
         }
-        Kind::Builds => format!("Your project's tools can recreate these. Not changed for {} days", cleanup::BUILD_DAYS),
+        Kind::Builds => format!("Not changed for {} days. Your project's tools can recreate them.", cleanup::BUILD_DAYS),
         Kind::Downloads => format!("Not changed for {} days. They go to the trash.", cleanup::OLD_DAYS),
         Kind::Big => {
             format!("Over {} GB, not changed for {} days. They go to the trash.", cleanup::BIG >> 30, cleanup::OLD_DAYS)
         }
         Kind::Duplicates => "Files with the same content. One copy is kept, and the rest go to the trash.".into(),
-        Kind::OldPackages => "Downloaded earlier. The newest version of each is kept".into(),
+        Kind::OldPackages => "Downloaded earlier. The newest version of each is kept.".into(),
         Kind::Logs => format!("The last {} days are kept", system::LOG_DAYS),
         Kind::Crashes => "What was in memory when an app crashed".into(),
-        Kind::CurrentPackages => "Clears every downloaded package. Your apps stay, but you'll need the internet to reinstall one".into(),
+        Kind::CurrentPackages => "Clears every downloaded package. Your apps stay, but you'll need the internet to reinstall one.".into(),
         Kind::RestorePoints => {
             let count = items.first().map(Item::name).unwrap_or_default();
-            format!("{count} created automatically. The newest, the ones from before the last updates, and your own are kept")
+            format!("{count} created automatically. The newest, the ones from before the last updates, and your own are kept.")
         }
     }
 }
@@ -1260,7 +1261,7 @@ mod tests {
             here("6 items, oldest from Dec 3", "6 items, oldest from 3 Dec"),
             "13.4 GB",
             "Build folders",
-            "Your project's tools can recreate these. Not changed for 7 days",
+            "Not changed for 7 days. Your project's tools can recreate them.",
             "17.5 GB",
             "Old downloads",
             "Not changed for 90 days. They go to the trash.",
@@ -1277,7 +1278,7 @@ mod tests {
             "Crash reports",
             "Current packages",
             "Old restore points",
-            "29 created automatically. The newest, the ones from before the last updates, and your own are kept",
+            "29 created automatically. The newest, the ones from before the last updates, and your own are kept.",
             "Unknown size",
             "You'll free up about 14.8 GB",
             "5 categories selected. You'll see the full list before anything is deleted.",

@@ -143,7 +143,7 @@ impl App {
         let frame = egui::Frame::new().fill(pal.sidebar).inner_margin(egui::Margin::symmetric(8, 0));
         let shown = egui::Panel::bottom("drawer").exact_size(HEIGHT).frame(frame).show(ui, |ui| {
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if ui.button("Empty").on_hover_text("Removes everything from the drawer. Your files aren't affected").clicked() {
+                if ui.button("Empty").on_hover_text("Removes everything from the drawer. Your files aren't affected.").clicked() {
                     actions.push(Action::EmptyDrawer);
                 }
                 for (word, mv) in [("Copy here", false), ("Move here", true)] {

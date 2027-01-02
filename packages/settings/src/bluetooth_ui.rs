@@ -426,9 +426,9 @@ impl App {
                 if let Some(mode) = p.mode() {
                     // an 8BitDo: the mode it was switched into decides which driver takes it
                     let note = match mode {
-                        "Xbox mode" => "Recommended. Over Bluetooth it works best with Xbox controller support from Agora",
+                        "Xbox mode" => "Recommended. Over Bluetooth it works best with Xbox controller support from Agora.",
                         "Switch mode" => "Works like a Switch Pro Controller",
-                        _ => "Basic buttons only. Xbox mode works best (Start + X when pairing)",
+                        _ => "Basic buttons only. Xbox mode works best (Start + X when pairing).",
                     };
                     ui::row(ui, pal, false, &format!("Mode: {mode}"), Some(note), |_| {});
                     let fw_note = if p.model == gamepads::Model::XboxCompatible {
@@ -465,7 +465,7 @@ impl App {
                 }
             }
             for (i, d) in off.iter().enumerate() {
-                ui::row(ui, pal, i == 0 && b.pads.is_empty(), &d.name, Some("Not connected. Press its PS, Xbox, or Home button"), |ui| {
+                ui::row(ui, pal, i == 0 && b.pads.is_empty(), &d.name, Some("Not connected. Press its PS, Xbox, or Home button."), |ui| {
                     if ui::quiet(ui, pal, "Forget").clicked() {
                         todo = Some(Do::Bt(d.mac.clone(), "remove"));
                     }

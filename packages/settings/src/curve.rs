@@ -93,8 +93,12 @@ pub fn editor(ui: &mut egui::Ui, pal: &Palette, curve: &mut [[i64; 2]], drag: &m
         if (t - T_LO) % every != 0.0 {
             continue;
         }
-        // the last label ends at the plot's edge instead of running past it
-        let align = if t >= T_HI { egui::Align2::RIGHT_TOP } else { egui::Align2::CENTER_TOP };
+        // the last label ends at the plot's edge instead of running past it, and the first begins there, clear of "0%"
+        let align = match t {
+            _ if t <= T_LO => egui::Align2::LEFT_TOP,
+            _ if t >= T_HI => egui::Align2::RIGHT_TOP,
+            _ => egui::Align2::CENTER_TOP,
+        };
         painter.text(pos2(x(t), plot.bottom() + 4.0), align, format!("{t:.0} °C"), small.clone(), pal.dim);
     }
     // below the lowest speed, and from the hot point on, the curve has no say

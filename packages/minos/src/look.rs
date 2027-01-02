@@ -184,7 +184,7 @@ impl App {
 
 fn draw(ui: &mut egui::Ui, pal: &Palette, ps: &PreviewState) {
     let Some(d) = &ps.data else {
-        ui.centered_and_justified(|ui| ui.label(RichText::new("Loading...").color(pal.dim)));
+        ui.centered_and_justified(|ui| ui.label(RichText::new("Loading…").color(pal.dim)));
         return;
     };
     // what there is to say of it on a line or two at the bottom; the rest is what it looks like
@@ -214,7 +214,7 @@ fn draw(ui: &mut egui::Ui, pal: &Palette, ps: &PreviewState) {
                     if by != 0.0 {
                         ui.scroll_with_delta(vec2(0.0, by));
                     }
-                    let words = if *truncated { format!("{text}\n...") } else { text.clone() };
+                    let words = if *truncated { format!("{text}\n…") } else { text.clone() };
                     ui.add(egui::Label::new(RichText::new(words).monospace().size(13.5).color(pal.text)).wrap());
                 });
             });

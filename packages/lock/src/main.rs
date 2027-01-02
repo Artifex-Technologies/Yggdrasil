@@ -1246,7 +1246,7 @@ fn preview(args: &[String]) -> ! {
     let (time, date) = design::clock_text();
     let user = get("--user").unwrap_or_else(user_name);
     let message = get("--message").unwrap_or_default();
-    let initials = design::initials(&design::full_name(&user), &user);
+    let initials = yggdrasil_conf::people::initials(&design::full_name(&user), &user);
     let characters = d.characters(design::accent(Some(d)));
     let scene = design::Scene {
         fonts: &fonts,
@@ -1379,7 +1379,7 @@ fn main() {
         passwords,
         checking: None,
         a11y: a11y::A11y::new(a11y::Shown::locked(&user_name()), Some(click_tx)),
-        initials: design::initials(&design::full_name(&user_name()), &user_name()),
+        initials: yggdrasil_conf::people::initials(&design::full_name(&user_name()), &user_name()),
         user: user_name(),
         fonts,
         design,

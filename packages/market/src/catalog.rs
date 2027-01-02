@@ -1509,10 +1509,10 @@ mod tests {
         let apps = sample("plain");
         let (none, with) = (have(&[]), have(&["krita"]));
         let (hidden, there) = (listed(&apps, &none), listed(&apps, &with));
-        assert_eq!(subcategories(&apps, &hidden, "Create"), ["Graphics & Design"], "Film has only an add-on in it");
-        assert_eq!(subcategories(&apps, &there, "Create"), ["Film", "Graphics & Design"]);
-        assert_eq!(ids(&apps, &in_subcategory(&apps, &hidden, "Create", "Graphics & Design")), ["krita", "gimp"]);
-        assert_eq!(ids(&apps, &in_subcategory(&apps, &there, "Create", "Graphics & Design")), ["krita", "gimp", "krita-brushes"]);
+        assert_eq!(subcategories(&apps, &hidden, "Create"), ["Graphics & design"], "Film has only an add-on in it");
+        assert_eq!(subcategories(&apps, &there, "Create"), ["Film", "Graphics & design"]);
+        assert_eq!(ids(&apps, &in_subcategory(&apps, &hidden, "Create", "Graphics & design")), ["krita", "gimp"]);
+        assert_eq!(ids(&apps, &in_subcategory(&apps, &there, "Create", "Graphics & design")), ["krita", "gimp", "krita-brushes"]);
         assert!(in_subcategory(&apps, &hidden, "Create", "Film").is_empty());
         assert_eq!(by_publisher(&apps, &hidden, "Sample").len(), 3);
         assert_eq!(by_publisher(&apps, &there, "sample").len(), 5);

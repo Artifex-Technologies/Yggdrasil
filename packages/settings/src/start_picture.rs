@@ -78,7 +78,7 @@ impl StartPicture {
         let line = match (&self.problem, &self.shown) {
             (Some(why), _) => why.as_str(),
             (None, Some(_)) => "Your own picture",
-            (None, None) => "The system's logo. You can use your own picture (PNG, JPEG, WebP, or SVG)",
+            (None, None) => "The system's logo. You can use your own picture (PNG, JPEG, WebP, or SVG).",
         };
         let (mut choose, mut reset) = (false, false);
         ui::row(ui, pal, true, "Start button picture", Some(line), |ui| {

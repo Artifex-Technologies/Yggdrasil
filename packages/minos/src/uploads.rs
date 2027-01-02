@@ -162,7 +162,7 @@ fn short(said: &str) -> String {
     let mut line = said.split_whitespace().collect::<Vec<_>>().join(" ");
     if let Some((end, _)) = line.char_indices().nth(300) {
         line.truncate(end);
-        line += "...";
+        line += "…";
     }
     line
 }
@@ -473,7 +473,7 @@ mod tests {
             assert_eq!(Cause::of(said), want, "{said}");
         }
         let page = format!("<html>\n  <body>{}", "ü".repeat(5000));
-        assert_eq!(Cause::of(&page), Cause::Said(format!("<html> <body>{}...", "ü".repeat(287))));
+        assert_eq!(Cause::of(&page), Cause::Said(format!("<html> <body>{}…", "ü".repeat(287))));
         for (cause, _) in &WORDS {
             let text = cause.text("Work", false);
             assert!(!text.to_lowercase().contains("timeout") && text.ends_with('.'), "{text}");

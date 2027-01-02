@@ -5,8 +5,6 @@
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 
-use eframe::egui::text::{LayoutJob, TextWrapping};
-
 use super::*;
 use net::{NetSampler, INET_DIAG_INFO};
 
@@ -287,11 +285,9 @@ fn sort(v: &mut [Shown], by: (Col, bool)) {
     });
 }
 
-/// Words in their cell: what does not fit ends in "...", and shows whole under the pointer (half an address looks like another one).
+/// Words in their cell: what does not fit ends in "…", and shows whole under the pointer (half an address looks like another one).
 fn fitted(ui: &egui::Ui, resp: &egui::Response, cell: Rect, words: &str, color: egui::Color32) {
-    let mut job = LayoutJob::simple_singleline(words.into(), egui::FontId::proportional(13.0), color);
-    job.wrap = TextWrapping::truncate_at_width((cell.width() - 12.0).max(0.0));
-    let text = ui.painter().layout_job(job);
+    let text = in_cell(ui, cell, words, color);
     if text.elided && ui.rect_contains_pointer(cell) {
         resp.clone().on_hover_text(words);
     }
@@ -311,7 +307,7 @@ impl App {
     pub fn connections(&mut self, ui: &mut egui::Ui, pal: &Palette, data: &Data) {
         self.sel_shown = false;
         let Some(links) = data.links.as_ref() else {
-            let why = if data.links_refused { "Linux doesn't list connections on this system." } else { "Loading..." };
+            let why = if data.links_refused { "Linux doesn't list connections on this system." } else { "Loading…" };
             ui.label(RichText::new(why).color(pal.dim));
             return;
         };

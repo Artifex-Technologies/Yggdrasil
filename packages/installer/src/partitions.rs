@@ -311,10 +311,10 @@ impl Manual {
     fn unready(&self, d: &Disk) -> Option<String> {
         if !self.new_table && d.table.is_empty() {
             return Some(match contents(&d.holds()) {
-                empty if empty == EMPTY => "This disk doesn't have a partition table yet. Create a new one".into(),
+                empty if empty == EMPTY => "This disk doesn't have a partition table yet. Create a new one.".into(),
                 data => format!(
                     "This disk doesn't have a partition table, but it contains {data}. Creating a new partition table \
-                                 erases that"
+                                 erases that."
                 ),
             });
         }
@@ -351,7 +351,7 @@ impl Manual {
     pub fn describe(&self, disk_size: u64, parts: &[Part]) -> Vec<String> {
         let mut out = vec![];
         if self.new_table {
-            out.push("New partition table. Everything on the disk is erased".into());
+            out.push("New partition table. Everything on the disk is erased.".into());
         }
         for n in &self.delete {
             if let Some(p) = parts.iter().find(|p| p.number == *n) {
@@ -550,6 +550,10 @@ impl Layout {
 
     /// What is still missing before it can be installed (None: ready). About another disk than the one shown it names that disk.
     pub fn problem(&self, disks: &[Disk]) -> Option<String> {
+        self.fault(disks).map(ended)
+    }
+
+    fn fault(&self, disks: &[Disk]) -> Option<String> {
         let used = self.used(disks);
         let named = |d: &Disk, why: String| if d.path == self.shown { why } else { format!("{}: {why}", disk_among(d, disks)) };
         let shown = disks.iter().filter(|d| d.path == self.shown).filter_map(|d| Some((d, self.on.iter().find(|(p, _)| *p == d.path)?)));
@@ -580,7 +584,7 @@ impl Layout {
         match (eu.format.is_none(), &efi) {
             (true, Seg::Existing(p)) => {
                 if p.fstype != "vfat" {
-                    return Some("The EFI partition you chose doesn't have a FAT file system. Format it".into());
+                    return Some("The EFI partition you chose doesn't have a FAT file system. Format it.".into());
                 }
                 // unknown here, its free space is checked in the install's step 1, before anything on the disk changes
                 if let Some(free) = p.fs_free {
@@ -760,12 +764,12 @@ fn shrink(disk_size: u64, parts: &[Part], largest: u64, needs: u64, wanted: Opti
 
 /// What shrinking Windows to install beside it does, in the words the Disk page, the question before the disk work and the
 /// Summary use ("The Windows C: drive goes from 925 GB to 600 GB, and Labyrinth OS gets 325 GB. Windows will check its disk the next
-/// time it starts").
+/// time it starts.").
 pub fn shrink_line(os: &str, from: u64, to: u64, size: u64) -> String {
     format!("{}, and {os} gets {}. {CHECKS_ITS_DISK}", shrinks(from, to), human_size(size))
 }
 
-const CHECKS_ITS_DISK: &str = "Windows will check its disk the next time it starts";
+const CHECKS_ITS_DISK: &str = "Windows will check its disk the next time it starts.";
 
 fn shrinks(from: u64, to: u64) -> String {
     format!("The Windows C: drive goes from {} to {}", human_size(from), human_size(to))
@@ -798,6 +802,15 @@ pub fn gb_slider(ui: &mut egui::Ui, name: &str, says: &str, gib: &mut u64, range
     }
 }
 
+/// Two sentences in one line both end with a period; one alone has none.
+pub fn ended(text: String) -> String {
+    if text.contains(". ") && !text.ends_with(['.', '!', '?', '…']) {
+        text + "."
+    } else {
+        text
+    }
+}
+
 /// For Windows' partition `c` among the partitions (YGG-314): "Shrink Windows", then how large it is to be, and the way back. Until
 /// root read it, `unread` says so; what stands against it is said instead. True: a button that goes away was clicked.
 fn shrink_ui(ui: &mut egui::Ui, pal: &Palette, m: &mut Manual, c: &Part, parts: &[Part], unread: Option<&str>) -> bool {
@@ -812,13 +825,14 @@ fn shrink_ui(ui: &mut egui::Ui, pal: &Palette, m: &mut Manual, c: &Part, parts: 
         (None, Some(range)) => range,
         (refused, _) => {
             let why = refused.clone().unwrap_or_else(|| format!("it uses {uses}, and 20 GB or 10% of it stays free"));
-            ui.add(egui::Label::new(RichText::new(format!("Can't shrink the Windows C: drive right now: {why}")).color(pal.dim)).wrap());
+            let says = ended(format!("Can't shrink the Windows C: drive right now: {why}"));
+            ui.add(egui::Label::new(RichText::new(says).color(pal.dim)).wrap());
             return false;
         }
     };
     let Some((_, to)) = m.shrunk(parts) else {
         let shrink = ui.button("Shrink Windows");
-        let says = format!("Makes room after it. Windows keeps its files, which use {uses}");
+        let says = format!("Makes room after it. Windows keeps its files, which use {uses}.");
         crate::readers::describe(&shrink, &says);
         ui.label(RichText::new(says).color(pal.dim));
         // half of what it can give at first
@@ -851,7 +865,7 @@ fn shrink_ui(ui: &mut egui::Ui, pal: &Palette, m: &mut Manual, c: &Part, parts: 
 
 /// What "Install beside Windows" does, in the words the Disk page, the question before the disk work and the Summary use.
 pub fn beside_line(os: &str, size: u64) -> String {
-    format!("{os} will use the {} of free space. Windows and your files stay as they are", human_size(size))
+    format!("{os} will use the {} of free space. Windows and your files stay as they are.", human_size(size))
 }
 
 /// How to make room in Windows first (YGG-274): on the Disk page when the chosen disk holds Windows and has too little free
@@ -1679,7 +1693,7 @@ mod tests {
         assert_eq!(
             shrink_line("Labyrinth OS", 925 * GB, 600 * GB, 325 * GB),
             "The Windows C: drive goes from 925 GB to 600 GB, and Labyrinth OS gets 325 GB. Windows will check its disk the next \
-             time it starts"
+             time it starts."
         );
     }
 
@@ -1723,7 +1737,7 @@ mod tests {
         assert_eq!(problem(&manual, size, &parts, "gpt"), None);
         assert_eq!(
             beside_line("Labyrinth OS", 120 << 30),
-            "Labyrinth OS will use the 120 GB of free space. Windows and your files stay as they are"
+            "Labyrinth OS will use the 120 GB of free space. Windows and your files stay as they are."
         );
         // not enough: what is needed and what there is, the OS's minimum or what / needs, whichever is more
         let Beside::TooSmall { largest, needs, refused: None } = beside(size, &parts, free + MIB, None, Loader::Grub) else { panic!() };
@@ -2231,7 +2245,7 @@ mod tests {
         keeping.here().set_use("/dev/vda6", Some(Use { mount: "/home".into(), format: None }));
         assert_eq!((keeping.problem(&disks), keeping.unencrypted(&disks)), (None, vec!["/home".to_string()]));
         disks[0].parts[1].fstype = "crypto_LUKS".into();
-        let said = "/dev/vda6 is encrypted. Enter its password to keep it as /home";
+        let said = "/dev/vda6 is encrypted. Enter its password to keep it as /home.";
         assert_eq!(keeping.problem(&disks).as_deref(), Some(said));
         // (and the page does not call it unencrypted)
         assert_eq!(keeping.unencrypted(&disks), Vec::<String>::new());
@@ -2250,7 +2264,7 @@ mod tests {
         assert_eq!(keeping.passwords().collect::<Vec<_>>(), ["its password"]);
         assert_eq!(keeping.with_own_password(&disks), ["/home"]);
         keeping.here().set_use("/dev/vda6", Some(Use { mount: "swap".into(), format: None }));
-        assert_eq!(keeping.problem(&disks).as_deref(), Some("/dev/vda6 isn't a swap partition. Format it, or choose another partition"));
+        assert_eq!(keeping.problem(&disks).as_deref(), Some("/dev/vda6 isn't a swap partition. Format it, or choose another partition."));
         keeping.here().set_use("/dev/vda6", Some(Use { mount: "/home".into(), format: Some("ext4".into()) }));
         assert_eq!(keeping.problem(&disks), None);
         assert!(with_password(&keeping).is_empty(), "formatted: the password typed before is not sent");

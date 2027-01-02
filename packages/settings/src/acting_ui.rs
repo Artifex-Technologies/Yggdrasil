@@ -12,7 +12,7 @@ use yggdrasil_wm::nextkeys::{Heard, NextKeys};
 use crate::theme::Palette;
 use crate::{sys, ui};
 
-const NOT_HEARD: &str = "Couldn't tell which key you pressed. Try again. If the desktop was just updated, log out and back in first";
+const NOT_HEARD: &str = "Couldn't tell which key you pressed. Try again. If the desktop was just updated, log out and back in first.";
 
 type Acting = BTreeMap<u32, u32>;
 

@@ -6,7 +6,7 @@
 //! networks: every saved Wi-Fi network, the most recent first. While the list is on screen Settings keeps looking for
 //! networks (wifi_live.rs): no Scan button, the list stays in place as results come in.
 
-use crate::{devices, keys, loading, netconf, netwait_ui, sys, ui, wifi_live, wifihealth, wifitrust, App};
+use crate::{keys, loading, netconf, netwait_ui, sys, ui, wifi_live, wifihealth, wifitrust, App, Msg};
 use eframe::egui::{self, RichText};
 use yggdrasil_netjoin::join::Request;
 use yggdrasil_ui::{smallwin, theme::Palette};
@@ -335,7 +335,9 @@ impl App {
                     for (i, (w, p, faded)) in known.iter().enumerate() {
                         let new_router = stranger(w, p);
                         let sub = if *faded { Some(NOT_HEARD) } else { new_router.then_some(STRANGER) };
-                        match faded_row(ui, *faded, |ui| ui::net_row(ui, pal, i == 0, false, &w.ssid, sub, w.secured, Some(w.signal))) {
+                        match faded_row(ui, *faded, |ui| {
+                            ui::net_row(ui, pal, i == 0, false, &w.ssid, sub, w.secured, (!*faded).then_some(w.signal))
+                        }) {
                             ui::NetClick::Row if new_router => ask = Some(Some(p.uuid.clone())),
                             ui::NetClick::Row => join = Some(p.uuid.clone()),
                             ui::NetClick::Info => open = Some(p.uuid.clone()),
@@ -372,7 +374,9 @@ impl App {
                 }
                 for (i, (w, faded)) in other.iter().enumerate() {
                     let sub = faded.then_some(NOT_HEARD);
-                    match faded_row(ui, *faded, |ui| ui::net_row(ui, pal, i == 0, false, &w.ssid, sub, w.secured, Some(w.signal))) {
+                    match faded_row(ui, *faded, |ui| {
+                        ui::net_row(ui, pal, i == 0, false, &w.ssid, sub, w.secured, (!*faded).then_some(w.signal))
+                    }) {
                         ui::NetClick::Row => connect = Some((w.ssid.clone(), w.secured)),
                         ui::NetClick::Info => air_open = Some(AirKey { ssid: w.ssid.clone(), bssid: None }),
                         ui::NetClick::None => {}
@@ -385,7 +389,7 @@ impl App {
                     let sub = [maker, ap.band().label(), heard].iter().filter(|s| !s.is_empty()).copied().collect::<Vec<_>>().join(" · ");
                     // nothing to join without its name: the row opens its page too
                     let first = other.is_empty() && i == 0;
-                    let (secured, quality) = (ap.security().kind.secured(), Some(ap.quality()));
+                    let (secured, quality) = (ap.security().kind.secured(), (!*faded).then_some(ap.quality()));
                     let click =
                         faded_row(ui, *faded, |ui| ui::net_row(ui, pal, first, false, "Hidden network", Some(&sub), secured, quality));
                     if click != ui::NetClick::None {
@@ -441,13 +445,22 @@ impl App {
             ui::group(ui, pal, None, |ui| {
                 let sub =
                     "Saved networks connect when your computer starts. When off, there's no network before someone signs in or after the \
-                     last person logs out. Changing this needs an administrator's password";
+                     last person logs out. Changing this needs an administrator's password.";
                 ui::row(ui, pal, true, "Connect before sign-in", Some(sub), |ui| {
                     changed = ui::switch(ui, pal, &mut before).changed();
                 });
+                for warning in &self.gate_warned {
+                    ui.add(egui::Label::new(RichText::new(warning).size(12.5).color(pal.amber)).wrap());
+                    ui.add_space(6.0);
+                }
             });
             if changed {
-                self.change(ctx, move || crate::netgate::set(before));
+                self.gate_warned.clear();
+                let (tx, ctx) = (self.tx.clone(), ctx.clone());
+                std::thread::spawn(move || {
+                    let _ = tx.send(Msg::NetGate(crate::netgate::set(&crate::holds_ui::Root::pkexec(), before)));
+                    ctx.request_repaint();
+                });
             }
         }
         if let Some((ssid, ask)) = connect {
@@ -496,7 +509,7 @@ impl App {
                 let when = if n.live.contains_key(&p.uuid) {
                     "connected now".to_string()
                 } else if p.last_connected > 0 {
-                    format!("last connected {}", devices::ago(now, p.last_connected))
+                    format!("last connected {}", yggdrasil_conf::dates::ago(p.last_connected, now))
                 } else {
                     "never connected".to_string()
                 };
@@ -643,7 +656,7 @@ impl App {
             ui::group(ui, pal, Some("Last connection"), |ui| {
                 let mut first = true;
                 fact(ui, pal, &mut first, "Security", netconf::key_mgmt_label(&saved.key_mgmt), Some("As saved"));
-                let last = if saved.last_connected > 0 { devices::ago(now, saved.last_connected) } else { "Never".into() };
+                let last = if saved.last_connected > 0 { yggdrasil_conf::dates::ago(saved.last_connected, now) } else { "Never".into() };
                 fact(ui, pal, &mut first, "Last connected", &last, None);
                 if let Some(l) = lease {
                     fact(ui, pal, &mut first, if l.v4.len() > 1 { "IP addresses" } else { "IP address" }, &l.v4.join("\n"), None);
@@ -660,7 +673,7 @@ impl App {
                         pal,
                         &mut first,
                         "Recorded",
-                        &devices::ago(now, l.time),
+                        &yggdrasil_conf::dates::ago(l.time, now),
                         Some("When Settings last saw this network connected"),
                     );
                 }
@@ -954,7 +967,7 @@ impl App {
                 });
                 first = false;
             }
-            let home = format!("{}. {}", wifitrust::DISC_ABOUT, wifitrust::DISC_HOME);
+            let home = format!("{} {}", wifitrust::DISC_ABOUT, wifitrust::DISC_HOME);
             let about = if t.disc == Ok(wifitrust::Disc::Home) { &home } else { wifitrust::DISC_ABOUT };
             ui::row(ui, pal, first, wifitrust::DISC_TITLE, Some(about), |ui| match t.disc {
                 Ok(d) => {
@@ -1058,7 +1071,7 @@ impl App {
                     if busy {
                         ui.label(RichText::new("Waiting…").color(pal.dim));
                     } else if ui::quiet(ui, pal, "Forget")
-                        .on_hover_text("Make it untrusted again. Your computer will use a separate address and won't send its name")
+                        .on_hover_text("Make it untrusted again. Your computer will use a separate address and won't send its name.")
                         .clicked()
                     {
                         want = Some((false, false));
@@ -1142,7 +1155,7 @@ fn seen_before(ui: &mut egui::Ui, pal: &Palette, n: &sys::Network, saved: &netco
             let text = scan::mac_text(m);
             let mut sub = vec![maker_text(m)];
             if let Some((_, last)) = n.memory.heard(&text) {
-                sub.push(format!("last seen {}", devices::ago(now, last)));
+                sub.push(format!("last seen {}", yggdrasil_conf::dates::ago(last, now)));
             }
             ui::row(ui, pal, i == 0, &text, Some(&sub.join(" · ")), |_| {});
         }
@@ -1167,7 +1180,7 @@ fn air_sections(ui: &mut egui::Ui, pal: &Palette, n: &sys::Network, a: &scan::Ne
     let best = a.best();
     let info = &best.info;
     let sec = best.security();
-    ui::group(ui, pal, Some("What it broadcasts"), |ui| {
+    ui::group(ui, pal, Some("Network details"), |ui| {
         let mut first = true;
         let name = if a.hidden() { "Not broadcast".to_string() } else { a.name() };
         fact(ui, pal, &mut first, "Name", &name, best.beacon_hidden.then_some("Hidden: its beacons leave out the name"));
@@ -1210,7 +1223,7 @@ fn air_sections(ui: &mut egui::Ui, pal: &Palette, n: &sys::Network, a: &scan::Ne
             }
             Some(w) => (
                 if w.state == Some(1) { "On, not set up".to_string() } else { "On".to_string() },
-                "Join by button or PIN. The PIN is a known weak spot on many routers. You can turn it off in the router's settings",
+                "Join by button or PIN. The PIN is a known weak spot on many routers. You can turn it off in the router's settings.",
             ),
         };
         fact(ui, pal, &mut first, "WPS", &wps, Some(wps_sub));
@@ -1248,11 +1261,11 @@ fn air_sections(ui: &mut egui::Ui, pal: &Palette, n: &sys::Network, a: &scan::Ne
         }
         let first_heard = a.aps.iter().filter_map(|ap| n.memory.heard(&scan::mac_text(&ap.bss.bssid)).map(|h| h.0)).min();
         if let Some(t) = first_heard {
-            fact(ui, pal, &mut first, "First seen", &devices::ago(now, t), Some("By your computer (Settings keeps 30 days)"));
+            fact(ui, pal, &mut first, "First seen", &yggdrasil_conf::dates::ago(t, now), Some("By your computer (Settings keeps 30 days)"));
         }
         let last = a.aps.iter().filter_map(|ap| ap.bss.seen_ms_ago).min();
         if let Some(ms) = last {
-            fact(ui, pal, &mut first, "Last seen", &devices::ago(now, now - i64::from(ms / 1000)), None);
+            fact(ui, pal, &mut first, "Last seen", &yggdrasil_conf::dates::ago(now - i64::from(ms / 1000), now), None);
         }
     });
     if a.mixed_security() {
@@ -1399,6 +1412,59 @@ mod tests {
             air: std::sync::Arc::new(scan::group(scan::parse_fixture(&f.scan))),
             ..Default::default()
         }
+    }
+
+    /// The page as it is painted: its texts, each with its place, and the signal bars' places (boxes three points wide).
+    fn painted(app: &mut App) -> (Vec<(String, egui::Pos2)>, Vec<egui::Rect>) {
+        let (ctx, pal) = (egui::Context::default(), yggdrasil_ui::theme::palette(true));
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(900.0, 3000.0));
+        let out = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), ..Default::default() }, |ui| {
+            let ctx = ui.ctx().clone();
+            app.page_network(ui, &pal, &ctx);
+        });
+        let (mut texts, mut bars) = (vec![], vec![]);
+        for s in &out.shapes {
+            match &s.shape {
+                egui::Shape::Text(t) => texts.push((t.galley.text().to_string(), t.visual_bounding_rect().center())),
+                egui::Shape::Rect(r) if (r.rect.width() - 3.0).abs() < 0.1 => bars.push(r.rect),
+                _ => {}
+            }
+        }
+        out.drop_without_applying_deltas();
+        (texts, bars)
+    }
+
+    /// A network that the last scan did not hear says so, and has no bars of a signal there is not.
+    #[test]
+    fn a_network_out_of_range_has_no_signal_bars() {
+        let (mut app, mut n, start) = (App::bare(), made_up(), std::time::Instant::now());
+        app.wifi_shown.update(start, &n);
+        // neither the saved networks, one that is not, nor the one that hides its name is heard in the second scan
+        let gone = ["Birchwood Library", "Maple Street", "CoffeeCat Guest"];
+        n.networks.retain(|w| !gone.contains(&w.ssid.as_str()));
+        n.air = std::sync::Arc::new(n.air.iter().filter(|a| !a.hidden() && !gone.contains(&a.name().as_str())).cloned().collect());
+        app.wifi_shown.update(start + std::time::Duration::from_secs(12), &n);
+        app.data.network = Some(n);
+        let (texts, bars) = painted(&mut app);
+        let has_bars = |name: &str| {
+            let (_, at) = texts.iter().find(|(t, _)| t == name).unwrap_or_else(|| panic!("no {name}: {texts:?}"));
+            bars.iter().any(|b| (b.center().y - at.y).abs() < 20.0)
+        };
+        assert_eq!(["Birchwood Library", "Maple Street", "CoffeeCat Guest", "Hidden network"].map(has_bars), [false; 4]);
+        assert_eq!(["Lantern Hall", "Northgate Office", "Harbor Lights 7"].map(has_bars), [true; 3]);
+        assert_eq!(texts.iter().filter(|(t, _)| t.contains(NOT_HEARD)).count(), 4, "{texts:?}");
+    }
+
+    /// What the gate warned of stands under its switch.
+    #[test]
+    fn a_warning_about_connect_before_sign_in_is_on_the_page() {
+        let (mut app, mut n) = (App::bare(), made_up());
+        n.connect_before_signin = Some(false);
+        app.data.network = Some(n);
+        app.gate_warned = vec!["The first thing to know.".into(), "The second.".into()];
+        let (texts, _) = painted(&mut app);
+        let at = |what: &str| texts.iter().find(|(t, _)| t == what).unwrap_or_else(|| panic!("no {what}: {texts:?}")).1.y;
+        assert!(at("Connect before sign-in") < at("The first thing to know.") && at("The first thing to know.") < at("The second."));
     }
 
     #[test]

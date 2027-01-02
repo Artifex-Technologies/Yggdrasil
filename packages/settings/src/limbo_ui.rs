@@ -638,7 +638,7 @@ impl Panel {
                 pal,
                 false,
                 "Hardware virtualization (KVM)",
-                Some(if status.kvm { "Guests run at full speed" } else { "Not available. Turn on VT-x or AMD-V in the firmware setup" }),
+                Some(if status.kvm { "Guests run at full speed" } else { "Not available. Turn on VT-x or AMD-V in the firmware setup." }),
                 |ui| {
                     ui.label(if status.kvm { "Available" } else { "Off" });
                 },
@@ -659,7 +659,7 @@ impl Panel {
                 "Ask for my password to change Limbo",
                 Some(
                     "When this is off, you can start, stop, and change your own guests without it. Quarantine decisions and anything \
-                     Heimdall restricted always ask for it",
+                     Heimdall restricted always ask for it.",
                 ),
                 |ui| {
                     if ui.add_enabled_ui(!self.busy, |ui| ui::switch(ui, pal, &mut ask)).inner.changed() {
@@ -718,9 +718,8 @@ impl Panel {
         let others: Vec<&Instance> = instances.iter().filter(|i| i.kind != "instance").collect();
         ui::group(ui, pal, Some("Guests"), |ui| {
             if status.libvirt_silent {
-                let sub =
-                    "There's no way to tell which guests are running, and none can be started or stopped. To check it, run systemctl \
-                     status libvirtd";
+                let sub = "There's no way to tell which guests are running, and none can be started or stopped. Run systemctl status \
+                     libvirtd to check it.";
                 ui::row(ui, pal, true, "libvirt isn't responding", Some(sub), |_| {});
             }
             if mine.is_empty() {
@@ -780,7 +779,7 @@ impl Panel {
                             }
                         })
                         .response
-                        .on_hover_text("What it can connect to from its next start. You'll be asked for your password");
+                        .on_hover_text("What it can connect to from its next start. You'll be asked for your password.");
                     if i.running {
                         if ui::quiet_if(ui, pal, "Stop", can).clicked() {
                             job = Some((vec!["instance".into(), "stop".into(), i.name.clone()], false, None));
@@ -795,7 +794,7 @@ impl Panel {
                             ui::menu(ui, &format!("More for {}", i.name), RichText::new("More…"), |ui| {
                                 // this once; what it may reach at its other starts stays as it is set
                                 let hint = "It can't connect to anything this time, not even your computer. You usually don't need a \
-                                            password";
+                                            password.";
                                 if has_network && ui.button("Start without network").on_hover_text(hint).clicked() {
                                     let args = ["instance", "start", &i.name, "--no-network"].map(String::from).to_vec();
                                     job = Some((args, false, None));
@@ -831,7 +830,7 @@ impl Panel {
                             ui.label(RichText::new(format!("{}  ·  {} port {}", e.addr, e.proto, e.port)).size(13.0));
                             let only = i.allow.len() == 1;
                             let r = ui.add_enabled(editable && !only, egui::Button::new("Remove")).on_disabled_hover_text(if only {
-                                "A guest with listed addresses needs at least one. Choose No network instead"
+                                "A guest with listed addresses needs at least one. Choose No network instead."
                             } else {
                                 "Not available right now"
                             });
@@ -865,7 +864,7 @@ impl Panel {
                             self.allow_for = None;
                         }
                     })
-                    .on_hover_text("Applies from its next start. You'll be asked for your password");
+                    .on_hover_text("Applies from its next start. You'll be asked for your password.");
                     ui.add_space(4.0);
                 }
             }
@@ -887,7 +886,7 @@ impl Panel {
                     pal,
                     true,
                     "None added",
-                    Some("Only needed for apps that require a real Windows guest. Wine never needs one"),
+                    Some("Only needed for apps that require a real Windows guest. Wine never needs one."),
                     |_| {},
                 );
             }
@@ -934,7 +933,7 @@ impl Panel {
                 pal,
                 false,
                 "Add a license",
-                Some("Only an administrator can read it. It's shown masked and never logged or given to Sarina or Heimdall"),
+                Some("Only an administrator can read it. It's shown masked and never logged or given to Sarina or Heimdall."),
                 |ui| {
                     if ui::quiet(ui, pal, if self.adding { "Cancel" } else { "Add…" }).clicked() {
                         self.adding = !self.adding;
@@ -1070,7 +1069,7 @@ impl Panel {
                     (ready, full) = (!self.busy, own.len() >= MAX_SNAPSHOTS);
                 }
             }
-            let hint = if full { "You can keep up to 8. Delete one first" } else { "" };
+            let hint = if full { "You can keep up to 8. Delete one first." } else { "" };
             let take = smallwin::main("Take a snapshot now", true).on(ready && !full).hint(hint);
             match smallwin::answers(ui, pal, [smallwin::quiet("Close", false), take]) {
                 Some(true) => run = Some(s(&["instance", "snapshot", &name])),

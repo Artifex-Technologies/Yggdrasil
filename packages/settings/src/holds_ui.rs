@@ -27,7 +27,7 @@ use eframe::egui::{self, RichText};
 use yggdrasil_ui::smallwin;
 use yggdrasil_ui::theme::Palette;
 
-use crate::security::{ago, parse_time, plain_text};
+use crate::security::{parse_time, plain_text};
 use crate::ui;
 
 /// Heimdall's daemon program, which has the `respond` commands.
@@ -48,7 +48,7 @@ pub const TITLE: &str = "Remote access";
 pub const SWITCH_TITLE: &str = "Block remote access tools you haven't approved";
 pub const SWITCH_ABOUT: &str = "When there's a critical alert about a remote access tool you haven't approved, or about malware that lets someone control your computer, Heimdall \
                                 stops its services, pauses any copy started outside them, cuts its connections, and moves its program to \
-                                quarantine. Nothing is deleted";
+                                quarantine. Nothing is deleted.";
 /// Said before holds are turned on.
 pub const CONFIRM: &str = "When there's a critical alert about a remote access tool you haven't approved (such as AnyDesk, TeamViewer, \
                            RustDesk, Sunshine, Tailscale, or ngrok), or about malware that lets someone control your computer, \
@@ -309,7 +309,7 @@ pub fn step_text(s: &Step) -> String {
             let n = s.sockets;
             let what =
                 if n == 1 { "1 connection or listening socket".to_string() } else { format!("{n} connections and listening sockets") };
-            let did = if s.done { "cut. They can't be restored, but it makes new ones when it runs again" } else { "not cut" };
+            let did = if s.done { "cut. They can't be restored, but it makes new ones when it runs again." } else { "not cut" };
             format!("{what} of {path} (process {}): {did}{failed}", s.pid)
         }
         "program" if s.done => {
@@ -322,7 +322,7 @@ pub fn step_text(s: &Step) -> String {
 
 /// The lines under a hold's title: its kind and when, why, and each step.
 pub fn hold_lines(h: &Hold, now: i64) -> String {
-    let when = |t: i64| if t > 0 { ago(t, now) } else { "at an unknown time".into() };
+    let when = |t: i64| if t > 0 { yggdrasil_conf::dates::ago(t, now) } else { "at an unknown time".into() };
     let state = match h.status.as_str() {
         "released" => format!("Blocked {}, released {}", when(h.held), when(h.released)),
         "holding" => format!("Being blocked since {}", when(h.held)),
@@ -597,7 +597,7 @@ impl Panel {
         let mut ask = false;
         ui::group(ui, pal, Some(TITLE), |ui| {
             let about = match &st.switch_error {
-                Some(e) => format!("{SWITCH_ABOUT}. Couldn't read this setting ({}), so it's shown as off", plain_text(e, 160)),
+                Some(e) => format!("{SWITCH_ABOUT} Couldn't read this setting ({}), so it's shown as off.", plain_text(e, 160)),
                 None => SWITCH_ABOUT.to_string(),
             };
             ui::row(ui, pal, true, SWITCH_TITLE, Some(&about), |ui| {
@@ -800,7 +800,7 @@ mod tests {
             [
                 "Service anydesk.service: stopped and disabled (it was enabled and active)",
                 "2 connections and listening sockets of /opt/anydesk/anydesk (process 4242): cut. They can't be restored, but it makes new \
-                 ones when it runs again",
+                 ones when it runs again.",
                 "Program /opt/anydesk/anydesk: moved to quarantine (mode 0755, owner 0:0)",
             ]
         );
@@ -839,13 +839,13 @@ mod tests {
         let now = h[2].held + 2 * 3600;
         let lines = hold_lines(&h[2], now);
         let mut l = lines.lines();
-        assert_eq!(l.next(), Some("Remote desktop · Blocked 2 h ago"));
+        assert_eq!(l.next(), Some("Remote desktop · Blocked 2 hours ago"));
         assert_eq!(l.next(), Some("Why: AnyDesk is installed and running, and it is not approved"));
         assert_eq!(l.clone().count(), 3, "a line per step");
         assert!(l.all(|s| s.starts_with("• ")));
         assert_eq!(hold_title(&h[2]), "AnyDesk");
-        let released = hold_lines(&h[0], h[0].released + 86_400 * 2);
-        assert!(released.starts_with("Tunnel · Blocked 2 days ago, released 2 days ago"), "{released}");
+        let released = hold_lines(&h[0], h[0].released + 3 * 3600);
+        assert!(released.starts_with("Tunnel · Blocked 3 hours ago, released 3 hours ago"), "{released}");
         let holding = Hold { status: "holding".into(), held: now - 60, ..Hold::default() };
         assert_eq!(hold_lines(&holding, now), "Being blocked since 1 min ago");
         assert_eq!(hold_title(&Hold { provider: "frp".into(), ..Hold::default() }), "frp");

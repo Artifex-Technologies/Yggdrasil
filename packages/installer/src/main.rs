@@ -136,7 +136,12 @@ fn offline_note(here: &[bool]) -> Option<String> {
 fn note_of(note: &str, marked: bool) -> String {
     let stop = if note.is_empty() || note.ends_with(['.', '!', '?', ')']) { "" } else { "." };
     if marked {
-        format!("{note}{stop} {NEEDS_INTERNET}").trim_start().to_string()
+        // (two sentences in one line both end with a period; one alone has none)
+        if note.is_empty() {
+            NEEDS_INTERNET.into()
+        } else {
+            format!("{note}{stop} {NEEDS_INTERNET}.")
+        }
     } else {
         note.to_string()
     }
@@ -591,7 +596,7 @@ enum Field {
 const ACCOUNT_FIELDS: [Field; 5] = [Field::Name, Field::Login, Field::Hostname, Field::Password, Field::PasswordAgain];
 const DISK_FIELDS: [Field; 2] = [Field::DiskPassword, Field::DiskPasswordAgain];
 
-/// A login name from a full name: "Ada Lovelace" -> "ada".
+/// A login name from a full name: "Example User" -> "example".
 fn login_from(name: &str) -> String {
     name.split_whitespace().next().unwrap_or("").chars().filter(|c| c.is_ascii_alphanumeric()).collect::<String>().to_lowercase()
 }
@@ -1255,10 +1260,10 @@ impl App {
         self.mode_chosen = !matches!(what, "disk" | "disk-bitlocker" | "disk-none");
         self.crypt_pw = "sample-passphrase".into();
         self.crypt_pw2 = self.crypt_pw.clone();
-        self.name = "Ada Lovelace".into();
-        self.login = "ada".into();
+        self.name = "Example User".into();
+        self.login = "example".into();
         self.login_touched = true;
-        self.hostname = "ada-desktop".into();
+        self.hostname = "example-pc".into();
         self.pw = "sample-password".into();
         self.pw2 = if what == "error-account-passwords-differ" { "another-password".into() } else { self.pw.clone() };
         self.zone = "America/Denver".into();
@@ -1379,7 +1384,7 @@ impl App {
             // Install was clicked before all updates were there, and the person waits for them
             "summary-updates" | "summary-updates-waiting" => (7, &["READY", "UPDATES 46 80 310000000 744000000"]),
             // Install was clicked, and a browser is fetched
-            "installing" => (8, &["INFO downloading and installing vivaldi"]),
+            "installing" => (8, &["INFO downloading and installing Vivaldi"]),
             "done" => (10, &["DONE 0"]),
             "failed" => (
                 5,
@@ -2104,7 +2109,7 @@ impl App {
                 } else if let (Way::Beside, Some(partitions::Beside::TooSmall { .. })) = (self.way, self.beside()) {
                     Some("Not enough free space".into())
                 } else if self.way == Way::Beside && !self.windows_on_disk() {
-                    Some("Windows isn't on this disk. Choose how to install".into())
+                    Some("Windows isn't on this disk. Choose how to install.".into())
                 } else if self.way == Way::Erase && self.chosen_disk().is_some_and(|d| !d.big_enough) {
                     Some("This disk is too small for the system".into())
                 } else if let Some(p) = self.layout().and_then(|l| l.problem(&self.disks)) {
@@ -2236,14 +2241,14 @@ impl App {
     fn account_page(&mut self, ui: &mut egui::Ui, pal: &Palette) {
         heading(ui, pal, "Your account", "You'll use it to sign in and to change system settings (with sudo).");
         let label = ui.label("Your name");
-        let r = field(ui, Field::Name, &mut self.name, "e.g. Ada Lovelace", false).labelled_by(label.id);
+        let r = field(ui, Field::Name, &mut self.name, "e.g. Example User", false).labelled_by(label.id);
         self.keyboard.take(Stop::First, &r);
         if r.changed() && !self.login_touched {
             self.login = login_from(&self.name);
         }
         self.after_field(ui, pal, &r, Field::Name);
         let label = ui.label("Account name");
-        let r = field(ui, Field::Login, &mut self.login, "e.g. ada", false).labelled_by(label.id);
+        let r = field(ui, Field::Login, &mut self.login, "e.g. example", false).labelled_by(label.id);
         if r.changed() {
             self.login_touched = true;
             // account names have small letters only: "Ada" typed is "ada"
@@ -2284,7 +2289,7 @@ impl App {
             ui.add_space(8.0);
         }
         // why a disk cannot be chosen: the OS's own least size (its integration's `min_size_gb`), as the install program says it
-        let too_small = format!("Too small. At least {} is needed", whole_gb(self.min_bytes));
+        let too_small = format!("Too small. At least {} is needed.", whole_gb(self.min_bytes));
         // the disk chosen has the keyboard first, or the first one that can be
         let first = self.disk.clone().or_else(|| self.disks.iter().find(|d| d.big_enough).map(|d| d.path.clone()));
         for d in self.disks.clone() {
@@ -2347,14 +2352,14 @@ impl App {
                 Some(partitions::Beside::Shrink { from, to, size, .. }) => partitions::shrink_line(&self.os, *from, *to, *size),
                 Some(partitions::Beside::TooSmall { needs, largest, refused }) => {
                     let mut what = format!(
-                        "Needs {} of free space in one piece. The largest on this disk is {}",
+                        "Needs {} of free space in one piece. The largest on this disk is {}.",
                         whole_gb(*needs),
                         partitions::less_than(*largest, *needs)
                     );
                     if self.probing(&d.path) {
-                        what.push_str(". Checking if the Windows C: drive can be shrunk to make room");
+                        what.push_str(" Checking if the Windows C: drive can be shrunk to make room.");
                     } else if let Some(why) = refused {
-                        what.push_str(&format!(". {why}"));
+                        what = partitions::ended(format!("{what} {why}"));
                     }
                     what
                 }
@@ -2364,7 +2369,7 @@ impl App {
             if beside.is_some() {
                 ways.push((Way::Beside, "Install alongside Windows", beside_what));
             }
-            ways.push((Way::Erase, "Erase the disk", format!("{} uses the whole disk. Everything on it is erased", self.os)));
+            ways.push((Way::Erase, "Erase the disk", format!("{} uses the whole disk. Everything on it is erased.", self.os)));
             ways.push((Way::Manual, "Choose partitions", "Create, delete, and choose partitions yourself".to_string()));
             ui.horizontal_wrapped(|ui| {
                 for (way, name, what) in ways {
@@ -2397,7 +2402,7 @@ impl App {
             if let (Way::Beside, true, Some(partitions::Beside::Fits { size, .. })) = (self.way, self.mode_chosen, &beside) {
                 ui.add_space(6.0);
                 let line = partitions::beside_line(&self.os, *size);
-                ui.add(egui::Label::new(format!("{line}. {}", beside_windows_start(self.boot_loader, &self.os))).wrap());
+                ui.add(egui::Label::new(format!("{line} {}", beside_windows_start(self.boot_loader, &self.os))).wrap());
             }
             // Windows shrunk to make room (YGG-309): how much room, chosen on a slider, and what that does
             if let (Way::Beside, true, Some(partitions::Beside::Shrink { windows, from, to, size, least, most, .. })) =
@@ -2513,7 +2518,7 @@ impl App {
         }
         ui.label(RichText::new(format!("Choose between {} and {}", whole_gb(least), whole_gb(most))).color(pal.dim));
         ui.add_space(6.0);
-        ui.add(egui::Label::new(format!("{line}. {}", beside_windows_start(self.boot_loader, &self.os))).wrap());
+        ui.add(egui::Label::new(format!("{line} {}", beside_windows_start(self.boot_loader, &self.os))).wrap());
     }
 
     fn plan(&self) -> serde_json::Value {
@@ -2664,7 +2669,7 @@ impl App {
             (Way::Beside, Some(partitions::Beside::Shrink { from, to, size, .. })) => (
                 format!("Shrink Windows and install alongside it on {disk}?"),
                 format!(
-                    "{}. The Windows partition is checked again first. If there's a problem, installation stops and nothing on the \
+                    "{} The Windows partition is checked again first. If there's a problem, installation stops and nothing on the \
                          disk changes. Otherwise, {made}, and {} is copied to {onto} while you answer the \
                          remaining questions. {loader_goes}. If you close the installer after this, Windows stays shrunk and \
                          {unfinished} won't be finished.",
@@ -2675,7 +2680,7 @@ impl App {
             (Way::Beside, Some(partitions::Beside::Fits { size, .. })) => (
                 format!("Install alongside Windows on {disk}?"),
                 format!(
-                    "{}. {made_now}, and {} is copied to {onto} while you answer the remaining questions. {loader_goes}. If you \
+                    "{} {made_now}, and {} is copied to {onto} while you answer the remaining questions. {loader_goes}. If you \
                          close the installer after this, {unfinished} won't be finished, and Windows stays as it is.",
                     partitions::beside_line(&self.os, size),
                     self.os
@@ -2948,7 +2953,7 @@ impl App {
                     chosen = Some(p.clone());
                 }
                 let where_ = match &p.dir {
-                    None => format!("removable drive, {}. It's opened to save the log, then closed again", human_size(p.size)),
+                    None => format!("removable drive, {}. It's opened to save the log, then closed again.", human_size(p.size)),
                     Some(dir) if p.removable => format!("removable drive, {}", dir.display()),
                     Some(dir) => format!("{} (in memory only, until your computer restarts)", dir.display()),
                 };
@@ -2961,7 +2966,7 @@ impl App {
         if s.saving.is_some() {
             ui.horizontal(|ui| {
                 ui.spinner();
-                ui.label("Saving...");
+                ui.label("Saving…");
             });
         }
         match &s.saved {
@@ -3042,7 +3047,7 @@ impl App {
         let done = done.desired_width(ui.available_width().min(460.0)).fill(pal.accent);
         yggdrasil_ui::widgets::progress(ui, done).accessible_name("Installing");
         ui.add_space(6.0);
-        ui.label(if total > 0 { format!("{text} ({n} of {total})") } else { "Starting...".into() });
+        ui.label(if total > 0 { format!("{text} ({n} of {total})") } else { "Starting…".into() });
         if !self.doing.is_empty() {
             ui.label(RichText::new(sentence(&self.doing)).color(pal.dim));
         }
@@ -3614,6 +3619,11 @@ fn pick_list(
     let held = ui.memory(|m| m.focused());
     let held = ui.data(|d| d.get_temp::<(usize, egui::Id)>(line)).filter(|(i, id)| held == Some(*id) && *i < items.len());
     let at = held.map(|(i, _)| i).or_else(|| items.iter().position(|it| it == chosen)).unwrap_or(0);
+    // as high as whole lines are: of the next one there is nothing to see, rather than a few specks
+    let (line_h, gap) =
+        (26.0_f32.max(ui.text_style_height(&egui::TextStyle::Button) + 2.0 * ui.spacing().button_padding.y), ui.spacing().item_spacing.y);
+    let lines = ((height + gap) / (line_h + gap)).floor().max(1.0);
+    let height = lines * (line_h + gap) - gap;
     steady(ui, name, |ui| {
         focus::list(ui, egui::ScrollArea::vertical().id_salt(name).max_height(height), |ui, _| {
             readers::list(ui, name);
@@ -3633,7 +3643,9 @@ fn pick_list(
                     *chosen = it.clone();
                 }
                 if on && opening {
-                    middle = Some(r.rect);
+                    // (an even number of lines has no middle one)
+                    let half = if lines % 2.0 == 0.0 { (line_h + gap) / 2.0 } else { 0.0 };
+                    middle = Some(r.rect.translate(vec2(0.0, half)));
                 }
                 ids.push(r.id);
                 if i == at {
@@ -4110,7 +4122,7 @@ impl App {
                                     let encryption = match (self.encrypt, &open[..]) {
                                         (false, _) => "Off".to_string(),
                                         (true, []) => "On".to_string(),
-                                        (true, _) => format!("On. {}", kept_open(&open)),
+                                        (true, _) => format!("On. {}.", kept_open(&open)),
                                     };
                                     let graphics = self.graphics.lock().map(|g| g.clone()).unwrap_or_default();
                                     let rows = [
@@ -4635,8 +4647,8 @@ mod tests {
             window_says(app).iter().any(|t| t == what)
         };
         assert!(!app.net.online());
-        assert!(says(&mut app, Page::Browsers, "Fast") && says(&mut app, Page::Browsers, "Free. Needs internet"));
-        assert!(says(&mut app, Page::Extras, "On it") && says(&mut app, Page::Extras, "Not on it. Needs internet"));
+        assert!(says(&mut app, Page::Browsers, "Fast") && says(&mut app, Page::Browsers, "Free. Needs internet."));
+        assert!(says(&mut app, Page::Extras, "On it") && says(&mut app, Page::Extras, "Not on it. Needs internet."));
         // what to do about it is said once, above them
         let some = offline_note(&[true, false]).unwrap();
         assert_eq!(
@@ -5785,7 +5797,7 @@ mod tests {
             // chosen anyway (a disk changed under the window): Next waits, and the plan erases nothing
             app.choose_way(Way::Beside);
             if !windows {
-                assert_eq!(app.missing(Page::Disk).as_deref(), Some("Windows isn't on this disk. Choose how to install"), "{path}");
+                assert_eq!(app.missing(Page::Disk).as_deref(), Some("Windows isn't on this disk. Choose how to install."), "{path}");
                 assert_eq!(app.plan()["mode"], "none", "{path}");
             }
         }
@@ -5918,7 +5930,7 @@ mod tests {
         app.demo("disk-beside-shrink");
         app.min_bytes = 30 * GIB;
         let line = format!(
-            "The Windows C: drive goes from 925 GB to 600 GB, and {} gets 325 GB. Windows will check its disk the next time it starts",
+            "The Windows C: drive goes from 925 GB to 600 GB, and {} gets 325 GB. Windows will check its disk the next time it starts.",
             app.os
         );
         assert_eq!(app.missing(Page::Disk), None);
@@ -5945,12 +5957,12 @@ mod tests {
         assert_eq!(slider.description(), Some(line.as_str()));
         let beside = nodes.iter().find(|(_, n)| n.label() == Some("Install alongside Windows")).unwrap();
         assert_eq!(beside.1.description(), Some(line.as_str()));
-        assert!(window_says(&mut app).iter().any(|t| t.starts_with(&format!("{line}. Each time your computer starts, "))));
+        assert!(window_says(&mut app).iter().any(|t| t.starts_with(&format!("{line} Each time your computer starts, "))));
         // the question before the disk work
         app.confirm_erase = true;
         let said = question_says(&mut app);
         assert!(said.iter().any(|t| t == "Shrink Windows and install alongside it on Sample NVMe 1TB (932 GB)?"), "{said:?}");
-        assert!(said.iter().any(|t| t.starts_with(&format!("{line}. The Windows partition is checked again first"))), "{said:?}");
+        assert!(said.iter().any(|t| t.starts_with(&format!("{line} The Windows partition is checked again first"))), "{said:?}");
         assert!(said.iter().any(|t| t == "Shrink Windows and install"), "{said:?}");
         // the Summary, first among the changes to the disk
         let mut app = App::new();
@@ -6021,7 +6033,7 @@ mod tests {
             Some(
                 format!(
                     "Needs 30 GB of free space in one piece. The largest on this disk is 5.0 GB. Can't shrink the Windows C: drive \
-                         right now: {reason}"
+                         right now: {reason}."
                 )
                 .as_str()
             )
@@ -6042,7 +6054,7 @@ mod tests {
         let says = |app: &mut App, words: &str| page_says(app, App::disk_page).iter().any(|(_, t)| t.contains(words));
         let mut app = App::new();
         app.demo("disk-manual-shrink");
-        let line = "The Windows C: drive goes from 925 GB to 600 GB. Windows will check its disk the next time it starts";
+        let line = "The Windows C: drive goes from 925 GB to 600 GB. Windows will check its disk the next time it starts.";
         assert!(says(&mut app, line));
         let d = app.chosen_disk().unwrap().clone();
         let c = d.parts[2].clone();
@@ -6119,7 +6131,7 @@ mod tests {
         merge_probe(&mut app.disks[0], &read(serde_json::json!(false)));
         assert!(!offers_beside(&mut app));
         assert_eq!(app.probe_wanted(), None);
-        assert_eq!(app.missing(Page::Disk).as_deref(), Some("Windows isn't on this disk. Choose how to install"));
+        assert_eq!(app.missing(Page::Disk).as_deref(), Some("Windows isn't on this disk. Choose how to install."));
         assert_eq!(app.plan()["mode"], "none");
         let said = describe_disk(&app.disks[0]);
         assert!(said.contains("Data (NTFS") && !said.contains("Windows"), "{said}");
@@ -6284,7 +6296,7 @@ mod tests {
         assert_eq!(app.missing(Page::Disk), None);
         assert_eq!(
             app.disk_changes()[0].1[0],
-            format!("{} will use the 400 GB of free space. Windows and your files stay as they are", app.os)
+            format!("{} will use the 400 GB of free space. Windows and your files stay as they are.", app.os)
         );
     }
 
@@ -6338,16 +6350,50 @@ mod tests {
         );
     }
 
+    /// A list to pick from ends with a whole line at its top and at its bottom, whatever height there is for it, and the chosen line
+    /// is in the middle as it opens.
+    #[test]
+    fn a_list_shows_whole_lines_only() {
+        let items: Vec<String> = (10..70).map(|n| format!("Line {n}")).collect();
+        let pal = theme::palette(true);
+        for height in [150.0, 163.0, 170.0, 198.0, 211.0] {
+            let (ctx, mut chosen) = (egui::Context::default(), "Line 40".to_string());
+            let mut shapes = vec![];
+            for n in 0..6 {
+                let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(500.0, 400.0));
+                let input = egui::RawInput { screen_rect: Some(screen), time: Some(f64::from(n)), ..Default::default() };
+                let out = ctx.run_ui(input, |ui| {
+                    pick_list(ui, &pal, "Lines", &items, &mut chosen, height, None, false, |l| l.to_string());
+                });
+                shapes = out.shapes.clone();
+                out.drop_without_applying_deltas();
+            }
+            let lines: Vec<(String, egui::Rect, egui::Rect)> = shapes
+                .iter()
+                .filter_map(
+                    |s| if let egui::Shape::Text(t) = &s.shape { Some((t.galley.text().to_string(), t, s.clip_rect)) } else { None },
+                )
+                .map(|(text, t, clip)| (text, egui::Rect::from_center_size(t.visual_bounding_rect().center(), vec2(100.0, 22.0)), clip))
+                .collect();
+            let at = lines.iter().find(|(t, ..)| *t == chosen).unwrap();
+            for (text, r, clip) in &lines {
+                let seen = r.bottom().min(clip.bottom()) - r.top().max(clip.top());
+                assert!(!(1.0..21.0).contains(&seen), "{text} is cut in a list {height} high: {seen} of 22");
+            }
+            assert!((at.1.center().y - at.2.center().y).abs() < 20.0, "the chosen line is in the middle of a list {height} high");
+        }
+    }
+
     /// What installing beside Windows does, said the same way on the Disk page, in the question before the disk work and in the
     /// Summary (YGG-66): where the new system goes, its size, and that Windows and its files are kept.
     #[test]
     fn beside_windows_the_page_the_question_and_the_summary_say_what_happens() {
         let mut app = App::new();
         app.demo("disk-beside");
-        let line = format!("{} will use the 530 GB of free space. Windows and your files stay as they are", app.os);
+        let line = format!("{} will use the 530 GB of free space. Windows and your files stay as they are.", app.os);
         let said = window_says(&mut app);
         assert!(
-            said.iter().any(|t| *t == format!("{line}. Each time your computer starts, you can choose {} or Windows.", app.os)),
+            said.iter().any(|t| *t == format!("{line} Each time your computer starts, you can choose {} or Windows.", app.os)),
             "{said:?}"
         );
         assert!(!said.iter().any(|t| t.contains("Shrink Volume")), "room enough: no hint");
@@ -6398,7 +6444,7 @@ mod tests {
                 let pal = theme::palette(true);
                 let nodes = crate::readers::tests::tree(|ui| app.disk_page(ui, &pal));
                 let beside = nodes.iter().find(|(_, n)| n.label() == Some("Install alongside Windows")).unwrap();
-                assert_eq!(beside.1.description(), Some("Needs 30 GB of free space in one piece. The largest on this disk is 5.0 GB"));
+                assert_eq!(beside.1.description(), Some("Needs 30 GB of free space in one piece. The largest on this disk is 5.0 GB."));
                 // erasing instead: no hint, nothing waits
                 app.choose_way(Way::Erase);
                 assert!(!page_says(&mut app, App::disk_page).iter().any(|(_, t)| *t == hint));
@@ -6643,7 +6689,7 @@ mod tests {
             ("summary-started", vec![step(5), "INFO copied 40%".into()], "Copying the system (5 of 10)", "Install"),
             (
                 "installing",
-                vec![step(7), "READY".into(), step(8), "INFO downloading and installing vivaldi".into()],
+                vec![step(7), "READY".into(), step(8), "INFO downloading and installing Vivaldi".into()],
                 "Setting up your account and apps (8 of 10)",
                 "",
             ),
@@ -6738,8 +6784,8 @@ mod tests {
             .filter(|(_, n)| n.role() == Role::RadioButton)
             .map(|(_, n)| (n.label().map(str::to_string), n.toggled(), n.is_disabled(), n.description().map(str::to_string)))
             .collect();
-        let erase = format!("{} uses the whole disk. Everything on it is erased", app.os);
-        let beside = format!("{} will use the 530 GB of free space. Windows and your files stay as they are", app.os);
+        let erase = format!("{} uses the whole disk. Everything on it is erased.", app.os);
+        let beside = format!("{} will use the 530 GB of free space. Windows and your files stay as they are.", app.os);
         assert_eq!(
             radios,
             [
@@ -6748,7 +6794,7 @@ mod tests {
                     s("Sample SSD 512GB, 477 GB"),
                     Some(Toggled::False),
                     true,
-                    s("/dev/sda · SATA · empty. Too small. At least 30 GB is needed")
+                    s("/dev/sda · SATA · empty. Too small. At least 30 GB is needed.")
                 ),
                 (s("Install alongside Windows"), Some(Toggled::False), false, Some(beside)),
                 (s("Erase the disk"), Some(Toggled::False), false, Some(erase)),
@@ -6949,10 +6995,10 @@ mod tests {
             nodes.iter().flat_map(|(_, n)| [n.label(), n.value(), n.description()]).flatten().map(str::to_string).collect::<Vec<_>>()
         };
         let small = said("disk", 45);
-        assert!(small.iter().any(|t| t.ends_with(". Too small. At least 45 GB is needed")), "{small:?}");
+        assert!(small.iter().any(|t| t.ends_with(". Too small. At least 45 GB is needed.")), "{small:?}");
         let small = said("disk", 30);
         assert!(small.iter().any(|t| t == "Sample SSD 512GB, 29.8 GB"), "{small:?}");
-        assert!(small.iter().any(|t| t.ends_with(". Too small. At least 30 GB is needed")), "{small:?}");
+        assert!(small.iter().any(|t| t.ends_with(". Too small. At least 30 GB is needed.")), "{small:?}");
         assert!(said("disk", 30).contains(&describe_disk(&demo_disks()[0])));
         let summary = said("summary", 30);
         assert!(summary.contains(&"Sample NVMe 1TB, 932 GB, partitions you chose".to_string()), "{summary:?}");
@@ -7270,7 +7316,7 @@ mod tests {
 
     #[test]
     fn a_login_from_the_full_name() {
-        assert_eq!(login_from("Ada Lovelace"), "ada");
+        assert_eq!(login_from("Example User"), "example");
         assert_eq!(login_from("  Zoë-Ann X"), "zoann");
     }
 
@@ -8176,7 +8222,7 @@ mod tests {
         let said = window_says(&mut app);
         assert!(said.contains(&"On".to_string()) && said.contains(&"Changes to the disks".to_string()), "{said:?}");
         keep(&mut app, &[(1, "/home")]);
-        assert!(window_says(&mut app).contains(&format!("On. {note}")));
+        assert!(window_says(&mut app).contains(&format!("On. {note}.")));
         let mut app = App::new();
         app.demo("disk-manual");
         assert!(app.left_open().is_empty());

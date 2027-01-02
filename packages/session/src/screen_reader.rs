@@ -32,7 +32,7 @@ pub fn main() {
             });
         }
         let _ = c.spawn();
-        say("Screen reader on", "Press Super+Alt+S to turn it off")
+        say("Screen reader on", "Press Win + Alt + S to turn it off")
     } else {
         say("No screen reader installed", "To get Orca, go to Settings > Apps > Optional software");
         1

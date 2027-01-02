@@ -169,11 +169,6 @@ pub fn fmt_rate(bps: u64) -> String {
     }
 }
 
-/// The same without the space, for narrow tiles ("1.2MB/s").
-pub fn fmt_rate_short(bps: u64) -> String {
-    fmt_rate(bps).replace(' ', "")
-}
-
 /// "1.2M", "300K", "12": for the narrowest tile.
 pub fn fmt_rate_tiny(bps: u64) -> String {
     if bps >= 1_000_000 {
@@ -206,11 +201,8 @@ pub fn fmt_mb(mb: u64) -> String {
 
 /// "5 min ago" for the speed test's last result.
 pub fn fmt_ago(secs: u64) -> String {
-    match secs {
-        0..=59 => "just now".to_string(),
-        60..=3599 => format!("{} min ago", secs / 60),
-        _ => format!("{} h ago", secs / 3600),
-    }
+    let now = crate::notify::now_secs();
+    crate::notify::ago(now.saturating_sub(secs), now)
 }
 
 /// Mbps from bytes moved over `secs` seconds.
@@ -508,10 +500,9 @@ fn transfer(curl: &str, download: bool) -> Option<std::thread::JoinHandle<Option
 
 // ---------------------------------------------------------------- drawing
 
-/// A tile's chip: a small rounded label.
-/// A chip's width, counted from its letters so that the card's height can be known before drawing.
+/// A chip's width, counted from its letters (a space is half as wide) so that the card's height can be known before drawing.
 fn chip_w(text: &str) -> f32 {
-    text.chars().count() as f32 * 4.3 + 7.0
+    text.chars().map(|c| if c == ' ' { 2.15 } else { 4.3 }).sum::<f32>() + 7.0
 }
 
 /// The chips on each gauge tile: the processor, the graphics card, the memory.
@@ -520,7 +511,7 @@ fn chip_texts(st: &StatsSnap) -> [Vec<String>; 3] {
         Some(g) => {
             let clock =
                 if g.clock_mhz >= 1000 { format!("{:.1} GHz", g.clock_mhz as f32 / 1000.0) } else { format!("{} MHz", g.clock_mhz) };
-            vec![clock, format!("{:.1}/{:.0}GB", g.vram_used_mb as f32 / 1024.0, g.vram_total_mb as f32 / 1024.0)]
+            vec![clock, format!("{:.1}/{:.0} GB", g.vram_used_mb as f32 / 1024.0, g.vram_total_mb as f32 / 1024.0)]
         }
         None => vec![],
     };
@@ -776,7 +767,7 @@ pub fn paint(
         paint::fill_rounded(pix, nx * s, ny * s, tw * s, 44.0 * s, 12.0 * s, tile());
         paint::draw_text(pix, &fonts.bold, 9.0 * s, (nx + 10.0) * s, (ny + 12.0) * s, dim(), "NETWORK");
         let avail = tw - 20.0;
-        let (mut down, mut up) = (fmt_rate_short(st.down_bps), fmt_rate_short(st.up_bps));
+        let (mut down, mut up) = (fmt_rate(st.down_bps), fmt_rate(st.up_bps));
         let mut size = 10.5;
         let width = |size: f32, a: &str, b: &str| {
             paint::text_width(&fonts.bold, size * s, a) / s
@@ -784,6 +775,10 @@ pub fn paint(
                 + 2.0 * ((size - 3.0).max(5.0) + 2.0)
                 + 8.0
         };
+        if width(size, &down, &up) > avail {
+            // a wide pair goes without the space ("1.2MB/s")
+            (down, up) = (down.replace(' ', ""), up.replace(' ', ""));
+        }
         while width(size, &down, &up) > avail && size > 8.0 {
             size -= 0.5;
         }
@@ -1046,6 +1041,15 @@ mod tests {
         }
     }
 
+    /// A card's memory in use has its unit apart, and stands beside the clock on a card with two digits of both too.
+    #[test]
+    fn a_graphics_cards_chips_stay_in_one_row() {
+        let gpu = |used, total| Gpu { clock_mhz: 1635, vram_used_mb: used, vram_total_mb: total, ..Gpu::default() };
+        let chips = |used, total| chip_texts(&StatsSnap { gpu: Some(gpu(used, total)), ..StatsSnap::default() })[1].clone();
+        assert_eq!(chips(3277, 11264), ["1.6 GHz", "3.2/11 GB"]);
+        assert_eq!(chip_rows(&chips(12_500, 24_576)).len(), 1);
+    }
+
     #[test]
     fn names_and_numbers() {
         assert_eq!(clean_cpu_name("Intel(R) Core(TM) i9-9900K CPU @ 3.60GHz"), "Intel Core i9-9900K");
@@ -1061,6 +1065,7 @@ mod tests {
         assert_eq!(fmt_mb(512), "512 MB");
         assert_eq!(fmt_ago(30), "just now");
         assert_eq!(fmt_ago(300), "5 min ago");
+        assert_eq!(fmt_ago(3600), "1 hour ago");
         assert!((mbps(10_000_000, 1.0) - 80.0).abs() < 0.01);
         assert_eq!(mbps(5, 0.0), 0.0);
     }

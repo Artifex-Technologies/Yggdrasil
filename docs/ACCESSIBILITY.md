@@ -160,7 +160,7 @@ INSTALLER.md.
 **Settings > Accessibility** (`packages/settings/src/accessibility.rs`, near the top of the
 sidebar): text and control size and reduce motion (reduce motion also has the compositor read its settings again, so its
 window animations follow), the pointer's size (`ygg-theme cursor-size 24|32|48|64|96`: the compositor at once, programs as
-they start, `cursor_size` in appearance.conf), and the compositor's zoom around the pointer with the Super+Alt+= / - / 0 keys
+they start, `cursor_size` in appearance.conf), and the compositor's zoom around the pointer with the Win + Alt + = / - / 0 keys
 beside it (through yggdrasil-wm; packages/compositor/README.md, "The magnifier"). A High contrast
 switch there gives the egui apps a black-and-white palette (`yggdrasil_ui::theme::palette_with`): text and dim text at least
 7:1 on every background, lines 3:1, status colours 4.5:1, the chosen accent moved toward white or black until it reads at 7:1,
@@ -181,14 +181,14 @@ and mono audio are switches there too (item 7 below).
 | Piece | Toolkit | Screen reader (AT-SPI) | Keyboard only | Notes |
 | --- | --- | --- | --- | --- |
 | Settings, Minos, admin password box (polkit), keyring-sync | egui/eframe 0.38 | **Yes** (YGG-229, YGG-234, above): the window by its title, egui's own widgets and what Settings and Minos draw by hand (rows that open a page, the on/off switches, Minos's files) by name and state | Tab and arrows work in egui widgets; Tab reaches the hand-drawn rows, switches and files too; in Settings, as in the installer, an open drop-down closes when Tab goes on from it | Settings and Minos checked over AT-SPI (`tests/a11y/settings_a11y.sh`); not with Orca |
-| Top bar, dock, start menu, notification toasts, notification pane, tray | custom tiny-skia on layer-shell (`yggdrasil-panel`) | **Yes** (item 1): bar, the list behind its arrow, dock, start menu, pop-ups, kept notifications, the calendar, add-ons' cards and Fylgja | Start menu, both styles: Super, typing, Tab and Shift+Tab, arrows, Enter, Escape ([keys](keys/panel.md)); a finger scrolls its lists. A question's buttons (Allow / Deny) and the carets of long texts in the notification list: Super+N, Down, arrows, Enter. The list behind the bar's arrow, once it is open: arrows, Tab, Home, End, Enter, Escape. Dock, bar, tray and toast buttons: no keyboard path | text size (up to 1.75 times), high contrast and reduce motion (above); the dock's icons keep their own size |
+| Top bar, dock, start menu, notification toasts, notification pane, tray | custom tiny-skia on layer-shell (`yggdrasil-panel`) | **Yes** (item 1): bar, the list behind its arrow, dock, start menu, pop-ups, kept notifications, the calendar, add-ons' cards and Fylgja | Start menu, both styles: Win, typing, Tab and Shift+Tab, arrows, Enter, Escape ([keys](keys/panel.md)); a finger scrolls its lists. A question's buttons (Allow / Deny) and the carets of long texts in the notification list: Win+N, Down, arrows, Enter. The list behind the bar's arrow, once it is open: arrows, Tab, Home, End, Enter, Escape. Dock, bar, tray and toast buttons: no keyboard path | text size (up to 1.75 times), high contrast and reduce motion (above); the dock's icons keep their own size |
 | Lock screen | custom (`yggdrasil-lock`) | **Yes**: its window, the password field and what it says (AccessKit over AT-SPI); its on-screen keyboard's button and keys | Password typing and Enter only | the account's own text size and high contrast; an on-screen keyboard of its own (item 8) |
 | Login screen | custom (`yggdrasil-greeter`, the lock's code) | **Yes**: the window "Sign in", the password field, the power buttons with their labels, the session and the account as combo boxes with their names (YGG-92), the box that says what stands in the way of a restart as an alert with all of its words (YGG-558), and what it says (the lock's a11y.rs) | Typing, Enter, Up/Down for the account, F2 for the session, Tab to the power buttons and Enter on them; by touch, drop-downs for the session and the account (item 8) | text size and high contrast when an account shares them (item 4); the lock screen's on-screen keyboard (item 8) |
 | Agora | egui (eframe 0.38) | every control by name on every page (YGG-239; its tests check the AccessKit tree; not checked over AT-SPI): an app's row by its name and what it is for, its button as "Get NAME", a list of pages that says which one shows and how many updates wait | Tab reaches every control, with a ring around what has the keyboard, and the page moves to it | |
 | Calculator | egui | as above | as above | |
 | Notes | egui (eframe 0.38) | every control by name, and a tab's name says when its text is not saved (its tests check the AccessKit tree; not checked over AT-SPI) | Tab and Shift+Tab reach every control (tested); in the text Tab types a tab and Esc leaves the text | |
 | Boot menu / installer | GRUB / `yggdrasil-installer` (egui, eframe 0.38) | installer: **Yes** (YGG-269, above): every page by name and state, the step it is on and why Next waits, checked over AT-SPI (`tests/a11y/installer_a11y.sh`); GRUB: none | installer: **Yes** (above): everything with Tab, the arrows, Enter and Space, with a ring around what has the keyboard | Labyrinth's live medium has a boot entry with speech (the console read aloud by espeakup; item 6); Calamares is no longer used (removed from Labyrinth's ISO on 2026-11-07) |
-| Compositor features (zoom, sticky, slow, bounce and mouse keys) | Yggdrasil's compositor | | Super+Alt+= / - / 0 for the zoom | The compositor zooms around the pointer (also Zoom in Settings > Accessibility). High contrast is a palette of the egui apps, the panel and the lock and login screens, not the compositor's. Sticky, slow, bounce and mouse keys: item 7 |
+| Compositor features (zoom, sticky, slow, bounce and mouse keys) | Yggdrasil's compositor | | Win + Alt + = / - / 0 for the zoom | The compositor zooms around the pointer (also Zoom in Settings > Accessibility). High contrast is a palette of the egui apps, the panel and the lock and login screens, not the compositor's. Sticky, slow, bounce and mouse keys: item 7 |
 
 ## Which property a screen reader sets
 
@@ -245,7 +245,7 @@ fails otherwise.
 3. **No keyboard path to the dock, bar, tray and toast buttons:** they are mouse-only, and so is the arrow of a full bar, though the
    list it opens has the keyboard. The Allow / Deny prompts of "Ask before
    connecting" are answered with the keyboard in the notification list, where a text longer than its pop-up is read to its end too
-   (Super+N; [NOTIFICATIONS.md](NOTIFICATIONS.md)).
+   (Win + N; [NOTIFICATIONS.md](NOTIFICATIONS.md)).
 4. **Text size, reduce motion and high contrast** (Settings > Accessibility) apply to the egui apps (Settings, Minos, the
    password box, Calculator, the keyring tool), and to the panel and the lock screen (above). With reduce motion, text that
    scrolls when it does not fit (the video player's title, `yggdrasil_ui::marquee`) stays still and ends in "…", the whole
@@ -259,7 +259,7 @@ fails otherwise.
    window buttons GTK programs draw follow it ([THEME.md](THEME.md#window-buttons)). The pointer's size is in
    Settings > Accessibility.
 6. **Orca, Speech Dispatcher and eSpeak NG come as the optional component `accessibility`** (and in the "everything" preset), not
-   by default. Super+Alt+S starts or stops Orca (`yggdrasil-screen-reader`) and says how to install it when it is missing.
+   by default. Win + Alt + S starts or stops Orca (`yggdrasil-screen-reader`) and says how to install it when it is missing.
    Labyrinth's installer offers the component under "Accessibility", ticked by itself when the live medium was started with its
    boot entry with speech (`accessibility=on` on the kernel command line: the installer's `chosen_if_cmdline`, INSTALLER.md);
    it can be unticked. That boot entry reads the text console aloud (archiso's units with espeakup, on the live medium only);
@@ -267,8 +267,8 @@ fails otherwise.
 7. **Sticky, slow and bounce keys, mouse keys and mono audio: built 2026-12-29** (Settings > Accessibility, all off by default).
    The compositor does the keys (`packages/compositor/src/accesskeys.rs`, read from input.conf), so they work for its shortcuts, in
    every program and on the lock screen:
-   - *Sticky keys:* Shift, Ctrl, Alt, AltGr or Super pressed and let go by itself counts for the next key or click. Pressed
-     twice it stays until it is pressed again; Super pressed twice opens the start menu instead. Held with another key a modifier is an
+   - *Sticky keys:* Shift, Ctrl, Alt, AltGr or Win pressed and let go by itself counts for the next key or click. Pressed
+     twice it stays until it is pressed again; Win pressed twice opens the start menu instead. Held with another key a modifier is an
      ordinary one. Which are held is said in the bottom left corner of every screen for as long as they are ("Shift", "Ctrl stays on"),
      over the lock screen too.
    - *Slow keys:* a key counts after it was held for the time set (300 ms, 100 to 1000). *Bounce keys:* the same key is not heard
@@ -280,7 +280,7 @@ fails otherwise.
    The login screen has sticky, slow and bounce keys once an account turned on "Use these at the login screen too"
    ([LOGIN_SCREEN.md](LOGIN_SCREEN.md)); the line under the field says which modifier is held.
 
-   Missing: mouse keys need a number pad, and the login screen has none; the on-screen keyboard's keys go past them. The magnifier zooms around the pointer (Super+Alt+= / - / 0, and Zoom in Settings >
+   Missing: mouse keys need a number pad, and the login screen has none; the on-screen keyboard's keys go past them. The magnifier zooms around the pointer (Win + Alt + = / - / 0, and Zoom in Settings >
    Accessibility); the window switcher's cards, a full screen game drawn opaque and the pointer itself are not magnified.
 8. **On-screen keyboard:** wvkbd (Agora's "On-screen keyboard") shows in tablet mode on a 2-in-1 while no keyboard is plugged in
    ([LAPTOP.md](LAPTOP.md), "Tablet mode and rotation"). The lock and login screens draw their own field, which wvkbd cannot type into, so
@@ -292,7 +292,7 @@ fails otherwise.
    session (F2's list) and, with several accounts, the account (Up and Down's), opened and picked with taps, drawn with the
    power buttons' size, text size and high contrast; screen readers get them as combo boxes ("Session", "Account") whose
    options a reader's click picks (LOGIN_SCREEN.md, "Session and account by touch").
-   **On demand**: Super+Ctrl+O (as Win+Ctrl+O on Windows; the compositor's action `osk`) and the top bar's
+   **On demand**: Win + Ctrl + O (as on Windows; the compositor's action `osk`) and the top bar's
    keyboard button (the bar add-on "On-screen keyboard", shown while wvkbd is installed) show wvkbd, and hide it again. Both
    run `yggdrasil-osk` (packages/laptop): on a 2-in-1 it tells the tablet watcher, which starts and ends wvkbd as it does in
    tablet mode (an on-demand choice holds until the laptop is folded or opened again); on a computer without tablet mode
@@ -302,13 +302,13 @@ fails otherwise.
    in packages/laptop the watcher's toggle over tablet mode
    (`the_keyboard_on_demand_toggles_over_what_tablet_mode_says_until_it_changes`) and the holder
    (`without_a_watcher_the_keyboard_is_held_until_it_is_pressed_again`), with `sleep` standing in for wvkbd, and the lock's
-   question `keyboard?` on the watcher's socket; Super+Ctrl+O starting `yggdrasil-osk` on the headless compositor
+   question `keyboard?` on the watcher's socket; Win + Ctrl + O starting `yggdrasil-osk` on the headless compositor
    (tests/keys.rs). Not tried on a real 2-in-1; the password box's button is not covered by a test.
 
 ## Already fine
 
 - Status is not shown by colour alone: Minos's Proton Drive marks differ in shape (cloud, check, arrows, cross), the sync badges likewise.
-- The start menu opens with the Super key, and the keyboard reaches everything in it, in both of its styles.
+- The start menu opens with the Win key, and the keyboard reaches everything in it, in both of its styles.
 - Critical notifications and questions that wait for an answer show through Do not disturb and over a full-screen window
   ([NOTIFICATIONS.md](NOTIFICATIONS.md), "Full screen, and what always shows"). A question does not run out while I look for it: it
   stays on screen, or in the list with its buttons, for as long as its program waits.
@@ -317,5 +317,5 @@ fails otherwise.
 
 1. `sudo pacman -S orca speech-dispatcher espeak-ng` (or install the `accessibility` component in Settings > Apps > Optional software).
 2. Start Orca (`orca`), open Settings and Minos with the keyboard only; check that rows, switches and buttons are announced by name.
-3. Open the start menu with Super; the bar, the dock and notifications are read (limitation 1 says what is not).
-4. Lock the screen (Super+L): "Screen locked. Enter your password" is read; unlock it with the keyboard (limitation 2).
+3. Open the start menu with Win; the bar, the dock and notifications are read (limitation 1 says what is not).
+4. Lock the screen (Win + L): "Screen locked. Enter your password" is read; unlock it with the keyboard (limitation 2).

@@ -515,7 +515,7 @@ mod layout_tests {
         for row in ["Position", "Alignment", "Lock the taskbar", "Auto-hide", "Background", "Start menu", "Clipboard history"] {
             assert!(has(&win, row), "{row}: {win:?}");
         }
-        assert!(!has(&win, "Distance from edge") && !has(&win, "Size"), "the dock's own rows are not the taskbar's");
+        assert!(!has(&win, "Distance from edge") && !has(&win, "Icon size"), "the dock's own rows are not the taskbar's");
         assert!(has(&mac, "Icons grow under the pointer") && has(&mac, "Enlarged size") && !has(&win, "Icons grow under the pointer"));
         for layout in [DesktopLayout::MacOs, DesktopLayout::Windows] {
             let first = page(layout, AppSub::Main);
@@ -994,6 +994,8 @@ enum Msg {
     WifiHealth(Result<wifihealth::Report, String>),
     /// A look at a network that is not home finished (the connection, what it heard or why not; devices.rs).
     LanLook(String, Result<devices::List, String>),
+    /// "Connect before sign-in" was changed, and what the gate warned of; or why it wasn't
+    NetGate(Result<Vec<String>, String>),
     /// A saved Wi-Fi network's Heimdall level and discoverable switch were read (after a change: why it did not take).
     WifiTrust(wifitrust::Trust, Option<String>),
     /// A saved wired network's Heimdall state was read (after a change: why it did not take).
@@ -1099,6 +1101,8 @@ struct App {
     net_open: Option<String>,
     net_draft: Option<netconf::Profile>,
     net_forget: bool,
+    /// What Heimdall's gate warned of when "Connect before sign-in" was turned off (netgate.rs).
+    gate_warned: Vec<String>,
     /// The open saved Wi-Fi network's Heimdall level and discoverable switch (wifitrust.rs), and the profile being read or
     /// changed (the switch waits meanwhile: a change waits for the password).
     wifi_trust: Option<wifitrust::Trust>,
@@ -1356,6 +1360,7 @@ impl App {
             once_ask: None,
             net_open: None,
             net_draft: None,
+            gate_warned: vec![],
             wifi_trust: None,
             wifi_trust_busy: None,
             wired_trust: None,
@@ -1756,6 +1761,11 @@ impl App {
                     self.dir_sizes.insert(p, n);
                     continue;
                 }
+                Msg::NetGate(r) => {
+                    let r = r.map(|warned| self.gate_warned = warned);
+                    let _ = self.tx.send(Msg::Done(Page::Network, r));
+                    continue;
+                }
                 Msg::WifiTrust(t, err) => {
                     self.wifi_trust_busy = None;
                     if let Some(e) = err {
@@ -1985,7 +1995,7 @@ fn bar_vpn(dirs: &[std::path::PathBuf], hidden: &[String]) -> Option<(String, St
     installed.then(|| (VPN_ITEM.into(), "Proton VPN".into(), !hidden.iter().any(|h| h == VPN_ITEM)))
 }
 
-const BAR_VPN: &str = "Shows whether you're connected, and to which country. Turning this off doesn't affect the VPN itself";
+const BAR_VPN: &str = "Shows whether you're connected, and to which country. Turning this off doesn't affect the VPN itself.";
 
 /// The side of the window buttons; true when it changed.
 fn buttons_row(ui: &mut egui::Ui, pal: &Palette, conf: &mut yggdrasil_conf::PanelConf) -> bool {
@@ -2009,7 +2019,7 @@ fn taskbar_rows(ui: &mut egui::Ui, pal: &Palette, conf: &mut yggdrasil_conf::Pan
     let edges = TaskbarEdge::ALL;
     let names = ["Bottom", "Left", "Right", "Top"];
     let at = edges.iter().position(|e| *e == conf.taskbar_edge).unwrap_or(0);
-    ui::row(ui, pal, true, "Position", Some("Which edge of the screen. You can also drag it there when it's unlocked"), |ui| {
+    ui::row(ui, pal, true, "Position", Some("Which edge of the screen. You can also drag it there when it's unlocked."), |ui| {
         if let Some(i) = ui::segmented(ui, pal, &names, at) {
             conf.taskbar_edge = edges[i];
             changed = true;
@@ -2033,20 +2043,20 @@ fn taskbar_rows(ui: &mut egui::Ui, pal: &Palette, conf: &mut yggdrasil_conf::Pan
         pal,
         false,
         "Auto-hide",
-        Some("Windows can fill the whole screen. The taskbar appears when you move the pointer to its edge"),
+        Some("Windows can fill the whole screen. The taskbar appears when you move the pointer to its edge."),
         |ui| {
             if ui::switch(ui, pal, &mut conf.taskbar_autohide).changed() {
                 changed = true;
             }
         },
     );
-    ui::row(ui, pal, false, "Recycle Bin", Some("Shown on the taskbar. Right-click it to empty it"), |ui| {
+    ui::row(ui, pal, false, "Recycle Bin", Some("Shown on the taskbar. Right-click it to empty it."), |ui| {
         if ui::switch(ui, pal, &mut conf.taskbar_bin).changed() {
             changed = true;
         }
     });
     let mut opacity = conf.dock_opacity as f32;
-    ui::row(ui, pal, false, "Background", Some("Opacity of the taskbar. At 0%, you only see its buttons"), |ui| {
+    ui::row(ui, pal, false, "Background", Some("Opacity of the taskbar. At 0%, you only see its buttons."), |ui| {
         let r = ui::slider(ui, pal, &mut opacity);
         if r.drag_stopped() || (r.changed() && !r.dragged()) {
             conf.dock_opacity = opacity as u32;
@@ -2682,9 +2692,11 @@ impl App {
         });
         ui.add_space(8.0);
         ui.label(
-            RichText::new("On a tiling workspace, Super+T floats or tiles the active window. Super+Ctrl+1 to 4 switches workspaces.")
-                .size(12.0)
-                .color(pal.dim),
+            RichText::new(
+                "On a tiling workspace, press Win + T to float or tile the active window. Press Win + Ctrl + 1 to 4 to switch workspaces.",
+            )
+            .size(12.0)
+            .color(pal.dim),
         );
         if c != self.ws_conf {
             let was = std::mem::replace(&mut self.ws_conf, c.clone());
@@ -2733,7 +2745,7 @@ impl App {
                     1 => "Startup messages, as text",
                     2 => "Your own picture",
                     0 => "An animation",
-                    _ => "Not set up yet. Choose one",
+                    _ => "Not set up yet. Choose one.",
                 }),
                 |ui| {
                     if !busy {
@@ -2879,7 +2891,7 @@ impl App {
         }
         ui::group(ui, pal, None, |ui| {
             ui.add_space(6.0);
-            ui.label(RichText::new("Choose how the lock screen looks. Super+L locks the screen.").color(pal.dim));
+            ui.label(RichText::new("Choose how the lock screen looks. Press Win + L to lock the screen.").color(pal.dim));
             ui.add_space(6.0);
         });
         for Design { id, name, about } in DESIGNS {
@@ -2924,7 +2936,7 @@ impl App {
                 true,
                 "Developer options",
                 Some(
-                    "On. Adds technical settings to Power (limits for each power mode) and Apps (which kind of connection an app can use)",
+                    "On. Adds technical settings to Power (limits for each power mode) and Apps (which kind of connection an app can use).",
                 ),
                 |ui| {
                     if ui::quiet(ui, pal, "Turn off").clicked() {
@@ -2989,7 +3001,7 @@ impl App {
         }
         if developer {
             ui::group(ui, pal, None, |ui| {
-                ui::row(ui, pal, true, "Developer options", Some("On. Adds technical settings to Power and Apps"), |ui| {
+                ui::row(ui, pal, true, "Developer options", Some("On. Adds technical settings to Power and Apps."), |ui| {
                     if ui::quiet(ui, pal, "Turn off").clicked() {
                         let was = yggdrasil_conf::PanelConf::load();
                         let c = yggdrasil_conf::PanelConf { developer: false, ..was };
@@ -3101,7 +3113,7 @@ impl App {
         let note = lan_note(&l);
         if l.status == "looking" {
             ui::group(ui, pal, None, |ui| {
-                ui::row(ui, pal, true, "Listening…", Some(&format!("About {} seconds. Nothing is sent", devices::LOOK_SECONDS)), |ui| {
+                ui::row(ui, pal, true, "Listening…", Some(&format!("About {} seconds. Nothing is sent.", devices::LOOK_SECONDS)), |ui| {
                     ui.spinner();
                 });
             });
@@ -3121,7 +3133,7 @@ impl App {
                     let name = d
                         .map(|d| devices::shown_name(d, &self.lan_names))
                         .unwrap_or_else(|| self.lan_names.get(&a.mac.to_uppercase()).cloned().unwrap_or_else(|| "A device".into()));
-                    let sub = format!("{} · {} · {}", a.what, a.ip, devices::ago(now, a.time));
+                    let sub = format!("{} · {} · {}", a.what, a.ip, yggdrasil_conf::dates::ago(a.time, now));
                     match d {
                         Some(d) => {
                             if ui::nav_row(ui, pal, i == 0, &name, Some(&sub), |_| {}) {
@@ -3159,7 +3171,7 @@ impl App {
                     sub.push(d.ip.clone());
                     if !online(d) {
                         if let Some(t) = security::parse_time(&d.last_seen) {
-                            sub.push(format!("seen {}", devices::ago(now, t)));
+                            sub.push(format!("seen {}", yggdrasil_conf::dates::ago(t, now)));
                         }
                     }
                     let title = if fresh(d) { format!("{name}  ·  New") } else { name };
@@ -3187,7 +3199,7 @@ impl App {
 
     /// Wi-Fi & network > Wi-Fi checks: run the security monitor's check and show what it found, the likely cause first.
     fn wifi_check_page(&mut self, ui: &mut egui::Ui, pal: &Palette, ctx: &egui::Context) {
-        ui.label(RichText::new("Tests your connection for about 10 seconds. Nothing is changed").size(12.0).color(pal.dim));
+        ui.label(RichText::new("Tests your connection for about 10 seconds. Nothing is changed.").size(12.0).color(pal.dim));
         ui.add_space(8.0);
         let mut start: Option<bool> = None;
         ui::group(ui, pal, None, |ui| {
@@ -3201,11 +3213,18 @@ impl App {
                         start = Some(false);
                     }
                 });
-                ui::row(ui, pal, false, "Check with a speed test", Some("About 20 seconds. Downloads data from the update server"), |ui| {
-                    if ui::quiet(ui, pal, "Check and test speed").clicked() {
-                        start = Some(true);
-                    }
-                });
+                ui::row(
+                    ui,
+                    pal,
+                    false,
+                    "Check with a speed test",
+                    Some("About 20 seconds. Downloads data from the update server."),
+                    |ui| {
+                        if ui::quiet(ui, pal, "Check and test speed").clicked() {
+                            start = Some(true);
+                        }
+                    },
+                );
             }
         });
         if let Some(speed) = start {
@@ -3316,7 +3335,7 @@ impl App {
                     ui::row(ui, pal, true, &name, None, |_| {});
                 }
                 None => {
-                    let sub = if own { "Your name for it. Only your computer uses it" } else { "Rename it to remember whose it is" };
+                    let sub = if own { "Your name for it. Only your computer uses it." } else { "Rename it to remember whose it is" };
                     ui::row(ui, pal, true, &name, Some(sub), |ui| {
                         if own && ui::quiet(ui, pal, "Use its own name").clicked() {
                             save = Some(String::new());
@@ -3353,9 +3372,9 @@ impl App {
                 let own = devices::OWNER_KINDS.contains(&d.owner_kind.as_str());
                 let can = devices::can_set_kind();
                 let sub = match (own, can) {
-                    (true, _) => format!("Your choice. {}'s guess was {}", l.monitor, devices::kind_name(&d.kind).to_lowercase()),
-                    (false, true) => format!("{}'s guess. Change it if it's wrong", l.monitor),
-                    (false, false) => format!("{}'s guess. It can't be changed", l.monitor),
+                    (true, _) => format!("Your choice. {}'s guess was {}.", l.monitor, devices::kind_name(&d.kind).to_lowercase()),
+                    (false, true) => format!("{}'s guess. Change it if it's wrong.", l.monitor),
+                    (false, false) => format!("{}'s guess. It can't be changed.", l.monitor),
                 };
                 ui::row(ui, pal, true, "This device is", Some(&sub), |ui| {
                     let shown = devices::kind_name(devices::shown_kind(d));
@@ -3410,7 +3429,7 @@ impl App {
             show(ui, "Hardware address", d.mac.clone());
             let services: Vec<&str> = d.services.iter().filter_map(|s| devices::service_name(s)).collect();
             show(ui, "Services", services.join(", "));
-            let when = |t: &str| security::parse_time(t).map(|t| devices::ago(now, t)).unwrap_or_default();
+            let when = |t: &str| security::parse_time(t).map(|t| yggdrasil_conf::dates::ago(t, now)).unwrap_or_default();
             let last = security::parse_time(&d.last_seen).unwrap_or(0);
             if l.status == "looked" {
                 show(ui, "Last seen", "Just now".into());
@@ -3529,7 +3548,7 @@ impl App {
             let sub = if n.schedule {
                 format!("On from {} to {}", fmt_time(n.on), fmt_time(n.off))
             } else {
-                "Off. Night light stays on or off until you change it".to_string()
+                "Off. Night light stays on or off until you change it.".to_string()
             };
             ui::row(ui, pal, false, "Schedule", Some(&sub), |ui| {
                 ui::switch(ui, pal, &mut n.schedule);
@@ -3898,7 +3917,7 @@ impl App {
                         }
                     });
                 }
-                ui::row(ui, pal, a.icon_packs.is_empty(), "Liki", Some("Yggdrasil's own icon pack: app logos from Simple Icons in the shape and colors you choose. Apps without a logo get the default app icon. Create it, then choose it above"), |ui| {
+                ui::row(ui, pal, a.icon_packs.is_empty(), "Liki", Some("Yggdrasil's own icon pack: app logos from Simple Icons in the shape and colors you choose. Apps without a logo get the default app icon. Create it, then choose it above."), |ui| {
                 if ui::action(ui, pal, "Create").clicked() {
                     brand_build = true;
                 }
@@ -3917,11 +3936,11 @@ impl App {
                     }
                 });
             });
-                ui::row(ui, pal, false, "Install an icon pack", Some("A folder, an archive (.tar.gz, .tar.xz, .zip), an Android icon pack (.apk), or an https link. It's added to your own icons folder, so you don't need a password. An .apk is only read, never run, and provides icons for your installed apps"), |ui| {
+                ui::row(ui, pal, false, "Install an icon pack", Some("A folder, an archive (.tar.gz, .tar.xz, .zip), an Android icon pack (.apk), or an https link. It's added to your own icons folder, so you don't need a password. An .apk is only read, never run, and provides icons for your installed apps."), |ui| {
                 if ui::action(ui, pal, "Install").clicked() && !self.icon_src.trim().is_empty() {
                     icon_install = Some(self.icon_src.trim().to_string());
                 }
-                ui.add(egui::TextEdit::singleline(&mut self.icon_src).hint_text("~/Downloads/pack.tar.gz, pack.apk or https://...").desired_width((ui.available_width() - 10.0).clamp(160.0, 340.0))).accessible_name("Icon pack to install");
+                ui.add(egui::TextEdit::singleline(&mut self.icon_src).hint_text("~/Downloads/pack.tar.gz, pack.apk or https://…").desired_width((ui.available_width() - 10.0).clamp(160.0, 340.0))).accessible_name("Icon pack to install");
             });
             });
             ui::group(ui, pal, Some("Pointer"), |ui| {
@@ -3965,33 +3984,26 @@ impl App {
                     yggdrasil_conf::DockPos::Left => 1,
                     yggdrasil_conf::DockPos::Right => 2,
                 };
-                ui::row(ui, pal, true, "Position", Some("Which edge of the screen. On the left or right, the dock is vertical"), |ui| {
+                ui::row(ui, pal, true, "Position", Some("Which edge of the screen. On the left or right, the dock is vertical."), |ui| {
                     if let Some(i) = ui::segmented(ui, pal, &positions, pos_index) {
                         conf.dock_pos = [yggdrasil_conf::DockPos::Bottom, yggdrasil_conf::DockPos::Left, yggdrasil_conf::DockPos::Right][i];
                         conf_changed = true;
                     }
                 });
                 let mut gap = conf.dock_gap as f32;
-                ui::row(
-                    ui,
-                    pal,
-                    false,
-                    "Distance from edge",
-                    Some("Space between the dock and the edge of the screen. At 0, it touches the edge"),
-                    |ui| {
-                        let r = ui::slider_range(ui, pal, &mut gap, 0.0..=yggdrasil_conf::DOCK_GAP_MAX as f32, " px");
-                        if r.drag_stopped() || (r.changed() && !r.dragged()) {
-                            conf.dock_gap = gap as u32;
-                            conf_changed = true;
-                        }
-                    },
-                );
+                ui::row(ui, pal, false, "Distance from edge", Some("Space between the dock and the edge of the screen"), |ui| {
+                    let r = ui::slider_range(ui, pal, &mut gap, 0.0..=yggdrasil_conf::DOCK_GAP_MAX as f32, " px");
+                    if r.drag_stopped() || (r.changed() && !r.dragged()) {
+                        conf.dock_gap = gap as u32;
+                        conf_changed = true;
+                    }
+                });
                 ui::row(
                     ui,
                     pal,
                     false,
                     "Auto-hide",
-                    Some("Windows can fill the whole screen. The dock appears when you move the pointer to its edge"),
+                    Some("Windows can fill the whole screen. The dock appears when you move the pointer to its edge."),
                     |ui| {
                         if ui::switch(ui, pal, &mut conf.dock_autohide).changed() {
                             conf_changed = true;
@@ -3999,7 +4011,7 @@ impl App {
                     },
                 );
                 let mut size = conf.dock_icon as f32;
-                ui::row(ui, pal, false, "Size", Some("Icon size"), |ui| {
+                ui::row(ui, pal, false, "Icon size", None, |ui| {
                     let r = ui::slider_range(
                         ui,
                         pal,
@@ -4037,7 +4049,7 @@ impl App {
                     });
                 }
                 let mut opacity = conf.dock_opacity as f32;
-                ui::row(ui, pal, false, "Background", Some("Opacity of the dock's shelf. At 0%, you only see the icons"), |ui| {
+                ui::row(ui, pal, false, "Background", Some("Opacity of the dock's shelf. At 0%, you only see the icons."), |ui| {
                     let r = ui::slider(ui, pal, &mut opacity);
                     if r.drag_stopped() || (r.changed() && !r.dragged()) {
                         conf.dock_opacity = opacity as u32;
@@ -4055,7 +4067,7 @@ impl App {
         if self.app_sub == AppSub::Bar && !windows {
             ui::group(ui, pal, Some("Top bar"), |ui| {
                 let mut opacity = conf.bar_opacity as f32;
-                ui::row(ui, pal, true, "Background", Some("Opacity of the bar. At 0%, you only see its text"), |ui| {
+                ui::row(ui, pal, true, "Background", Some("Opacity of the bar. At 0%, you only see its text."), |ui| {
                     let r = ui::slider(ui, pal, &mut opacity);
                     if r.drag_stopped() || (r.changed() && !r.dragged()) {
                         conf.bar_opacity = opacity as u32;
@@ -4082,9 +4094,9 @@ impl App {
             if !list.is_empty() {
                 // the add-ons sit at the taskbar's far end in the Windows-style layout
                 let (title, sub) = if windows {
-                    ("Taskbar add-ons", "Shown on the taskbar. Turning it off also stops it, but doesn't remove it")
+                    ("Taskbar add-ons", "Shown on the taskbar. Turning it off also stops it, but doesn't remove it.")
                 } else {
-                    ("Top bar add-ons", "Shown in the top bar. Turning it off also stops it, but doesn't remove it")
+                    ("Top bar add-ons", "Shown in the top bar. Turning it off also stops it, but doesn't remove it.")
                 };
                 ui::group(ui, pal, Some(title), |ui| {
                     for (k, (id, name, shown)) in list.iter_mut().enumerate() {
@@ -4117,7 +4129,7 @@ impl App {
                     "Theme",
                     Some(
                         "Windows: pinned apps and a list of all apps. Folders: a narrow menu with apps in folders by type, and a power \
-                         button",
+                         button.",
                     ),
                     |ui| {
                         if let Some(i) = ui::segmented(ui, pal, &themes, current) {
@@ -4146,7 +4158,7 @@ impl App {
         }
         if self.app_sub == AppSub::Bar {
             ui::group(ui, pal, Some("Clipboard"), |ui| {
-                ui::row(ui, pal, true, "Clipboard history", Some("Keeps what you copy (text and a few pictures) so you can copy it again from the Clipboard window (Super+V). It's only kept in memory, and it's cleared when you log out or turn this off. Password managers are skipped. Snippets in that window are always kept"), |ui| {
+                ui::row(ui, pal, true, "Clipboard history", Some("Keeps what you copy (text and a few pictures) so you can copy it again from the Clipboard window (Win + V). It's only kept in memory, and it's cleared when you log out or turn this off. Password managers are skipped. Snippets in that window are always kept."), |ui| {
                 if ui::switch(ui, pal, &mut conf.clipboard_history).changed() {
                     conf_changed = true;
                 }
@@ -4155,26 +4167,26 @@ impl App {
         }
         if self.app_sub == AppSub::Notifs {
             ui::group(ui, pal, Some("Notifications"), |ui| {
-                ui::row(ui, pal, true, "Pop-ups", Some("New notifications appear at the bottom right for a few seconds, and questions stay until you answer them. Over a full-screen game or video, only critical alerts and questions appear, for a few seconds. Everything is kept in the Notification Center"), |ui| {
+                ui::row(ui, pal, true, "Pop-ups", Some("New notifications appear at the bottom right for a few seconds, and questions stay until you answer them. Over a full-screen game or video, only critical alerts and questions appear, for a few seconds. Everything is kept in the Notification Center."), |ui| {
                 if ui::switch(ui, pal, &mut conf.notify_toasts).changed() {
                     conf_changed = true;
                 }
             });
-                ui::row(ui, pal, false, "Do not disturb", Some("Hides pop-ups, except critical alerts and questions that need an answer. You can also turn this on at the bottom of the notification list. Everything is still kept"), |ui| {
+                ui::row(ui, pal, false, "Do not disturb", Some("Hides pop-ups, except critical alerts and questions that need an answer. You can also turn this on at the bottom of the notification list. Everything is still kept."), |ui| {
                 if ui::switch(ui, pal, &mut conf.notify_dnd).changed() {
                     // by hand: on until turned off, and off ends a Focus (the notification centre's) with it
                     conf.notify_dnd_until = 0;
                     conf_changed = true;
                 }
             });
-                ui::row(ui, pal, false, "Sound", Some("Plays a short sound with each pop-up. There's no sound when Do not disturb, quiet hours, or a full-screen window hides the pop-up, or when an app asks for silence"), |ui| {
+                ui::row(ui, pal, false, "Sound", Some("Plays a short sound with each pop-up. There's no sound when Do not disturb, quiet hours, or a full-screen window hides the pop-up, or when an app asks for silence."), |ui| {
                 if ui::switch(ui, pal, &mut conf.notify_sound).changed() {
                     conf_changed = true;
                 }
             });
                 // the Windows-style layout has the notification centre in its place
                 if !windows {
-                    ui::row(ui, pal, false, "Notification Center pane", Some("On: notifications are in a pane on the right, which opens with the calendar (click the date). Off: they're in Fylgja's Notifications section"), |ui| {
+                    ui::row(ui, pal, false, "Notification Center pane", Some("On: notifications are in a pane on the right, which opens with the calendar (click the date). Off: they're in Fylgja's Notifications section."), |ui| {
                     if ui::switch(ui, pal, &mut conf.notify_pane).changed() {
                         conf_changed = true;
                     }
@@ -4188,7 +4200,7 @@ impl App {
                     yggdrasil_conf::AlertLevel::Info => 3,
                 };
                 if let Some(monitor) = yggdrasil_conf::integrations::security().map(security::monitor_name) {
-                    ui::row(ui, pal, false, &format!("{monitor} alerts"), Some(&format!("Which of {monitor}'s security alerts show as notifications. Everything includes each new place an app connects to")), |ui| {
+                    ui::row(ui, pal, false, &format!("{monitor} alerts"), Some(&format!("Which of {monitor}'s security alerts show as notifications. Everything includes each new place an app connects to.")), |ui| {
                     if let Some(i) = ui::segmented(ui, pal, &levels, cur) {
                         conf.security_alerts = [yggdrasil_conf::AlertLevel::Off, yggdrasil_conf::AlertLevel::Critical, yggdrasil_conf::AlertLevel::Warning, yggdrasil_conf::AlertLevel::Info][i];
                         conf_changed = true;
@@ -4381,7 +4393,7 @@ impl App {
                     pal,
                     true,
                     "Mode",
-                    Some("Performance is best for games and demanding work. Power saver is quieter and uses less power"),
+                    Some("Performance is best for games and demanding work. Power saver is quieter and uses less power."),
                     |ui| {
                         if let Some(i) = ui::segmented(ui, pal, &refs, sel) {
                             profile = Some(p.profiles[i].clone());
@@ -4436,7 +4448,7 @@ impl App {
                 let mut w = gpu.unwrap_or(g.default).min(top) as f32;
                 let sub = match (g.hold, gpu) {
                     (Some(h), Some(mine)) if mine > h => {
-                        format!("{}: limited to {h} W while the unlock is being tried. Your {mine} W limit comes back afterward", g.name)
+                        format!("{}: limited to {h} W while the unlock is being tried. Your {mine} W limit comes back afterward.", g.name)
                     }
                     (Some(h), _) => format!("{}: limited to {h} W while the unlock is being tried", g.name),
                     _ => format!("{}: maximum power {in_mode} ({}-{} W, default {} W)", g.name, g.min, g.max, g.default),
@@ -4490,7 +4502,7 @@ impl App {
         if fans::installed() {
             let mut open = false;
             ui::group(ui, pal, None, |ui| {
-                open = ui::link_row(
+                open = ui::nav_row(
                     ui,
                     pal,
                     true,
@@ -4532,7 +4544,7 @@ impl App {
             for (n, (key, title, cur, ok)) in rows.into_iter().enumerate() {
                 let note =
                     if p.idle.sleep_note.is_empty() { "Not available on your computer".to_string() } else { p.idle.sleep_note.clone() };
-                let black = "Shows black without turning the screen off. Good for OLED screens";
+                let black = "Shows black without turning the screen off. Good for OLED screens.";
                 let sub = if ok { (key == "black").then_some(black) } else { Some(note.as_str()) };
                 ui::row(ui, pal, n == 0, title, sub, |ui| {
                     ui.add_enabled_ui(ok, |ui| {
@@ -4563,7 +4575,7 @@ impl App {
                 pal,
                 false,
                 "Brightness while dimmed",
-                Some("Move the mouse or press a key to wake the screen. It doesn't dim while a video is playing"),
+                Some("Move the mouse or press a key to wake the screen. It doesn't dim while a video is playing."),
                 |ui| {
                     let mut v = idle.dim_level as f32;
                     let r = ui::slider_range(ui, pal, &mut v, 10.0..=90.0, "%");
@@ -4622,7 +4634,7 @@ impl App {
                     false,
                     "Hibernate after",
                     Some(if p.idle.can_hibernate {
-                        "Counted from when you close the lid. Everything is saved to the disk, and the battery is no longer used"
+                        "Counted from when you close the lid. Everything is saved to the disk, and the battery is no longer used."
                     } else {
                         "Not available on your computer"
                     }),
@@ -4765,7 +4777,7 @@ impl App {
                     pal,
                     true,
                     "Stopped and locked out",
-                    Some(&format!("{why}. It stays stopped, even after a restart, until you release it")),
+                    Some(&format!("{why}. It stays stopped, even after a restart, until you release it.")),
                     |ui| {
                         if o.has_release && ui::quiet(ui, pal, "Restore and release…").clicked() {
                             release = true;
@@ -4797,7 +4809,7 @@ impl App {
                         pal,
                         false,
                         &name,
-                        Some(&format!("{} · {} · {} · {}", h.reason, before, security::ago(h.held_at, now), h.original)),
+                        Some(&format!("{} · {} · {} · {}", h.reason, before, yggdrasil_conf::dates::ago(h.held_at, now), h.original)),
                         |ui| {
                             if ui::quiet(ui, pal, "It's malware").clicked() {
                                 held_act = Some((true, h.id.clone()));
@@ -4842,14 +4854,21 @@ impl App {
                 let key = (a.time, a.detector.clone());
                 let open = self.sec_open.as_ref() == Some(&key);
                 let mut toggle = false;
-                ui::row(ui, pal, false, &text, Some(&format!("{severity} · {} · {}", a.detector, security::ago(a.time, now))), |ui| {
-                    let (rect, _) = ui.allocate_exact_size(vec2(12.0, 12.0), Sense::hover());
-                    ui.painter().circle_filled(rect.center(), 5.0, color);
-                    // the monitor's own explanation, in plain words (no AI needed)
-                    if a.explain.is_some() && ui.button(if open { "Hide" } else { "Explain" }).clicked() {
-                        toggle = true;
-                    }
-                });
+                ui::row(
+                    ui,
+                    pal,
+                    false,
+                    &text,
+                    Some(&format!("{severity} · {} · {}", a.detector, yggdrasil_conf::dates::ago(a.time, now))),
+                    |ui| {
+                        let (rect, _) = ui.allocate_exact_size(vec2(12.0, 12.0), Sense::hover());
+                        ui.painter().circle_filled(rect.center(), 5.0, color);
+                        // the monitor's own explanation, in plain words (no AI needed)
+                        if a.explain.is_some() && ui.button(if open { "Hide" } else { "Explain" }).clicked() {
+                            toggle = true;
+                        }
+                    },
+                );
                 if toggle {
                     self.sec_open = if open { None } else { Some(key) };
                 }
@@ -4899,7 +4918,7 @@ impl App {
                 ui::row(ui, pal, true, "Nothing new", Some("An app is listed the first time it connects to an address"), |_| {});
             }
             for (i, a) in conns.iter().enumerate() {
-                ui::row(ui, pal, i == 0, &a.process, Some(&format!("{} · {}", a.remote, security::ago(a.time, now))), |_| {});
+                ui::row(ui, pal, i == 0, &a.process, Some(&format!("{} · {}", a.remote, yggdrasil_conf::dates::ago(a.time, now))), |_| {});
             }
         });
         // Heimdall's names beside addresses (dnsnames_ui.rs): only with a Heimdall that has the switch
@@ -4939,7 +4958,7 @@ impl App {
             ui.add_space(8.0);
             ui::group(ui, pal, Some("Malware scan"), |ui| {
                 let sub = match o.signatures {
-                    Some(t) => format!("ClamAV, signatures from {}", security::ago(t, now)),
+                    Some(t) => format!("ClamAV, signatures from {}", yggdrasil_conf::dates::ago(t, now)),
                     None => "ClamAV is installed, but its signatures haven't been downloaded yet (run sudo freshclam)".to_string(),
                 };
                 ui::row(ui, pal, true, "Scan the Downloads folder", Some(&sub), |ui| {
@@ -4963,7 +4982,7 @@ impl App {
                         };
                         ui::row(ui, pal, false, &title, Some(&r.summary), |_| {});
                         for f in &r.infected {
-                            ui::row(ui, pal, false, f, Some("Nothing was moved or deleted. You decide what to do with it"), |_| {});
+                            ui::row(ui, pal, false, f, Some("Nothing was moved or deleted. You decide what to do with it."), |_| {});
                         }
                     }
                 }
@@ -5100,7 +5119,7 @@ impl App {
                     pal,
                     true,
                     "Distress password",
-                    Some("A second password for when someone forces you to sign in. You choose what it does"),
+                    Some("A second password for when someone forces you to sign in. You choose what it does."),
                     |_| {},
                 ) {
                     open = Some(SecSub::Distress);
@@ -5154,7 +5173,7 @@ impl App {
                     ui::row(ui, pal, true, empty, None, |_| {});
                 }
                 for (i, e) in list.iter().take(100).enumerate() {
-                    let when = if e.time > 0 { format!(" · {}", security::ago(e.time, now)) } else { String::new() };
+                    let when = if e.time > 0 { format!(" · {}", yggdrasil_conf::dates::ago(e.time, now)) } else { String::new() };
                     let t: String = e.title.chars().take(150).collect();
                     ui::row(ui, pal, i == 0, &t, Some(&format!("{}{}", e.detail, when)), |ui| {
                         if e.failed {
@@ -5189,7 +5208,7 @@ impl App {
                     pal,
                     true,
                     "Printing isn't running",
-                    Some("The print system (CUPS) hasn't started. To start it, run sudo systemctl enable --now cups.socket"),
+                    Some("The print system (CUPS) hasn't started. Run sudo systemctl enable --now cups.socket to start it."),
                     |_| {},
                 );
             });
@@ -5211,7 +5230,7 @@ impl App {
                     pal,
                     true,
                     "No printers yet",
-                    Some("Printers on your network appear below. A USB printer appears here or below when it's plugged in and turned on"),
+                    Some("Printers on your network appear below. A USB printer appears here or below when it's plugged in and turned on."),
                     |_| {},
                 );
             });
@@ -5307,7 +5326,7 @@ impl App {
                     pal,
                     true,
                     "No new printers found",
-                    Some("Printers that are turned on and on the same network appear here within a few seconds. Most don't need a driver"),
+                    Some("Printers that are turned on and on the same network appear here within a few seconds. Most don't need a driver."),
                     |_| {},
                 );
             }
@@ -5355,7 +5374,7 @@ impl App {
                 true,
                 "Say answers aloud",
                 Some(&format!(
-                    "When you ask {name} by voice (Super+S), you hear the answer. To stop it, start speaking again or press Esc"
+                    "When you ask {name} by voice (Win + S), you hear the answer. To stop it, start speaking again or press Esc."
                 )),
                 |ui| {
                     if ui::switch(ui, pal, &mut conf.assistant_speaks).changed() {
@@ -5400,7 +5419,7 @@ impl App {
                 true,
                 "Win key opens the start menu",
                 Some(
-                    "When this is off, the Win key alone does nothing in a full-screen game or movie. Shortcuts such as Win + D still work",
+                    "When this is off, the Win key alone does nothing in a full-screen game or movie. Shortcuts such as Win + D still work.",
                 ),
                 |ui| {
                     ui::switch(ui, pal, &mut conf.start_over_fullscreen);
@@ -5535,7 +5554,7 @@ impl App {
                 let mut make = false;
                 let mut remove: Option<u64> = None;
                 ui::group(ui, pal, Some("Restore points"), |ui| {
-                    ui::row(ui, pal, true, "Create a restore point", Some("Saves the current state of your system, so you can go back if something goes wrong. Your personal files aren't included"), |ui| {
+                    ui::row(ui, pal, true, "Create a restore point", Some("Saves the current state of your system, so you can go back if something goes wrong. Your personal files aren't included."), |ui| {
                         make = ui::quiet(ui, pal, "Create").clicked();
                     });
                     if let Some(why) = &once.why {
@@ -5643,7 +5662,7 @@ impl App {
                 pal,
                 order.is_empty(),
                 "Add an account",
-                Some("Administrators can change the system. Standard users can't"),
+                Some("Administrators can change the system. Standard users can't."),
                 |ui| {
                     if ui.button(if self.acct_form.open { "Cancel" } else { "Add account…" }).clicked() {
                         open_form = true;
@@ -5872,7 +5891,7 @@ impl App {
             // the keyring's state is yggdrasil-keyring-sync's: without its answer (not installed) there is no Keyring group
             let known = match keyring.as_str() {
                 "unlocked" => Some(("Unlocked", "Saved passwords and keys are available to your apps", false)),
-                "locked" => Some(("Locked", "It's still locked with a previous password. Choose Fix to update it", true)),
+                "locked" => Some(("Locked", "It's still locked with a previous password. Choose Fix to update it.", true)),
                 "noservice" => Some(("Not running", "The keyring service isn't running", false)),
                 "nokeyring" => Some(("None yet", "It's created the next time you sign in", false)),
                 _ => None,
@@ -5899,7 +5918,7 @@ impl App {
                     "Set a new password",
                     Some(
                         "Use this if they forgot theirs. Their keyring keeps the old password and asks for it once the next time they \
-                         sign in",
+                         sign in.",
                     ),
                     |ui| {
                         if ui.button(if self.other_pw.0 { "Cancel" } else { "Set…" }).clicked() {
@@ -5958,10 +5977,10 @@ impl App {
                 if sel.admin {
                     let mut asks = !sel.sudo_nopassword;
                     let sub = if asks {
-                        "Recommended. Nothing run from this account can change the system without the password"
+                        "Recommended. Nothing run from this account can change the system without the password."
                     } else {
                         "Off. Anything run from this account can change the system without asking. Only use this on a computer nobody \
-                         else uses"
+                         else uses."
                     };
                     ui::row(ui, pal, false, "Sudo asks for the password", Some(sub), |ui| {
                         ui.add_enabled_ui(!busy, |ui| {
@@ -5982,7 +6001,7 @@ impl App {
                         pal,
                         false,
                         "Can sign in",
-                        if can { None } else { Some("Signing in is turned off. The account and its files are kept") },
+                        if can { None } else { Some("Signing in is turned off. The account and its files are kept.") },
                         |ui| {
                             ui.add_enabled_ui(!busy, |ui| {
                                 if ui::switch(ui, pal, &mut can).changed() {
@@ -5998,7 +6017,7 @@ impl App {
                 }
                 for (g, what) in &groups {
                     let mut on = sel.groups.contains(g);
-                    ui::row(ui, pal, false, what, Some(&format!("Group {g}. Takes effect at the next sign-in")), |ui| {
+                    ui::row(ui, pal, false, what, Some(&format!("Group {g}. Takes effect at the next sign-in.")), |ui| {
                         ui.add_enabled_ui(!busy, |ui| {
                             if ui::switch(ui, pal, &mut on).changed() {
                                 actions.push((
@@ -6021,7 +6040,7 @@ impl App {
                     pal,
                     true,
                     "Remove this account",
-                    Some("They won't be able to sign in anymore. You choose whether to delete their files too"),
+                    Some("They won't be able to sign in anymore. You choose whether to delete their files too."),
                     |ui| {
                         if ui.add_enabled(!busy, egui::Button::new("Remove…")).clicked() {
                             self.acct_remove = Some((sel.login.clone(), false));
@@ -6257,7 +6276,7 @@ impl App {
                 pal,
                 true,
                 "Firewall",
-                Some("Blocks incoming connections. Apps you use can still connect to other computers"),
+                Some("Blocks incoming connections. Apps you use can still connect to other computers."),
                 |ui| {
                     toggled = ui::switch(ui, pal, &mut v).changed();
                 },
@@ -6287,7 +6306,7 @@ impl App {
                 pal,
                 true,
                 "Set time zone automatically",
-                Some("Checked every few hours, but not while a VPN is on. Your IP address is sent to beaconDB, and your approximate location to Open-Meteo"),
+                Some("Checked every few hours, but not while a VPN is on. Your IP address is sent to beaconDB, and your approximate location to Open-Meteo."),
                 |ui| {
                     autozone_changed = ui::switch(ui, pal, &mut autozone).changed();
                 },
@@ -6295,9 +6314,9 @@ impl App {
             let picker = self.zone_picker.get_or_insert_with(|| yggdrasil_tzpicker::Picker::new(t.catalog.clone()));
             let current = picker.catalog().label(&t.timezone);
             let detail = if t.autozone {
-                "Set automatically. To choose it on the map, turn that off"
+                "Set automatically. To choose it on the map, turn that off."
             } else {
-                "Click your area on the map or search the list. Daylight saving time is applied automatically"
+                "Click your area on the map or search the list. Daylight saving time is applied automatically."
             };
             ui::row(ui, pal, false, "Time zone", Some(detail), |ui| {
                 ui.label(egui::RichText::new(&current).color(pal.dim));
@@ -6309,7 +6328,7 @@ impl App {
             ui::row(ui, pal, false, "Set time automatically", Some("From time servers on the internet"), |ui| {
                 ntp_changed = ui::switch(ui, pal, &mut ntp).changed();
             });
-            ui::row(ui, pal, false, "24-hour clock", Some("In the top bar and the calendar. Turn this off to show AM and PM"), |ui| {
+            ui::row(ui, pal, false, "24-hour clock", Some("In the top bar and the calendar. Turn this off to show AM and PM."), |ui| {
                 clock_changed = ui::switch(ui, pal, &mut clock.clock_24h).changed();
             });
             if let Some(w) = &t.weather {
@@ -6419,8 +6438,8 @@ fn account_row(ui: &mut egui::Ui, pal: &Palette, first: bool, a: &users::Account
     let c = egui::pos2(rect.left() + 26.0, rect.center().y);
     let disc = if a.protected { pal.dim } else { pal.accent };
     p.circle_filled(c, 17.0, disc);
-    let initial = name.chars().next().map(|ch| ch.to_uppercase().to_string()).unwrap_or_default();
-    p.text(c, egui::Align2::CENTER_CENTER, initial, egui::FontId::proportional(15.0), pal.on(disc));
+    let initials = yggdrasil_conf::people::initials(&a.full_name, &a.login).unwrap_or_default();
+    p.text(c, egui::Align2::CENTER_CENTER, initials, egui::FontId::proportional(15.0), pal.on(disc));
     let middle = rect.center().y + 0.5;
     p.galley(egui::pos2(rect.left() + LEFT, middle - (apart + title.size().y) / 2.0), title, pal.text);
     p.galley(egui::pos2(rect.left() + LEFT, middle + (apart - about.size().y) / 2.0), about, pal.dim);
@@ -6447,7 +6466,7 @@ fn screen_tools(ui: &mut egui::Ui, pal: &Palette) {
         ),
         (
             "Screen ruler",
-            "Win + Ctrl + Shift + M. Measures width and height in pixels. Click to copy the size",
+            "Win + Ctrl + Shift + M. Measures width and height in pixels. Click to copy the size.",
             "Measure",
             "yggdrasil-colorpicker",
             "--ruler",
@@ -6480,7 +6499,7 @@ fn color_picker_section(ui: &mut egui::Ui, pal: &Palette) {
             pal,
             true,
             "Color picker",
-            Some("Win + Shift + C. Freezes the screen and shows a magnifier. Click to copy a color"),
+            Some("Win + Shift + C. Freezes the screen and shows a magnifier. Click to copy a color."),
             |ui| {
                 if installed && ui::quiet(ui, pal, "Choose a color").clicked() {
                     sys::spawn("yggdrasil-colorpicker", &[]);
@@ -6557,7 +6576,7 @@ impl App {
                 pal,
                 true,
                 "Shortcuts",
-                Some("See and change every key combination, or add your own. Press Win + / to see them all"),
+                Some("See and change every key combination, or add your own. Press Win + / to see them all."),
                 |_| {},
             ) {
                 self.key_sub = KeySub::Shortcuts;
@@ -6696,8 +6715,8 @@ fn lan_note(l: &devices::List) -> Option<String> {
 fn look_note(l: &devices::List) -> String {
     let heard = match l.mdns.as_str() {
         "listened" => format!("Listened for {} seconds and sent nothing", l.listened),
-        "not_member" => "Listened and sent nothing. Your computer isn't receiving device announcements on this network, so only devices it has communicated with are listed (joining in would announce it)".to_string(),
-        _ => "Nothing was sent. Another app is using the port for device announcements, so only devices your computer has communicated with are listed".to_string(),
+        "not_member" => "Listened and sent nothing. Your computer isn't receiving device announcements on this network, so only devices it has communicated with are listed (joining in would announce it).".to_string(),
+        _ => "Nothing was sent. Another app is using the port for device announcements, so only devices your computer has communicated with are listed.".to_string(),
     };
     format!("{heard}. You won't see devices that don't announce themselves, or any devices on a network that keeps them apart (most public Wi-Fi does). These results aren't kept after you leave this network's page.")
 }
@@ -6790,13 +6809,13 @@ fn notify_rules(ui: &mut egui::Ui, pal: &Palette) {
             pal,
             true,
             "Quiet hours",
-            Some("Hides pop-ups between these times every day, like Do not disturb. Critical alerts and questions still show, and everything is kept"),
+            Some("Hides pop-ups between these times every day, like Do not disturb. Critical alerts and questions still show, and everything is kept."),
             |ui| {
                 ui::switch(ui, pal, &mut rules.quiet);
             },
         );
         if rules.quiet {
-            ui::row(ui, pal, false, "From and to", Some("Use 24-hour times, such as 22:00 to 07:00. It can go past midnight"), |ui| {
+            ui::row(ui, pal, false, "From and to", Some("Use 24-hour times, such as 22:00 to 07:00. It can go past midnight."), |ui| {
                 let r2 = ui::field(ui, pal, &mut to, "07:00", 60.0, false).accessible_name("To");
                 ui.label("to");
                 let r1 = ui::field(ui, pal, &mut from, "22:00", 60.0, false).accessible_name("From");
@@ -6822,7 +6841,7 @@ fn notify_rules(ui: &mut egui::Ui, pal: &Palette) {
                 pal,
                 n == 0,
                 name,
-                Some(if on { "Shows pop-ups" } else { "Muted. Only kept in the Notification Center, but critical alerts still show" }),
+                Some(if on { "Shows pop-ups" } else { "Muted. Only kept in the Notification Center, but critical alerts still show." }),
                 |ui| {
                     if ui::switch(ui, pal, &mut on).changed() {
                         if on {

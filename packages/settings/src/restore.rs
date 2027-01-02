@@ -330,7 +330,7 @@ pub fn going_back(loader: Loader, r: &Recovery) -> (&'static str, String, Vec<Co
             "To go back to any restore point, use these commands in a terminal",
             vec![
                 ("See the restore points and their numbers", format!("run0 {p} list")),
-                ("Go back to one the next time you restart", format!("run0 {p} NUMBER")),
+                ("Go back to a restore point at the next restart", format!("run0 {p} NUMBER")),
                 ("Undo that", format!("run0 {p} undo")),
             ],
         ),
@@ -345,7 +345,9 @@ pub fn going_back(loader: Loader, r: &Recovery) -> (&'static str, String, Vec<Co
         (false, false, true) => "From a terminal",
         (false, false, false) => "Copying files back",
     };
-    (title, said.join(". "), commands)
+    // (one sentence alone has no period)
+    let stop = if said.len() > 1 { "." } else { "" };
+    (title, said.join(". ") + stop, commands)
 }
 
 /// What the operating system's program says of starting a restore point once (the `recovery` integration's `start_once`,
@@ -414,7 +416,7 @@ pub fn chosen_says(n: u64, list: &[Snap], clock_24h: bool) -> String {
         .iter()
         .find(|s| s.number == n)
         .map_or_else(|| format!("Restore point {n}"), |s| format!("{}, {}", title(s), made(s, clock_24h)));
-    format!("{which}. Applies only the next time your computer starts")
+    format!("{which}. Applies only the next time your computer starts.")
 }
 
 /// What the question before it says, in short paragraphs. `s`: the restore point; `home`: the home folder is no part of it.
@@ -666,7 +668,7 @@ mod tests {
         let s = Snap { date: "2026-12-28 19:05:09".into(), ..pre("pacman -Syu") };
         let (is, at) = (s.number, made(&s, false));
         let list = [s];
-        let means = "Applies only the next time your computer starts";
+        let means = "Applies only the next time your computer starts.";
         assert_eq!(chosen_says(is, &list, false), format!("Before an update, {at}. {means}"));
         assert_eq!(chosen_says(7, &list, false), format!("Restore point 7. {means}"), "one that this person may not see");
     }
@@ -803,8 +805,8 @@ mod tests {
     const UNDO_ONLY: &str = "kind = recovery\nundo_update = /usr/bin/labyrinth-rollback last-update     # before the last update\n";
 
     /// What the boot menu offers, in an OS's words (`boot_menu`).
-    const GRUB_MENU: &str = "every restore point (those from before the update that added this come up read-only and without a desktop)";
-    const MENU: &str = "the two newest restore points from before an update (the fresh install until there are two)";
+    const GRUB_MENU: &str = "every restore point (older ones might start read-only and without a desktop)";
+    const MENU: &str = "the two newest restore points from before an update (and the fresh install until there are two)";
 
     fn full() -> Recovery {
         Recovery {
@@ -854,10 +856,10 @@ mod tests {
         assert_eq!(
             how,
             "To try a restore point, hold Space while your computer starts and choose one from the boot menu. It lists the two newest \
-             restore points from before an update (the fresh install until there are two). To undo the last update, start Safe Mode \
-             and choose “Undo the last update”. To go back to any restore point, use these commands in a terminal\n\
+             restore points from before an update (and the fresh install until there are two). To undo the last update, start Safe Mode \
+             and choose “Undo the last update”. To go back to any restore point, use these commands in a terminal.\n\
              See the restore points and their numbers: run0 labyrinth-rollback list\n\
-             Go back to one the next time you restart: run0 labyrinth-rollback NUMBER\n\
+             Go back to a restore point at the next restart: run0 labyrinth-rollback NUMBER\n\
              Undo that: run0 labyrinth-rollback undo"
         );
     }
@@ -905,7 +907,7 @@ mod tests {
             "start Safe Mode and choose “Undo the last update”",
             "run0 labyrinth-rollback list",
             "run0 labyrinth-rollback NUMBER",
-            "next time you restart",
+            "at the next restart",
             "run0 labyrinth-rollback undo",
         ] {
             assert!(how.contains(named), "{named}: {how}");

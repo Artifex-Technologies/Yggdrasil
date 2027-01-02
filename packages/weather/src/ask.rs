@@ -16,10 +16,15 @@ use std::time::Duration;
 pub const MIN_SCORED: usize = 24;
 pub const MAX_STATION_KM: f64 = 60.0;
 
+/// Why there is no answer, in words for a person, and the detail after them.
+fn silent(e: ureq::Error) -> String {
+    format!("The weather service isn't responding ({e}).")
+}
+
 pub fn http_get(url: &str) -> Result<String, String> {
     let agent: ureq::Agent = ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(12))).build().into();
-    let mut resp = agent.get(url).header("User-Agent", &crate::user_agent()).call().map_err(|e| e.to_string())?;
-    resp.body_mut().read_to_string().map_err(|e| e.to_string())
+    let mut resp = agent.get(url).header("User-Agent", &crate::user_agent()).call().map_err(silent)?;
+    resp.body_mut().read_to_string().map_err(silent)
 }
 
 /// An older answer still helps while a service is silent, for so long.
@@ -108,12 +113,12 @@ pub fn learned_weights() -> HashMap<String, f64> {
 /// The place to use: the saved one, or the time zone's main city (when nothing is saved, or that mode is chosen). The time
 /// zone place is worked out each time, offline, and never written.
 pub fn load_config() -> Result<Config, String> {
-    let path = config::config_path().ok_or("no config directory on this system")?;
+    let path = config::config_path().ok_or("Couldn't find your settings folder.")?;
     let saved = config::load(&path);
     if let Some(c) = saved.as_ref().filter(|c| c.mode != "timezone") {
         return Ok(c.clone());
     }
-    let f = locate::from_timezone().map_err(|e| format!("no location: {e}. Choose one in Weather's settings"))?;
+    let f = locate::from_timezone().map_err(|e| format!("{e} Choose a city in the weather settings."))?;
     // the time zone's place, with what else was saved (units, the last chosen place)
     let base = saved.unwrap_or(Config {
         name: String::new(),
@@ -132,8 +137,8 @@ pub fn load_config() -> Result<Config, String> {
 /// Saves the place and says so to the panel, which watches the folder of this file (weather.conf, `watch`): the pill then shows the
 /// new place within a minute, also when it was chosen in Settings.
 pub fn save_place(c: &Config) -> Result<(), String> {
-    let path = config::config_path().ok_or("No config folder on this system.")?;
-    config::save(&path, c).map_err(|e| format!("Couldn't save: {e}"))?;
+    let path = config::config_path().ok_or("Couldn't find your settings folder.")?;
+    config::save(&path, c).map_err(|e| format!("Couldn't save your choice: {e}."))?;
     let told = yggdrasil_conf::dirs::cache().join("weather-place");
     let _ = std::fs::create_dir_all(&told).and_then(|()| std::fs::write(told.join("changed"), ""));
     Ok(())
@@ -161,6 +166,34 @@ fn nowcast_text(cfg: &Config, max_age: u64) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// What goes wrong is said in whole sentences, which the card, Settings and an app's own page show as they are, whatever part of an
+    /// answer is missing; the detail follows in parentheses.
+    #[test]
+    fn what_goes_wrong_is_said_in_sentences() {
+        // (nobody is asked: no such address can be)
+        let bad_address = http_get("http://").unwrap_err();
+        assert!(bad_address.starts_with("The weather service isn't responding ("), "{bad_address}");
+        // (a place outside the United States is told by this number)
+        assert!(silent(ureq::Error::StatusCode(400)).contains("400"));
+        let said = [
+            bad_address,
+            openmeteo::parse_multi("<html>").unwrap_err(),
+            openmeteo::parse_multi(r#"{"hourly":{}}"#).unwrap_err(),
+            openmeteo::parse_multi(r#"{"hourly":{"time":["2026-12-01T00:00"]}}"#).unwrap_err(),
+            openmeteo::parse_ensemble(r#"{"hourly":{"time":["2026-12-01T00:00"]}}"#).unwrap_err(),
+            openmeteo::parse_places("<html>").unwrap_err(),
+            nowcast::parse("<html>").map(|_| ()).unwrap_err(),
+            nowcast::parse("{}").map(|_| ()).unwrap_err(),
+            observe::parse_metar("<html>").map(|_| ()).unwrap_err(),
+        ];
+        for s in said {
+            assert!(s.starts_with(char::is_uppercase) && s.ends_with('.') && !s.contains(".."), "{s}");
+            for raw in ["parse", "reply", "minutely", "METAR", "series"] {
+                assert!(!s.contains(raw), "{raw}: {s}");
+            }
+        }
+    }
     use std::time::{Duration, SystemTime};
 
     #[test]

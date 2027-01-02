@@ -38,9 +38,9 @@ const UNIT_DIRS: [&str; 2] = ["/usr/lib/systemd/system", "/etc/systemd/system"];
 
 pub const DISC_TITLE: &str = "Let others on this network find your computer";
 pub const DISC_ABOUT: &str = "For casting, printers, KDE Connect, and Syncthing. All other protections \
-                              stay on";
+                              stay on.";
 /// Said after that on a home network, where the switch cannot be turned off.
-pub const DISC_HOME: &str = "This is always on for home networks";
+pub const DISC_HOME: &str = "This is always on for home networks.";
 
 /// A network's trust level in Heimdall.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -63,8 +63,8 @@ impl Level {
     pub fn about(self) -> &'static str {
         match self {
             Level::Untrusted => "All protections are on, and you get a notice when you join",
-            Level::Trusted => "No notices. All protections stay on (sudo heimdall-wifi-guard trust)",
-            Level::Home => "Your home network. The device list and discovery are on (sudo heimdall-wifi-guard trust --home)",
+            Level::Trusted => "No notices. All protections stay on (sudo heimdall-wifi-guard trust).",
+            Level::Home => "Your home network. The device list and discovery are on (sudo heimdall-wifi-guard trust --home).",
         }
     }
 
@@ -313,7 +313,7 @@ pub struct Wired {
 
 pub const WIRED_HOME_TITLE: &str = "This is my home network";
 pub const WIRED_HOME_ABOUT: &str = "The device list can scan this network. Heimdall recognizes the router by its hardware address. If you \
-                                    plug in elsewhere, the network is untrusted again";
+                                    plug in elsewhere, the network is untrusted again.";
 pub const WIRED_UNTRUSTED_ABOUT: &str = "Untrusted: your computer uses a separate hardware address here and doesn't send its name";
 pub const WIRED_REAL_TITLE: &str = "Keep my real hardware address";
 pub const WIRED_REAL_ABOUT: &str = "Use this if the router reserves an address for your computer";

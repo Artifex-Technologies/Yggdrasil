@@ -85,7 +85,7 @@ use state::{Action, Key, Lock};
 struct User {
     name: String,
     avatar: Option<Pixmap>,
-    /// Drawn in place of a missing picture (design::initials).
+    /// Drawn in place of a missing picture (yggdrasil_conf::people::initials).
     initials: Option<String>,
 }
 
@@ -1231,7 +1231,7 @@ fn main() {
 
     let users: Vec<User> = list_users()
         .into_iter()
-        .map(|(name, full)| User { avatar: avatar_of(&name), initials: design::initials(&full, &name), name })
+        .map(|(name, full)| User { avatar: avatar_of(&name), initials: yggdrasil_conf::people::initials(&full, &name), name })
         .collect();
     if users.is_empty() {
         die("no accounts to sign in to");
@@ -1649,6 +1649,6 @@ mod session_tests {
             users_named("example, second:Example User ,,"),
             vec![("example".to_string(), String::new()), ("second".to_string(), "Example User".to_string())]
         );
-        assert_eq!(design::initials("Example User", "second").as_deref(), Some("EU"));
+        assert_eq!(yggdrasil_conf::people::initials("Example User", "second").as_deref(), Some("EU"));
     }
 }

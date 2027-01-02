@@ -189,7 +189,7 @@ impl App {
                 pal,
                 false,
                 "High contrast",
-                Some("Black and white with strong lines in the desktop's own apps, the bar and its menus, and the lock screen. The accent color is adjusted so it's easy to read"),
+                Some("Black and white with strong lines in the desktop's own apps, the bar and its menus, and the lock screen. The accent color is adjusted so it's easy to read."),
                 |ui| {
                     if ui::switch(ui, pal, &mut conf.high_contrast).changed() {
                         conf_changed = true;
@@ -228,7 +228,7 @@ impl App {
                     false,
                     "Zoom",
                     Some(
-                        "Magnifies the area around the pointer. Super+Alt+= zooms in, Super+Alt+- zooms out, and Super+Alt+0 turns it off",
+                        "Magnifies the area around the pointer. Press Win + Alt + = to zoom in, Win + Alt + - to zoom out, and Win + Alt + 0 to turn it off.",
                     ),
                     |ui| {
                         let mut z = self.zoom_drag.unwrap_or(st.zoom);
@@ -268,9 +268,9 @@ impl App {
             );
             let mut calm = conf.calm != yggdrasil_conf::Calm::Off;
             let why = if conf.calm == yggdrasil_conf::Calm::Saver {
-                "On because you're using Power saver. Stops decorative motion: music bars, growing icons, and moving screensavers"
+                "On because you're using Power saver. Stops decorative motion: music bars, growing icons, and moving screensavers."
             } else {
-                "Stops decorative motion: music bars, growing icons, and moving screensavers. Also in quick settings"
+                "Stops decorative motion: music bars, growing icons, and moving screensavers. Also in quick settings."
             };
             ui::row(ui, pal, false, "Calm mode", Some(why), |ui| {
                 if ui::switch(ui, pal, &mut calm).changed() {
@@ -299,7 +299,7 @@ impl App {
                 pal,
                 true,
                 "Use these at the login screen too",
-                Some("Uses your text size, high contrast, and sticky, slow, and bounce keys for everyone at the login screen. If more than one person turns this on, the latest one applies"),
+                Some("Uses your text size, high contrast, and sticky, slow, and bounce keys for everyone at the login screen. If more than one person turns this on, the latest one applies."),
                 |ui| {
                     if ui::switch(ui, pal, &mut on).changed() {
                         login_screen = Some(on);
@@ -320,8 +320,8 @@ impl App {
         }
         let mut open: Option<Page> = None;
         ui::group(ui, pal, Some("Keyboard"), |ui| {
-            let about = "Press Shift, Ctrl, Alt, or Super once to use it with the next key or click. Press Shift, Ctrl, or Alt twice to \
-                         keep it on until you press it again. Pressing Super twice opens the start menu";
+            let about = "Press Shift, Ctrl, Alt, or Win once to use it with the next key or click. Press Shift, Ctrl, or Alt twice to \
+                         keep it on until you press it again. Pressing Win twice opens the start menu.";
             ui::row(ui, pal, true, "Sticky keys", Some(about), |ui| {
                 keys_changed |= ui::switch(ui, pal, &mut keys.sticky).changed();
             });
@@ -343,7 +343,7 @@ impl App {
                     pal,
                     false,
                     "On-screen keyboard",
-                    Some("Appears in tablet mode when no keyboard is plugged in. Set this in Displays"),
+                    Some("Appears in tablet mode when no keyboard is plugged in. Set this in Displays."),
                     |_| {},
                 )
             {
@@ -351,7 +351,8 @@ impl App {
             }
         });
         // the screen reader's key is said only where Orca is installed
-        let reader = if crate::tools_ui::installed("orca") { " Super+Alt+S turns the screen reader (Orca) on or off." } else { "" };
+        let reader =
+            if crate::tools_ui::installed("orca") { " Press Win + Alt + S to turn the screen reader (Orca) on or off." } else { "" };
         ui::footnote(
             ui,
             pal,

@@ -98,8 +98,8 @@ impl Validation {
     pub fn note(&self) -> Option<String> {
         match self {
             Validation::Hidden => None,
-            Validation::NotYet(n) => Some(format!("Not tested yet. {n}'s update check comes later")),
-            Validation::Approved(n) => Some(format!("Tested by {n} in a Limbo guest. You can install these updates")),
+            Validation::NotYet(n) => Some(format!("Not tested yet. {n}'s update check comes later.")),
+            Validation::Approved(n) => Some(format!("Tested by {n} in a Limbo guest. You can install these updates.")),
             Validation::Held(n) => Some(format!("Held back by {n} after testing in a Limbo guest")),
         }
     }
@@ -299,13 +299,13 @@ pub fn headline(s: &State, checking: bool) -> String {
 pub fn none_line(s: &State) -> &'static str {
     match s.asked {
         _ if s.checked == 0 => "Not checked yet",
-        _ if s.joined > 0 => "Only new packages. Install them in Agora",
+        _ if s.joined > 0 => "Only new packages. Install them in Agora.",
         Asked::Answered => "None right now",
         _ => "None known",
     }
 }
 
-/// The line under it: "Last checked: Today, 2:14 PM", and why the list is not the update servers' own when it is not
+/// The line under it: "Last checked: today at 2:14 PM", and why the list is not the update servers' own when it is not
 /// (Asked::note).
 pub fn last_checked(s: &State, now: i64, clock_24h: bool) -> String {
     if s.checked == 0 {
@@ -318,17 +318,25 @@ pub fn last_checked(s: &State, now: i64, clock_24h: bool) -> String {
     }
 }
 
-/// "Today, 10:42 AM" (or "Today, 10:42"), "Yesterday, 10:42 AM", else "Nov 12" ("12 Nov" where the day is written first).
+/// "today at 10:42 AM" (or "today at 10:42"), "yesterday at 10:42 AM", else "Nov 12" ("12 Nov" where the day is written first).
 pub fn checked_at(t: i64, now: i64, clock_24h: bool) -> String {
     let tz = jiff::tz::TimeZone::system();
     let (Ok(at), Ok(today)) = (jiff::Timestamp::from_second(t), jiff::Timestamp::from_second(now)) else { return String::new() };
     let (at, today) = (at.to_zoned(tz.clone()), today.to_zoned(tz));
     let clock = if clock_24h { at.strftime("%H:%M").to_string() } else { at.strftime("%-I:%M %p").to_string() };
     match (today.date() - at.date()).get_days() {
-        0 => format!("Today, {clock}"),
-        1 => format!("Yesterday, {clock}"),
+        0 => format!("today at {clock}"),
+        1 => format!("yesterday at {clock}"),
         _ => at.strftime(yggdrasil_conf::dates::day()).to_string(),
     }
+}
+
+/// A time as pacman's log writes it ("2026-11-15T18:40:12-0700", this computer's clock then) for a person: "Nov 15, 2026, 18:40", by
+/// the region and the desktop's clock. What is no such time stays as it is.
+pub fn logged_at(time: &str, clock_24h: bool) -> String {
+    let Some(at) = time.get(..19).and_then(|t| t.parse::<jiff::civil::DateTime>().ok()) else { return time.to_string() };
+    let clock = if clock_24h { "%H:%M" } else { "%-I:%M %p" };
+    at.strftime(&format!("{}, {clock}", yggdrasil_conf::dates::day_year())).to_string()
 }
 
 /// A day, for "Paused until Mon Nov 24".
@@ -541,7 +549,7 @@ mod tests {
         assert_eq!(last_checked(&s, 100, true), "Last checked: never");
         s.checked = 1_763_400_000;
         assert_eq!(headline(&s, false), "You're up to date");
-        assert!(last_checked(&s, s.checked + 60, true).starts_with("Last checked: Today, "));
+        assert!(last_checked(&s, s.checked + 60, true).starts_with("Last checked: today at "));
         for asked in [Asked::NoAnswer, Asked::Failed, Asked::Busy, Asked::Not] {
             assert_eq!(headline(&State { asked, ..s.clone() }, false), "No known updates", "{asked:?}: nobody said up to date");
         }
@@ -556,7 +564,7 @@ mod tests {
         assert_eq!(headline(&new, false), "1 new package available");
         assert_eq!(headline(&State { joined: 3, asked: Asked::NoAnswer, ..new.clone() }, false), "3 new packages available");
         assert_eq!(headline(&new, true), "Checking for updates…");
-        assert_eq!(none_line(&new), "Only new packages. Install them in Agora");
+        assert_eq!(none_line(&new), "Only new packages. Install them in Agora.");
         assert_eq!(headline(&State { checked: 0, ..new }, false), "Not checked yet");
         s.asked = Asked::NoAnswer;
         assert!(last_checked(&s, s.checked + 60, true).ends_with("(an update server didn't respond)"));
@@ -567,12 +575,22 @@ mod tests {
         s.asked = Asked::Busy;
         assert!(last_checked(&s, s.checked + 60, true).ends_with("(another update check was still running)"));
         assert!(
-            checked_at(s.checked, s.checked + 86_400, true).starts_with("Yesterday, ")
-                || checked_at(s.checked, s.checked + 86_400, true).starts_with("Today, ")
+            checked_at(s.checked, s.checked + 86_400, true).starts_with("yesterday at ")
+                || checked_at(s.checked, s.checked + 86_400, true).starts_with("today at ")
         );
         assert_eq!(checked_at(s.checked, s.checked + 3 * 86_400, true).split(' ').count(), 2, "a date: \"Nov 17\"");
         assert!(checked_at(s.checked, s.checked, false).ends_with('M'), "12-hour clock");
         assert_eq!(day(s.checked).split(' ').count(), 3, "\"Mon, Nov 17\"");
+    }
+
+    #[test]
+    fn the_history_writes_its_times_as_the_region_does() {
+        let day = if yggdrasil_conf::dates::month_first() { "Nov 15, 2026" } else { "15 Nov 2026" };
+        assert_eq!(logged_at("2026-11-15T18:40:12-0700", true), format!("{day}, 18:40"));
+        assert_eq!(logged_at("2026-11-15T18:40:12-0700", false), format!("{day}, 6:40 PM"));
+        for odd in ["", "2026-11-15", "sometime yesterday, or the day before"] {
+            assert_eq!(logged_at(odd, true), odd);
+        }
     }
 
     /// YGG-353: whichever of the operating system's `packages` files names the command, it is asked (Labyrinth's first one, by
@@ -622,7 +640,7 @@ mod tests {
         assert_eq!(verdict("approved\n", &[]), None, "nothing to install");
         assert_eq!(verdict("", &now), None);
         assert_eq!(Validation::Hidden.note(), None);
-        assert_eq!(Validation::NotYet("Sarina".into()).note().as_deref(), Some("Not tested yet. Sarina's update check comes later"));
+        assert_eq!(Validation::NotYet("Sarina".into()).note().as_deref(), Some("Not tested yet. Sarina's update check comes later."));
     }
 
     #[test]

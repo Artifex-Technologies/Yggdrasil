@@ -32,10 +32,10 @@ pub fn from_timezone() -> Result<Found, String> {
 fn zone_city(zones: &Path, tz: Option<&str>, localtime: &Path) -> Result<Found, String> {
     // only an Area/City in TZ says where the computer is; a program may have been started with TZ=UTC anywhere
     let tz = tz.map(|t| t.trim_start_matches(':')).filter(|t| t.contains('/') && !t.starts_with('/'));
-    let zone = timezone::zone(tz, localtime).ok_or("the time zone isn't set")?;
+    let zone = timezone::zone(tz, localtime).ok_or("Your time zone isn't set.")?;
     let city = timezone::city(zones, &zone).map_err(|e| match e {
-        NoCity::NoTable(e) => format!("no time zone table: {e}"),
-        NoCity::NoPlace => format!("{zone} has no location in the time zone table"),
+        NoCity::NoTable(e) => format!("Couldn't read the list of time zones ({e})."),
+        NoCity::NoPlace => format!("Your time zone, {zone}, doesn't have a city."),
     })?;
     Ok(Found { name: city.name(), lat: round2(city.lat), lon: round2(city.lon) })
 }
@@ -58,15 +58,17 @@ pub fn from_ip() -> Result<Found, geolocate::Error> {
     Ok(Found { name, lat, lon })
 }
 
+/// Why a search failed, in words for a person, and the detail after them.
+fn unreachable(e: ureq::Error) -> String {
+    format!("Couldn't search for the city. Open-Meteo isn't responding ({e}).")
+}
+
 /// Places named like `query` (Open-Meteo's geocoding: only the typed name is sent).
 pub fn search_places(query: &str) -> Result<Vec<crate::openmeteo::Place>, String> {
     let agent: ureq::Agent = ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(12))).build().into();
-    let mut resp = agent
-        .get(&crate::openmeteo::geocode_url(query))
-        .header("User-Agent", &crate::user_agent())
-        .call()
-        .map_err(|e| format!("couldn't reach the location search: {e}"))?;
-    crate::openmeteo::parse_places(&resp.body_mut().read_to_string().map_err(|e| e.to_string())?)
+    let mut resp =
+        agent.get(&crate::openmeteo::geocode_url(query)).header("User-Agent", &crate::user_agent()).call().map_err(unreachable)?;
+    crate::openmeteo::parse_places(&resp.body_mut().read_to_string().map_err(unreachable)?)
 }
 
 #[cfg(test)]
@@ -81,7 +83,7 @@ mod tests {
         std::fs::write(dir.join("zone.tab"), "NO\t+5955+01045\tEurope/Oslo\nUS\t+394421-1045903\tAmerica/Denver\n").unwrap();
         let link = dir.join("localtime");
         let city = |tz: Option<&str>| zone_city(&dir, tz, &link).map(|f| (f.name, f.lat, f.lon));
-        assert_eq!(city(None), Err("the time zone isn't set".into()));
+        assert_eq!(city(None), Err("Your time zone isn't set.".into()));
         std::os::unix::fs::symlink("/usr/share/zoneinfo/America/Denver", &link).unwrap();
         let denver = Ok(("Denver".to_string(), 39.74, -104.98));
         // a TZ that is no Area/City says nothing about the place
@@ -94,7 +96,7 @@ mod tests {
         // a computer that runs in UTC
         std::fs::remove_file(&link).unwrap();
         std::os::unix::fs::symlink("../usr/share/zoneinfo/UTC", &link).unwrap();
-        assert_eq!(city(None), Err("UTC has no location in the time zone table".into()));
+        assert_eq!(city(None), Err("Your time zone, UTC, doesn't have a city.".into()));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

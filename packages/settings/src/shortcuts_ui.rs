@@ -52,8 +52,8 @@ struct Row {
     lines: Vec<Line>,
 }
 
-const NOT_ALONE: &str = "You couldn't type with that key anymore. Hold Win, Ctrl, or Alt with it";
-const NOT_HEARD: &str = "No keys were detected. Press the button to try again";
+const NOT_ALONE: &str = "You couldn't type with that key anymore. Hold Win, Ctrl, or Alt with it.";
+const NOT_HEARD: &str = "No keys were detected. Press the button to try again.";
 
 fn path() -> std::path::PathBuf {
     yggdrasil_conf::dirs::config().join("shortcuts.conf")

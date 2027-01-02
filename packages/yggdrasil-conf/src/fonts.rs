@@ -45,8 +45,7 @@ pub const SANS: &[Choice] = &[
         id: "atkinson-hyperlegible",
         family: "Atkinson Hyperlegible",
         name: "Atkinson Hyperlegible",
-        note:
-            "The default. Designed by the Braille Institute for low-vision readers, with letters that are hard to mix up, like I, l, and 1",
+        note: "The default. Designed by the Braille Institute for low-vision readers. Letters like I, l, and 1 are hard to mix up.",
         file: "/usr/share/fonts/TTF/AtkinsonHyperlegible-Regular.ttf",
     },
     Choice {
@@ -67,7 +66,7 @@ pub const SANS: &[Choice] = &[
         id: "opendyslexic",
         family: "OpenDyslexic",
         name: "OpenDyslexic",
-        note: "Designed to make reading easier with dyslexia: heavier letter bottoms. Some people find it helps, others don't",
+        note: "Designed to make reading easier with dyslexia: heavier letter bottoms. Some people find it helps, others don't.",
         file: "/usr/share/fonts/OTF/OpenDyslexic-Regular.otf",
     },
     Choice {

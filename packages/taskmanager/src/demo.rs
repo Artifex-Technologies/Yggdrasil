@@ -12,7 +12,7 @@ const APPS: [Program; 6] = [
     ("Ghostty", "com.mitchellh.ghostty", 2, 0.4, 142, 0.0, 0.0, 0.5, 96),
     ("Spotify", "spotify", 5, 0.9, 398, 36.0, 1.3, 0.3, 74),
     ("Saga", "saga", 1, 0.1, 88, 0.0, 0.0, 0.0, 41),
-    ("Files", "minos", 1, 0.2, 96, 12.0, 0.0, 0.1, 44),
+    ("Minos", "minos", 1, 0.2, 96, 12.0, 0.0, 0.1, 44),
 ];
 const BACKGROUND: [Program; 7] = [
     ("cargo", "cargo", 9, 21.4, 1480, 9400.0, 0.0, 0.0, 0),
@@ -147,8 +147,8 @@ fn data() -> Data {
     };
     d.gpu.per_process = true;
     d.gpu.devices = vec![
-        card("chip", "Sample Graphics", true, 7.0, gb / 2, gb / 8, 44.0, 9.0),
-        card("card", "Sample RX 12 GB", false, 42.0, 12 * gb, 3 * gb, 52.0, 86.0),
+        card("chip", "Intel UHD Graphics 630", true, 7.0, gb / 2, gb / 8, 44.0, 9.0),
+        card("card", "NVIDIA GeForce RTX 2080 Ti", false, 42.0, 11 * gb, 3 * gb, 52.0, 86.0),
     ];
     (d.cpu_temp, d.disk_temp) = (Some(54.0), Some(("nvme0n1".into(), 41.0)));
     let fine = |used, written, hours| sensors::Health { used, written, hours: Some(hours), temp: Some(33.0), ..Default::default() };
@@ -273,7 +273,7 @@ pub fn record(view: record::View, now: i64) -> record::Kept {
         let mem = busy.iter().map(|b| b.mem).sum::<u64>() + (5 << 30);
         let net = (4e5 * work as f64 + 2e5, 6e4);
         let gpu = busy.iter().filter_map(|b| b.gpu).reduce(|a, b| a + b);
-        let gpu_mem = Some((busy.iter().filter_map(|b| b.gpu_mem).sum::<u64>() + mb(300.0), 16 << 30));
+        let gpu_mem = Some((busy.iter().filter_map(|b| b.gpu_mem).sum::<u64>() + mb(300.0), 11 << 30));
         Moment { at, cpu, mem, mem_all: 32 << 30, disk: busy.iter().map(|b| b.disk).sum(), net, gpu, gpu_mem, busy }
     };
     // (asleep from half past midnight to a quarter past six, but never just now)
@@ -299,14 +299,14 @@ pub fn app(tab: Tab, perf: PerfItem) -> App {
     *app.shared.view.lock().unwrap() = DAY;
     app.moment = app.shared.data.lock().unwrap().record.as_ref().map(|k| build(k.now));
     app.cpu_info = sys::CpuInfo {
-        model: "Sample Processor 8-Core".into(),
+        model: "Intel(R) Core(TM) i9-9900K CPU @ 3.60GHz".into(),
         sockets: 1,
         cores: 8,
         logical: 16,
-        base_mhz: Some(3800),
+        base_mhz: Some(3600),
         l1: 512 << 10,
-        l2: 8 << 20,
-        l3: 64 << 20,
+        l2: 2 << 20,
+        l3: 16 << 20,
         virtualization: true,
     };
     app

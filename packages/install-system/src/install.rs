@@ -2272,14 +2272,14 @@ impl<'a> Ctx<'a> {
             self.with_dns(&mut |me: &mut Self| {
                 if !missing.is_empty() {
                     me.stretch(until(1), "getting ready to download")?;
-                    me.say("INFO", &format!("downloading and installing {}", missing.join(", ")))?;
+                    let named = catalog::names(&catalog, &missing).join(", ");
+                    me.say("INFO", &format!("downloading and installing {named}"))?;
                     me.ready_pacman()?;
                     let mut argv = strings(&["pacman", "-S", "--needed", "--noconfirm"]);
                     argv.extend(missing.iter().cloned());
                     let r = me.inside(&argv, None, false)?;
                     if r.code != 0 {
                         me.log_failure("pacman -S", &r)?;
-                        let named = missing.join(", ");
                         if let Some(why) = me.updates_not_wanted(p)? {
                             let failed = failure::pacman(&r.stderr).sentence("pacman");
                             let newer = if me.synced { "newer" } else { "the" };

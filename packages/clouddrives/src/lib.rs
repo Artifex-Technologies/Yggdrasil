@@ -539,7 +539,7 @@ impl State {
         match self {
             State::Mounted => "Connected",
             State::NotMounted => "Not connected",
-            State::Starting => "Connecting...",
+            State::Starting => "Connecting…",
             State::Failed => "Couldn't connect",
             State::NotSignedIn => "Not signed in",
             State::Ready => "Ready",
@@ -1266,6 +1266,7 @@ mod tests {
         let starting = UnitInfo { active: "activating".into(), enabled: true };
         assert_eq!(state_of(&d, &[], Some(&failed), Some(true), &no), State::Failed);
         assert_eq!(state_of(&d, &[], Some(&starting), Some(true), &no), State::Starting);
+        assert_eq!(State::Starting.label(), "Connecting…");
         assert_eq!(state_of(&d, &[], None, Some(false), &no), State::NotSignedIn);
         assert_eq!(state_of(&d, &[], None, None, &no), State::NotMounted);
         let f = Drive { name: "Nextcloud".into(), kind: Kind::Folder { path: home.join("Nextcloud") } };

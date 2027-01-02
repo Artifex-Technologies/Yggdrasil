@@ -610,8 +610,8 @@ fn install_joined(j: &Shared, system: &System, since: &Since, run: impl Fn(Step)
     let mut unanswered = 0;
     while let Some(group) = tries.pop() {
         let heading = match &group[..] {
-            [p] if all > 1 => format!("Installing {} by itself...", p.name),
-            _ => format!("Installing new software for {os}..."),
+            [p] if all > 1 => format!("Installing {} by itself…", p.name),
+            _ => format!("Installing new software for {os}…"),
         };
         {
             let mut g = j.lock().unwrap();
@@ -684,7 +684,7 @@ pub fn aur_unchecked(why: &str) -> String {
 /// update. The update before it stands whatever happens here: the job's note names the apps that are not updated, or says why
 /// the AUR could not be asked. `run` runs a command of the job.
 fn update_aur(j: &Shared, system: &System, run: impl Fn(Step) -> Result<Option<i32>, String>) {
-    let heading = "Updating apps from the AUR...";
+    let heading = "Updating apps from the AUR…";
     {
         let mut g = j.lock().unwrap();
         push_log(&mut g, heading);
@@ -1064,7 +1064,7 @@ pub fn request_cancel(job: &Shared) {
         return;
     }
     g.cancel_requested = true;
-    g.phase = "Canceling and cleaning up. A package that's being installed right now will finish first...".into();
+    g.phase = "Canceling and cleaning up. A package that's being installed right now will finish first…".into();
     let _ = std::fs::write(&g.cancel_file, b"cancel");
     if let Some(pid) = g.pid {
         // the user-level programs (yay, makepkg, flatpak ...) are in their own group
@@ -1145,7 +1145,7 @@ pub fn run(
 /// A job of these steps begins.
 pub fn begin(g: &mut Job, steps: &[Step]) {
     g.status = Status::Running;
-    g.phase = format!("{}...", g.op.verb());
+    g.phase = format!("{}…", g.op.verb());
     g.started = Instant::now();
     g.moved = g.started;
     g.heard = g.started;
@@ -2343,7 +2343,7 @@ log '[ALPM] transaction started'
         assert_eq!(did[2..6], ["limbo notes viewer", "limbo", "notes", "viewer"].map(|names| installs(names, false)));
         assert_eq!(j.status, Status::Done);
         assert_eq!(j.note, format!("some of the new software for {os} couldn't be installed: LIMBO (conflicting files)"));
-        assert!(j.log.iter().any(|l| l == "Installing NOTES by itself..."), "the output says which try it is");
+        assert!(j.log.iter().any(|l| l == "Installing NOTES by itself…"), "the output says which try it is");
         let d = c.0.join("jobs");
         keep_output(&j, &d, 1000);
         assert_eq!(kept_outputs(&d)[0].title, format!("All updates (updating), finished, but {}", j.note));

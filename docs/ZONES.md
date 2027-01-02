@@ -1,19 +1,19 @@
 # Window zones
 
-PowerToys' FancyZones, rewritten for Yggdrasil in Rust: hold Super and drag a window to the notch (Fylgja) at the top of a screen,
-and a sheet of layouts opens under it; drop the window on a zone and it fills that part of the screen. Super+Shift+Z opens the
+PowerToys' FancyZones, rewritten for Yggdrasil in Rust: hold Win and drag a window to the notch (Fylgja) at the top of a screen,
+and a sheet of layouts opens under it; drop the window on a zone and it fills that part of the screen. Win + Shift + Z opens the
 same sheet for the window in front (then click a zone; Esc cancels). Settings > Displays > Window zones turns it on or off, sets
 the space around windows and picks which layouts the sheet shows (`~/.config/yggdrasil/zones.conf`).
 
 ## How a drag is noticed
 
-Only a **Super+drag** opens the sheet:
+Only a **Win + drag** opens the sheet:
 
 - **The panel watches the left button itself** (from the kernel); the compositor's `watch` stream says when a window starts
   and stops being moved.
 - **Title-bar drags were not zoned.** Dragging by the title bar is the app's own move (xdg_toplevel.move). Once the window was
   placed away from the pointer the app never heard the button come up, and picked the window up again as soon as the pointer
-  moved (Vivaldi, VS Code, Minos, Agora, Obsidian and Ghostty all did). Super+drag is the compositor's own move and ends
+  moved (Vivaldi, VS Code, Minos, Agora, Obsidian and Ghostty all did). Win + drag is the compositor's own move and ends
   cleanly, so it is the one the sheet answers to.
 - **The panel cannot see the pointer during a drag** (the compositor holds it), so it asks the compositor through
   yggdrasil-wm (`packages/wm`: the compositor's control socket).
@@ -58,7 +58,7 @@ So the panel does it all (`packages/panel/src/zones.rs`):
 drop goes wrong: a drag at the notch and Super's answer, the sheet, how the drop was seen, and each request that placed the window
 with the compositor's answer. It is emptied once it passes 200 KB.
 
-The keyboard path (Super+Shift+Z, `yggdrasil-panelctl zones`) opens the sheet for the window in front on its own screen (the same
+The keyboard path (Win + Shift + Z, `yggdrasil-panelctl zones`) opens the sheet for the window in front on its own screen (the same
 keys again close it); a click on a zone places the window at once, and Snap Assist follows.
 
 ## Where things are
@@ -70,7 +70,7 @@ keys again close it); a click on a zone places the window at once, and Snap Assi
 | Asking the compositor (the window in front, the pointer, Super held, the screens, placing) | `packages/wm` (yggdrasil-wm: the compositor's control socket) |
 | Snap Assist (the other zones offered to the other windows) | `packages/panel/src/assist.rs` (`PopupKind::Assist` in `main.rs`) |
 | Read access to the mice and touchpads | `packages/session/udev/71-yggdrasil-pointer.rules` |
-| The Super+Shift+Z binding | `packages/compositor/src/shortcuts.rs` |
+| The Win + Shift + Z binding | `packages/compositor/src/shortcuts.rs` |
 | `zones` | `packages/panel/src/bin/yggdrasil-panelctl.rs` |
 | Settings > Displays > Window zones | `packages/settings/src/zones_ui.rs` |
 
@@ -92,7 +92,7 @@ and drops an id it does not know.
   own, a FIFO standing in for a mouse is opened while zones are on, closed when they go off and not opened when they are off from
   the start, and a press then wakes nothing; the masks are whole longs holding `EV_KEY` and `BTN_LEFT` alone); on Yggdrasil's own
   compositor, headless (`packages/compositor`, tests/apps.rs): the keyboard path (the sheet opens on the window's screen, and a
-  click on a zone puts a terminal exactly at its rectangle) and the drag, with a FIFO as the panel's mouse (a Super+drag to the
+  click on a zone puts a terminal exactly at its rectangle) and the drag, with a FIFO as the panel's mouse (a Win + drag to the
   notch opens the sheet, the mouse held open once; a quick jump of the pointer onto a zone drops nothing; the pointer moving
   within that zone for a second keeps the panel at work no more than 200 ms of it; the button's release puts the terminal exactly in the left zone; zones
   turned off in `zones.conf` close the mouse, and a held button wakes the panel no more than an idle one; on again, the mouse is

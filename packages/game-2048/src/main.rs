@@ -653,11 +653,14 @@ impl eframe::App for App {
     }
 }
 
+/// The smallest that the window can be made.
+const SMALLEST: egui::Vec2 = vec2(340.0, 460.0);
+
 fn main() -> eframe::Result {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_inner_size([460.0, 620.0])
-            .with_min_inner_size([340.0, 460.0])
+            .with_min_inner_size(SMALLEST)
             .with_title("2048")
             .with_app_id("yggdrasil-2048")
             // draws its own title bar like the other Yggdrasil apps (yggdrasil-ui chrome)
@@ -706,10 +709,14 @@ mod reader_tests {
     use yggdrasil_ui::testing::Window;
 
     fn open() -> Window<App> {
+        open_as(vec2(520.0, 680.0))
+    }
+
+    fn open_as(size: egui::Vec2) -> Window<App> {
         let mut app = App::new();
         app.game = Game::new(4, Mode::Classic, "2026-01-01");
         app.game.cells = vec![vec![2, 0, 0, 0], vec![2, 0, 0, 0], vec![0; 4], vec![0, 0, 0, 8]];
-        Window::open(app, vec2(520.0, 680.0))
+        Window::open(app, size)
     }
 
     #[test]
@@ -723,6 +730,17 @@ mod reader_tests {
         w.app.game.over = true;
         w.rest();
         assert!(w.nodes().any(|n| n.value() == Some("Game over")));
+    }
+
+    /// The buttons have room in the smallest window, none over another.
+    #[test]
+    fn the_smallest_window_has_every_button() {
+        let w = open_as(SMALLEST);
+        w.margins(14.0);
+        let of = |name: &str| w.node(name).bounds().unwrap();
+        for row in [["Mode", "Board size", "Stats", "Settings"].as_slice(), &["Undo", "New game"]] {
+            assert!(row.windows(2).all(|two| of(two[0]).x1 <= of(two[1]).x0), "{:?}", row.iter().map(|n| of(n)).collect::<Vec<_>>());
+        }
     }
 
     /// A move leaves the keyboard on the button it was on, and an open list has the arrow keys to itself.

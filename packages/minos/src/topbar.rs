@@ -447,8 +447,8 @@ impl PropsDlg {
                 s
             }
             None => match &self.counter {
-                Some(c) => format!("Counting... {} so far", listing::human_size(self.files + c.so_far().bytes)),
-                None => "Counting...".into(),
+                Some(c) => format!("Counting… {} so far", listing::human_size(self.files + c.so_far().bytes)),
+                None => "Counting…".into(),
             },
         }
     }
@@ -508,7 +508,7 @@ impl PropsDlg {
                 }
                 None if self.paths.len() == 1 => {
                     row(ui, "Location", self.location.clone());
-                    row(ui, "", "Waiting for the drive to respond...".into());
+                    row(ui, "", "Waiting for the drive to respond…".into());
                 }
                 _ => {
                     row(ui, "Items", format!("{} selected", self.paths.len()));

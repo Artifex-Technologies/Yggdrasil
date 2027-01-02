@@ -770,7 +770,7 @@ fn main() {
             let text = ruler::text(size);
             let _ = Command::new("wl-copy").arg("--").arg(&text).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn();
             let mut n = Command::new("notify-send");
-            n.args(["-a", "Screen Ruler", "-t", "4000", text.as_str(), "Copied. Press Win + Ctrl + Shift + M to measure again"]);
+            n.args(["-a", "Screen Ruler", "-t", "4000", text.as_str(), "Copied. Press Win + Ctrl + Shift + M to measure again."]);
             let _ = n.stdin(Stdio::null()).spawn();
             if args.iter().any(|a| a == "--print") {
                 println!("{text}");
@@ -794,7 +794,7 @@ fn main() {
     if let Some(p) = swatch(c) {
         n.arg("-i").arg(p);
     }
-    let _ = n.args([text.as_str(), "Copied. Press Win + Shift + C to choose another"]).stdin(Stdio::null()).spawn();
+    let _ = n.args([text.as_str(), "Copied. Press Win + Shift + C to choose another."]).stdin(Stdio::null()).spawn();
     if args.iter().any(|a| a == "--print") {
         println!("{text}");
     }

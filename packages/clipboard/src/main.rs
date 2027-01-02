@@ -52,17 +52,6 @@ fn keys_of(tab: Tab, can_paste: bool) -> String {
     }
 }
 
-/// "just now", "5 min ago", "3 h ago", "2 days ago".
-fn age(at: u64, now: u64) -> String {
-    let d = now.saturating_sub(at);
-    match d {
-        0..=59 => "just now".into(),
-        60..=3599 => format!("{} min ago", d / 60),
-        3600..=86_399 => format!("{} h ago", d / 3600),
-        _ => format!("{} day{} ago", d / 86_400, if d < 2 * 86_400 { "" } else { "s" }),
-    }
-}
-
 /// The first non-blank line, with how much more there is.
 fn summary(text: &str) -> (String, String) {
     let first = text.lines().find(|l| !l.trim().is_empty()).unwrap_or("").trim().to_string();
@@ -505,7 +494,14 @@ impl eframe::App for App {
                                     Some((w, h)) => (format!("Picture {w} × {h}"), "image".to_string()),
                                     None => summary(&e.text),
                                 };
-                                row(ui, &pal, &title, &format!("{meta} · {}", age(e.at, t)), false, n == self.sel)
+                                row(
+                                    ui,
+                                    &pal,
+                                    &title,
+                                    &format!("{meta} · {}", yggdrasil_conf::dates::ago(e.at as i64, t as i64)),
+                                    false,
+                                    n == self.sel,
+                                )
                             }
                             Tab::Snippets => {
                                 let s = &self.snippets[i];
@@ -610,15 +606,10 @@ mod tests {
     }
 
     #[test]
-    fn search_ages_and_summaries() {
+    fn search_and_summaries() {
         assert!(matches("Hello World from Rust", "rust hello"));
         assert!(!matches("Hello", "hello there"));
         assert!(matches("anything", ""));
-        assert_eq!(age(100, 130), "just now");
-        assert_eq!(age(0, 300), "5 min ago");
-        assert_eq!(age(0, 7200), "2 h ago");
-        assert_eq!(age(0, 86_400), "1 day ago");
-        assert_eq!(age(0, 3 * 86_400), "3 days ago");
         assert_eq!(summary("\n first \nsecond"), ("first".to_string(), "3 lines · 15 characters".to_string()));
         assert_eq!(summary("one").1, "3 characters");
         assert_eq!(summary("1").1, "1 character");
@@ -641,7 +632,11 @@ mod reader_tests {
             tab: Tab::History,
             query: String::new(),
             sel: 0,
-            history: vec![entry(1, "first"), Entry { image: Some((40, 30)), ..entry(2, "") }, entry(3, "third")],
+            history: vec![
+                entry(1, "first"),
+                Entry { image: Some((40, 30)), ..entry(2, "") },
+                Entry { at: now() - 300, ..entry(3, "third") },
+            ],
             history_on: Some(true),
             // (never the service: it has what the person at this computer copied)
             listed: Instant::now() + Duration::from_secs(3600),
@@ -661,6 +656,10 @@ mod reader_tests {
         w.all_named();
         w.margins(12.0);
         assert_eq!(w.at(), "Search history");
+        assert_eq!(
+            ["first", "third"].map(|n| w.node(n).description()),
+            [Some("5 characters · just now"), Some("5 characters · 5 min ago")]
+        );
         w.press(Key::ArrowDown);
         assert_eq!(w.at(), "Picture 40 × 30");
         assert_eq!((w.node("Picture 40 × 30").is_selected(), w.node("first").is_selected()), (Some(true), Some(false)));

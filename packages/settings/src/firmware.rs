@@ -113,7 +113,7 @@ impl Device {
 /// A device problem fwupd names (FwupdDeviceProblem), in words.
 pub fn problem(p: &str) -> String {
     match p {
-        "system-power-too-low" => "The battery is too low. Charge it first",
+        "system-power-too-low" => "The battery is too low. Charge it first.",
         "unreachable" => "Not reachable right now",
         "power-too-low" => "Its own battery is too low",
         "update-pending" => "Waiting for a restart to finish an update",
@@ -556,7 +556,7 @@ impl State {
         let fetched = match (self.data.listing.is_some(), self.data.remote, self.data.fetched) {
             (false, ..) => String::new(),
             (true, false, _) => "No download source is turned on in fwupd (its remotes)".to_string(),
-            (true, true, 0) => "The firmware list hasn't been downloaded yet. Select Refresh to get it".to_string(),
+            (true, true, 0) => "The firmware list hasn't been downloaded yet. Select Refresh to get it.".to_string(),
             (true, true, t) => format!("List from LVFS: {}", sysupdate::checked_at(t, yggdrasil_updates::pause::now(), clock_24h)),
         };
         let head = match &self.data.listing {

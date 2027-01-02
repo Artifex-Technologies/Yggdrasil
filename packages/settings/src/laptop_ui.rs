@@ -168,7 +168,7 @@ pub fn fingerprint_group(ui: &mut egui::Ui, pal: &Palette, fp: &Fingerprint, bus
                 (false, None, _) => (
                     "The reader can't be used on this system yet",
                     "Fingerprints are only as secure as the system that checks them. The firmware's keys can't be read, so it isn't known \
-                     whether this system would start with Secure Boot on",
+                     whether this system would start with Secure Boot on.",
                 ),
                 (false, Some(true), false) => ("Turned off until Secure Boot is on and the system disk is encrypted", safe),
                 (false, Some(true), true) => ("Turned off until Secure Boot is on", safe),
@@ -190,10 +190,10 @@ pub fn fingerprint_group(ui: &mut egui::Ui, pal: &Palette, fp: &Fingerprint, bus
         });
         let mut sudo = fp.sudo;
         let note = if fp.fingers.is_empty() && !fp.sudo {
-            "Add a fingerprint first. This is off until you turn it on, and your password always works too"
+            "Add a fingerprint first. This is off until you turn it on, and your password always works too."
         } else {
             "Use your fingerprint instead of your password in the terminal. Your password always works too. Changing this needs an \
-             administrator's password"
+             administrator's password."
         };
         ui::row(ui, pal, false, "Use for sudo", Some(note), |ui| {
             // turning it off always works; on waits for a finger, Secure Boot and an encrypted disk

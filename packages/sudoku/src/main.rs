@@ -214,7 +214,7 @@ impl App {
         let Some(g) = &mut self.game else { return };
         if let Some((i, o)) = g.hint(Some(sel)) {
             self.sel = i;
-            self.say("Hint used. This game's time won't count as a best time");
+            self.say("Hint used. This game's time won't count as a best time.");
             self.after(o);
         }
     }
@@ -755,11 +755,14 @@ impl eframe::App for App {
     }
 }
 
+/// The smallest that the window can be made.
+const SMALLEST: egui::Vec2 = vec2(420.0, 560.0);
+
 fn main() -> eframe::Result {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_inner_size([560.0, 720.0])
-            .with_min_inner_size([420.0, 560.0])
+            .with_min_inner_size(SMALLEST)
             .with_title("Sudoku")
             .with_app_id("yggdrasil-sudoku")
             // draws its own title bar like the rest of Yggdrasil's apps (yggdrasil-ui chrome)
@@ -782,13 +785,26 @@ mod reader_tests {
     use yggdrasil_ui::testing::Window;
 
     fn open() -> Window<App> {
+        open_as(vec2(560.0, 720.0))
+    }
+
+    fn open_as(size: egui::Vec2) -> Window<App> {
         let (puzzle, solution) = engine::generate(Difficulty::Easy, &mut Rng::from_time());
         let mut app = App::new();
         let mut game = Game::new(Mode::Classic, Difficulty::Easy, puzzle, solution);
         // the first two cells are for the tests
         (game.puzzle[0], game.values[0], game.puzzle[1], game.values[1]) = (0, 0, 0, 0);
         (app.game, app.sel, app.menu) = (Some(game), 0, false);
-        Window::open(app, vec2(560.0, 720.0))
+        Window::open(app, size)
+    }
+
+    /// The buttons have room in the smallest window, and the board is whole below them.
+    #[test]
+    fn the_smallest_window_has_every_button() {
+        let w = open_as(SMALLEST);
+        w.margins(14.0);
+        let board = w.node("Row 1, column 1: empty").bounds().unwrap();
+        assert!(w.node("Menu").bounds().unwrap().y1 <= board.y0, "{board:?}");
     }
 
     #[test]

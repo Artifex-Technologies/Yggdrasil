@@ -61,9 +61,11 @@ impl Preview {
         let icons: DockIcons = Default::default();
         let (ready, ic, out, c, k) = (lock_ready.clone(), icons.clone(), lock_png.clone(), ctx.clone(), key.clone());
         std::thread::spawn(move || {
-            // the dock: the first pinned apps, each in the icon pack (an app's id is its icon's name for most)
+            // the dock: the first pinned apps, each in the icon pack
+            let dirs = appmgr::desktop_dirs();
+            let icon = |id: &str| appmgr::icon_path(&appmgr::icon_name(id, &dirs), &k.icon_theme);
             let found: Vec<(String, Option<PathBuf>)> =
-                yggdrasil_conf::dock::pinned().into_iter().take(6).map(|id| (id.clone(), appmgr::icon_path(&id, &k.icon_theme))).collect();
+                yggdrasil_conf::dock::pinned().into_iter().take(6).map(|id| (id.clone(), icon(&id))).collect();
             *ic.lock().unwrap_or_else(|e| e.into_inner()) = found;
             c.request_repaint();
             let _ = std::fs::create_dir_all(&dir);
@@ -138,10 +140,10 @@ fn cover(ui: &egui::Ui, r: Rect, radius: u8, wall: &str, facts: &Facts, pal: &Pa
     }
 }
 
-fn clock() -> (String, String) {
+fn clock(h24: bool) -> (String, String) {
     let tz = jiff::tz::TimeZone::system();
     let now = jiff::Timestamp::now().to_zoned(tz);
-    (now.strftime("%H:%M").to_string(), now.strftime(yggdrasil_conf::dates::long()).to_string())
+    (now.strftime(if h24 { "%H:%M" } else { "%-I:%M %p" }).to_string(), now.strftime(yggdrasil_conf::dates::long()).to_string())
 }
 
 /// What a file chooser is opened for.
@@ -346,7 +348,7 @@ impl App {
         }
         let Some(pv) = &self.wall_preview else { return };
         let accent = pal.accent;
-        let (time, date) = clock();
+        let (time, date) = clock(a.panel.clock_24h);
         ui::group(ui, pal, None, |ui| {
             ui.add_space(10.0);
             let gap = 16.0;
@@ -408,9 +410,9 @@ impl App {
                     let win =
                         Rect::from_min_size(r.min + vec2(r.width() * 0.2, r.height() * 0.17), vec2(r.width() * 0.6, r.height() * 0.52));
                     p.rect_filled(win, CornerRadius::same(6), pal.bg);
-                    p.rect_stroke(win, CornerRadius::same(6), Stroke::new(1.5, accent), egui::StrokeKind::Inside);
                     let side = Rect::from_min_size(win.min, vec2(win.width() * 0.28, win.height()));
                     p.rect_filled(side, CornerRadius { nw: 6, ne: 0, sw: 6, se: 0 }, pal.sidebar);
+                    p.rect_stroke(win, CornerRadius::same(6), Stroke::new(1.5, accent), egui::StrokeKind::Inside);
                     let pill = Rect::from_min_size(side.min + vec2(4.0, 10.0), vec2(side.width() - 8.0, win.height() * 0.1));
                     p.rect_filled(pill, CornerRadius::same(4), accent);
                     for k in 0..3 {
@@ -481,12 +483,9 @@ mod tests {
         assert_eq!(drawn(&Facts::parse("enlarge = whole\nmiddle = 5\nlicense = MPL-2.0")), [""; 0]);
     }
 
-    #[test]
-    fn the_page_shows_what_the_picture_in_use_says_of_itself() {
-        let (mut app, pal, ctx) = (App::bare(), yggdrasil_ui::theme::palette(true), egui::Context::default());
-        let a = sys::Appearance::default();
-        // (made before, for the same key: nothing is started)
-        app.wall_preview = Some(Preview {
+    /// A preview made before, for the same key: nothing is started.
+    fn made(a: &sys::Appearance, ctx: &egui::Context) -> Preview {
+        Preview {
             key: Key {
                 wallpaper: yggdrasil_conf::wallpaper(),
                 dark: a.dark,
@@ -500,7 +499,58 @@ mod tests {
             lock_ready: Default::default(),
             icons: Default::default(),
             ctx: ctx.clone(),
+        }
+    }
+
+    /// The preview's clock is the bar's: 24-hour time, or with AM and PM.
+    #[test]
+    fn the_previews_clock_is_the_one_chosen() {
+        for clock_24h in [true, false] {
+            let (mut app, pal, ctx) = (App::bare(), yggdrasil_ui::theme::palette(true), egui::Context::default());
+            let mut a = sys::Appearance::default();
+            a.panel.clock_24h = clock_24h;
+            app.wall_preview = Some(made(&a, &ctx));
+            let out = ctx.run_ui(Default::default(), |ui| {
+                let c = ui.ctx().clone();
+                app.wallpaper_preview(ui, &pal, &c, &a);
+            });
+            let texts: Vec<String> = out
+                .shapes
+                .iter()
+                .filter_map(|s| if let egui::Shape::Text(t) = &s.shape { Some(t.galley.text().to_string()) } else { None })
+                .collect();
+            out.drop_without_applying_deltas();
+            let halves = texts.iter().any(|t| t.contains(" AM") || t.contains(" PM"));
+            assert_eq!(halves, !clock_24h, "{texts:?}");
+        }
+    }
+
+    /// The small window's border goes around all of it: nothing of the window is drawn over it.
+    #[test]
+    fn the_previews_window_has_its_border_all_round() {
+        let (mut app, pal, ctx) = (App::bare(), yggdrasil_ui::theme::palette(true), egui::Context::default());
+        let a = sys::Appearance::default();
+        app.wall_preview = Some(made(&a, &ctx));
+        let out = ctx.run_ui(Default::default(), |ui| {
+            let c = ui.ctx().clone();
+            app.wallpaper_preview(ui, &pal, &c, &a);
         });
+        let rects: Vec<_> =
+            out.shapes.iter().filter_map(|s| if let egui::Shape::Rect(r) = &s.shape { Some(r.clone()) } else { None }).collect();
+        out.drop_without_applying_deltas();
+        let border = rects.iter().rposition(|r| r.stroke == Stroke::new(1.5, pal.accent)).unwrap();
+        let over =
+            rects[border + 1..].iter().find(|r| r.rect.left() < rects[border].rect.left() + 1.0 && r.rect.intersects(rects[border].rect));
+        assert!(over.is_none(), "{over:?} is over {:?}", rects[border].rect);
+        let side = rects.iter().position(|r| r.fill == pal.sidebar && r.rect.min == rects[border].rect.min);
+        assert!(side.is_some_and(|i| i < border), "the window's own list is there, and under the border");
+    }
+
+    #[test]
+    fn the_page_shows_what_the_picture_in_use_says_of_itself() {
+        let (mut app, pal, ctx) = (App::bare(), yggdrasil_ui::theme::palette(true), egui::Context::default());
+        let a = sys::Appearance::default();
+        app.wall_preview = Some(made(&a, &ctx));
         let texts = ui::headless::frame(&ctx, vec![], |ui| {
             let c = ui.ctx().clone();
             app.wallpaper_preview(ui, &pal, &c, &a);

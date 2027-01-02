@@ -76,7 +76,7 @@ impl App {
     }
 
     fn save_list(&mut self, ctx: &egui::Context) {
-        self.carry.busy = Some("Checking what's installed...");
+        self.carry.busy = Some("Checking what's installed…");
         self.carry.said = None;
         let (own, tx, ctx) = (self.own_apps().to_vec(), self.tx.clone(), ctx.clone());
         std::thread::spawn(move || {
@@ -102,7 +102,7 @@ impl App {
 
     /// Opens a list: the file given, else the one chosen in the desktop's file window.
     pub fn open_list(&mut self, ctx: &egui::Context, file: Option<PathBuf>) {
-        self.carry.busy = Some("Checking what's in the list...");
+        self.carry.busy = Some("Checking what's in the list…");
         self.carry.said = None;
         let (tx, ctx) = (self.tx.clone(), ctx.clone());
         std::thread::spawn(move || {
@@ -220,10 +220,10 @@ impl App {
         ui.add_space(8.0);
         let idle = self.carry.busy.is_none();
         ui.horizontal_wrapped(|ui| {
-            if ui.add_enabled(idle, egui::Button::new("Save a list...").min_size(vec2(120.0, 28.0))).clicked() {
+            if ui.add_enabled(idle, egui::Button::new("Save a list…").min_size(vec2(120.0, 28.0))).clicked() {
                 self.save_list(ctx);
             }
-            if ui.add_enabled(idle, egui::Button::new("Open a list...").min_size(vec2(120.0, 28.0))).clicked() {
+            if ui.add_enabled(idle, egui::Button::new("Open a list…").min_size(vec2(120.0, 28.0))).clicked() {
                 self.open_list(ctx, None);
             }
             if let Some(words) = self.carry.busy {
@@ -393,7 +393,7 @@ impl App {
         let own = match &o.size {
             _ if packages.is_empty() => Some(0),
             Some((asked, Some(bytes))) if *asked == packages => *bytes,
-            Some((_, None)) => return "Calculating the size...".into(),
+            Some((_, None)) => return "Calculating the size…".into(),
             _ => None,
         };
         let flatpaks = ticked.iter().filter_map(|r| if let Source::Flatpak(id) = &r.source { Some(id) } else { None });

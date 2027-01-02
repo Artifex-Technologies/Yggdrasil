@@ -570,14 +570,14 @@ fn the_window_goes_on_while_a_disk_is_looked_at() {
     apart("the_window_goes_on_while_a_disk_is_looked_at", |d| {
         let mut w = Desk::beside_a_second_system(d, &format!("{WAITS}; echo none"));
         w.click("HOME (sdc1)", 2);
-        w.until("the window says what it does", |w| w.says("Checking if a hibernated system is using HOME (sdc1)..."));
+        w.until("the window says what it does", |w| w.says("Checking if a hibernated system is using HOME (sdc1)…"));
         let t = Instant::now();
         w.go(d.join("home/Documents"));
         w.until("the folder is listed", |w| w.says("letter.txt"));
         assert!(t.elapsed() < Duration::from_secs(3), "the window waited");
         std::thread::sleep(Duration::from_secs(9).saturating_sub(t.elapsed()));
         w.draw(vec![]);
-        assert!(w.says("Checking if a hibernated system is using HOME (sdc1)..."), "it still does that");
+        assert!(w.says("Checking if a hibernated system is using HOME (sdc1)…"), "it still does that");
         std::fs::write(d.join("go"), "").unwrap();
         w.until("it is open", |w| w.dir() == d.join("media/sdc1"));
         assert!(!w.says("Checking if"));

@@ -451,7 +451,7 @@ fn bits(bytes_per_s: f64) -> String {
     } else if b >= 1e6 {
         format!("{:.1} Mbps", b / 1e6)
     } else {
-        format!("{:.0} Kbps", b / 1e3)
+        format!("{:.0} kbps", b / 1e3)
     }
 }
 
@@ -657,15 +657,25 @@ fn cell_text(ui: &egui::Ui, pal: &Palette, rect: Rect, text: &str, right: bool, 
     written(ui, pal, rect, text, right, color);
 }
 
-/// The same, and where the words end.
+/// The same, and where the words end. What does not fit ends in "…".
 fn written(ui: &egui::Ui, pal: &Palette, rect: Rect, text: &str, right: bool, color: Option<Color32>) -> f32 {
-    let p = ui.painter().with_clip_rect(rect.shrink2(vec2(4.0, 0.0)));
-    let (pos, al) = if right {
-        (pos2(rect.right() - 8.0, rect.center().y), Align2::RIGHT_CENTER)
-    } else {
-        (pos2(rect.left() + 8.0, rect.center().y), Align2::LEFT_CENTER)
-    };
-    p.text(pos, al, text, FontId::proportional(13.0), color.unwrap_or(pal.text)).right().min(rect.right())
+    let color = color.unwrap_or(pal.text);
+    if right {
+        let p = ui.painter().with_clip_rect(rect.shrink2(vec2(4.0, 0.0)));
+        return p.text(pos2(rect.right() - 8.0, rect.center().y), Align2::RIGHT_CENTER, text, FontId::proportional(13.0), color).right();
+    }
+    let words = in_cell(ui, rect, text, color);
+    let at = pos2(rect.left() + 8.0, rect.center().y - words.size().y / 2.0);
+    let end = at.x + words.size().x;
+    ui.painter().galley(at, words, color);
+    end
+}
+
+/// Words as they fit into a cell of a table.
+fn in_cell(ui: &egui::Ui, rect: Rect, text: &str, color: Color32) -> Arc<egui::Galley> {
+    let mut job = egui::text::LayoutJob::simple_singleline(text.into(), FontId::proportional(13.0), color);
+    job.wrap = egui::text::TextWrapping::truncate_at_width((rect.width() - 12.0).max(0.0));
+    ui.painter().layout_job(job)
 }
 
 /// A heading in a table: its words, and how many lines stand under it.
@@ -767,7 +777,7 @@ fn efficiency_menu(ui: &mut egui::Ui, item: &EffItem, acts: &mut Vec<Act>) {
     let resp = ui.add_enabled(item.blocked.is_none(), egui::Checkbox::new(&mut on, "Efficiency mode"));
     let resp = match item.blocked {
         Some(why) => resp.on_disabled_hover_text(why),
-        None => resp.on_hover_text("Runs at the lowest priority, and uses the processor and the disk only when nothing else needs them."),
+        None => resp.on_hover_text("Runs at the lowest priority, and uses the CPU and the disk only when nothing else needs them."),
     };
     if resp.changed() {
         acts.push(Act::Efficiency { procs: item.procs.clone(), on, name: item.name.clone() });
@@ -1043,9 +1053,9 @@ impl App {
                 if efficiency::stays_low_for(p.pid, p.nice as i32) {
                     self.confirm = Some(Confirm {
                         title: format!("Turn on Efficiency mode for {name}?"),
-                        text: "It gets the lowest processor priority and uses the disk only when nothing else does.\n\n\
-                               If you turn off Efficiency mode later, its disk priority goes back to what it was, but its \
-                               processor priority stays low until it restarts. Linux doesn't allow raising it again here (the \
+                        text: "It gets the lowest CPU priority and uses the disk only when nothing else does.\n\n\
+                               If you turn off Efficiency mode later, its disk priority goes back to what it was, but its CPU \
+                               priority stays low until it restarts. Linux doesn't allow raising it again here (the \
                                \"Max nice priority\" limit).\n\nDo you want to continue?"
                             .into(),
                         act,
@@ -1168,7 +1178,7 @@ impl App {
                 let results = self.results.clone();
                 let shared = self.shared.clone();
                 self.say(format!(
-                    "{} {}...",
+                    "{} {}…",
                     match a {
                         services::Action::Start => "Starting",
                         services::Action::Stop => "Stopping",
@@ -1420,17 +1430,17 @@ impl eframe::App for App {
                 let cwd = std::fs::read_link(format!("/proc/{pid}/cwd"))
                     .map(|x| x.to_string_lossy().to_string())
                     .unwrap_or_else(|_| "(not shown for another account's process)".into());
-                let started = data.sys.uptime - p.started;
+                let (now, started) = (record::now(), data.sys.uptime - p.started);
                 egui::Grid::new("props-grid").num_columns(2).spacing([16.0, 6.0]).show(ui, |ui| {
                     for (k, v) in [
-                        ("Program", p.exe.clone()),
+                        ("Location", p.exe.clone()),
                         ("Command line", p.cmd.clone()),
                         ("Working folder", cwd),
                         ("Account", p.user.clone()),
                         ("Parent", format!("{}", p.ppid)),
                         ("Status", p.state_text().to_string()),
-                        ("Started", format!("{} ago", duration(started))),
-                        ("Processor time", duration(p.cpu_time)),
+                        ("Started", yggdrasil_conf::dates::ago(now - started as i64, now)),
+                        ("CPU time", duration(p.cpu_time)),
                         ("Memory (private)", mb(p.mem)),
                         ("Threads", p.threads.to_string()),
                         ("Priority", format!("{} (nice {})", priority(p.nice), p.nice)),
@@ -1530,7 +1540,7 @@ impl eframe::App for App {
                 let te = ui.add(
                     egui::TextEdit::singleline(&mut run.cmd)
                         .desired_width(f32::INFINITY)
-                        .hint_text("e.g. ghostty, ~/Documents, or https://..."),
+                        .hint_text("e.g. ghostty, ~/Documents, or https://…"),
                 );
                 let te = te.accessible_name("What to open");
                 if run.focus {
@@ -2344,7 +2354,7 @@ impl App {
             }
         });
         if data.startup_at.is_none() {
-            ui.label(RichText::new("Loading...").color(pal.dim));
+            ui.label(RichText::new("Loading…").color(pal.dim));
             return;
         }
         let cols = [
@@ -2527,7 +2537,7 @@ impl App {
             ui.label(RichText::new("System services ask for your password.").small().color(pal.dim));
         });
         if data.services_at.is_none() {
-            ui.label(RichText::new("Loading...").color(pal.dim));
+            ui.label(RichText::new("Loading…").color(pal.dim));
             return;
         }
         let cols = [
@@ -3017,7 +3027,7 @@ impl App {
                     }
                 }
                 if data.gpu.devices.is_empty() && data.generation < 2 {
-                    ui.label(RichText::new("Checking your graphics cards...").small().color(pal.dim));
+                    ui.label(RichText::new("Checking your graphics cards…").small().color(pal.dim));
                 }
             });
         });

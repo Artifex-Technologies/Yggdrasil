@@ -35,7 +35,7 @@ fn what_is_typed_finds_an_action() {
         // an entry of a submenu is found by its own name and by the submenu's; the arrows choose
         menu_of(&mut w, "b.txt");
         write(&mut w, "compress");
-        assert!(w.tells("Compress to: ZIP") && w.tells("Compress to: 7z"));
+        assert!(w.tells("Compress to ZIP") && w.tells("Compress to 7z"));
         for _ in 0.."compress".len() {
             w.tap(egui::Key::Backspace, Default::default());
         }
@@ -91,7 +91,7 @@ fn an_action_of_ones_own_gets_the_files() {
         w.until("the list is there", |w| w.says("b.txt") && w.says("c.png"));
 
         w.act(vec![Action::OpenSettings]);
-        w.click("Custom right-click actions...");
+        w.click("Custom right-click actions");
         w.click("Add action");
         w.click("Name");
         write(&mut w, "Keep one");
@@ -195,7 +195,7 @@ fn files_of_one_kind_get_another_format() {
         menu_of(&mut w, "one.heic");
         assert!(w.says("Convert to"));
         write(&mut w, "convert");
-        assert!(w.tells("Convert to: JPEG") && w.tells("Convert to: PNG"));
+        assert!(w.tells("Convert to JPEG") && w.tells("Convert to PNG"));
         assert!(!w.says("WebP") && !w.says("MP4"), "ffmpeg is not here");
         w.tap(egui::Key::Enter, Default::default());
         w.until("it is there", |w| w.home.join("Documents/one.jpg").exists() && w.tells("Converted one.heic to one.jpg"));

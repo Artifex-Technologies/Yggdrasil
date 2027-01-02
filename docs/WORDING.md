@@ -15,14 +15,18 @@ How a text that a person sees is written: windows, buttons, notifications, setti
 10. **American spelling**, and the Oxford comma.
 11. **Put a name from outside in quotation marks only when it could be read as part of the sentence**: Restart into “Before an update”?
 12. **Percent without a space**: "80%", also in what a screen reader says and in notifications.
-13. **Dates as the region writes them**: "Friday, January 1, 2027" and "Jan 1" in the United States and the other places that put the month first, "Friday, 1 January 2027" and "1 Jan" elsewhere. `yggdrasil_conf::dates` has the patterns, so no app writes its own.
+13. **Dates as the region writes them**: "Friday, January 1, 2027" and "Jan 1" in the United States and the other places that put the month first, "Friday, 1 January 2027" and "1 Jan" elsewhere. `yggdrasil_conf::dates` has the patterns, so no app writes its own. The time follows the 12- or 24-hour clock that the person chose: "Jan 1, 2027, 19:10" or "Jan 1, 2027, 7:10 PM". One exception: a list of log entries, and the details of one entry, keep "2026-11-30 02:30:01", because a log is compared and copied.
+14. **How long ago**: "just now", "5 min ago", "1 hour ago", "3 hours ago", "yesterday", then the date. `yggdrasil_conf::dates` has this too.
+15. **Three dots are one character**: "…", never "...". A button or menu entry ends in "…" only when something more is asked before it happens: "Add a printer…", but "Restart".
+16. **Periods in a line of help**: two sentences both end with a period; a single one has none.
 
 ## One word for one thing
 | Write | Not |
 |---|---|
 | app | program, application |
 | restart, shut down, log out, sleep | start anew, switch off, sign off, suspend |
-| sign in, log out, login screen | log in, log on, sign out |
+| sign in, log out, login screen (your computer) | log in, log on, sign out |
+| sign in, sign out (an online account or a service, like Proton Drive) | log in, log out |
 | turn on, turn off | switch on, enable, activate |
 | install, update, remove | put in, renew, take off |
 | restore point | older version, snapshot, earlier state |
@@ -35,6 +39,9 @@ How a text that a person sees is written: windows, buttons, notifications, setti
 | Refresh | look again, reload |
 | folder | directory |
 | choose, select | pick, mark |
+| Win, the key ("Win + S") | Super, Meta, Windows key |
+| CPU | processor |
+| kbps, Mbps | Kbps, kbit/s |
 | screen | output, monitor, display (except "Displays" in Settings) |
 
 A technical word stays where the person needs it to look something up: the name of a package, a command to copy, "Secure Boot", "VPN".
