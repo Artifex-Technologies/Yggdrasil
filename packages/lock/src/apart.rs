@@ -4,12 +4,29 @@
 use tiny_skia::Pixmap;
 
 use crate::design::{self, Design, Look, PowerButton, Scene, ALL};
-use crate::draw::Fonts;
+use crate::draw::{fc_match, Fonts};
 use crate::osk::{Cap, Keyboard};
 use crate::picker::{self, Pick, Picker};
 use crate::readable::tests::PLACES;
 
 type Area = (f32, f32, f32, f32);
+
+/// The system's font, and each other one that Settings offers for text and this computer has, with its name: what is placed by the width
+/// of the words has to hold in all of them.
+pub fn each_font() -> Vec<(&'static str, Fonts)> {
+    let Some(usual) = Fonts::for_tests() else { return vec![] };
+    let file = fc_match("sans-serif");
+    let others = yggdrasil_conf::fonts::SANS.iter().filter(|c| fc_match(c.family) != file).filter_map(|c| {
+        // (fc-match answers with another font for one that is not there)
+        let found = std::process::Command::new("fc-match").args(["-f", "%{family[0]}", c.family]).output().ok()?;
+        let fonts = (found.stdout == c.family.as_bytes()).then(|| Fonts::named(c.family)).flatten();
+        if fonts.is_none() {
+            eprintln!("not tested with {}: it isn't installed", c.name);
+        }
+        Some((c.name, fonts?))
+    });
+    std::iter::once(("the system's font", usual)).chain(others).collect()
+}
 
 /// What is on the screen besides the design.
 #[derive(Clone, Copy, Debug)]
@@ -118,8 +135,8 @@ fn places(fonts: &Fonts, d: Design, pix: &mut Pixmap, case: &Case) -> Vec<Thing>
     draw(fonts, d, pix, case, None)
 }
 
-const SCREENS: [(u32, u32); 8] =
-    [(1024, 600), (1280, 720), (1366, 768), (1920, 1080), (3440, 1440), (768, 1024), (800, 1280), (1080, 1920)];
+const SCREENS: [(u32, u32); 9] =
+    [(1024, 600), (1024, 768), (1280, 720), (1366, 768), (1920, 1080), (3440, 1440), (768, 1024), (800, 1280), (1080, 1920)];
 const TEXTS: [f32; 6] = [1.0, 1.25, 1.5, 1.75, 2.0, 2.5];
 
 const HINT: &str = "Yggdrasil session \u{b7} F2 to change \u{b7} Up/Down: switch user";
@@ -129,8 +146,7 @@ const ASKS: &str = "Shut down now? Click again or press Enter to confirm, or Esc
 
 #[test]
 fn nothing_lies_on_anything_else_in_any_design() {
-    let Some(fonts) = Fonts::for_tests() else { return };
-    let fonts = &fonts;
+    let fonts = each_font();
     // (as long as Settings lets a full name be: 60 letters; and one as an account's name can be)
     let (long, longest) = ("christopher-montgomery", "Maximiliana Wilhelmina Montgomery-Wolkenstein von Hohenwalde");
     let usual = Case { look: Look::default(), keys: false, login: false, asks: false, drops: false, user: "", message: "", time: "23:58" };
@@ -146,6 +162,8 @@ fn nothing_lies_on_anything_else_in_any_design() {
         of(long, ASKS, true, true),
         of(longest, "", false, false),
         of(longest, HINT, true, true),
+        of(longest, ASKS, true, false),
+        of(longest, ASKS, true, true),
         // (some that stand beside the session's box, and some that stand under it)
         of("Maria Fernanda Rodriguez", HINT, true, true),
         of("Maria Fernanda Rodriguez Hernan", HINT, true, true),
@@ -153,7 +171,7 @@ fn nothing_lies_on_anything_else_in_any_design() {
     ];
     let cases = &cases;
     std::thread::scope(|scope| {
-        for (_, d) in ALL {
+        for ((font, fonts), (_, d)) in fonts.iter().flat_map(|f| ALL.map(|d| (f, d))) {
             scope.spawn(move || {
                 for (w, h) in SCREENS {
                     let mut pix = Pixmap::new(w, h).unwrap();
@@ -163,14 +181,16 @@ fn nothing_lies_on_anything_else_in_any_design() {
                         let look = Look { text, high_contrast: true, ..Look::default() };
                         let case = Case { look, keys, ..*case };
                         let all = places(fonts, d, &mut pix, &case);
-                        let what = format!("{d:?} {w}x{h} {case:?}");
+                        let what = format!("{font}: {d:?} {w}x{h} {case:?}");
+                        // (the name, in one line or in two)
+                        let name: Vec<&Thing> = all.iter().filter(|t| !t.what.is_empty() && case.user.contains(&t.what)).collect();
+                        // (Classic's is small on a low screen, however short)
+                        let small = name.iter().find(|t| t.size < 12.0 && d != Design::Classic);
+                        assert!(small.is_none(), "{what}: {small:?} is too small to read");
                         for (i, a) in all.iter().enumerate() {
                             let (x, y, aw, ah) = a.at;
                             assert!(within(a.at, (0.0, 0.0, w as f32, h as f32)), "{what}: {a:?} leaves the picture");
                             assert!(a.size == 0.0 || a.size >= 12.0 || text == 1.0, "{what}: {a:?} is too small to read");
-                            // (Classic's is small on a low screen, however short)
-                            let name = a.what == case.user && d != Design::Classic;
-                            assert!(!name || a.size >= 12.0, "{what}: {a:?} is too small to read");
                             for b in &all[i + 1..] {
                                 let (bx, by, bw, bh) = b.at;
                                 let apart = x + aw <= bx || bx + bw <= x || y + ah <= by || by + bh <= y;
@@ -178,10 +198,13 @@ fn nothing_lies_on_anything_else_in_any_design() {
                             }
                         }
                         // all that has to be there is
-                        let says = |text: &str| all.iter().any(|t| t.what == text);
                         let said: String = all.iter().filter(|t| case.message.contains(&t.what)).map(|t| t.what.as_str()).collect();
                         assert!(said.len() + 4 >= case.message.len(), "{what}: {said:?} is said");
-                        assert!(says(case.user) || matches!(d, Design::Zen | Design::Poster), "{what}: whose password it is");
+                        let name = name.iter().map(|t| t.what.as_str()).collect::<Vec<_>>().join(" ");
+                        assert!(
+                            name == case.user || matches!(d, Design::Zen | Design::Poster),
+                            "{what}: whose password it is, not {name:?}"
+                        );
                     }
                 }
             });
@@ -232,24 +255,34 @@ fn with_the_usual_text_everything_is_where_it_was() {
 /// Where the clock is as large as there is room for, it has the same size at 11:11 as at 00:00, and nothing moves with the minute.
 #[test]
 fn the_clock_keeps_its_size_from_minute_to_minute() {
-    let Some(fonts) = Fonts::for_tests() else { return };
-    for (d, w, h, text) in [
-        (Design::Split, 1080, 1920, 1.5),
-        (Design::Split, 1080, 1920, 1.75),
-        (Design::Split, 1024, 600, 2.0),
-        (Design::Poster, 1024, 600, 1.5),
-        (Design::Poster, 1280, 720, 2.0),
-    ] {
-        let at = |time| {
-            let look = Look { text, high_contrast: true, ..Look::default() };
-            let case = Case { look, keys: false, login: true, asks: false, drops: true, user: "example", message: "", time };
-            let all = places(&fonts, d, &mut Pixmap::new(w, h).unwrap(), &case);
-            let clock = all.iter().find(|t| time.starts_with(&t.what)).unwrap().size;
-            (clock, all.iter().find(|t| t.what == "[Password]").unwrap().at)
-        };
-        let usual = at("00:00");
-        for time in ["11:11", "12:47", "20:08", "23:58"] {
-            assert_eq!(at(time), usual, "{d:?} {w}x{h}, text {text}: {time} and 00:00");
+    for (font, fonts) in &each_font() {
+        let (short, long) = ("example", "Maria Fernanda Rodriguez Hernan");
+        for (d, w, h, text, keys, user) in [
+            (Design::Split, 1080, 1920, 1.5, false, short),
+            (Design::Split, 1080, 1920, 1.75, false, short),
+            (Design::Split, 1024, 600, 2.0, false, short),
+            (Design::Poster, 1024, 600, 1.5, false, short),
+            (Design::Poster, 1280, 720, 2.0, false, short),
+            (Design::Classic, 1024, 600, 1.5, false, long),
+            (Design::Classic, 1280, 720, 1.75, false, long),
+            (Design::Characters, 1280, 720, 1.5, true, short),
+            (Design::Doors, 1024, 600, 1.5, false, short),
+            (Design::Doors, 1080, 1920, 1.0, false, short),
+        ] {
+            let at = |time: &str, drops| {
+                let look = Look { text, high_contrast: true, ..Look::default() };
+                let case = Case { look, keys, login: true, asks: false, drops, user, message: "", time };
+                let all = places(fonts, d, &mut Pixmap::new(w, h).unwrap(), &case);
+                // (the hour alone in Poster; with the date after it in Doors, where there is little height)
+                let clock = all.iter().find(|t| !t.what.is_empty() && (time.starts_with(&t.what) || t.what.starts_with(time)));
+                (clock.unwrap().size, all.iter().find(|t| t.what == "[Password]").unwrap().at)
+            };
+            for drops in [false, true] {
+                let usual = at("00:00", drops);
+                for time in ["09:59", "11:11", "12:47", "20:08", "23:58"] {
+                    assert_eq!(at(time, drops), usual, "{font}: {d:?} {w}x{h}, text {text}, drop-downs {drops}: {time} and 00:00");
+                }
+            }
         }
     }
 }

@@ -13,6 +13,8 @@ const WRONG: &str = "Wrong password. Wait 9999 s";
 
 /// Letters smaller than this are hard to read.
 pub const LEAST: f32 = 12.0;
+/// From one line of a name to the next, in letter sizes.
+const NEXT: f32 = 1.2;
 /// The room kept to the picture's edges.
 pub const EDGE: f32 = 20.0;
 
@@ -66,7 +68,14 @@ impl Sheet<'_> {
         let face = self.face.map(|(x, y, r)| (x - r, y - r, 2.0 * r, 2.0 * r));
         let said = self.said.at_longest(s);
         let button = osk::button_rect(self.field, w, s.look.text);
-        self.clock.iter().chain(&self.names).map(Words::letters).chain(face).chain(self.logo).chain([self.field, button, said]).collect()
+        // (the clock as wide as any time is, so that nothing moves with the minute)
+        let clock = self.clock.iter().map(|l| {
+            let (x, y, wide, high) = l.letters();
+            let widest = draw::text_width(l.font, l.size, &at_widest(l.font, l.text));
+            let middle = matches!(self.said.at, Side::Middle(_));
+            (if middle { x - (widest - wide) / 2.0 } else { x }, y, widest, high)
+        });
+        clock.chain(self.names.iter().map(Words::letters)).chain(face).chain(self.logo).chain([self.field, button, said]).collect()
     }
 }
 
@@ -184,8 +193,31 @@ pub struct Stack<'a> {
     pub near: (Side, f32),
 }
 
+/// How a name is written that is too long to be read in one line.
+#[derive(Clone, Copy, PartialEq)]
+enum Name {
+    OneLine,
+    TwoLines,
+    /// In one line, as small as it has to be.
+    Small,
+}
+
+/// A name in two lines, as even as its words allow; None: it is one word.
+fn halves<'a>(font: &ab_glyph::FontVec, name: &'a str) -> Option<[&'a str; 2]> {
+    let wide = |lines: &[&str; 2]| lines.iter().map(|l| draw::text_width(font, 100.0, l)).fold(0.0, f32::max);
+    let all = name.match_indices(' ').map(|(i, _)| [name[..i].trim_end(), name[i..].trim_start()]);
+    all.filter(|lines| lines.iter().all(|l| !l.is_empty())).min_by(|a, b| wide(a).total_cmp(&wide(b)))
+}
+
+/// A name's two lines and their size, `scale` times its own or as much smaller as they have to be.
+fn in_two<'a>(name: &Words<'a>, scale: f32, across: f32) -> Option<(f32, [&'a str; 2])> {
+    let lines = halves(name.font, name.text)?;
+    Some((lines.iter().fold(name.size * scale, |size, text| fitting(name.font, size, text, across)), lines))
+}
+
 /// A stack in one of the free parts of the picture.
 struct Fit {
+    name: Name,
     room: Area,
     scale: f32,
     clock: f32,
@@ -212,9 +244,10 @@ impl<'a> Stack<'a> {
         let least = |next: Option<Kind>| if next == Some(Kind::Name) { 0.75 } else { (self.scale * 0.85).max(1.0) };
         let rooms = room.rooms(within);
         // (where it is too long for all of them it gets as small as it has to)
-        let mut whole = rooms.iter().any(|r| self.names_fit(s, self.scale, *r));
+        let can = |name: &Name| rooms.iter().any(|r| self.names_fit(s, self.scale, *r, *name));
+        let mut name = [Name::OneLine, Name::TwoLines].into_iter().find(can).unwrap_or(Name::Small);
         let fit = loop {
-            let fits = rooms.iter().filter_map(|r| self.fit(s, *r, whole));
+            let fits = rooms.iter().filter_map(|r| self.fit(s, *r, name));
             let best = fits.reduce(|a, b| {
                 // (of two as good the one that is nearer to the design's own place)
                 let away = |f: &Fit| (f.room.1 - self.near.1).max(self.near.1 - f.room.1 - f.room.3).max(0.0);
@@ -229,8 +262,9 @@ impl<'a> Stack<'a> {
             match (best, next) {
                 (Some(fit), _) if fit.scale >= least(next) && (fit.clock >= 0.75 || next >= Some(Kind::Clock)) => break fit,
                 (best, None) => break best?,
-                // (a name that is hard to read is better than none)
-                (_, Some(Kind::Name)) if whole => whole = false,
+                // (a name in two lines is better than one that is hard to read, and that is better than none)
+                (_, Some(Kind::Name)) if name == Name::OneLine => name = Name::TwoLines,
+                (_, Some(Kind::Name)) if name == Name::TwoLines => name = Name::Small,
                 (_, Some(kind)) => self.rows.retain(|r| r.kind != kind),
             }
         };
@@ -250,14 +284,31 @@ impl<'a> Stack<'a> {
     }
 
     /// The name can be read in this part of the picture: a long one gets smaller than the rest, down to `LEAST`.
-    fn names_fit(&self, s: &Scene, scale: f32, room: Area) -> bool {
+    fn names_fit(&self, s: &Scene, scale: f32, room: Area, name: Name) -> bool {
         let across = self.across(s, scale, room).across;
-        let mut names = self.rows.iter().filter(|r| r.kind == Kind::Name).filter_map(|r| r.line.as_ref());
-        names.all(|l| draw::text_width(l.font, LEAST.min(l.size * scale), l.text) <= across)
+        let fits = |l: &Words, text: &str| draw::text_width(l.font, LEAST.min(l.size * scale), text) <= across;
+        self.names().all(|l| match name {
+            Name::OneLine => fits(l, l.text),
+            Name::TwoLines => halves(l.font, l.text).is_some_and(|lines| lines.iter().all(|text| fits(l, text))),
+            Name::Small => true,
+        })
     }
 
-    /// `whole`: only where the name can be read.
-    fn fit(&self, s: &Scene, room: Area, whole: bool) -> Option<Fit> {
+    fn names(&self) -> impl Iterator<Item = &Words<'a>> {
+        self.rows.iter().filter(|r| r.kind == Kind::Name).filter_map(|r| r.line.as_ref())
+    }
+
+    /// The second line of a name takes this.
+    fn second(&self, s: &Scene, scale: f32, room: Area, name: Name) -> f32 {
+        if name != Name::TwoLines {
+            return 0.0;
+        }
+        let across = self.across(s, scale, room).across;
+        self.names().filter_map(|l| in_two(l, scale, across)).map(|(size, _)| NEXT * size).sum()
+    }
+
+    /// Only where the name can be written like this.
+    fn fit(&self, s: &Scene, room: Area, name: Name) -> Option<Fit> {
         let high = |clock: bool| self.rows.iter().filter(|r| (r.kind == Kind::Clock) == clock).map(|r| r.high).sum::<f32>();
         let (clock, others) = (high(true), high(false));
         // the clock gets smaller, down to half its size, as long as the date can be read
@@ -267,13 +318,13 @@ impl<'a> Stack<'a> {
         let mut scale = self.scale;
         while scale >= 0.4 {
             let two = long * scale > room.2;
-            let rest = (others + self.field.1) * scale + self.said(scale, two);
+            let rest = (others + self.field.1) * scale + self.said(scale, two) + self.second(s, scale, room, name);
             let wide = (self.field.0.min(170.0) * scale) + self.button(s, scale);
-            if rest + half * clock <= room.3 && wide <= room.2 && (!whole || self.names_fit(s, scale, room)) {
+            if rest + half * clock <= room.3 && wide <= room.2 && self.names_fit(s, scale, room, name) {
                 let of_clock = if clock > 0.0 { ((room.3 - rest) / clock).min(1.0) } else { 1.0 };
                 let high = rest + of_clock * clock;
                 let air = if clock > 0.0 { (room.3 - high).min(0.5 * self.field.1 * scale) } else { 0.0 };
-                return Some(Fit { room, scale, clock: of_clock, two, air, high: high + air });
+                return Some(Fit { name, room, scale, clock: of_clock, two, air, high: high + air });
             }
             scale -= 0.02;
         }
@@ -310,6 +361,15 @@ impl<'a> Stack<'a> {
             }
             let scale = if row.kind == Kind::Clock { fit.clock } else { k };
             let high = row.high * scale;
+            let two = row.line.as_ref().filter(|_| row.kind == Kind::Name && fit.name == Name::TwoLines);
+            if let Some((line, (size, lines))) = two.and_then(|l| Some((l, in_two(l, scale, across)?))) {
+                for (i, text) in lines.into_iter().enumerate() {
+                    let x = middle.map_or(left, |cx| cx - draw::text_width(line.font, size, text) / 2.0);
+                    names.push(Words { size, x, cy: at + high / 2.0 + i as f32 * NEXT * size, text, ..line.clone() });
+                }
+                at += high + NEXT * size;
+                continue;
+            }
             match row.line {
                 Some(line) => {
                     // (the clock does not change its size with the minute)

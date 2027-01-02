@@ -1207,7 +1207,11 @@ fn mist(pix: &mut Pixmap, s: &Scene, rest: bool) -> Place {
         band(pix, from, h * 0.25, dark[0].max(dark[1]), true);
     }
     if y - name >= 0.0 {
-        readable::say(pix, &[line(bold, 19.0 * k * t, y - name / 2.0 - 2.0 * k, ink.text, s.user, SMALL)]);
+        // (a long one moves aside where the power buttons are beside it)
+        let size = fitting(bold, 19.0 * k * t, s.user, end - EDGE);
+        let long = draw::text_width(bold, size, s.user);
+        let x = (cx - long / 2.0).min(end - long).max(EDGE);
+        readable::say(pix, &[Words { font: bold, size, x, cy: y - name / 2.0 - 2.0 * k, ink: ink.text, text: s.user, least: SMALL }]);
     }
     if with_face {
         avatar(pix, s, &ink, cx, y - name - face / 2.0, face / 2.0 - 7.0 * k * t);
@@ -1398,10 +1402,10 @@ fn characters(pix: &mut Pixmap, s: &Scene) -> Area {
     let cw = (fw + 2.0 * pad + 96.0 * k * t).min(w);
     let ch = (logo_h + texts + 2.0 * pad).min(h);
     let top = (h - ch) / 2.0;
-    // (as far as the power buttons, when it is so high that it comes beside them)
+    // (as far as the power buttons, when it is so high that what is said comes beside them)
     let labels: Vec<&str> = s.power.iter().map(PowerButton::says).collect();
     let end = match power_layout(s.fonts, w, h, &labels, power_scale(&s.look)).first() {
-        Some(first) if top + ch > first.1 - POWER_GAP => first.0 - POWER_GAP,
+        Some(first) if top + ch - pad > first.1 - POWER_GAP => first.0 - POWER_GAP,
         _ => w,
     };
     let cx = (w / 2.0).min(end - button - fw / 2.0).max(20.0 + fw / 2.0);
@@ -1447,7 +1451,9 @@ fn characters(pix: &mut Pixmap, s: &Scene) -> Area {
         if logo.is_some() {
             rows.insert(0, Row { kind: Kind::Picture, high: 110.0 * k / t, line: None });
         }
-        rows.push(Row { kind: Kind::Name, high: 36.0 * k, line: Some(line(&s.fonts.bold, 18.0 * k, 0.0, ink.text, s.user, SMALL)) });
+        // (in its full size: the stack makes a long one fit)
+        let name = Words { size: 18.0 * k, ..line(&s.fonts.bold, 18.0 * k, 0.0, ink.text, s.user, SMALL) };
+        rows.push(Row { kind: Kind::Name, high: 36.0 * k, line: Some(name) });
         let stack = Stack { rows, field: (330.0 * k, 50.0 * k), text: 16.0, scale: t, near: (Side::Middle(w / 2.0), at.1) };
         match stack.put(s, (0.0, 0.0, w, h), &room) {
             None => (usual, (cx - cw / 2.0, top, cw, ch)),
@@ -1456,7 +1462,11 @@ fn characters(pix: &mut Pixmap, s: &Scene) -> Area {
                 let top = sheet.face.map_or(from, |f| f.1 - f.2).min(from);
                 sheet.logo = sheet.face.take().zip(logo).map(|((cx, cy, r), l)| logo_at(l, cx, cy - r, 2.0 * r, across).1);
                 let to = to + sheet.said.size * if sheet.said.two { 3.1 } else { 1.9 };
-                let on = (sheet.field.0 - pad, top - pad, sheet.field.2 + 2.0 * pad, to - top + 2.0 * pad);
+                // (as wide as what stands on it: a long name is wider than the field)
+                let field = (sheet.field.0, sheet.field.0 + sheet.field.2);
+                let ends = sheet.clock.iter().chain(&sheet.names).map(Words::letters).map(|(x, _, wide, _)| (x, x + wide));
+                let (left, right) = ends.fold(field, |a, b| (a.0.min(b.0), a.1.max(b.1)));
+                let on = (left - pad, top - pad, right - left + 2.0 * pad, to - top + 2.0 * pad);
                 (sheet, on)
             }
         }
@@ -1640,20 +1650,25 @@ fn leaves(pix: &mut Pixmap, s: &Scene, parts: &Doors, ink: &Ink, t: f32) -> Area
         let size = fitting(font, size, text, left + room - x);
         Words { font, size, x, cy, ink, text, least }
     };
+    // (with a time in it: in a size that does not change with the minute)
+    let timed = |font, size: f32, x: f32, cy, ink, text, least| {
+        let size = fitting(font, size, &at_widest(font, text), left + room - x);
+        Words { font, size, x, cy, ink, text, least }
+    };
     let low = lh / 2.0 < 140.0 * t;
     let (beside, name_y, said_y) =
         if low { (left, mid - 42.0 * t, mid + 50.0 * t) } else { (left + 88.0 * t, mid - 78.0 * t, mid + 62.0 * t) };
     let over = if small { format!("{}  {}", s.time, s.date) } else { s.greeting.clone() };
     let mut names = vec![line(bold, 26.0 * t, beside, name_y, ink.text, s.user, SMALL)];
     if !low {
-        names.insert(0, line(regular, 16.0 * t, beside, mid - 108.0 * t, ink.dim, over.as_str(), SMALL));
+        names.insert(0, timed(regular, 16.0 * t, beside, mid - 108.0 * t, ink.dim, over.as_str(), SMALL));
     }
     let usual = Sheet {
         clock: if small {
             vec![]
         } else {
             vec![
-                line(bold, clock, left, clock_y, ink.text, s.time.as_str(), LARGE),
+                timed(bold, clock, left, clock_y, ink.text, s.time.as_str(), LARGE),
                 line(regular, 19.0 * t, left, clock_y + clock * 0.72, ink.dim, s.date.as_str(), SMALL),
             ]
         },
@@ -2507,6 +2522,34 @@ mod tests {
                 assert!(!edges, "{look:?} {w}x{h}: something stands at the edge");
             }
         }
+    }
+
+    /// A long name can be wider than the field: all of it stands on the quiet ground.
+    #[test]
+    fn the_quiet_ground_is_as_wide_as_the_name() {
+        let Some(fonts) = Fonts::for_tests() else { return };
+        let user = "Maximiliana Wilhelmina Montgomery-Wolkenstein von Hohenwalde";
+        let button = |label| PowerButton { label, question: "Shut down now?", focused: false, asking: false };
+        let power = ["Sleep", "Restart", "Shut down"].map(button);
+        let logo = Characters::with_logo();
+        let mut wider = 0;
+        for ((w, h), text) in SIZES.into_iter().chain([(1366, 768)]).flat_map(|at| [1.0, 1.5, 1.75, 2.5].map(|t| (at, t))) {
+            let look = Look { text, ..Look::default() };
+            // (while they fall there is nothing in the picture beside the ground)
+            let s = Scene { user, falling: true, power: &power, characters: Some(&logo), ..usual(&fonts, look) };
+            let mut pix = Pixmap::new(w, h).unwrap();
+            readable::tests::PLACES.set(Some(vec![]));
+            let field = characters(&mut pix, &s);
+            let words = readable::tests::PLACES.take().unwrap();
+            for (_, _, (x, y, wide, high)) in words.iter().filter(|(text, ..)| !text.is_empty() && user.contains(text.as_str())) {
+                wider += usize::from(*x < field.0 - 60.0);
+                for x in [*x, x + wide - 1.0] {
+                    let ground = pix.pixel(x as u32, (y + high / 2.0) as u32).unwrap();
+                    assert_eq!(ground.alpha(), 255, "{w}x{h}, text {text}: the name's end at {x}, field {field:?}");
+                }
+            }
+        }
+        assert!(wider > 0, "no name was wider than the field");
     }
 
     #[test]

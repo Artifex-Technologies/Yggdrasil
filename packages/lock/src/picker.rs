@@ -366,19 +366,21 @@ mod tests {
 
     #[test]
     fn the_drop_downs_and_their_lists_never_cover_the_power_buttons_the_keyboard_or_its_button_in_any_design() {
-        let Some(fonts) = Fonts::for_tests() else { return };
+        let fonts = crate::apart::each_font();
         let labels = ["Sleep", "Restart", "Shut down"];
         let power: Vec<design::PowerButton> =
             labels.iter().map(|label| design::PowerButton { label, question: "Shut down now?", focused: false, asking: false }).collect();
         let sessions: Vec<String> = ["Yggdrasil", "Plasma (Wayland)", "Sway", "A session with a long name"].map(String::from).to_vec();
         let accounts: Vec<String> = ["example", "demo"].map(String::from).to_vec();
         let long: Vec<String> = ["example", "Maximiliana Wilhelmina Montgomery-Wolkenstein von Hohenwalde"].map(String::from).to_vec();
-        for ((_, d), accounts) in ALL.into_iter().flat_map(|d| [(d, &accounts), (d, &long)]) {
+        let cases = ALL.into_iter().flat_map(|d| [(d, &accounts), (d, &long)]);
+        for ((font, fonts), ((_, d), accounts)) in fonts.iter().flat_map(|f| cases.clone().map(move |c| (f, c))) {
             let pickers =
                 [Picker { kind: Pick::Session, items: &sessions, chosen: 0 }, Picker { kind: Pick::Account, items: accounts, chosen: 1 }];
             for look in [
                 Look::default(),
                 Look { text: 1.5, high_contrast: true, ..Look::default() },
+                Look { text: 1.75, high_contrast: true, ..Look::default() },
                 Look { text: 2.5, high_contrast: false, ..Look::default() },
             ] {
                 for (w, h) in [(1280u32, 720u32), (1920, 1080), (800, 1280), (1024, 600)] {
@@ -386,18 +388,18 @@ mod tests {
                         let mut pix = Pixmap::new(w, h).unwrap();
                         let k = power_scale(&look);
                         // (the designs keep out of the boxes' corner, as in the greeter)
-                        let s = Scene { drops: reach(&fonts, w as f32, &pickers, k), ..scene(&fonts, &power, look) };
+                        let s = Scene { drops: reach(fonts, w as f32, &pickers, k), ..scene(fonts, &power, look) };
                         let drawn = paint_all(d, &mut pix, &s, &kb);
-                        let buttons = power_layout(&fonts, w as f32, drawn.design_h, &labels, k);
+                        let buttons = power_layout(fonts, w as f32, drawn.design_h, &labels, k);
                         for open in [None, Some(Pick::Session), Some(Pick::Account)] {
-                            let hits = layout(&fonts, w as f32, drawn.design_h, &pickers, open, k);
-                            let what = format!("{d:?} {look:?} {w}x{h} keyboard {} open {open:?} {}", kb.shown, accounts[1]);
+                            let hits = layout(fonts, w as f32, drawn.design_h, &pickers, open, k);
+                            let what = format!("{font}: {d:?} {look:?} {w}x{h} keyboard {} open {open:?} {}", kb.shown, accounts[1]);
                             assert_eq!(hits.boxes.len(), 2, "{what}");
                             assert_eq!(hits.rows.len(), open.map_or(0, |o| if o == Pick::Session { 4 } else { 2 }), "{what}");
                             let mut parts: Vec<Rect> = hits.boxes.iter().map(|b| b.1).collect();
                             parts.extend(hits.rows.iter().map(|r| r.1));
                             // (but for the keyboard's button, which the open list may cover where a name is long)
-                            let apart = if accounts == &long && look.text > 1.0 && (w, h) != (1920, 1080) { 2 } else { parts.len() };
+                            let apart = if accounts == &long && look.text == 2.5 && (w, h) == (800, 1280) { 2 } else { parts.len() };
                             for (i, r) in parts.iter().enumerate() {
                                 assert!(
                                     r.0 >= 0.0 && r.1 >= 0.0 && r.0 + r.2 <= w as f32 && r.1 + r.3 <= drawn.design_h,
@@ -420,7 +422,7 @@ mod tests {
                             for (i, a) in hits.rows.iter().enumerate() {
                                 assert!(hits.rows[i + 1..].iter().all(|b| !overlap(a.1, b.1)), "{what}");
                             }
-                            draw(&mut pix, &fonts, &pickers, &hits, open, &look, s.accent);
+                            draw(&mut pix, fonts, &pickers, &hits, open, &look, s.accent);
                         }
                     }
                 }
