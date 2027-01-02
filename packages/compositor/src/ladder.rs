@@ -84,6 +84,11 @@ impl Ladder {
         climbed
     }
 
+    /// Since when every frame has failed; None while they go out.
+    pub fn since(&self) -> Option<Instant> {
+        self.first
+    }
+
     /// How many modesets it took so far (for the journal).
     pub fn modesets(&self) -> usize {
         self.modesets
@@ -180,12 +185,22 @@ impl Rest {
     }
 }
 
-/// The note a stuck page flip leaves for a watcher of its own process (packages/screenwatch):
+/// How long a screen may show nothing new, its flip overdue or its frames refused, before it counts as standing still.
+pub const STUCK_AFTER: Duration = Duration::from_secs(2);
+
+/// Since when a screen stands still, for the note: `flip`, when the frame was queued whose flip is overdue; `rest`, when the first of
+/// its slow tries began; `fails`, since when the driver has refused its frames (YGG-871: at once, so that it never rests), once that is
+/// longer than STUCK_AFTER. Fewer failures are what the ladder's first steps are for.
+pub fn stands_still(flip: Option<Instant>, rest: Option<Instant>, fails: Option<Instant>, now: Instant) -> Option<Instant> {
+    let fails = fails.filter(|since| now.saturating_duration_since(*since) >= STUCK_AFTER);
+    [flip, rest, fails].into_iter().flatten().min()
+}
+
+/// The note that a screen which stands still leaves for a watcher of its own process (packages/screenwatch):
 /// `$XDG_RUNTIME_DIR/yggdrasil-compositor-stuck`. Its first line is "pid", a tab and this compositor's process number (another
-/// session of the same account may write one too), then comes one line a screen whose flip has not come, or that is at rest after a
-/// slow failure (`Rest`): its name, a tab, and the seconds since its frame was queued or the first slow try began. It is written when
-/// the stuck-flip watchdog tells of a screen, when one comes to rest or is stuck no longer, and every 10 s while one rests (a watcher
-/// takes an old note for one that nobody keeps); with none stuck, and at the compositor's end, it is removed. Writing it touches no
+/// session of the same account may write one too), then comes one line for each such screen (`stands_still`): its name, a tab, and
+/// for how many seconds. It is written when a screen begins to stand still or does so no longer, and every 10 s meanwhile (a watcher
+/// takes an old note for one that nobody keeps); with none, and at the compositor's end, it is removed. Writing it touches no
 /// GPU, so it works while the kernel's display side hangs.
 pub struct StuckNote {
     path: Option<PathBuf>,
@@ -221,7 +236,7 @@ impl StuckNote {
         self.at.map_or(Duration::MAX, |at| now.saturating_duration_since(at))
     }
 
-    /// `stuck`: each screen whose flip is overdue, with how long. Written whole (beside it and moved into place) when they are
+    /// `stuck`: each screen that stands still, with how long. Written whole (beside it and moved into place) when they are
     /// others than it names, or when `again`; not at each flip of a screen that works.
     pub fn keep(&mut self, stuck: &[(String, Duration)], again: bool) {
         if !again && stuck.iter().map(|(name, _)| name).eq(&self.names) {
@@ -435,6 +450,30 @@ mod tests {
         // a new spell of failures is counted from nothing: no modeset for an old reset
         assert_eq!([l.failed(t(5000)), l.failed(t(5016)), l.failed(t(5032))], [Act::Retry, Act::Retry, Act::Reset]);
         assert_eq!(l.modesets(), 0);
+    }
+
+    #[test]
+    fn a_screen_whose_frames_are_refused_stands_still_after_two_seconds() {
+        let start = Instant::now();
+        let t = |ms: u64| start + Duration::from_millis(ms);
+        // refused at once, at every refresh; the steps of the ladder in between change nothing
+        let mut l = Ladder::default();
+        assert_eq!(l.since(), None);
+        let mut named = None;
+        for ms in (0..5000).step_by(16) {
+            l.failed(t(ms));
+            if stands_still(None, None, l.since(), t(ms)).is_some() {
+                named.get_or_insert(ms);
+            }
+        }
+        assert_eq!((named, l.since()), (Some(2000), Some(t(0))));
+        assert!(l.modesets() > 0);
+        l.shown();
+        assert_eq!(stands_still(None, None, l.since(), t(5000)), None, "a frame went out");
+        // the other two count as they always did, and the earliest says how long
+        assert_eq!(stands_still(Some(t(4000)), None, None, t(4100)), Some(t(4000)));
+        assert_eq!(stands_still(None, Some(t(4000)), Some(t(1000)), t(5000)), Some(t(1000)));
+        assert_eq!(stands_still(None, Some(t(4000)), Some(t(4500)), t(5000)), Some(t(4000)));
     }
 
     #[test]

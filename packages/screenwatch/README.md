@@ -12,9 +12,9 @@ and off again with `systemctl --user disable --now yggdrasil-screenwatch`.
 
 ## What it does
 
-The compositor leaves a note, `$XDG_RUNTIME_DIR/yggdrasil-compositor-stuck`, while a screen's frame does not come back from the
-driver. The screen watch waits for that note. A screen counts as standing still when its frame has been missing for 12 seconds, its
-session is the one shown, and the computer has been awake for half a minute.
+The compositor leaves a note, `$XDG_RUNTIME_DIR/yggdrasil-compositor-stuck`, while the driver does not show a screen's frames: it
+lost one, or refuses them all. The screen watch waits for that note. A screen counts as standing still when that has gone on for 12
+seconds, its session is the one shown, and the computer has been awake for half a minute.
 
 | After | |
 |---|---|
@@ -57,8 +57,6 @@ the driver is waited for.
 
 ## What it misses
 
-A compositor that hangs before it can write the note, and a screen that is dark although its frames are taken. Also one whose frames
-the driver refuses at once instead of losing them: the compositor goes on trying, but the note does not name it. If that happens
-after **Turn off and on**, the watch takes the screen for working again.
+A compositor that hangs before it can write the note, and a screen that is dark although its frames are taken.
 
 While nothing is wrong it is one blocking wait: no connection, no thread, nothing that comes round.

@@ -1,6 +1,6 @@
 //! The compositor's note, `$XDG_RUNTIME_DIR/yggdrasil-compositor-stuck` (packages/compositor/src/ladder.rs, `StuckNote`): "pid", a
-//! tab and its process number, then a line a screen: its name, a tab, and for how many seconds its frame had not come when the note
-//! was written. It writes it anew about every ten seconds, and removes it when every frame came.
+//! tab and its process number, then a line a screen: its name, a tab, and for how many seconds no new frame had got to it when the note
+//! was written: the driver lost one, or refuses them. It writes it anew about every ten seconds, and removes it when frames come.
 
 use std::time::Duration;
 
