@@ -33,6 +33,7 @@ mod daywall;
 mod design;
 mod draw;
 mod events;
+mod names;
 #[allow(dead_code)]
 mod opening;
 mod osk;
@@ -232,6 +233,7 @@ struct App {
     /// To the thread that checks passwords, and the check it is at (check.rs).
     passwords: mpsc::Sender<Zeroizing<String>>,
     checking: Option<Check>,
+    /// The name it shows (names.rs).
     user: String,
     /// Drawn in place of a missing account picture.
     initials: Option<String>,
@@ -1220,6 +1222,11 @@ fn user_name() -> String {
     })
 }
 
+/// How ACCOUNT is shown.
+fn named(fonts: &draw::Fonts, account: &str) -> names::Named {
+    names::own(fonts, &std::fs::read_to_string("/etc/passwd").unwrap_or_default(), account)
+}
+
 const USAGE: &str = "yggdrasil-lock: lock the screen now, until the right password is typed\n\
     yggdrasil-lock --preview DESIGN --out FILE [--size 1280x720] [--typed N] [--message TEXT] [--user NAME] [--wallpaper FILE] \
     [--keyboard] [--rest]: draw a design into a picture; nothing is locked";
@@ -1244,13 +1251,12 @@ fn preview(args: &[String]) -> ! {
     let blurred = wall.as_ref().and_then(design::blur);
     let avatar = design::avatar_path().and_then(|p| design::load_picture(&p));
     let (time, date) = design::clock_text();
-    let user = get("--user").unwrap_or_else(user_name);
+    let who = named(&fonts, &get("--user").unwrap_or_else(user_name));
     let message = get("--message").unwrap_or_default();
-    let initials = yggdrasil_conf::people::initials(&design::full_name(&user), &user);
     let characters = d.characters(design::accent(Some(d)));
     let scene = design::Scene {
         fonts: &fonts,
-        user: &user,
+        user: &who.shown,
         dots: get("--typed").and_then(|n| n.parse().ok()).unwrap_or(0),
         waiting: false,
         message: &message,
@@ -1261,7 +1267,7 @@ fn preview(args: &[String]) -> ! {
         wall: wall.as_ref(),
         blurred: blurred.as_ref(),
         avatar: avatar.as_ref(),
-        initials: initials.as_deref(),
+        initials: who.initials.as_deref(),
         accent: design::accent(Some(d)),
         power: &[],
         drops: (0.0, 0.0),
@@ -1359,6 +1365,7 @@ fn main() {
         let tell = light_tx.clone();
         std::thread::spawn(move || tell.send(wallpaper.recv().ok().flatten().map(|lit| Box::new((lit, vec![])))));
     }
+    let who = named(&fonts, &user_name());
     let mut app = App {
         qh: qh.clone(),
         handle: event_loop.handle(),
@@ -1378,9 +1385,9 @@ fn main() {
         kb: osk::Keyboard::default(),
         passwords,
         checking: None,
-        a11y: a11y::A11y::new(a11y::Shown::locked(&user_name()), Some(click_tx)),
-        initials: yggdrasil_conf::people::initials(&design::full_name(&user_name()), &user_name()),
-        user: user_name(),
+        a11y: a11y::A11y::new(a11y::Shown::locked(&who.shown), Some(click_tx)),
+        initials: who.initials,
+        user: who.shown,
         fonts,
         design,
         moving: falls && may_move,

@@ -26,7 +26,7 @@ Pick one in Settings > Appearance > Lock screen, or set `design = characters|doo
 in `~/.config/yggdrasil/lock.conf`. Default: Split. The list is `yggdrasil_conf::lock::DESIGNS`, for the lock and for Settings.
 
 - **Falling characters**: the characters of the start screen and the screensaver, in the accent colour, and in the middle a
-  quiet dark ground with the operating system's logo (its branding's `splash_logo`), the clock, the account's name and the
+  quiet dark ground with the operating system's logo (its branding's `splash_logo`), the clock, the account's full name and the
   field. They fall at the screensaver's pace (60 pictures a second at most). See "What moves" below.
 - **Paper doors**: sliding doors of paper, as in a Japanese house, that stand open to the wallpaper, with a beam above and
   floor boards below. The clock and the field stand on the right one; its lattice is only above and below them, never behind
@@ -36,10 +36,13 @@ in `~/.config/yggdrasil/lock.conf`. Default: Split. The list is `yggdrasil_conf:
   Inspired by the Split design in Omarchy's Lock Screen Explorer (MIT, (c) 2026 SirJul1337);
   it is redrawn natively, no QML or Quickshell code is used.
 - **Mist**: our own. The wallpaper out of focus and a little darker, the date (written as my region does, in every design) and a large clock at the top, and at the bottom the
-  account's picture, its name, the field and one line for messages, or for what the keys do. On a low screen the picture is left
+  account's picture, the full name, the field and one line for messages, or for what the keys do. On a low screen the picture is left
   out first, then the clock gets smaller and goes, and the name last. On the login screen the clock stands under the drop-downs,
   and the lower part above the power buttons, or beside them, where they need the room.
 - **Classic**, **Zen**, **Poster**: our own.
+
+Every design but Zen and Poster names the person whose password it wants: the full name, or the account's name when there is none
+([LOGIN_SCREEN.md](LOGIN_SCREEN.md), "The name").
 
 Split, Mist, Classic and Zen show the wallpaper and the clock until somebody is there: the next part.
 
@@ -48,11 +51,13 @@ drop-downs) nothing lies on anything else. Each design has its own places, and k
 not, the parts go one under the other into the largest free part of the picture, beside or above the power buttons: closer together
 and with slightly smaller text first, then without the picture, the greeting, the clock and at last the name, and with much smaller
 text only after that. The line under the field takes two lines where one is too narrow. Split's panel takes the whole width, with the
-clock on it, where the clock has no room beside it (`packages/lock/src/design/room.rs`). Test: `nothing_lies_on_anything_else_in_any_design` (`packages/lock/src/apart.rs`)
-draws every design of the list, the lock's and the login screen's, on eight screens from 1024x600 to 3440x1440, three of them upright,
-at six text sizes from 100 to 250 %, with the keyboard and without, and compares the places of all words, buttons, keys and pictures. A
-new design is in it by being in the list. `YGGDRASIL_TEST_SHOTS=DIR cargo test --bin yggdrasil-greeter apart::pictures` in
-`packages/lock` writes pictures of the small screens into DIR.
+clock on it, where the clock has no room beside it (`packages/lock/src/design/room.rs`); its field and the keyboard's button
+beside it have the same room to the left and to the right, unless the drop-downs take the left side. Test:
+`nothing_lies_on_anything_else_in_any_design` (`packages/lock/src/apart.rs`) draws every design of the list, the lock's and the
+login screen's, on eight screens from 1024x600 to 3440x1440, three of them upright, at six text sizes from 100 to 250 %, with
+the keyboard and without, and compares the places of all words, buttons, keys and pictures. A new design is in it by being in
+the list. `YGGDRASIL_TEST_SHOTS=DIR cargo test --bin yggdrasil-greeter apart::pictures` in `packages/lock` writes pictures of
+the small screens into DIR.
 
 ![The lock screen in the Mist design](../assets/screenshots/lock-screen-mist.png)
 

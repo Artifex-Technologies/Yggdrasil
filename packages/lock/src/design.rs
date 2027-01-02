@@ -95,6 +95,7 @@ pub fn chosen() -> Design {
 /// Everything a design needs to draw one frame.
 pub struct Scene<'a> {
     pub fonts: &'a Fonts,
+    /// The name to show (names.rs).
     pub user: &'a str,
     pub dots: usize,
     pub waiting: bool,
@@ -499,17 +500,6 @@ fn person(pix: &mut Pixmap, cx: f32, cy: f32, r: f32, c: Rgba) {
         paint.anti_alias = true;
         pix.fill_path(&path, &paint, tiny_skia::FillRule::Winding, Transform::identity(), None);
     }
-}
-
-/// An account's full name: the first part of its comment in /etc/passwd ("Example User,,,": "Example User"), else "".
-pub fn full_name(account: &str) -> String {
-    let passwd = std::fs::read_to_string("/etc/passwd").unwrap_or_default();
-    passwd
-        .lines()
-        .map(|l| l.split(':').collect::<Vec<_>>())
-        .find(|p| p.len() > 4 && p[0] == account)
-        .map(|p| p[4].split(',').next().unwrap_or("").trim().to_string())
-        .unwrap_or_default()
 }
 
 /// The password field: dots, or a hint. In high contrast: black, outlined in white.
@@ -968,18 +958,21 @@ fn split_sheet<'a>(s: &'a Scene, ink: &Ink, (w, h): (f32, f32), px: f32, with_cl
     let t = text_scale(s, h);
     let (regular, bold) = (&s.fonts.regular, &s.fonts.bold);
     let wide = (w * 0.34 * t).clamp(420.0 * t, 560.0 * t).min(w);
-    let margin = 56.0 * t;
-    let left = px + margin;
+    // the field with the keyboard's button beside it stands in the middle of the pane, which may be the whole picture
+    let across = wide - 112.0 * t;
+    let left = px + (w - px - across) / 2.0;
+    let button = osk::button_rect((0.0, 0.0, 0.0, 54.0 * t), f32::INFINITY, s.look.text);
+    let field = across - button.0 - button.2;
     let line = |font, size, cy, ink, text| Words { font, size, x: left, cy, ink, text, least: SMALL };
     let mut usual = Sheet {
         clock: vec![],
         names: vec![
             line(regular, 17.0 * t, h / 2.0 - 52.0 * t, ink.dim, s.greeting.as_str()),
-            line(bold, 30.0 * t, h / 2.0 - 18.0 * t, ink.text, s.user),
+            line(bold, fitting(bold, 30.0 * t, s.user, w - room::EDGE - left), h / 2.0 - 18.0 * t, ink.text, s.user),
         ],
         face: Some((left + 42.0 * t, h / 2.0 - 130.0 * t, 42.0 * t + 3.0)),
         logo: None,
-        field: (left, h / 2.0 + 26.0 * t, wide - margin * 2.0, 54.0 * t),
+        field: (left, h / 2.0 + 26.0 * t, field, 54.0 * t),
         said: Said::new(Side::Left(left), h / 2.0 + 110.0 * t, 16.0 * t, w),
     };
     let room = Room::of(s, w, h);
@@ -995,8 +988,16 @@ fn split_sheet<'a>(s: &'a Scene, ink: &Ink, (w, h): (f32, f32), px: f32, with_cl
     if with_clock {
         rows.splice(0..0, clock_rows(s, ink, (h * 0.13).max(48.0), (h * 0.028).max(16.0) * t.min(1.5)));
     }
-    let stack = Stack { rows, field: ((wide - margin * 2.0) / t, 54.0), text: 16.0, scale: t, near: (Side::Left(left), usual.field.1) };
-    stack.put(s, (px, 0.0, w - px, h), &room).unwrap_or(usual)
+    let stack = Stack { rows, field: (field / t, 54.0), text: 16.0, scale: t, near: (Side::Left(left), usual.field.1) };
+    let Some(mut sheet) = stack.put(s, (left, 0.0, w - left, h), &room) else { return usual };
+    // smaller text has no shorter field: it still goes to where the pane's other margin begins
+    let (x, y, short, high) = sheet.field;
+    let button = osk::button_rect((0.0, 0.0, 0.0, high), f32::INFINITY, s.look.text);
+    sheet.field.2 = short.max(left + across - button.0 - button.2 - x);
+    if !room.holds(s, &sheet) {
+        sheet.field = (x, y, short, high);
+    }
+    sheet
 }
 
 /// The clock and the date over a sign-in that stands by itself.
@@ -1058,7 +1059,7 @@ fn classic(pix: &mut Pixmap, s: &Scene) -> Place {
             line(&f.bold, 104.0 * k, h * 0.26, clock, s.time.as_str(), LARGE),
             line(&f.regular, 24.0 * k, h * 0.26 + 76.0 * k, date, s.date.as_str(), SMALL),
         ],
-        names: vec![line(&f.bold, 18.0 * k * t, fy - 26.0 * k * t, name, s.user, SMALL)],
+        names: vec![line(&f.bold, fitting(&f.bold, 18.0 * k * t, s.user, w - 2.0 * room::EDGE), fy - 26.0 * k * t, name, s.user, SMALL)],
         face: None,
         logo: None,
         field: (fx, fy, fw, fh),
@@ -1663,7 +1664,9 @@ fn leaves(pix: &mut Pixmap, s: &Scene, parts: &Doors, ink: &Ink, t: f32) -> Area
         field: (left, mid - 22.0 * t, room - 48.0 * t, 54.0 * t),
         said: Said { room, ..Said::new(Side::Left(left), said_y, 16.0 * t, 0.0) },
     };
-    let (sheet, quiet) = if free.holds(s, &usual) {
+    // (beside the picture is less room for a long name than under it)
+    let long = usual.names.last().is_some_and(|l| l.size < room::LEAST);
+    let (sheet, quiet) = if !long && free.holds(s, &usual) {
         (usual, if small { (0.0, lh) } else { (clock_y - clock * 0.6 - top, mid + below - top) })
     } else {
         let mut rows = Vec::from(clock_rows(s, ink, clock, 19.0 * t.min(1.5)));

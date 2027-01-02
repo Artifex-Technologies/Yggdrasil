@@ -18,7 +18,7 @@ use eframe::egui::{self, pos2, vec2, Align2, Color32, CornerRadius, FontId, Rect
 use yggdrasil_conf::wallfacts::Facts;
 use yggdrasil_ui::theme::Palette;
 
-use crate::{appmgr, sys, ui, wallday, App};
+use crate::{appmgr, lock_previews, sys, ui, wallday, App};
 
 /// What the preview is drawn from: when any of it changes, it is made again.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -69,14 +69,7 @@ impl Preview {
             *ic.lock().unwrap_or_else(|e| e.into_inner()) = found;
             c.request_repaint();
             let _ = std::fs::create_dir_all(&dir);
-            let ok = std::process::Command::new("yggdrasil-lock")
-                .args(["--preview", &k.design, "--size", "640x360", "--out"])
-                .arg(&out)
-                .stdin(std::process::Stdio::null())
-                .stdout(std::process::Stdio::null())
-                .stderr(std::process::Stdio::null())
-                .status()
-                .is_ok_and(|s| s.success());
+            let ok = lock_previews::make(&out, [640, 360], |to| lock_previews::draw(&k.design, &["--size", "1280x720"], to));
             c.forget_image(&format!("file://{}", out.display()));
             ready.store(ok, Ordering::Release);
             c.request_repaint();
@@ -701,5 +694,40 @@ mod tests {
         let a = Key { design: "zen".into(), ..Default::default() };
         assert_ne!(a, Key { accent: Some([1, 2, 3]), ..a.clone() });
         assert_ne!(a, Key { scheme: "aizome", ..a.clone() });
+    }
+
+    /// Drawn as small as it is shown, the parts of the lock screen stood elsewhere than on a screen: the picture is a screen's, made
+    /// small. (In a process of its own, which finds a stand-in for the lock.)
+    #[test]
+    fn the_previews_lock_screen_is_a_screens() {
+        const APART: &str = "YGG_SETTINGS_WALL_PREVIEW";
+        if let Some(dir) = std::env::var_os(APART) {
+            let pv = Preview::start(Key { design: "split".into(), ..Key::default() }, &egui::Context::default());
+            let end = std::time::Instant::now() + std::time::Duration::from_secs(30);
+            while !pv.lock_ready.load(Ordering::Acquire) && std::time::Instant::now() < end {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            assert_eq!(image::image_dimensions(&pv.lock_png).unwrap(), (640, 360));
+            let asked = std::fs::read_to_string(PathBuf::from(dir).join("asked")).unwrap();
+            assert!(asked.starts_with("--preview split --size 1280x720 --out "), "{asked}");
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("yggdrasil-settings-wall-preview-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("bin")).unwrap();
+        image::RgbImage::new(1280, 720).save(dir.join("screen.png")).unwrap();
+        let (text, lock) = (dir.join("text"), dir.join("bin/yggdrasil-lock"));
+        let script = "#!/bin/sh\necho \"$@\" > \"$HOME/asked\"\nfor to; do :; done\n/usr/bin/cp \"$HOME/screen.png\" \"$to\"\n";
+        std::fs::write(&text, script).unwrap();
+        // (this process never holds it open for writing, which a parallel test's start would inherit)
+        assert!(std::process::Command::new("install").args(["-m", "755"]).args([&text, &lock]).status().unwrap().success());
+        let out = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "wallpaper::tests::the_previews_lock_screen_is_a_screens", "--nocapture"])
+            .env_clear()
+            .envs([(APART, dir.clone()), ("HOME", dir.clone()), ("PATH", dir.join("bin"))])
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success() && said.contains("1 passed"), "{said}");
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

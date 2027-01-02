@@ -5,8 +5,8 @@
 use eframe::egui::{
     self,
     theme::{DefaultStyle, StyleProvider},
-    widget_style::{StyleArgs, TextEditStyle, WidgetState},
-    Color32, CornerRadius,
+    widget_style::{ButtonStyle, CheckboxStyle, StyleArgs, TextEditStyle, WidgetState},
+    Color32, CornerRadius, Margin,
 };
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use yggdrasil_conf::scheme::{Scheme, SCHEMES};
@@ -371,6 +371,43 @@ pub fn edges(ui: &mut egui::Ui) {
 /// egui 0.36's above and below them.
 const BUTTON_PADDING: egui::Vec2 = egui::vec2(10.0, 1.0);
 
+/// The room beside the words of a menu's entry, in the mark under the pointer.
+const MENU_SIDE: i8 = 8;
+
+/// A menu's entries as egui draws them, but with `MENU_SIDE` beside their words: egui leaves 2 points, and nothing beside a tick box.
+struct MenuEntry;
+
+impl MenuEntry {
+    /// Gives an entry that has `has` beside its words the rest.
+    fn room(args: &StyleArgs<'_>, margin: &mut Margin, has: i8) {
+        // (what `menu_style` of egui sets in every menu, and nobody else)
+        if args.style.spacing.button_padding == egui::vec2(2.0, 0.0) {
+            (margin.left, margin.right) = (margin.left + MENU_SIDE - has, margin.right + MENU_SIDE - has);
+        }
+    }
+}
+
+impl StyleProvider<ButtonStyle> for MenuEntry {
+    fn style(&mut self, args: &StyleArgs<'_>) -> ButtonStyle {
+        let mut style: ButtonStyle = DefaultStyle.style(args);
+        Self::room(args, &mut style.atom_layout.frame.inner_margin, 2);
+        style
+    }
+}
+
+impl StyleProvider<CheckboxStyle> for MenuEntry {
+    fn style(&mut self, args: &StyleArgs<'_>) -> CheckboxStyle {
+        let mut style: CheckboxStyle = DefaultStyle.style(args);
+        Self::room(args, &mut style.atom_layout.frame.inner_margin, 0);
+        style
+    }
+}
+
+/// What else is in a menu (a heading, a slider, a choice): it begins where the words of the entries do.
+pub fn in_menu<R>(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    egui::Frame::new().inner_margin(Margin::symmetric(MENU_SIDE, 0)).show(ui, add).inner
+}
+
 /// A text box as egui draws it, but with the accent around it while it is in use: egui takes that line from the same setting as the
 /// letters of selected text (YGG-830).
 struct TextBox {
@@ -407,6 +444,8 @@ pub fn apply_opacity(ctx: &egui::Context, dark: bool, accent: Option<[u8; 3]>, p
     let p = palette_for(dark, accent).translucent(pct);
     ctx.set_theme(if dark { egui::Theme::Dark } else { egui::Theme::Light });
     ctx.replace_widget_theme::<TextEditStyle>(TextBox { text: p.text, accent: p.accent });
+    ctx.replace_widget_theme::<ButtonStyle>(MenuEntry);
+    ctx.replace_widget_theme::<CheckboxStyle>(MenuEntry);
     ctx.all_styles_mut(|style| {
         let v = &mut style.visuals;
         // egui's own marks and lines first: this is done again when the look is changed, and the other look's would stay
@@ -751,6 +790,47 @@ mod tests {
             });
         });
         out.textures_delta.clear();
+    }
+
+    /// The words in a menu touched the mark under the pointer. They all begin at one place, those of an entry that opens a further menu, a
+    /// heading and a tick box as well, and the pointer on one moves nothing.
+    #[test]
+    fn the_entries_of_a_menu_begin_at_one_place_with_room_beside_them() {
+        let ctx = egui::Context::default();
+        apply(&ctx, true, None);
+        let mut seen = vec![];
+        let mut over = None;
+        for _ in 0..4 {
+            let events = over.take().map(egui::Event::PointerMoved).into_iter().collect();
+            let mut out = ctx.run_ui(egui::RawInput { events, ..Default::default() }, |ui| {
+                let button = ui.button("Menu");
+                egui::Popup::menu(&button).open(true).show(|ui| {
+                    super::in_menu(ui, |ui| ui.label("Heading"));
+                    let rects = [
+                        ui.button("Plain").rect,
+                        ui.menu_button("Opens", |ui| ui.button("Further")).response.rect,
+                        ui.selectable_label(true, "Chosen").rect,
+                        ui.checkbox(&mut true, "Tick").rect,
+                    ];
+                    over = Some(rects[seen.len() % 2].center());
+                    seen.push(rects);
+                });
+            });
+            let (left, icon) = (seen[0][0].left() + 8.0, ctx.global_style().spacing.icon_width + ctx.global_style().spacing.icon_spacing);
+            let begins = |words: &str| {
+                out.shapes.iter().find_map(|s| match &s.shape {
+                    egui::Shape::Text(t) if t.galley.text() == words => Some(t.pos.x),
+                    _ => None,
+                })
+            };
+            for (words, from) in [("Heading", left), ("Plain", left), ("Opens", left), ("Chosen", left), ("Tick", left + icon)] {
+                // (the first frame only measures the menu)
+                assert!(begins(words).is_none_or(|x| (x - from).abs() < 0.6), "{words}: {:?}, not {from}", begins(words));
+            }
+            assert!(seen.len() < 2 || begins("Plain").is_some(), "the menu is open");
+            out.textures_delta.clear();
+        }
+        assert!(seen[1..].windows(2).all(|s| s[0] == s[1]), "{seen:?}");
     }
 
     /// YGG-830: selected text had the accent's colour on a ground mixed from the accent, 2.6:1 for the usual one. The line around the

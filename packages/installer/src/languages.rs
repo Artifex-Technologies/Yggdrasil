@@ -105,7 +105,8 @@ impl Said {
                 _ => continue,
             };
             // (a name written as <U0041> codes, as older files did, is no name to show)
-            let value = value.trim().trim_matches('"');
+            // (only what is in the quotation marks: a remark may come after them, as in uk_UA)
+            let value = value.trim().trim_start_matches('"').split('"').next().unwrap_or_default();
             if !value.contains("<U") {
                 *to = value.trim().to_string();
             }
@@ -144,7 +145,7 @@ mod tests {
                     pt_AO.UTF-8 UTF-8\npt_BR.UTF-8 UTF-8\nsw_KE.UTF-8 UTF-8\nxx_XX.UTF-8 UTF-8\n";
         std::fs::write(dir.join("SUPPORTED"), list).unwrap();
         let file = |code: &str, text: &str| std::fs::write(dir.join("locales").join(code), text).unwrap();
-        file("ca_ES", "language   \"Catalan\"\nterritory  \"Spain\"\ncountry_name \"Espanya\"\nlang_name    \"català\"\n");
+        file("ca_ES", "language   \"Catalan\"\nterritory  \"Spain\"\ncountry_name \"Espanya\" % a remark\nlang_name    \"català\"\n");
         file("de_DE", "language   \"German\"\nterritory  \"Germany\"\ncountry_name \"Deutschland\"\nlang_name \"Deutsch\"\n");
         file("eo", "language   \"Esperanto\"\nterritory  \"\"\nlang_name    \"esperanto\"\n");
         file("pt_AO", "language \"Portuguese\"\nterritory \"Angola\"\nlang_name \"<U0070><U006F>\"\n");

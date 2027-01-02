@@ -52,17 +52,17 @@ struct View {
 }
 
 impl View {
-    fn new(eye: &Eye, tree: &Tree, rect: Rect) -> View {
+    fn new(eye: &Eye, whole: &Whole, rect: Rect) -> View {
+        // (room at the top for the folders' names)
+        let room = Rect::from_min_max(rect.min + vec2(4.0, 26.0), rect.max - vec2(4.0, 4.0));
         let ((st, ct), (sr, cr)) = (eye.turn.sin_cos(), eye.rise.sin_cos());
-        // room at the top for the folders' names
-        let whole = vec2(rect.width() / (2.0 * tree.side + 0.2), rect.height() / (tree.top + 1.0 + 0.4)).min_elem();
         View {
             right: [ct, 0.0, -st],
             up: [-st * sr, cr, -ct * sr],
             near: [st * cr, sr, ct * cr],
-            middle: eye.middle.unwrap_or(home(tree)),
-            centre: rect.center(),
-            scale: whole * eye.zoom,
+            middle: eye.middle.unwrap_or(whole.middle),
+            centre: room.center(),
+            scale: (room.size() / (2.0 * whole.half)).min_elem().max(1.0) * eye.zoom,
         }
     }
 
@@ -83,8 +83,43 @@ impl View {
     }
 }
 
-fn home(tree: &Tree) -> P {
-    [0.0, (tree.top - 1.0) / 2.0 - 0.045, 0.0]
+/// What the whole tree takes, from its crowns down to its roots, whichever side of it is in front.
+struct Whole {
+    /// what is in the middle of the picture then
+    middle: P,
+    /// how far it goes from there to the sides, and up and down, as it is seen
+    half: Vec2,
+}
+
+impl Whole {
+    fn of(tree: &Tree, fibres: &[Fibre]) -> Whole {
+        // (the very ends of the roots are dark)
+        let roots = fibres.iter().flat_map(|(_, f)| f.iter().filter(|p| p.up > -0.9).map(|p| p.at));
+        let all = roots.chain(tree.stars.iter().map(|s| s.at)).chain(tree.topics.iter().map(|t| t.top));
+        // how far from the trunk each is, and how high
+        let all: Vec<(f32, f32)> = all.map(|p| (p[0].hypot(p[2]), p[1])).collect();
+        let (sr, cr) = Eye::default().rise.sin_cos();
+        let mut whole = Whole { middle: [0.0, (tree.top - 1.0) / 2.0, 0.0], half: vec2(tree.side, 0.5) };
+        // what is near looks larger, so where the middle is changes how far it goes up and down: a few steps find it
+        for _ in 0..6 {
+            let (mut side, mut low, mut high) = (0.0f32, 0.0f32, 0.0f32);
+            for (out, up) in &all {
+                let up = up - whole.middle[1];
+                // as the tree turns, each is highest and lowest when it is in front or behind
+                for near in [*out, -out] {
+                    let at = (up * cr - near * sr) * AWAY / (AWAY - up * sr - near * cr).max(0.3);
+                    (low, high) = (low.min(at), high.max(at));
+                }
+                side = side.max(out * AWAY / ((AWAY - up * sr).powi(2) - (out * cr).powi(2)).max(0.1).sqrt());
+            }
+            if side == 0.0 {
+                break;
+            }
+            whole.middle[1] += (low + high) / 2.0;
+            whole.half = vec2(side, (high - low) / 2.0);
+        }
+        whole
+    }
 }
 
 /// What is said about the notes in a frame.
@@ -109,8 +144,8 @@ pub struct Map {
     flight: Option<(Eye, Eye, f64)>,
     pub pointed: Option<u32>,
     sprites: Option<TextureHandle>,
-    /// the fibres that are always drawn, of the tree with this number (`Shown::version`)
-    fibres: Option<(u64, Vec<Fibre>)>,
+    /// the fibres that are always drawn and the room for all of the tree, of the tree with this number (`Shown::version`)
+    fibres: Option<(u64, Vec<Fibre>, Whole)>,
     /// where each star was drawn, for the tests
     #[cfg(test)]
     pub drawn: Vec<Option<Pos2>>,
@@ -135,12 +170,12 @@ impl Map {
         ctx.request_repaint();
     }
 
-    fn on_the_way(&mut self, ctx: &egui::Context, tree: &Tree) {
+    fn on_the_way(&mut self, ctx: &egui::Context, home: P) {
         let Some((from, to, began)) = self.flight else { return };
         let t = ((ctx.input(|i| i.time) - began) / FLIGHT).clamp(0.0, 1.0) as f32;
         let s = t * t * (3.0 - 2.0 * t);
         let mix = |a: f32, b: f32| a + (b - a) * s;
-        let (a, b) = (from.middle.unwrap_or(home(tree)), to.middle.unwrap_or(home(tree)));
+        let (a, b) = (from.middle.unwrap_or(home), to.middle.unwrap_or(home));
         self.eye = Eye {
             turn: mix(from.turn, to.turn),
             rise: mix(from.rise, to.rise),
@@ -181,10 +216,17 @@ impl Map {
         let resp = ui.interact(rect, egui::Id::unique("map-of-notes"), Sense::click_and_drag());
         resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Image, true, says));
         let ctx = ui.ctx().clone();
-        self.on_the_way(&ctx, s.tree);
-        let view = View::new(&self.eye, s.tree, rect);
+        let (version, fibres, whole) = self.fibres.take().filter(|f| f.0 == s.version).unwrap_or_else(|| {
+            let step = s.tree.stars.len().div_ceil(FIBRES).max(1);
+            let fibres: Vec<Fibre> = (0..s.tree.stars.len() as u32).step_by(step).map(|n| (n, s.tree.fibre(n))).collect();
+            let whole = Whole::of(s.tree, &fibres);
+            (s.version, fibres, whole)
+        });
+        self.on_the_way(&ctx, whole.middle);
+        let view = View::new(&self.eye, &whole, rect);
         self.moved(ui, &resp, &view, still);
-        let view = View::new(&self.eye, s.tree, rect);
+        let view = View::new(&self.eye, &whole, rect);
+        self.fibres = Some((version, fibres, whole));
         let seen: Vec<Option<(Pos2, f32)>> = s.tree.stars.iter().map(|star| view.see(star.at)).collect();
         #[cfg(test)]
         {
@@ -278,10 +320,6 @@ impl Map {
     fn draw(&mut self, ui: &egui::Ui, pal: &Palette, s: &Shown, view: &View, seen: &[Option<(Pos2, f32)>], rect: Rect) {
         let tree = s.tree;
         let texture = self.sprites.get_or_insert_with(|| ui.ctx().load_texture("sarina-stars", sprites(), TextureOptions::LINEAR)).id();
-        if self.fibres.as_ref().is_none_or(|(v, _)| *v != s.version) {
-            let step = tree.stars.len().div_ceil(FIBRES).max(1);
-            self.fibres = Some((s.version, (0..tree.stars.len() as u32).step_by(step).map(|n| (n, tree.fibre(n))).collect()));
-        }
         let mut m = Mesh::with_texture(texture);
         let colours: Vec<Color32> = (0..tree.topics.len()).map(|t| colour(t, pal)).collect();
         let of = |topic: Option<u16>| topic.map_or(Color32::from_rgb(226, 240, 190), |t| colours[t as usize]);
@@ -291,7 +329,7 @@ impl Map {
         let quiet = if lit.is_some() || s.found.is_some() { 0.45 } else { 1.0 };
 
         // the fibres: the fewer there are, the brighter is each
-        let fibres = &self.fibres.as_ref().expect("made above").1;
+        let fibres = &self.fibres.as_ref().expect("made in `show`").1;
         let each = (110.0 / fibres.len().max(1) as f32).powf(0.62).clamp(0.4, 1.6);
         // (thicker from near, but never a rope)
         let wide = self.eye.zoom.powf(0.4).clamp(0.9, 2.6);
@@ -610,5 +648,40 @@ fn ring(m: &mut Mesh, at: Pos2, r: f32, c: Color32, rect: Rect) {
     let on = |i: usize| at + r * Vec2::angled(i as f32 / 24.0 * std::f32::consts::TAU);
     for i in 0..24 {
         line(m, on(i), on(i + 1), [1.6; 2], c, rect);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use yggdrasil_sarina::proto::Note;
+
+    /// The whole tree, with the folders' names over it and the roots under it, is in the picture at every size of the window, whichever
+    /// side of it is turned to the front, as it is first seen and after "Show all".
+    #[test]
+    fn the_whole_tree_fits_with_its_roots() {
+        for n in [1usize, 12, 80, 900] {
+            let folders = ["Guides", "Lessons", "Projects/Desktop", "Talks", "Daily"];
+            let notes = (0..n).map(|i| {
+                let folder = folders[i * i % 7 % 5];
+                (format!("{folder}/{i}.md"), Note { path: format!("{folder}/{i}.md"), folder: folder.into(), ..Note::default() })
+            });
+            let tree = yggdrasil_sarina::tree::grow(&notes.collect());
+            let fibres: Vec<Fibre> = (0..n as u32).map(|i| (i, tree.fibre(i))).collect();
+            let whole = Whole::of(&tree, &fibres);
+            for size in [vec2(820.0, 560.0), vec2(300.0, 500.0), vec2(1600.0, 240.0)] {
+                let rect = Rect::from_min_size(pos2(250.0, 130.0), size);
+                for turn in [Eye::default().turn, 0.0, 1.3, 2.9, 4.4] {
+                    let view = View::new(&Eye { turn, ..Eye::default() }, &whole, rect);
+                    let at = |p: P| view.see(p).expect("in front of the eye").0;
+                    for p in fibres.iter().flat_map(|f| &f.1).filter(|p| p.up > -0.9) {
+                        assert!(rect.contains(at(p.at)), "{n} notes, {size:?}, turned {turn}: {p:?} at {:?} in {rect:?}", at(p.at));
+                    }
+                    for t in &tree.topics {
+                        assert!(at(t.top).y - 22.0 >= rect.top(), "{n} notes, {size:?}, turned {turn}: no room over {}", t.name);
+                    }
+                }
+            }
+        }
     }
 }

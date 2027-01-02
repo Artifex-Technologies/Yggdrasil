@@ -1839,8 +1839,12 @@ fn tab_title(dir: &Path, layout: yggdrasil_conf::DesktopLayout) -> String {
     dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| dir.to_string_lossy().into_owned())
 }
 
+/// How high a tab is, and the row of the title bar they stand in.
+const TAB: f32 = 32.0;
+
 fn tab_strip(ui: &mut egui::Ui, pane: &Pane, pi: usize, pal: &Palette, layout: yggdrasil_conf::DesktopLayout, actions: &mut Vec<Action>) {
-    ui.horizontal(|ui| {
+    // (as high as the tabs from the start: in a lower one, which the title bar centers, they would hang below its middle)
+    ui.allocate_ui_with_layout(vec2(ui.available_width(), TAB), Layout::left_to_right(Align::Center), |ui| {
         ui.spacing_mut().item_spacing = vec2(3.0, 0.0);
         for i in 0..pane.tabs.len() {
             let t = &pane.tabs[i];
@@ -1849,7 +1853,7 @@ fn tab_strip(ui: &mut egui::Ui, pane: &Pane, pi: usize, pal: &Palette, layout: y
             let galley = ui.painter().layout_no_wrap(title, FontId::proportional(13.5), pal.text);
             let pin_w = if t.tab.pinned { 14.0 } else { 0.0 };
             let w = (10.0 + 18.0 + 6.0 + pin_w + galley.size().x + 8.0 + 20.0 + 6.0).min(230.0);
-            let (rect, resp) = ui.allocate_exact_size(vec2(w, 32.0), Sense::click_and_drag());
+            let (rect, resp) = ui.allocate_exact_size(vec2(w, TAB), Sense::click_and_drag());
             let active = i == pane.active;
             // a tab to screen readers, named after its folder, selected while shown
             resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Tab, true, tab_title(&dir, layout)));
@@ -2240,7 +2244,7 @@ fn header_cell(
 /// The details list's columns, ticked where shown: the layout menu's Columns and a right-click on the list's header. Name is
 /// always there (Status too, in Proton Drive folders: not a choice).
 pub(crate) fn columns_menu(ui: &mut egui::Ui, st: &State, toggle: &mut dyn FnMut(ListColumn)) {
-    ui.label(RichText::new("Columns").small());
+    theme::in_menu(ui, |ui| ui.label(RichText::new("Columns").small()));
     ui.add_enabled(false, egui::Checkbox::new(&mut true, "Name"));
     for c in ListColumn::CHOOSABLE {
         let mut on = st.columns.shows(c);
@@ -5903,6 +5907,7 @@ impl eframe::App for App {
         // Above the sidebar too, so it runs the full width like a title bar.
         egui::Panel::top("strip").frame(egui::Frame::new().fill(pal.strip).inner_margin(egui::Margin::symmetric(8, 4))).show(ui, |ui| {
             ui.horizontal(|ui| {
+                ui.set_min_height(TAB);
                 chrome::strip_start(ui, &pal);
                 let menu = icon_button(ui, &pal, Icon::Menu, "Menu", true, false);
                 egui::Popup::menu(&menu).show(|ui| {
@@ -5927,7 +5932,8 @@ impl eframe::App for App {
                     }
                     if view == ViewMode::Gallery {
                         let mut s = self.st.gallery_size as u8;
-                        if ui.add(egui::Slider::new(&mut s, 0..=3).trailing_fill(true).text("Thumbnail size")).changed() {
+                        let size = egui::Slider::new(&mut s, 0..=3).trailing_fill(true).text("Thumbnail size");
+                        if theme::in_menu(ui, |ui| ui.add(size)).changed() {
                             self.st.gallery_size = s as usize;
                             self.dirty = true;
                         }
@@ -7430,6 +7436,43 @@ mod drop_tests {
             |a| matches!(a, Action::Move(files, dir) if files.as_slice() == [PathBuf::from("/none/a.txt")] && dir == Path::new("/none/there")),
         );
         assert!(moved, "nothing was moved");
+    }
+
+    /// The window buttons and the menu stood 7 points above the tabs' words, which hung below the middle of the title bar.
+    #[test]
+    fn all_of_the_title_bar_stands_on_one_line() {
+        use undo_tests::Window;
+        undo_tests::apart("drop_tests::all_of_the_title_bar_stands_on_one_line", |d| {
+            std::fs::create_dir_all(d.join("home/.config/yggdrasil")).unwrap();
+            for (side, percent) in [("left", 100), ("right", 100), ("left", 175), ("right", 175)] {
+                let conf = format!("window_buttons = {side}\ntext_scale = {percent}\n");
+                std::fs::write(d.join("home/.config/yggdrasil/panel.conf"), conf).unwrap();
+                let mut w = Window::new(d);
+                w.ctx.enable_accesskit();
+                let mut nodes = vec![];
+                for _ in 0..3 {
+                    let screen_rect = Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(1000.0, 600.0)));
+                    let input = egui::RawInput { screen_rect, ..Default::default() };
+                    let mut out = w.ctx.run_ui(input, |ui| eframe::App::ui(&mut w.app, ui, &mut eframe::Frame::_new_kittest()));
+                    out.textures_delta.clear();
+                    nodes = out.platform_output.accesskit_update.expect("AccessKit is on").nodes;
+                }
+                assert_eq!(w.ctx.zoom_factor(), percent as f32 / 100.0);
+                let bounds = |role, name: &str| {
+                    let node = nodes.iter().find(|(_, n)| n.role() == role && n.label() == Some(name)).map(|(_, n)| n);
+                    node.and_then(|n| n.bounds()).unwrap_or_else(|| panic!("no {name}"))
+                };
+                let tab = bounds(egui::Role::Tab, "Documents");
+                let (top, bottom) = (tab.y0, tab.y1);
+                assert!(top >= 4.0, "{side}, {percent} %: the tab begins at {top}");
+                for name in ["Minimize", "Close", "Menu", "Close tab", "New tab (Ctrl+T)"] {
+                    let b = bounds(egui::Role::Button, name);
+                    let off = (b.y0 + b.y1 - top - bottom) / 2.0;
+                    assert!(off.abs() <= 0.5, "{side}, {percent} %: {name} is {off} from the middle of the tab");
+                }
+                assert_eq!(bounds(egui::Role::Button, "Close").x0 < tab.x0, side == "left");
+            }
+        });
     }
 }
 

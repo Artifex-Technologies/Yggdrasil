@@ -31,6 +31,19 @@ impl Fonts {
         let bold = load("sans-serif:bold", 700.0).or_else(|| load("sans-serif", 400.0))?;
         Some(Fonts { regular, bold })
     }
+
+    /// `text` can be written: both weights have all its letters, and they are `simple`.
+    pub fn can_write(&self, text: &str) -> bool {
+        let has = |font: &FontVec, c: char| font.glyph_id(c).0 != 0;
+        text.chars().all(|c| simple(c) && has(&self.regular, c) && has(&self.bold, c))
+    }
+}
+
+/// A letter that `draw_text` can set: each stands beside the one before, from left to right. Hebrew, Arabic and the scripts of India and
+/// its neighbours want more than that, and so do marks that turn the direction or join letters.
+fn simple(c: char) -> bool {
+    !matches!(u32::from(c), 0x590..=0x109F | 0x1780..=0x18AF | 0x1900..=0x1CFF | 0x200B..=0x200F | 0x2028..=0x202E
+        | 0x2060..=0x206F | 0xA800..=0xABFF | 0xFB1D..=0xFDFF | 0xFE70..=0xFEFF | 0x10800..=0x11FFF | 0x1E800..=0x1EFFF)
 }
 
 pub fn text_width(font: &FontVec, size: f32, s: &str) -> f32 {
@@ -158,5 +171,29 @@ pub fn fill_circle(pix: &mut Pixmap, cx: f32, cy: f32, r: f32, c: Rgba) {
         paint.set_color(Color::from_rgba8(c.0, c.1, c.2, c.3));
         paint.anti_alias = true;
         pix.fill_path(&path, &paint, FillRule::Winding, Transform::identity(), None);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::simple;
+
+    #[test]
+    fn scripts_that_draw_text_cannot_set() {
+        for name in [
+            "Example User",
+            "Zo\u{eb} \u{141}ukasz",
+            "Nguy\u{1ec5}n",
+            "\u{391}\u{3b8}\u{3b7}\u{3bd}\u{3ac}",
+            "\u{41e}\u{43b}\u{44c}\u{433}\u{430}",
+            "\u{5c71}\u{7530}\u{3042}",
+            "\u{ae40}",
+        ] {
+            assert!(name.chars().all(simple), "{name}");
+        }
+        // Hebrew, Arabic, Hindi, Thai, Khmer, and the marks for the direction
+        for c in ['\u{5d0}', '\u{627}', '\u{915}', '\u{e01}', '\u{1780}', '\u{fe8e}', '\u{200f}', '\u{202e}', '\u{2067}'] {
+            assert!(!simple(c), "{:x}", u32::from(c));
+        }
     }
 }

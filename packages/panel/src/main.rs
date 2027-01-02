@@ -2510,8 +2510,11 @@ impl State {
     /// No answer to show: a notification says why (and she says it, when she speaks).
     fn voice_failed(&mut self, why: &str) {
         self.model.fylgja.voice = fylgja::Voice::Idle;
-        self.streamed = false;
-        if self.conv && why.starts_with("I did not catch") {
+        let streamed = std::mem::take(&mut self.streamed);
+        if let Some(sp) = self.speaker.take() {
+            sp.end(); // the reason is already being said: the voice finishes it
+        }
+        if self.conv && fylgja::unheard(why) {
             // nothing to hear in a conversation: listen once more quietly, and end it after two in a row
             self.conv_misses += 1;
             if self.conv_misses >= 2 {
@@ -2530,7 +2533,7 @@ impl State {
         started::start(
             Command::new("notify-send").args(["-a", name, "-i", "audio-input-microphone", name, why]).stdin(std::process::Stdio::null()),
         );
-        if self.model.conf.assistant_speaks {
+        if self.model.conf.assistant_speaks && !streamed {
             self.start_speech(why.split(['.', '!', '?']).next().unwrap_or(why));
         }
     }

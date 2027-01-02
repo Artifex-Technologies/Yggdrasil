@@ -61,8 +61,11 @@ docs/plans/BACKLOG.md and docs/plans/LOG.md (private; ask the owner).
   text lives only after `## In the apps`. The screenshots in the README and docs/ come from `scripts/screenshots.sh` (on the
   headless compositor, about 10 minutes).
 - **The shared look.** `packages/yggdrasil-ui` holds the egui apps' palette, widgets, fonts (`fonts.rs`, the system font from
-  fontconfig), accessibility (`theme::apply_accessibility`, called every frame), drop-downs and the privacy prefs; change the
-  look there, not per app. `packages/yggdrasil-conf` reads and writes the desktop's settings files.
+  fontconfig), accessibility (`theme::apply_accessibility`, called every frame), drop-downs, the privacy prefs, every small
+  question window (`smallwin.rs`: no app makes its own `egui::Window`, a test says so) and the rows and tabs that go sideways in
+  a narrow window (`sideways.rs`); change the look there, not per app. `packages/yggdrasil-conf` reads and writes the desktop's
+  settings files.
+- **Words.** `docs/WORDING.md` says how every text a person sees is written; read it before you write one.
 - **The compositor.** `packages/compositor/README.md` has the headless mode (`--headless`, `ctl` commands), its tests, what each part
   does and its known limitations, and the hardware backend (`--drm`, tried in a virtual machine: `tests/drm-vm.sh`).
   `YGGDRASIL_COMPOSITOR_DEBUG=1` prints input and move requests.

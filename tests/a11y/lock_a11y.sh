@@ -16,8 +16,9 @@
 #       target/debug/yggdrasil-compositor
 #
 # It never touches the running desktop: every program starts from an empty environment with the test's own runtime folder,
-# Wayland socket, home folder, session bus and accessibility bus, no system bus (as panel_a11y.sh). The made-up account is
-# "example". Needs dbus-daemon, busctl, at-spi2-core and python-dbus.
+# Wayland socket, home folder, session bus and accessibility bus, no system bus (as panel_a11y.sh). The account is the
+# system's "nobody", for its full name: the lock shows that, and has the password checked for the account's own name.
+# Needs dbus-daemon, busctl, at-spi2-core and python-dbus.
 # Exit status: 0 passed, 1 failed, 2 something needed is missing.
 set -u
 here=$(cd "$(dirname "$0")" && pwd)
@@ -101,8 +102,10 @@ done
 
 # a screen reader is running: accessibility is on before the lock starts, so the lock joins the registry at once
 bus set-property org.a11y.Bus /org/a11y/bus org.a11y.Status IsEnabled b true
+full=$(getent passwd nobody | cut -d: -f5 | cut -d, -f1)
+[ -n "$full" ] && [ "$full" != nobody ] || { echo "lock_a11y.sh: the account nobody has no full name here"; exit 2; }
 # (a password's check waits for the file "answer")
-"${in_test[@]}" USER=example WAYLAND_DISPLAY="$sock" YGGDRASIL_LOCK_TEST_PASSWORD=right YGGDRASIL_LOCK_TEST_KEYS=$'wrong\n' \
+"${in_test[@]}" USER=nobody WAYLAND_DISPLAY="$sock" YGGDRASIL_LOCK_TEST_PASSWORD=right YGGDRASIL_LOCK_TEST_KEYS=$'wrong\n' \
     YGGDRASIL_LOCK_TEST_GATE="$W/answer" "$lock" > "$W/lock.log" 2>&1 &
 lock_pid=$!
 pids+=($!)
@@ -129,7 +132,7 @@ check() { # check WHAT COMMAND...: "ok" when the command succeeds, else "FAIL"
 }
 check "the lock is locked" grep -qx locked "$W/lock.log"
 check "the window" grep -qxF '  frame "Screen locked"' "$W/tree"
-check "the password field, whose password it is" grep -qxF '    password text "Password for example"' "$W/tree"
+check "the password field, whose password it is" grep -qxF "    password text \"Password for $full\"" "$W/tree"
 check "the log of what it says" grep -qxF '    log "Lock screen messages"' "$W/tree"
 check "it said the screen is locked" grep -qxF '      list item "Screen locked. Enter your password"' "$W/tree"
 check "it said that it is checking the password" grep -qxF '      list item "Checking"' "$W/tree"

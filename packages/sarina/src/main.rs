@@ -296,6 +296,8 @@ impl App {
 
     fn title_row(&self, ui: &mut egui::Ui, pal: &Palette) {
         ui.horizontal(|ui| {
+            // (as high as all of the row: the title stands in its middle)
+            ui.set_min_height(30.0);
             let title = match self.view {
                 View::Conversation => "Sarina",
                 View::Memory => "Memory",
@@ -682,7 +684,7 @@ fn place_words(workspace: &str, home: &Path) -> Option<(String, bool)> {
     let (ws, own) = (real(at), real(home));
     if own.starts_with(&ws) {
         let name = if ws == own { "your home folder".to_owned() } else { workspace.to_owned() };
-        let usual = "The usual folder is ~/Documents/Sarina. If it can't be used, the sarina-app-host log says why.";
+        let usual = "Normally it's the Sarina folder in your documents folder. If that can't be used, the sarina-app-host log says why.";
         return Some((format!("Sarina works in {name}. {usual}"), true));
     }
     let short = at.strip_prefix(home).map_or_else(|_| workspace.to_owned(), |rest| format!("~/{}", rest.display()));
@@ -1341,6 +1343,11 @@ mod tests {
             };
             let (tier, title) = (at("Access tier 2"), at("Sarina"));
             assert!(tier.y1 - tier.y0 < 22.0 * f64::from(scale), "one line: {tier:?}");
+            let close = at("Close");
+            let middle = |b: egui::accesskit::Rect| (b.y0 + b.y1) / 2.0;
+            for (name, other) in [("the tier", tier), ("Close", close)] {
+                assert!((middle(title) - middle(other)).abs() <= 1.0, "{scale}, the title and {name}: {title:?} {other:?}");
+            }
             assert!(tier.x1 - tier.x0 <= f64::from(STATUS) - 22.0 && tier.x0 > title.x1, "{scale}: {tier:?} {title:?}");
         }
     }
@@ -1569,10 +1576,15 @@ mod tests {
         };
         assert_eq!(said(Path::new(""), true), "", "not known yet");
         assert_eq!(said(&home.join("Documents/Sarina"), true), "Sarina works in ~/Documents/Sarina.");
+        assert_eq!(said(&home.join("Dokumente/Sarina"), true), "Sarina works in ~/Dokumente/Sarina.", "a documents folder of another name");
         assert_eq!(said(Path::new("/srv/work"), true), "Sarina works in /srv/work.");
         for at in [home.clone(), top.join("link")] {
             let words = said(&at, true);
-            assert!(words.starts_with("Sarina works in your home folder. ") && words.ends_with(ASKED_THERE), "{words}");
+            assert!(
+                words.starts_with("Sarina works in your home folder. Normally it's the Sarina folder in your documents folder. "),
+                "{words}"
+            );
+            assert!(words.ends_with(ASKED_THERE), "{words}");
         }
         assert!(said(Path::new("/"), true).starts_with("Sarina works in /. "));
         assert!(said(Path::new("/"), true).ends_with(ASKED_THERE));

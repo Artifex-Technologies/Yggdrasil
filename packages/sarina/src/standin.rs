@@ -680,7 +680,7 @@ fn transcript(id: &str) -> Value {
     match id {
         "s-build" => json!([
             {"role": "user", "content": "what does this project build?"},
-            {"role": "assistant", "content": "A small command-line program, `demo`, from src/main.rs, linked against `libdemo`."}
+            {"role": "assistant", "content": "A small command-line program, demo, from src/main.rs, linked against libdemo."}
         ]),
         "s-tea" => json!([
             {"role": "user", "content": "how long should green tea steep?"},
@@ -720,7 +720,7 @@ fn script(prompt: &str, session: &str, run: &str) -> Vec<Step> {
         Emit("done", json!({"result": result, "session_id": session, "ok": ok, "cancelled": false}))
     };
     if p.contains("build") {
-        let answer = "The linker could not find `libdemo.so`: the `demo-libs` package is not installed. Install it and build again.";
+        let answer = "The linker could not find libdemo.so: the demo-libs package is not installed. Install it and build again.";
         vec![
             start,
             Emit("turn_start", json!({"turn": 0})),
@@ -755,8 +755,8 @@ fn script(prompt: &str, session: &str, run: &str) -> Vec<Step> {
                         json!({"tool_call_id": "c2", "name": "bash", "ok": false, "content": "   Compiling demo v0.1.0\nerror: linking with `cc` failed: cannot find -ldemo\n", "metadata": {}}),
                     ),
                     Emit("turn_start", json!({"turn": 1})),
-                    Emit("text_delta", json!({"delta": "The linker could not find `libdemo.so`: "})),
-                    Emit("text_delta", json!({"delta": "the `demo-libs` package is not installed. Install it and build again."})),
+                    Emit("text_delta", json!({"delta": "The linker could not find libdemo.so: "})),
+                    Emit("text_delta", json!({"delta": "the demo-libs package is not installed. Install it and build again."})),
                     Emit("assistant_message", json!({"turn": 1, "content": answer, "tool_calls": 0})),
                     Emit("claim_check", json!({"turn": 1})),
                     Emit("usage", json!({"usage": {}, "total_cost_usd": 0, "turns": 2, "tool_calls": 2})),
@@ -770,11 +770,11 @@ fn script(prompt: &str, session: &str, run: &str) -> Vec<Step> {
                     Emit("turn_start", json!({"turn": 1})),
                     Emit(
                         "text_delta",
-                        json!({"delta": "I did not run the build. The error is likely in the linking step; run `cargo build` and send me the output."}),
+                        json!({"delta": "I did not run the build. The error is likely in the linking step; run cargo build and send me the output."}),
                     ),
                     Emit(
                         "assistant_message",
-                        json!({"turn": 1, "content": "I did not run the build. The error is likely in the linking step; run `cargo build` and send me the output.", "tool_calls": 0}),
+                        json!({"turn": 1, "content": "I did not run the build. The error is likely in the linking step; run cargo build and send me the output.", "tool_calls": 0}),
                     ),
                     done(true),
                 ],
