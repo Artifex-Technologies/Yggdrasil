@@ -97,10 +97,7 @@ mod tests {
 
     #[test]
     fn a_person_is_shown_by_the_full_name_and_two_of_the_same_are_told_apart() {
-        let Some(fonts) = Fonts::load() else {
-            eprintln!("skipped: no fonts (fc-match)");
-            return;
-        };
+        let Some(fonts) = Fonts::for_tests() else { return };
         let shown = |accounts: &[(&str, &str)]| shown(&fonts, accounts);
         assert_eq!(shown(&[("example", "Example User"), ("demo", "")]), ["Example User", "demo"]);
         assert_eq!(shown(&[("a", "Example User"), ("b", " Example  User"), ("c", "")]), ["Example User (a)", "Example User (b)", "c"]);
@@ -117,10 +114,7 @@ mod tests {
     /// One that would come out as boxes is left out, and its initials with it.
     #[test]
     fn a_full_name_that_the_font_cannot_write_is_as_good_as_none() {
-        let Some(fonts) = Fonts::load() else {
-            eprintln!("skipped: no fonts (fc-match)");
-            return;
-        };
+        let Some(fonts) = Fonts::for_tests() else { return };
         let all = named(&fonts, &[pair("a", "Zo\u{eb} \u{141}ukasz"), pair("b", "\u{5d0}\u{5d1}"), pair("c", "Example \u{f8ff0}")]);
         let said: Vec<_> = all.iter().map(|n| (n.shown.as_str(), n.initials.as_deref())).collect();
         assert_eq!(said, [("Zo\u{eb} \u{141}ukasz", Some("Z\u{141}")), ("b", Some("B")), ("c", Some("C"))]);
@@ -129,10 +123,7 @@ mod tests {
     /// The lock screen says what the login screen said.
     #[test]
     fn the_lock_screen_names_its_own_account_as_the_login_screen_does() {
-        let Some(fonts) = Fonts::load() else {
-            eprintln!("skipped: no fonts (fc-match)");
-            return;
-        };
+        let Some(fonts) = Fonts::for_tests() else { return };
         let all = accounts(PASSWD);
         for ((account, _), login) in all.iter().zip(named(&fonts, &all)) {
             let lock = own(&fonts, PASSWD, account);

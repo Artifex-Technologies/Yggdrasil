@@ -809,10 +809,7 @@ mod tests {
     /// The question's chosen card is filled with the accent and written on in what reads there; the other one is a plain card.
     #[test]
     fn the_question_shows_which_card_is_chosen() {
-        let Some(fonts) = Fonts::load() else {
-            eprintln!("skipped: no fonts (fc-match)");
-            return;
-        };
+        let Some(fonts) = Fonts::for_tests() else { return };
         let t = Tones::of(&yggdrasil_conf::appearance::parse("accent = 255,230,0\n"), false);
         let (w, _) = chooser_size();
         for selected in [0, 1] {

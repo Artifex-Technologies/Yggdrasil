@@ -32,6 +32,17 @@ impl Fonts {
         Some(Fonts { regular, bold })
     }
 
+    /// The fonts for a test that measures text; without any it can't tell, and says so. YGGDRASIL_TEST_FONTS_REQUIRED (CI): it fails.
+    #[cfg(test)]
+    pub fn for_tests() -> Option<Fonts> {
+        let fonts = Fonts::load();
+        if fonts.is_none() {
+            assert!(std::env::var_os("YGGDRASIL_TEST_FONTS_REQUIRED").is_none(), "no fonts (fc-match)");
+            eprintln!("skipped: no fonts (fc-match)");
+        }
+        fonts
+    }
+
     /// `text` can be written: both weights have all its letters, and they are `simple`.
     pub fn can_write(&self, text: &str) -> bool {
         let has = |font: &FontVec, c: char| font.glyph_id(c).0 != 0;

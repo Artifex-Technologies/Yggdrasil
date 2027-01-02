@@ -76,10 +76,7 @@ mod tests {
     /// The castle at noon and by night, 24 October 2026 in Athens.
     #[test]
     fn the_words_read_over_a_day() {
-        let Some(fonts) = crate::draw::Fonts::load() else {
-            eprintln!("skipped: no fonts (fc-match)");
-            return;
-        };
+        let Some(fonts) = crate::draw::Fonts::for_tests() else { return };
         let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../wallpapers/himeji.png");
         let day = Day::beside(&path, "himeji.day").unwrap();
         let (w, h) = day.size();
