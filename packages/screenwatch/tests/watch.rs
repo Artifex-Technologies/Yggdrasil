@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use yggdrasil_screenwatch::note::Note;
 use yggdrasil_screenwatch::record::{End, Record};
-use yggdrasil_screenwatch::watch::{left_open, Desk, Next, Watch, World};
+use yggdrasil_screenwatch::watch::{left_open, Again, Desk, Next, Press, Watch, World};
 
 const PID: u32 = 812;
 
@@ -24,6 +24,9 @@ struct Made {
     said: Vec<String>,
     kept: Vec<Record>,
     offers: Vec<String>,
+    /// the button of each of them
+    agains: Vec<Again>,
+    press: Option<Press>,
     taken_back: u32,
 }
 
@@ -62,8 +65,12 @@ impl World for Made {
     fn keep(&mut self, r: &Record) {
         self.kept.push(r.clone());
     }
-    fn offer(&mut self, screens: &str) {
+    fn offer(&mut self, screens: &str, again: &Again) {
         self.offers.push(screens.into());
+        self.agains.push(again.clone());
+    }
+    fn pressed(&mut self) -> Option<Press> {
+        self.press.take()
     }
     fn take_back(&mut self) {
         self.taken_back += 1;
@@ -84,12 +91,15 @@ impl Made {
                 main: "DP-1".into(),
                 locked: false,
                 screens: ["DP-1", "DP-2", "HDMI-A-1"].map(String::from).into(),
+                again: ["DP-1", "HDMI-A-1"].map(String::from).into(),
                 windows: vec!["Letter".into(), "Music".into()],
             }),
             asked: Cell::new(0),
             said: vec![],
             kept: vec![],
             offers: vec![],
+            agains: vec![],
+            press: None,
             taken_back: 0,
         }
     }
@@ -123,6 +133,11 @@ impl Made {
             }
             self.now += 0.5;
         }
+    }
+
+    /// Somebody presses the notice's button.
+    fn presses(&mut self, screen: &str, refused: Option<&str>) {
+        self.press = Some(Press { at: self.now(), screen: screen.into(), refused: refused.map(String::from) });
     }
 
     fn last(&self) -> &Record {
@@ -162,6 +177,136 @@ fn a_frozen_screen_is_written_down_at_15_s_and_told_once_at_30_s() {
     // it is seen to last, and nothing calls it ended
     assert!(m.last().last > 1_000_400 && m.last().end == End::Open);
     assert_eq!(m.taken_back, 0);
+}
+
+/// The screen is off and on again while the compositor waits for the driver: no answer for TIME, and the note stays as it was; then
+/// the note goes, with the screen still off for a while.
+fn turned(m: &mut Made, w: &mut Watch, time: f64) {
+    let desk = m.desk.take();
+    m.keeps = false;
+    m.run(w, time);
+    m.desk = desk;
+    // (it answers a moment before the old note is gone)
+    m.run(w, 1.0);
+    m.stuck.clear();
+    (m.keeps, m.written) = (true, None);
+    let all = m.desk.as_ref().unwrap().screens.clone();
+    m.desk.as_mut().unwrap().screens.retain(|s| s != "HDMI-A-1");
+    m.run(w, 8.0);
+    m.desk.as_mut().unwrap().screens = all;
+}
+
+#[test]
+fn a_screen_that_the_button_helped_is_back() {
+    let (mut m, mut w) = (Made::new(), Watch::default());
+    m.stuck = vec![("HDMI-A-1", 100.0)];
+    m.run(&mut w, 60.0);
+    assert_eq!(m.agains, [Again::Button("HDMI-A-1".into())]);
+    m.presses("HDMI-A-1", None);
+    // (longer than a note counts)
+    turned(&mut m, &mut w, 35.0);
+    assert_eq!(m.last().end, End::Open, "{:?}", m.said);
+    m.run(&mut w, 120.0);
+    assert_eq!((m.last().end, m.offers.len(), m.taken_back), (End::Back, 1, 0), "{:?}", m.said);
+    assert!(m.said.last().unwrap().contains("shows frames again") && !m.said.iter().any(|s| s.contains("not known")), "{:?}", m.said);
+    assert!(!m.said.iter().any(|s| s.contains("does not answer")), "{:?}", m.said);
+    // frozen again soon: no second try; much later: one
+    for (wait, again) in [(60.0, Again::InVain), (900.0, Again::Button("HDMI-A-1".into()))] {
+        m.run(&mut w, wait);
+        m.stuck = vec![("HDMI-A-1", m.now)];
+        m.run(&mut w, 60.0);
+        assert_eq!(m.agains.last(), Some(&again));
+        m.stuck.clear();
+        m.run(&mut w, 30.0);
+    }
+}
+
+#[test]
+fn a_screen_that_the_button_did_not_help_gets_a_notice_with_the_restart_alone() {
+    let (mut m, mut w) = (Made::new(), Watch::default());
+    m.stuck = vec![("HDMI-A-1", 100.0)];
+    m.run(&mut w, 60.0);
+    m.presses("HDMI-A-1", None);
+    let pressed = m.now;
+    turned(&mut m, &mut w, 20.0);
+    m.stuck = vec![("HDMI-A-1", m.now)];
+    m.run(&mut w, pressed + 58.0 - m.now);
+    assert_eq!(m.offers.len(), 1, "not while it is tried");
+    m.run(&mut w, 300.0);
+    assert_eq!(m.agains, [Again::Button("HDMI-A-1".into()), Again::InVain]);
+    assert_eq!(m.last().end, End::Open);
+    // one that stays off is not called back
+    let (mut m, mut w) = (Made::new(), Watch::default());
+    m.stuck = vec![("HDMI-A-1", 100.0)];
+    m.run(&mut w, 60.0);
+    m.presses("HDMI-A-1", None);
+    m.stuck.clear();
+    m.desk.as_mut().unwrap().screens.pop();
+    m.run(&mut w, 55.0);
+    assert_eq!(m.last().end, End::Open);
+    m.run(&mut w, 30.0);
+    assert_eq!(m.last().end, End::Unknown);
+}
+
+#[test]
+fn a_press_that_was_refused_is_told_at_once() {
+    let (mut m, mut w) = (Made::new(), Watch::default());
+    m.stuck = vec![("HDMI-A-1", 100.0)];
+    m.run(&mut w, 60.0);
+    m.presses("HDMI-A-1", Some("it's off"));
+    m.run(&mut w, 10.0);
+    assert_eq!(m.agains, [Again::Button("HDMI-A-1".into()), Again::Refused("it's off".into())]);
+    // it came to nothing, so the next freeze has the button
+    m.stuck.clear();
+    m.run(&mut w, 30.0);
+    assert_eq!(m.last().end, End::Back);
+    m.stuck = vec![("HDMI-A-1", m.now)];
+    m.run(&mut w, 60.0);
+    assert_eq!(m.agains.last(), Some(&Again::Button("HDMI-A-1".into())));
+}
+
+#[test]
+fn a_press_is_about_its_own_screen() {
+    let (mut m, mut w) = (Made::new(), Watch::default());
+    m.desk.as_mut().unwrap().again.push("DP-2".into());
+    m.stuck = vec![("HDMI-A-1", 100.0)];
+    m.run(&mut w, 60.0);
+    m.presses("HDMI-A-1", None);
+    turned(&mut m, &mut w, 5.0);
+    m.run(&mut w, 30.0);
+    assert_eq!(m.last().end, End::Back, "{:?}", m.said);
+    m.stuck = vec![("DP-2", m.now)];
+    m.run(&mut w, 60.0);
+    assert_eq!(m.agains.last(), Some(&Again::Button("DP-2".into())));
+    // nor does a press for that one end what the first says
+    m.presses("DP-2", None);
+    m.stuck.clear();
+    m.run(&mut w, 30.0);
+    m.stuck = vec![("HDMI-A-1", m.now)];
+    m.run(&mut w, 60.0);
+    assert_eq!(m.agains.last(), Some(&Again::InVain));
+    // another screen that is unplugged during a try is not awaited
+    let (mut m, mut w) = (Made::new(), Watch::default());
+    m.stuck = vec![("HDMI-A-1", 100.0)];
+    m.run(&mut w, 60.0);
+    m.presses("HDMI-A-1", None);
+    m.stuck.push(("DP-2", m.now - 20.0));
+    m.run(&mut w, 5.0);
+    m.stuck.pop();
+    m.desk.as_mut().unwrap().screens.retain(|s| s != "DP-2");
+    m.run(&mut w, 15.0);
+    assert!(m.said.iter().any(|s| s.starts_with("DP-2: not known whether")), "{:?}", m.said);
+}
+
+#[test]
+fn the_button_is_for_one_screen_that_may_be_turned_off_and_on() {
+    // DP-2 may not (a streamed one, or a copy), and with two of them it would not be that one screen
+    for stuck in [vec![("DP-2", 100.0)], vec![("HDMI-A-1", 100.0), ("DP-2", 100.0)]] {
+        let (mut m, mut w) = (Made::new(), Watch::default());
+        m.stuck = stuck;
+        m.run(&mut w, 120.0);
+        assert_eq!(m.agains, [Again::No]);
+    }
 }
 
 #[test]

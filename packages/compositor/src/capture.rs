@@ -70,6 +70,13 @@ pub struct Capture {
     pub dmabuf: Option<DmabufOffer>,
 }
 
+impl Capture {
+    /// Whether a program records or streams the screen: it holds a session for it.
+    pub fn records(&self, o: &Output) -> bool {
+        self.sessions.iter().any(|s| !s.stopped && matches!(&s.source, Source::Output(x) if x == o))
+    }
+}
+
 /// The GPU buffers a copy can be drawn into: the render node (its dev_t) and each format with its modifiers.
 #[derive(Clone, Debug, Default)]
 pub struct DmabufOffer {

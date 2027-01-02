@@ -917,7 +917,7 @@ impl App {
     }
 
     /// Whether a virtual screen that has the session to itself keeps the screen `name` off.
-    fn kept_off(&self, name: &str) -> bool {
+    pub fn kept_off(&self, name: &str) -> bool {
         self.heads.virtuals.iter().any(|v| v.off.iter().any(|n| n == name))
     }
 

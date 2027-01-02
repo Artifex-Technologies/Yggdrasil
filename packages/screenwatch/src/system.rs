@@ -12,10 +12,13 @@ use yggdrasil_wm::{own::Own, LockState};
 
 use crate::note::{self, Note};
 use crate::record::{End, Record};
-use crate::watch::{screens, Desk, World};
+use crate::watch::{screens, Again, Desk, Press, World};
 
 /// How long a program that is asked something may take.
 const ANSWER: Duration = Duration::from_secs(2);
+/// The compositor's word for turning a screen off and on: after `power NAME`, and in the line of `outputs` of each screen that it
+/// does that with.
+const AGAIN: &str = "again";
 /// A note is a few lines.
 const LONGEST: u64 = 16 * 1024;
 
@@ -26,6 +29,7 @@ pub struct System {
     pub record: Option<PathBuf>,
     /// the notify-send that waits for the notice's answer
     notice: Arc<Mutex<Option<Child>>>,
+    pressed: Arc<Mutex<Option<Press>>>,
 }
 
 fn clock(id: libc::clockid_t) -> Duration {
@@ -96,7 +100,7 @@ impl System {
         let var = |k| std::env::var_os(k).filter(|v| !v.is_empty());
         let run = PathBuf::from(var("XDG_RUNTIME_DIR")?);
         let ctl = yggdrasil_wm::Desk::detect().map(|d| d.0.ctl);
-        Some(System { run, ctl, record: crate::record::path(), notice: Arc::default() })
+        Some(System { run, ctl, record: crate::record::path(), notice: Arc::default(), pressed: Arc::default() })
     }
 
     /// The notice at the sign-in after a freeze that nobody saw the end of. False: nobody showed it (the panel, which shows notices,
@@ -111,6 +115,38 @@ impl System {
             asked("notify-send", &words).is_some()
         })
     }
+}
+
+/// What the notice says about a screen that is frozen now.
+fn frozen_words(what: &str, again: &Again) -> String {
+    const SAVE: &str = "Save your work, then restart your computer.";
+    match again {
+        Again::No => format!("{what} frozen because the graphics driver isn't responding. {SAVE}"),
+        // (a pop-up has room for three lines, and its title says the rest)
+        Again::Button(screen) => format!(
+            "Turning {screen} off and on keeps your apps open, but everything might freeze for a minute{}. Save your work before you \
+             restart.",
+            // (the driver stops HDMI and DisplayPort sound with the picture)
+            if screen.starts_with("HDMI") || screen.starts_with("DP") { " and its sound cuts out" } else { "" }
+        ),
+        Again::InVain => format!("{what} frozen, and turning it off and on didn't help. {SAVE}"),
+        Again::Refused(why) if why.is_empty() => format!("{what} frozen and couldn't be turned off and on. {SAVE}"),
+        Again::Refused(why) => format!("{what} frozen and couldn't be turned off and on because {why}. {SAVE}"),
+    }
+}
+
+/// Has the compositor turn a screen off and on. An error says why it does not (`Again::Refused`).
+fn turn(ctl: Option<PathBuf>, screen: &str) -> Result<(), String> {
+    // (this thread has nothing else to do, and a compositor that waits for the driver answers late)
+    yggdrasil_wm::own::patience(Duration::from_secs(30));
+    let done = match ctl {
+        Some(ctl) if yggdrasil_wm::own::plain_word(screen) => (Own { ctl }).ask(&format!("power {screen} {AGAIN}")).map(|_| ()),
+        _ => Err("there is no way to ask the desktop".into()),
+    };
+    done.map_err(|e| {
+        eprintln!("yggdrasil-screenwatch: {screen}: {e}");
+        e.strip_prefix(&format!("{screen} is ")).map(|why| format!("it's {why}")).unwrap_or_default()
+    })
 }
 
 /// What the notice after such a freeze says, with the day written as DAY.
@@ -168,8 +204,11 @@ impl World for System {
         let locked = own.locker()? != LockState::Unlocked;
         let title = |w: yggdrasil_wm::Window| if w.title.is_empty() { w.class } else { w.title };
         let on = |l: &String| !l.split(' ').any(|w| ["disabled", "power=off"].contains(&w));
-        let screens = own.ask("outputs").ok()?.iter().filter(|l| on(l)).filter_map(|l| Some(l.split(' ').next()?.into())).collect();
-        Some(Desk { main, locked, screens, windows: own.try_windows()?.into_iter().map(title).collect() })
+        let lines: Vec<String> = own.ask("outputs").ok()?.into_iter().filter(on).collect();
+        let names = |lines: &mut dyn Iterator<Item = &String>| lines.filter_map(|l| Some(l.split(' ').next()?.to_string())).collect();
+        let screens = names(&mut lines.iter());
+        let again = names(&mut lines.iter().filter(|l| l.split(' ').skip(1).any(|w| w == AGAIN)));
+        Some(Desk { main, locked, screens, again, windows: own.try_windows()?.into_iter().map(title).collect() })
     }
 
     fn say(&mut self, line: &str) {
@@ -183,27 +222,45 @@ impl World for System {
         }
     }
 
-    fn offer(&mut self, what: &str) {
-        let text = format!("{what} frozen because the graphics driver isn't responding. Save your work, then restart your computer.");
+    fn offer(&mut self, what: &str, again: &Again) {
+        let text = frozen_words(what, again);
         let mut c = Command::new("notify-send");
         c.args(["-t", "0", "-a", "Desktop", "-u", "critical", "-i", "dialog-warning"]);
+        let screen = if let Again::Button(screen) = again { Some(screen.clone()) } else { None };
+        if screen.is_some() {
+            c.args(["-A", "again=Turn off and on"]);
+        }
         c.args(["-A", "restart=Restart", "-A", "later=Not now", "A screen is frozen", &text]);
         let Ok(mut child) = c.stdin(Stdio::null()).stdout(Stdio::piped()).spawn() else { return };
         let answer = child.stdout.take();
         // (its own for each notice, so an older one's end takes nothing from this one)
         let notice = Arc::new(Mutex::new(Some(child)));
         self.notice = notice.clone();
+        let (ctl, pressed) = (self.ctl.clone(), self.pressed.clone());
         // it waits for the answer, for as long as that takes
         std::thread::spawn(move || {
             let mut button = String::new();
             let _ = answer.map(|a| a.take(LONGEST).read_to_string(&mut button));
             let child = lock(&notice).take();
             let answered = child.is_some_and(|mut c| c.wait().is_ok_and(|s| s.success()));
-            if answered && button.trim() == "restart" {
+            match (answered, button.trim(), screen) {
                 // the panel's own countdown, with its Cancel
-                bus("org.yggdrasil.Panel", "/Panel", "Restart");
+                (true, "restart", _) => bus("org.yggdrasil.Panel", "/Panel", "Restart"),
+                (true, "again", Some(screen)) => {
+                    let at = clock(libc::CLOCK_MONOTONIC);
+                    // (said before the question, too: the watch goes on meanwhile)
+                    *lock(&pressed) = Some(Press { at, screen: screen.clone(), refused: None });
+                    if let Err(why) = turn(ctl, &screen) {
+                        *lock(&pressed) = Some(Press { at, screen, refused: Some(why) });
+                    }
+                }
+                _ => {}
             }
         });
+    }
+
+    fn pressed(&mut self) -> Option<Press> {
+        lock(&self.pressed).take()
     }
 
     /// Only the program that asked may take its question back: notify-send does on SIGINT.
@@ -297,7 +354,7 @@ pub fn status(run: &Path, record: Option<&Path>) -> String {
     for (name, d) in &late {
         out += &format!("{name}: no new frame for {} s\n", d.as_secs());
     }
-    let (mut listed, mut again) = (0, None);
+    let (mut listed, mut again, mut at_once) = (0, None, false);
     for ctl in &ctls {
         match (Own { ctl: ctl.clone() }).ask("outputs") {
             Ok(lines) => {
@@ -310,6 +367,7 @@ pub fn status(run: &Path, record: Option<&Path>) -> String {
                     } else if again.is_none() {
                         // (one that shows a copy goes dark with the screen it copies, not by itself)
                         again = Some(words.find_map(|w| w.strip_prefix("copies=")).unwrap_or(name).to_string());
+                        at_once = line.split(' ').next_back() == Some(AGAIN);
                     }
                 }
             }
@@ -322,9 +380,13 @@ pub fn status(run: &Path, record: Option<&Path>) -> String {
         out += "It doesn't list any screens.\n";
     }
     if let Some(name) = again {
+        let how = match at_once {
+            true => format!("`yggdrasil-compositor ctl power {name} {AGAIN}`"),
+            false => format!("`yggdrasil-compositor ctl power {name} off`, and a minute later the same with `on`"),
+        };
         out += &format!(
-            "To set the screen up again without closing any apps, run `yggdrasil-compositor ctl power {name} off`, and a minute later \
-             the same with `on`. Everything on the desktop might freeze for half a minute in the meantime.\n"
+            "To set the screen up again without closing any apps, run {how}. Everything on the desktop might freeze for up to a \
+             minute in the meantime.\n"
         );
     }
     if !late.is_empty() {

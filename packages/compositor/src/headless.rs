@@ -22,7 +22,8 @@
 //! A control socket in that runtime folder (printed as YGGDRASIL_COMPOSITOR_CTL=...; only this user can open it) takes one command
 //! per connection, and `yggdrasil-compositor ctl COMMAND...` sends one:
 //!   outputs                      one line per output: NAME WxH scale=S at=X,Y logical=WxH, then " power=off" for one that is
-//!                                off (wlr-output-power) and " disabled" for one switched off (Settings, wlr-output-management)
+//!                                off (wlr-output-power) and " disabled" for one switched off (Settings, wlr-output-management);
+//!                                the rest of it: control.rs
 //!   resize NAME WxH              the output becomes a screen of that size: its own (preferred) mode, which it is set to
 //!   scale NAME S                 change an output's scale
 //!   add-output WxH[@S[@HZ]] [NAME]
@@ -103,7 +104,8 @@
 //!                                NAME, is told that it made a mistake in the protocol, which ends its connection, as one of its
 //!                                own would: for tests that a program of ours ends then
 //!   cut lock|NAME                the same without a word: all the program sees when it writes at that moment (a broken pipe)
-//!   power NAME on|off            switch an output on or off (as wlr-output-power does)
+//!   power NAME on|off|again      switch an output on or off (as wlr-output-power does), or off and on again (control.rs; only with
+//!                                YGGDRASIL_COMPOSITOR_POWER_AGAIN=1, for the tests: there is no real screen)
 //!   clock [stop|run|+MS]         the clock the animations run on: stop it, move a stopped one on, let it run again; without
 //!                                a word: "running" or "stopped" and its time (ms). For tests: a frame in an animation
 //!   watch                        the connection stays open and hears "desktops" whenever the desktops change (control.rs)
@@ -451,7 +453,7 @@ pub struct Headless {
 
 /// The commands, for an unknown one's answer: this backend's own (`command`), the common ones (control.rs) and the tools'
 /// (wmctl.rs).
-const USAGE: &str = "outputs, resize NAME WxH, scale NAME S, power NAME on|off, shown NAME, virtual-output add NAME WxH[@S[@HZ]] [alone], \
+const USAGE: &str = "outputs, resize NAME WxH, scale NAME S, power NAME on|off|again, shown NAME, virtual-output add NAME WxH[@S[@HZ]] [alone], \
                      virtual-output remove NAME, add-output WxH[@S[@HZ]] [NAME] (S the scale), \
                      remove-output NAME, refuse-mode NAME WxH[@HZ] (HZ the rate), refuse-frames NAME on|off, flips NAME stop|one|run, announce NAME off|on, unplug NAME, \
                      replug NAME [WxH[@S[@HZ]] [unreadable]], lid open|closed, away on|off, main, screenshot NAME FILE [pointer], pointer-look, windows, free, focus, workspace, \
@@ -744,7 +746,10 @@ impl Headless {
                 if s.off {
                     s.queued_feedback.clear();
                     app.lock_frame_shown(&s.output, app.lock_frame());
+                    app.is_dark_now(&s.output);
                 }
+            } else if dark {
+                app.not_dark_yet(&s.output, false);
             } else if done.is_some() {
                 s.off = false;
                 // a frame of the lock is shown at its flip; one that changed nothing is what the screen shows already, or
@@ -1220,6 +1225,7 @@ pub fn run(
     let handle = event_loop.handle();
     // a closing window's last picture can be taken from the screens in memory
     app.pictures_of_closing = true;
+    app.power.again_works = std::env::var_os("YGGDRASIL_COMPOSITOR_POWER_AGAIN").is_some();
     // no logind is reached but one of a test's own (`check_env`), so it may be asked for a lock screen
     app.lock.asks_logind = std::env::var_os("YGGDRASIL_COMPOSITOR_SHARED_RUNTIME").is_none();
 
