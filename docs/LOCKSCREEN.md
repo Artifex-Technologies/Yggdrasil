@@ -48,11 +48,13 @@ drop-downs) nothing lies on anything else. Each design has its own places, and k
 not, the parts go one under the other into the largest free part of the picture, beside or above the power buttons: closer together
 and with slightly smaller text first, then without the picture, the greeting, the clock and at last the name, and with much smaller
 text only after that. The line under the field takes two lines where one is too narrow. Split's panel takes the whole width, with the
-clock on it, where the clock has no room beside it (`packages/lock/src/design/room.rs`). Test: `nothing_lies_on_anything_else_in_any_design` (`packages/lock/src/apart.rs`)
-draws every design of the list, the lock's and the login screen's, on eight screens from 1024x600 to 3440x1440, three of them upright,
-at six text sizes from 100 to 250 %, with the keyboard and without, and compares the places of all words, buttons, keys and pictures. A
-new design is in it by being in the list. `YGGDRASIL_TEST_SHOTS=DIR cargo test --bin yggdrasil-greeter apart::pictures` in
-`packages/lock` writes pictures of the small screens into DIR.
+clock on it, where the clock has no room beside it (`packages/lock/src/design/room.rs`); its field and the keyboard's button
+beside it have the same room to the left and to the right, unless the drop-downs take the left side. Test:
+`nothing_lies_on_anything_else_in_any_design` (`packages/lock/src/apart.rs`) draws every design of the list, the lock's and the
+login screen's, on eight screens from 1024x600 to 3440x1440, three of them upright, at six text sizes from 100 to 250 %, with
+the keyboard and without, and compares the places of all words, buttons, keys and pictures. A new design is in it by being in
+the list. `YGGDRASIL_TEST_SHOTS=DIR cargo test --bin yggdrasil-greeter apart::pictures` in `packages/lock` writes pictures of
+the small screens into DIR.
 
 ![The lock screen in the Mist design](../assets/screenshots/lock-screen-mist.png)
 

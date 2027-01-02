@@ -82,6 +82,12 @@ fn draw(fonts: &Fonts, d: Design, pix: &mut Pixmap, case: &Case, wall: Option<&(
         let on_edge = |t: &&Thing| t.at.0 < pane.0 && t.at.0 + t.at.2 > pane.0 && ("23:58 Wednesday, September 30, 2026").contains(&t.what);
         assert!(words.iter().find(on_edge).is_none(), "{d:?} {w}x{h} {case:?}: on the pane's edge at {}: {words:?}", pane.0);
     }
+    // (the drop-downs can take the pane's left side, and under the keyboard the pane is not known here)
+    if d == Design::Split && !case.keys && !case.drops {
+        let (pane, button) = (place.pane(w, h).map_or(0.0, |p| p.0), hits.osk_button);
+        let (left, right) = (place.field.0 - pane, w - button.0 - button.2);
+        assert!((left - right).abs() <= 1.0, "{w}x{h} {case:?}: {left} to the left of the field, {right} to the right of its button");
+    }
     // what can be pressed, each with the word that stands on it
     let labels: Vec<&str> = power.iter().map(PowerButton::says).collect();
     let buttons = labels.iter().map(|l| l.to_string()).zip(design::power_layout(fonts, w, hits.design_h, &labels, k));
@@ -175,6 +181,25 @@ fn nothing_lies_on_anything_else_in_any_design() {
     });
 }
 
+/// Split's field and the keyboard's button beside it have as much room to the left as to the right, on its pane or, where that takes
+/// all of the picture, in the picture (`draw` looks). The low pictures are what the on-screen keyboard leaves of 1280x720 and
+/// 1920x1080.
+#[test]
+fn the_field_of_split_is_in_the_middle_of_its_pane() {
+    let Some(fonts) = Fonts::load() else {
+        eprintln!("skipped: no fonts (fc-match)");
+        return;
+    };
+    for (w, h) in SCREENS.into_iter().chain([(1280, 396), (1920, 594)]) {
+        let mut pix = Pixmap::new(w, h).unwrap();
+        for (text, login) in TEXTS.into_iter().flat_map(|t| [false, true].map(|l| (t, l))) {
+            let look = Look { text, high_contrast: true, ..Look::default() };
+            let case = Case { look, keys: false, login, asks: false, drops: false, user: "example", message: "", time: "23:58" };
+            places(&fonts, Design::Split, &mut pix, &case);
+        }
+    }
+}
+
 /// Where there was room for everything the designs stay as they were: the field at 1920x1080 with the usual text.
 #[test]
 fn with_the_usual_text_everything_is_where_it_was() {
@@ -185,7 +210,7 @@ fn with_the_usual_text_everything_is_where_it_was() {
     for (name, at) in [
         ("characters", (762.0, 674.4, 396.0, 60.0)),
         ("doors", (1416.0, 488.5, 400.0, 54.0)),
-        ("split", (1416.0, 566.0, 448.0, 54.0)),
+        ("split", (1416.0, 566.0, 400.0, 54.0)),
         ("classic", (675.0, 626.4, 570.0, 78.0)),
         ("mist", (768.0, 936.0, 384.0, 57.6)),
         ("zen", (810.0, 626.4, 300.0, 44.0)),

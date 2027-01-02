@@ -3558,10 +3558,13 @@ fn next_waits_for(missing: Option<&str>, checking: Option<&str>, no_installer: b
     }
 }
 
+/// How wide a field is, and a list to pick from.
+const FIELD_WIDTH: f32 = 360.0;
+
 /// A one-line field; the caller names it for screen readers (`Response::labelled_by` its label, or `accessible_name`). Its id
 /// is its own, not its place on the page: a message that comes or goes above it must not take the keyboard away from it.
 fn field(ui: &mut egui::Ui, id: impl egui::AsIdSalt, text: &mut String, hint: &str, secret: bool) -> egui::Response {
-    let edit = egui::TextEdit::singleline(text).id_salt(id).hint_text(hint).desired_width(360.0).margin(vec2(8.0, 6.0));
+    let edit = egui::TextEdit::singleline(text).id_salt(id).hint_text(hint).desired_width(FIELD_WIDTH).margin(vec2(8.0, 6.0));
     if secret {
         yggdrasil_ui::widgets::password(ui, edit)
     } else {
@@ -3595,6 +3598,18 @@ impl App {
     }
 }
 
+/// A button that is ticked when `on`, with a mark before its name. The mark's room is kept on both sides, so the name stands in the
+/// middle and the button has one width, ticked or not.
+fn tick_button<'a>(pal: &Palette, name: &'a str, on: bool) -> egui::Button<'a> {
+    let text = if on { pal.on_accent() } else { pal.text };
+    let mark = |color| RichText::new("✔").color(color);
+    let none = egui::Color32::TRANSPARENT;
+    egui::Button::new((mark(if on { text } else { none }), RichText::new(name).color(text), mark(none)))
+        .gap(8.0)
+        .fill(if on { pal.accent } else { pal.field })
+        .min_size(vec2(170.0, 32.0))
+}
+
 /// A list to pick one line from (shown through `label`), the chosen one highlighted and scrolled into view when the list opens.
 /// For Tab it is one stop, the chosen line: the arrow keys, Page Up and Down, Home and End go through it (`focus::line`), Enter
 /// or Space picks the line they are on. With `goes_to` the chosen line has the keyboard when that is sent to it (`Stop::Line`),
@@ -3625,8 +3640,10 @@ fn pick_list(
     let lines = ((height + gap) / (line_h + gap)).floor().max(1.0);
     let height = lines * (line_h + gap) - gap;
     steady(ui, name, |ui| {
-        focus::list(ui, egui::ScrollArea::vertical().id_salt(name).max_height(height), |ui, _| {
+        // as wide as a field, the scroll bar at its edge
+        focus::list(ui, egui::ScrollArea::vertical().id_salt(name).max_height(height).max_width(FIELD_WIDTH), |ui, _| {
             readers::list(ui, name);
+            let width = ui.available_width();
             let mut ids = vec![];
             let (mut stop, mut middle) = (None, None);
             for (i, it) in items.iter().enumerate() {
@@ -3635,7 +3652,8 @@ fn pick_list(
                 let r = ui.add(
                     egui::Button::new(RichText::new(&text).color(if on { pal.on_accent() } else { pal.text }))
                         .fill(if on { pal.accent } else { egui::Color32::TRANSPARENT })
-                        .min_size(vec2(360.0, 26.0))
+                        .min_size(vec2(width, 26.0))
+                        .truncate()
                         .sense(if i == at { egui::Sense::click() } else { egui::Sense::CLICK }),
                 );
                 readers::item(&r, &text, on);
@@ -4000,13 +4018,7 @@ impl App {
                                         // (steady: the "Default browser" lines come and go with what is chosen)
                                         steady(ui, &b.id, |ui| {
                                             ui.horizontal(|ui| {
-                                                let label = RichText::new(format!("{}  {}", if on { "✔" } else { "  " }, b.name))
-                                                    .color(if on { pal.on_accent() } else { pal.text });
-                                                let r = ui.add(
-                                                    egui::Button::new(label)
-                                                        .fill(if on { pal.accent } else { pal.field })
-                                                        .min_size(vec2(170.0, 32.0)),
-                                                );
+                                                let r = ui.add(tick_button(&pal, &b.name, on));
                                                 // any number of them: a check box by the browser's name (not the ✔), its note the description
                                                 readers::choice(&r, egui::Role::CheckBox, &b.name, on);
                                                 readers::describe(&r, &note);
@@ -4077,13 +4089,7 @@ impl App {
                                         }
                                         let on = self.chosen_extras.contains(&e.id);
                                         ui.horizontal(|ui| {
-                                            let label = RichText::new(format!("{}  {}", if on { "✔" } else { "  " }, e.name))
-                                                .color(if on { pal.on_accent() } else { pal.text });
-                                            let r = ui.add(
-                                                egui::Button::new(label)
-                                                    .fill(if on { pal.accent } else { pal.field })
-                                                    .min_size(vec2(170.0, 32.0)),
-                                            );
+                                            let r = ui.add(tick_button(&pal, &e.name, on));
                                             readers::choice(&r, egui::Role::CheckBox, &e.name, on);
                                             readers::describe(&r, &note);
                                             self.keyboard.take(Stop::First, &r);
@@ -6384,6 +6390,56 @@ mod tests {
         }
     }
 
+    /// A list to pick from is as wide as the field above it, its scroll bar at that edge, also when a name in it is longer.
+    #[test]
+    fn a_list_ends_where_the_field_above_it_does() {
+        let mut items: Vec<String> = (10..70).map(|n| format!("Line {n}")).collect();
+        items.push("A very long name ".repeat(12));
+        let (ctx, pal, mut chosen, mut text) = (egui::Context::default(), theme::palette(true), "Line 10".to_string(), String::new());
+        ctx.enable_accesskit();
+        let (mut edge, mut bars) = (0.0, vec![]);
+        for n in 0..6 {
+            let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(900.0, 400.0));
+            let input = egui::RawInput { screen_rect: Some(screen), time: Some(f64::from(n)), ..Default::default() };
+            let mut out = ctx.run_ui(input, |ui| {
+                always_show_scroll_bars(ui);
+                edge = field(ui, "search", &mut text, "", false).rect.right();
+                pick_list(ui, &pal, "Lines", &items, &mut chosen, 170.0, None, false, |l| l.to_string());
+            });
+            out.textures_delta.clear();
+            let nodes = out.platform_output.accesskit_update.expect("AccessKit is on").nodes;
+            let bar = |n: &egui::accesskit::Node| (n.role() == egui::accesskit::Role::ScrollBar).then(|| n.bounds()).flatten();
+            bars = nodes.iter().filter_map(|(_, n)| bar(n)).map(|b| b.x1 as f32).collect();
+        }
+        assert_eq!(bars.len(), 1);
+        assert!((bars[0] - edge).abs() <= 1.0, "the scroll bar ends at {}, the field at {edge}", bars[0]);
+    }
+
+    /// The name on a button that can be ticked is in its middle, ticked or not, and the button is as wide both ways, also for a
+    /// name that is wider than the usual button.
+    #[test]
+    fn a_name_is_in_the_middle_of_its_button_ticked_or_not() {
+        let (ctx, pal) = (egui::Context::default(), theme::palette(true));
+        for name in ["Vivaldi", "A name that needs more room than that"] {
+            let mut widths = vec![];
+            for on in [false, true] {
+                let mut button = egui::Rect::NOTHING;
+                let out = ctx.run_ui(Default::default(), |ui| {
+                    ui.horizontal(|ui| button = ui.add(tick_button(&pal, name, on)).rect);
+                });
+                let text = out.shapes.iter().find_map(|s| match &s.shape {
+                    egui::Shape::Text(t) if t.galley.text() == name => Some(egui::Rect::from_min_size(t.pos, t.galley.size())),
+                    _ => None,
+                });
+                out.drop_without_applying_deltas();
+                let off = text.expect("the name").center().x - button.center().x;
+                assert!(off.abs() <= 1.0, "{name}, ticked {on}: {off} off the middle");
+                widths.push(button.width());
+            }
+            assert_eq!(widths[0], widths[1], "{name}");
+        }
+    }
+
     /// What installing beside Windows does, said the same way on the Disk page, in the question before the disk work and in the
     /// Summary (YGG-66): where the new system goes, its size, and that Windows and its files are kept.
     #[test]
@@ -7375,6 +7431,40 @@ mod tests {
                 assert!(seen, "{page}: the scroll bar at {bar:?} is not seen");
             }
         }
+    }
+
+    /// The list of partitions has room for three of them also in the window as it opens, where the page goes on below it.
+    #[test]
+    fn the_list_of_partitions_shows_more_than_one() {
+        let mut app = App::new();
+        app.demo("disk-manual");
+        let (ctx, mut frame, mut list) = (egui::Context::default(), eframe::Frame::_new_kittest(), None);
+        for n in 0..6 {
+            let screen_rect = Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(1100.0, 620.0)));
+            let input = egui::RawInput { screen_rect, time: Some(f64::from(n)), ..Default::default() };
+            let mut events = vec![];
+            if n == 2 {
+                // (down to the list)
+                events = vec![
+                    egui::Event::PointerMoved(egui::pos2(900.0, 400.0)),
+                    egui::Event::MouseWheel {
+                        source: egui::MouseWheelSource::Wheel,
+                        unit: egui::MouseWheelUnit::Point,
+                        delta: vec2(0.0, -320.0),
+                        phase: egui::TouchPhase::Move,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ];
+            }
+            let out = ctx.run_ui(egui::RawInput { events, ..input }, |ui| eframe::App::ui(&mut app, ui, &mut frame));
+            list = out.shapes.iter().find_map(|s| match &s.shape {
+                egui::Shape::Text(t) if t.galley.text().starts_with("/dev/nvme0n1p1") => Some(s.clip_rect),
+                _ => None,
+            });
+            out.drop_without_applying_deltas();
+        }
+        let list = list.expect("the first partition");
+        assert!(list.height() >= 3.0 * 46.0, "{list:?}");
     }
 
     /// A stop from step 2 on says the disk was already changed (erased, when the whole disk was to be); step 1 only checks.

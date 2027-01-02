@@ -5,7 +5,7 @@
 //! made under another name and takes its place when it is whole (YGG-768).
 
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 
 use eframe::egui;
 
@@ -25,7 +25,7 @@ pub fn start(ctx: &egui::Context) {
         let _ = std::fs::create_dir_all(folder());
         for d in yggdrasil_conf::lock::DESIGNS {
             let out = file(d.id);
-            if make(&out, |to| draw(d.id, to)) {
+            if make(&out, [448, 252], |to| draw(d.id, &["--size", "1920x1080", "--typed", "6"], to)) {
                 ctx.forget_image(&format!("file://{}", out.display()));
                 ctx.request_repaint();
             }
@@ -33,16 +33,19 @@ pub fn start(ctx: &egui::Context) {
     });
 }
 
-fn draw(id: &str, to: &Path) -> bool {
-    let done = Command::new("yggdrasil-lock").args(["--preview", id, "--size", "1920x1080", "--typed", "6", "--out"]).arg(to).status();
+/// The lock screen in design `id`. Its `--size` is that of a screen: on one as small as a preview the parts stand elsewhere.
+pub(crate) fn draw(id: &str, how: &[&str], to: &Path) -> bool {
+    let mut lock = Command::new("yggdrasil-lock");
+    let done = lock.args(["--preview", id]).args(how).arg("--out").arg(to).stdin(Stdio::null()).status();
     done.is_ok_and(|s| s.success())
 }
 
-/// The picture that DRAW writes to the path it is given, small, as OUT. False, and OUT as it was, when that did not work.
-fn make(out: &Path, draw: impl FnOnce(&Path) -> bool) -> bool {
+/// The picture that DRAW writes to the path it is given, no larger than SIZE, as OUT. False, and OUT as it was, when that did not
+/// work.
+pub(crate) fn make(out: &Path, size: [u32; 2], draw: impl FnOnce(&Path) -> bool) -> bool {
     let new = out.with_extension("new.png");
     // twice the size it is shown at: drawn from the whole picture, the logo and the thin lines break up
-    let small = |whole: image::DynamicImage| whole.resize(448, 252, image::imageops::FilterType::Triangle).save(&new).is_ok();
+    let small = |whole: image::DynamicImage| whole.resize(size[0], size[1], image::imageops::FilterType::Triangle).save(&new).is_ok();
     let done = draw(&new) && image::open(&new).is_ok_and(small) && std::fs::rename(&new, out).is_ok();
     if !done {
         let _ = std::fs::remove_file(&new);
@@ -56,6 +59,7 @@ mod tests {
 
     #[test]
     fn the_page_never_finds_half_a_picture() {
+        const SIZE: [u32; 2] = [448, 252];
         let dir = std::env::temp_dir().join(format!("lock-previews-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let out = dir.join("mist.png");
@@ -67,7 +71,7 @@ mod tests {
             assert!(!out.exists() && to != out);
             picture(40).save(to).is_ok()
         };
-        assert!(make(&out, half));
+        assert!(make(&out, SIZE, half));
         assert_eq!(shade(), Some((448, 252, 40)));
         // while the next one is drawn the one before it stays, and also when that one comes to nothing
         for (drawn, then) in [(true, 80), (false, 80)] {
@@ -77,11 +81,11 @@ mod tests {
                 assert_eq!(shade(), was);
                 drawn && picture(80).save(to).is_ok()
             };
-            assert_eq!(make(&out, again), drawn);
+            assert_eq!(make(&out, SIZE, again), drawn);
             assert_eq!(shade(), Some((448, 252, then)));
         }
         // the lock says that it is done, and it is no picture
-        assert!(!make(&out, |to| std::fs::write(to, b"half").is_ok()));
+        assert!(!make(&out, SIZE, |to| std::fs::write(to, b"half").is_ok()));
         assert_eq!(shade().map(|s| s.2), Some(80));
         let left: Vec<_> = std::fs::read_dir(&dir).unwrap().flatten().map(|f| f.file_name()).collect();
         assert_eq!(left, ["mist.png"]);

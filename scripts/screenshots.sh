@@ -126,6 +126,7 @@ declare -A ACTIONS=(
     [taskbar-menu]="pointer 1320 1056; click right; wait 1"
     [quick-settings-wifi]="press Wi-Fi networks; wait 2"
     [login-screen]="wait 5"
+    [installer-disk-manual]="pointer 1330 600; scroll 320; wait 1; pointer 800 530; scroll 300; wait 1"
     [installer-disk-beside-shrink]="window 410 140 1100 750; wait 1"
     [installer-disk-beside-shrink-light]="window 410 140 1100 750; wait 1"
     [player]="key Right; key Right; key Right; key space; wait 1; hover 970 510"
@@ -612,7 +613,13 @@ EOF
             if declare -F before_app > /dev/null; then before_app; fi
             local lib=()
             [ "${prog##*/}" != yggdrasil-taskmanager ] || lib=(LD_LIBRARY_PATH="$work/lib")
-            env "${lib[@]}" "${own[@]}" "$prog" "$@" > "$work/$name.log" 2>&1 &
+            # the installer runs on a medium that does not have the account it asks for
+            local medium=()
+            if [ "${prog##*/}" = yggdrasil-installer ] && [ ${#own[@]} -gt 0 ]; then
+                grep -v "^$USER:" /etc/passwd > "$work/passwd"
+                medium=(--ro-bind "$work/passwd" /etc/passwd)
+            fi
+            env "${lib[@]}" "${own[@]}" "${medium[@]}" "$prog" "$@" > "$work/$name.log" 2>&1 &
             app+=($!)
             reader=${prog##*/} ;;
         agora)
