@@ -286,10 +286,7 @@ mod tests {
     /// On a white wallpaper, the worst there is for their light text.
     #[test]
     fn the_drop_downs_read_where_the_design_has_no_dark_ground_for_them() {
-        let Some(fonts) = Fonts::load() else {
-            eprintln!("skipped: no fonts (fc-match)");
-            return;
-        };
+        let Some(fonts) = Fonts::for_tests() else { return };
         let items = ["example".to_string()];
         let pickers = [Picker { kind: Pick::Account, items: &items, chosen: 0 }];
         let hits = layout(&fonts, 1280.0, 720.0, &pickers, None, 1.0);
@@ -308,10 +305,7 @@ mod tests {
     /// Mist has its date and its clock at the top, in the middle: the drop-downs stand above all that is written, in one row or in two.
     #[test]
     fn the_drop_downs_never_stand_on_what_mist_says() {
-        let Some(fonts) = Fonts::load() else {
-            eprintln!("skipped: no fonts (fc-match)");
-            return;
-        };
+        let Some(fonts) = Fonts::for_tests() else { return };
         let power = [design::PowerButton { label: "Shut down", question: "Shut down now?", focused: false, asking: false }];
         let (short, long) = (["example", "demo"].map(String::from), ["example", "A session with a long name"].map(String::from));
         let (mut clocks, mut in_two) = (0, 0);
@@ -345,10 +339,7 @@ mod tests {
     /// The drop-downs on Mist over a white wallpaper, with the clock under them and where there is no room for it.
     #[test]
     fn the_drop_downs_read_over_mist() {
-        let Some(fonts) = Fonts::load() else {
-            eprintln!("skipped: no fonts (fc-match)");
-            return;
-        };
+        let Some(fonts) = Fonts::for_tests() else { return };
         let power = [design::PowerButton { label: "Shut down", question: "Shut down now?", focused: false, asking: false }];
         let items = ["example", "demo"].map(String::from);
         let pickers = [Pick::Session, Pick::Account].map(|kind| Picker { kind, items: &items, chosen: 0 });
@@ -375,10 +366,7 @@ mod tests {
 
     #[test]
     fn the_drop_downs_and_their_lists_never_cover_the_power_buttons_the_keyboard_or_its_button_in_any_design() {
-        let Some(fonts) = Fonts::load() else {
-            eprintln!("skipped: no fonts (fc-match)");
-            return;
-        };
+        let Some(fonts) = Fonts::for_tests() else { return };
         let labels = ["Sleep", "Restart", "Shut down"];
         let power: Vec<design::PowerButton> =
             labels.iter().map(|label| design::PowerButton { label, question: "Shut down now?", focused: false, asking: false }).collect();
@@ -443,10 +431,7 @@ mod tests {
     /// Where little room is left above the keyboard the accounts stand in several columns, and all of them are in the picture.
     #[test]
     fn every_account_can_be_tapped_when_there_are_many_with_long_names() {
-        let Some(fonts) = Fonts::load() else {
-            eprintln!("skipped: no fonts (fc-match)");
-            return;
-        };
+        let Some(fonts) = Fonts::for_tests() else { return };
         let long = "Maximiliana Wilhelmina Montgomery-Wolkenstein von Hohenwalde";
         let accounts =
             ["Example User", "Maria Fernanda Rodriguez", long, "demo", &format!("{} (a)", &long[..45]), &format!("{} (b)", &long[..45])];
@@ -480,10 +465,7 @@ mod tests {
 
     #[test]
     fn a_tap_finds_the_box_and_the_row_and_the_chosen_row_is_in_the_accent() {
-        let Some(fonts) = Fonts::load() else {
-            eprintln!("skipped: no fonts (fc-match)");
-            return;
-        };
+        let Some(fonts) = Fonts::for_tests() else { return };
         let sessions: Vec<String> = ["First", "Second"].map(String::from).to_vec();
         let pickers = [Picker { kind: Pick::Session, items: &sessions, chosen: 0 }];
         let closed = layout(&fonts, 1280.0, 720.0, &pickers, None, 1.0);
@@ -510,10 +492,7 @@ mod tests {
 
     #[test]
     fn what_is_too_long_ends_in_an_ellipsis() {
-        let Some(fonts) = Fonts::load() else {
-            eprintln!("skipped: no fonts (fc-match)");
-            return;
-        };
+        let Some(fonts) = Fonts::for_tests() else { return };
         let (font, text) = (&fonts.bold, "Example Zo\u{eb} User");
         let long = draw::text_width(font, 16.0, text);
         assert_eq!(cut(font, 16.0, text, long), text);

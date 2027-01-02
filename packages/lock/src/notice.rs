@@ -503,10 +503,7 @@ mod tests {
 
     #[test]
     fn a_line_breaks_between_words_and_only_a_word_longer_than_it_where_it_ends() {
-        let Some(fonts) = Fonts::load() else {
-            eprintln!("skipped: no fonts (fc-match)");
-            return;
-        };
+        let Some(fonts) = Fonts::for_tests() else { return };
         let lines = |part, text: &str, width| -> Vec<String> {
             let lines = Measured::new(&fonts, part, text).lines(width);
             assert!(lines.iter().all(|l| l.wide + l.set_in <= width || l.text.chars().count() == 1), "{lines:?}");
@@ -530,10 +527,7 @@ mod tests {
 
     #[test]
     fn a_text_is_cut_after_a_whole_word() {
-        let Some(fonts) = Fonts::load() else {
-            eprintln!("skipped: no fonts (fc-match)");
-            return;
-        };
+        let Some(fonts) = Fonts::for_tests() else { return };
         let wide = |text: &str| draw::text_width(&fonts.regular, 1.0, text);
         let cut = |text: &str, width: f32| {
             let mut line = Measured::new(&fonts, Part::Text, text).lines(99.0).remove(0);
@@ -552,10 +546,7 @@ mod tests {
     /// The box is in the colour of the lists in every colour scheme, and nothing of the screen shines through.
     #[test]
     fn the_box_has_the_colour_scheme_s_ground() {
-        let Some(fonts) = Fonts::load() else {
-            eprintln!("skipped: no fonts (fc-match)");
-            return;
-        };
+        let Some(fonts) = Fonts::for_tests() else { return };
         for scheme in &yggdrasil_conf::scheme::SCHEMES {
             let look = Look { tones: design::Tones::of(scheme), ..Look::default() };
             let (s, mut pix) = (scene(&fonts, &[], "", None, look), Pixmap::new(1280, 720).unwrap());
@@ -569,10 +560,7 @@ mod tests {
     /// The real notes on a big screen: as big as the rest of the login screen, and on a small one with the keyboard as big as fits.
     #[test]
     fn the_box_grows_with_the_text_and_gets_smaller_only_where_it_does_not_fit() {
-        let Some(fonts) = Fonts::load() else {
-            eprintln!("skipped: no fonts (fc-match)");
-            return;
-        };
+        let Some(fonts) = Fonts::for_tests() else { return };
         for n in real().iter().chain([&hold()]) {
             let size = |w: f32, h: f32, design_h: f32, text: f32| {
                 layout(&fonts, n, w, h, design_h, &Look { text, high_contrast: false, ..Look::default() }).size
@@ -589,10 +577,7 @@ mod tests {
     /// The boxes as they are drawn, each over a login screen of its own, in every design at once.
     #[test]
     fn the_box_fits_between_the_top_and_the_power_buttons_in_every_design() {
-        let Some(fonts) = Fonts::load() else {
-            eprintln!("skipped: no fonts (fc-match)");
-            return;
-        };
+        let Some(fonts) = Fonts::for_tests() else { return };
         let (fonts, all) = (&fonts, &all());
         let cut = &std::sync::Mutex::new(std::collections::BTreeSet::new());
         std::thread::scope(|scope| {
