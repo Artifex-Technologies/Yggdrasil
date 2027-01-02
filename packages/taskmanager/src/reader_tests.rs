@@ -575,6 +575,19 @@ fn the_tabs_stand_level_with_the_window_buttons() {
     }
 }
 
+/// The search ended 16 points before the table did. The strip has the page's margins.
+#[test]
+fn the_search_ends_where_the_page_does() {
+    for wide in [600.0, 760.0, 1100.0, 1300.0] {
+        let app = App::showing(Arc::new(Shared::new(data(), Tab::Processes, PerfItem::Cpu)), Tab::Processes, PerfItem::Cpu);
+        let mut w = Window::open(app, vec2(wide, 520.0));
+        w.rest();
+        let search = spot(&w, "Search", Role::TextInput).unwrap();
+        assert!((search.right() - (wide - 12.0)).abs() <= 0.5, "{wide}: {search:?}");
+        assert!(spot(&w, "Close", Role::Button).unwrap().right() <= wide, "{wide}");
+    }
+}
+
 /// Text at 200 % leaves half the room: the tabs go sideways beside the window buttons, which all stay in the window.
 #[test]
 fn tabs_that_do_not_fit_go_sideways_in_the_strip() {

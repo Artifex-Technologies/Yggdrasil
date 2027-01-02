@@ -562,11 +562,11 @@ fn a_restart_is_asked_after_what_stands_in_its_way() {
     let during = (0..5).any(|_| {
         begin(None, None);
         let g = start("typing", "\t\t\na", &log);
-        // the one dot in the middle of Split's field
+        // the one dot in the middle of Split's field, which with the keyboard's button (48 with the gap) is in the middle of the panel
         let typed = |p: &Shot| {
             let (sw, h) = (p.0 / SCREENS, p.1);
             let panel = (sw as f32 * 0.34).clamp(420.0, 560.0);
-            at(p, 2 * sw - (panel / 2.0) as usize, h / 2 + 53) == (255, 255, 255)
+            at(p, 2 * sw - (panel / 2.0) as usize - 24, h / 2 + 53) == (255, 255, 255)
         };
         let deadline = Instant::now() + Duration::from_secs(30);
         while !g.shot().is_some_and(|p| typed(&p)) {

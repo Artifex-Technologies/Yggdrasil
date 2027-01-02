@@ -1083,6 +1083,9 @@ struct App {
     pages_open: bool,
     /// Esc closed that list: the keyboard goes back to its button in the next frame (this one still keeps it to the list).
     pages_closed: bool,
+    /// The page whose row the list of pages has brought into view, how far down the list that is and how high the list: it does so once
+    /// for each (a new window gets its size and its fonts a moment later), and scrolls with the person from then on.
+    listed: Option<(Page, egui::Vec2)>,
     data: Data,
     tx: Sender<Msg>,
     rx: Receiver<Msg>,
@@ -1349,6 +1352,7 @@ impl App {
             search: String::new(),
             pages_open: false,
             pages_closed: false,
+            listed: None,
             data: Data::default(),
             tx,
             rx,
@@ -2100,6 +2104,9 @@ fn start_page() -> Page {
     page_from(&std::env::args().nth(1).unwrap_or_default())
 }
 
+/// The room around the words in a search field.
+pub(crate) const FIELD: Margin = Margin::symmetric(8, 6);
+
 /// Under this width there is no sidebar beside the page.
 const NARROW: f32 = 800.0;
 /// The sidebar's width.
@@ -2437,15 +2444,11 @@ impl App {
     fn pages_list(&mut self, ui: &mut egui::Ui, pal: &Palette, ctx: &egui::Context, typing: bool) -> bool {
         ui.add_space(4.0);
         let search = ui
-            .add(
-                egui::TextEdit::singleline(&mut self.search)
-                    .hint_text("Search settings")
-                    .desired_width(f32::INFINITY)
-                    .margin(vec2(8.0, 6.0)),
-            )
+            .add(egui::TextEdit::singleline(&mut self.search).hint_text("Search settings").desired_width(f32::INFINITY).margin(FIELD))
             .accessible_name("Search settings");
         if typing {
             search.request_focus();
+            self.listed = None;
         }
         let mut chosen = false;
         ui.add_space(8.0);
@@ -2504,11 +2507,22 @@ impl App {
                     egui::FontId::proportional(14.0),
                     ink,
                 );
+                let place = vec2(rect.top() - ui.min_rect().top(), ui.clip_rect().height());
+                if sel && q.is_empty() && self.listed.is_none_or(|(page, at)| page != self.page || (at - place).length() > 1.0) {
+                    self.listed = Some((self.page, place));
+                    // (clear of the list's ends, where it fades away)
+                    let clear = rect.expand2(vec2(0.0, ui.spacing().scroll.fade.size));
+                    ui.scroll_to_rect_animation(clear, None, egui::style::ScrollAnimation::none());
+                }
                 if resp.clicked() {
                     // the page as it first opens: a click on the open page's row is the way back to its start
                     self.rewind(p);
                     self.open_page(p, ctx);
                     chosen = true;
+                    // (a row that is in sight stays where it is)
+                    if q.is_empty() && ui.clip_rect().contains_rect(rect) {
+                        self.listed = Some((p, place));
+                    }
                 }
             }
             focus::show(ui);
@@ -3038,7 +3052,7 @@ impl App {
                 pal,
                 true,
                 "Report a problem",
-                Some("Something not working? Create a report you can send, with the details needed to fix it"),
+                Some("Something not working? Create a report you can send, with the details needed to fix it."),
                 |ui| {
                     if ui::quiet(ui, pal, "Report a problem").clicked() {
                         self.report_ui.start();

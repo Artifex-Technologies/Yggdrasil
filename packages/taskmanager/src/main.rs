@@ -1024,7 +1024,7 @@ impl App {
         let hint = egui::TextEdit::singleline(&mut self.search)
             .hint_text(if self.tab == Tab::Connections { "Search by name or address" } else { "Search by name or PID" })
             .margin(Margin::symmetric(8, 5))
-            .desired_width(wide - 16.0);
+            .desired_width(wide);
         ui.add(hint).accessible_name("Search");
     }
 
@@ -1363,14 +1363,17 @@ impl eframe::App for App {
                 if let Some(i) = clicked {
                     self.open(TABS[i].0);
                 }
-                let room = ui.available_width() - chrome::end_width(ui) - 8.0;
+                // (between the search and window buttons at the right the window can be moved, too)
+                let end = Some(chrome::end_width(ui)).filter(|w| *w > 0.0).map_or(0.0, |w| w + 16.0);
+                let room = ui.available_width() - end - ui.spacing().item_spacing.x;
                 if self.tab != Tab::Performance {
-                    below = !fit || room < 160.0;
+                    below = !fit || room < 144.0;
                     if !below {
                         // (some of the strip stays free, to move the window by)
-                        let wide = (room - 34.0).min(240.0);
+                        let wide = (room - 34.0).min(224.0);
                         chrome::drag_area(ui, room - wide);
                         self.search_box(ui, wide);
+                        ui.spacing_mut().item_spacing.x = 0.0;
                     }
                 }
                 chrome::strip_end(ui, &pal);
@@ -1855,7 +1858,7 @@ impl App {
         efficiency_menu(ui, &self.eff_item(&p.name, &[p]), acts);
         ui.menu_button("Set priority", |ui| {
             for (label, nice) in [("High", -5), ("Above normal", -2), ("Normal", 0), ("Below normal", 5), ("Low", 15)] {
-                if ui.radio(priority(p.nice) == priority(nice), label).clicked() {
+                if theme::in_menu(ui, |ui| ui.radio(priority(p.nice) == priority(nice), label)).clicked() {
                     acts.push(Act::Renice { pid: p.pid, nice });
                     ui.close();
                 }

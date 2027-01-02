@@ -418,8 +418,9 @@ impl Picker {
                 y += header_h;
                 last = Some(off);
             }
-            let (_, second, detail) = words(ui, g, &cat.row_detail(g, shows(g, m), 4));
-            let height = (second + detail.size().y + 7.0).max(ROW);
+            let detail = cat.row_detail(g, shows(g, m), 4);
+            let (_, second, cities) = words(ui, g, &detail);
+            let height = (second + if detail.is_empty() { 9.0 } else { cities.size().y + 7.0 }).max(ROW);
             items.push((y, height, Some((g, m)), off));
             y += height;
         }
@@ -499,7 +500,9 @@ impl Picker {
                 });
                 let tg = ui.painter().layout_no_wrap(time, FontId::monospace(12.0), pal.dim);
                 let (t1, second, t2) = words(ui, g, &detail);
-                p.galley(body.min + vec2(14.0, 5.0), t1, pal.text);
+                // (a name alone stands beside the time)
+                let top = if detail.is_empty() { (body.height() - t1.size().y) / 2.0 } else { 5.0 };
+                p.galley(body.min + vec2(14.0, top), t1, pal.text);
                 p.galley(body.min + vec2(14.0, second), t2, pal.dim);
                 p.galley(Pos2::new(body.right() - 10.0 - tg.size().x, body.center().y - tg.size().y / 2.0), tg, pal.dim);
                 if resp.clicked() && (!chosen || shows != cur.unwrap_or(m)) {
@@ -688,6 +691,33 @@ mod tests {
             assert!(framed, "{size:?}: the frame is around {field:?}");
             assert!(field.shrink2(vec2(9.0, 5.0)).contains_rect(text), "{size:?}: {text:?} in {field:?}");
         }
+    }
+
+    /// A place with nothing below its name ("Pitcairn") had the name at the top of its row, above the middle where the time stands.
+    #[test]
+    fn a_name_alone_stands_in_line_with_its_time() {
+        let ctx = egui::Context::default();
+        let pal = yggdrasil_ui::theme::palette(true);
+        let mut catalog = crate::catalog::tests::sample();
+        // (as Pitcairn, whose city and country have the name of the zone)
+        catalog.zones.iter_mut().filter(|z| z.city == "Kathmandu").for_each(|z| z.country = "Kathmandu".into());
+        let mut picker = Picker::new(Arc::new(catalog));
+        let mut words = vec![];
+        for _ in 0..3 {
+            let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1100.0, 700.0))), ..Default::default() };
+            let out = ctx.run_ui(input, |ui| _ = picker.show(ui, &pal, "Asia/Kathmandu", Options::default()));
+            words = out.shapes.iter().filter_map(|s| if let egui::Shape::Text(t) = &s.shape { Some(t.clone()) } else { None }).collect();
+            out.drop_without_applying_deltas();
+        }
+        let place = |t: &egui::epaint::TextShape| Rect::from_min_size(t.pos, t.galley.size());
+        let times: Vec<Rect> =
+            words.iter().filter(|t| t.galley.text().contains(':') && !t.galley.text().starts_with("UTC")).map(place).collect();
+        // (the name is on the map, too)
+        let names = words.iter().filter(|t| t.galley.text() == "Kathmandu").map(place);
+        let mut rows =
+            names.filter_map(|n| times.iter().find(|t| t.y_range().intersects(n.y_range())).map(|t| t.center().y - n.center().y));
+        let below = rows.next().expect("its row in the list");
+        assert!(below.abs() < 1.0, "the time is {below} below the name");
     }
 
     /// The picker with the keyboard alone (YGG-283): the search field has it, Enter picks the first zone found and goes to its
