@@ -9,6 +9,12 @@ use minos_core::commandbar::{self, Command, Facts};
 use minos_core::grouping::GroupBy;
 use minos_core::{foldersize, props};
 
+/// A button of a row with the gap after it.
+const STEP: f32 = 32.0;
+
+/// The least the address bar has: in a pane with less room the navigation row goes sideways.
+const ADDRESS_LEAST: f32 = 100.0;
+
 /// The navigation row: back, forward, up, refresh, the address bar (a text field when clicked: Enter goes there, Esc cancels),
 /// the favorite star, the sidebar button (`sidebar_button`) and search.
 #[allow(clippy::too_many_arguments)]
@@ -24,7 +30,8 @@ pub(crate) fn nav_bar(
     let sort = pane.sort;
     let hidden = st.show_hidden;
     let t = pane.cur();
-    ui.horizontal(|ui| {
+    let beside = STEP * if sidebar_button { 3.0 } else { 2.0 } + 8.0;
+    let row = |ui: &mut egui::Ui| {
         ui.spacing_mut().item_spacing.x = 2.0;
         if icon_button(ui, pal, Icon::Back, "Back (Alt+Left)", t.tab.history.can_back(), false).clicked() && t.tab.history.back().is_some()
         {
@@ -49,8 +56,7 @@ pub(crate) fn nav_bar(
         ui.add_space(6.0);
         let in_pc = places::is_virtual(&dir);
         let fav = st.favorites.contains(&dir);
-        let right = 32.0 * if sidebar_button { 3.0 } else { 2.0 } + 8.0;
-        breadcrumb(ui, pal, t, pi, ui.available_width() - right, actions);
+        breadcrumb(ui, pal, t, pi, ui.available_width() - beside, actions);
         ui.add_space(2.0);
         let star_tip = if fav { "Remove from favorites" } else { "Add to favorites" };
         if icon_button(ui, pal, if fav { Icon::StarFilled } else { Icon::Star }, star_tip, !in_pc, fav).clicked() {
@@ -94,7 +100,15 @@ pub(crate) fn nav_bar(
                 t.search_open = false; // the words stay, so the results do
             }
         }
-    });
+    };
+    // (the four buttons before the address)
+    let least = 4.0 * STEP + 6.0 + ADDRESS_LEAST + beside;
+    if ui.available_width() >= least {
+        ui.horizontal(row);
+    } else {
+        let ground = if st.split { pal.bg } else { pal.strip };
+        sideways::row(ui, "navigation", ground, least, true, |ui| ui.horizontal(row).inner);
+    }
 }
 
 /// A button with an icon and a small down arrow: it opens a menu.
@@ -112,29 +126,40 @@ fn menu_button(ui: &mut egui::Ui, pal: &Palette, icon: Icon, tip: &str, active: 
     resp.on_hover_text(tip)
 }
 
-/// The New button: a plus in a circle, "New" and a down arrow.
-fn new_button(ui: &mut egui::Ui, pal: &Palette, enabled: bool) -> egui::Response {
-    let font = FontId::proportional(13.5);
+/// How wide the New button is, with its word or without.
+fn new_width(ui: &egui::Ui, word: bool) -> f32 {
+    let word =
+        if word { 6.0 + ui.painter().layout_no_wrap("New".into(), FontId::proportional(13.5), Color32::WHITE).size().x } else { 0.0 };
+    8.0 + 16.0 + word + 4.0 + 10.0 + 8.0
+}
+
+/// The New button: a plus in a circle, "New" (where there is room for the `word`) and a down arrow.
+fn new_button(ui: &mut egui::Ui, pal: &Palette, enabled: bool, word: bool) -> egui::Response {
     let col = if enabled { pal.text } else { pal.dim.gamma_multiply(0.45) };
-    let galley = ui.painter().layout_no_wrap("New".into(), font, col);
-    let w = 8.0 + 16.0 + 6.0 + galley.size().x + 4.0 + 10.0 + 8.0;
+    let w = new_width(ui, word);
     let (rect, resp) = ui.allocate_exact_size(vec2(w, 30.0), if enabled { Sense::click() } else { Sense::hover() });
     if enabled && resp.hovered() {
         ui.painter().rect_filled(rect, CornerRadius::same(8), pal.hover);
     }
     icons::paint(ui.painter(), Rect::from_min_size(rect.min + vec2(8.0, 7.0), vec2(16.0, 16.0)), Icon::NewItem, col);
-    let tx = rect.left() + 30.0;
-    ui.painter().galley(pos2(tx, rect.center().y - galley.size().y / 2.0), galley.clone(), col);
-    let cx = tx + galley.size().x + 4.0;
-    icons::paint(ui.painter(), Rect::from_min_size(pos2(cx, rect.top() + 10.0), vec2(10.0, 10.0)), Icon::ChevronDown, pal.dim);
+    if word {
+        ui.painter().text(rect.left_center() + vec2(30.0, 0.0), Align2::LEFT_CENTER, "New", FontId::proportional(13.5), col);
+    }
+    let arrow = Rect::from_min_size(rect.right_top() + vec2(-18.0, 10.0), vec2(10.0, 10.0));
+    icons::paint(ui.painter(), arrow, Icon::ChevronDown, pal.dim);
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, "New folder or file"));
     resp.on_hover_text("New folder or file")
+}
+
+/// How wide the trash's Empty button is.
+fn empty_width(ui: &egui::Ui, label: &str) -> f32 {
+    8.0 + 16.0 + 6.0 + ui.painter().layout_no_wrap(label.into(), FontId::proportional(13.5), Color32::WHITE).size().x + 8.0
 }
 
 /// The trash's Empty button, where New is everywhere else: the trash icon and its name.
 fn empty_button(ui: &mut egui::Ui, pal: &Palette, label: &str) -> egui::Response {
     let galley = ui.painter().layout_no_wrap(label.into(), FontId::proportional(13.5), pal.text);
-    let (rect, resp) = ui.allocate_exact_size(vec2(8.0 + 16.0 + 6.0 + galley.size().x + 8.0, 30.0), Sense::click());
+    let (rect, resp) = ui.allocate_exact_size(vec2(empty_width(ui, label), 30.0), Sense::click());
     if resp.hovered() {
         ui.painter().rect_filled(rect, CornerRadius::same(8), pal.hover);
     }
@@ -208,6 +233,39 @@ fn view_menu(ui: &mut egui::Ui, st: &State, dir: &Path, pi: usize, actions: &mut
     crate::views::menu(ui, st, dir, pi, actions);
 }
 
+/// How the command bar fits its pane (`bar_fit`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct BarFit {
+    /// "New" stands beside its plus.
+    word: bool,
+    /// The commands that can never be used here are left out.
+    usable_only: bool,
+    /// The room of the commands, when they go sideways in it.
+    commands: Option<f32>,
+    /// The width of the whole bar, when all of it goes sideways.
+    bar: Option<f32>,
+}
+
+/// What gives way in a bar of `room`, so that nothing lies on anything else: first the commands that can never be used here, then New's
+/// word, then the commands go sideways, and in a very narrow pane the whole bar. `lead`: what is before the commands, with the word and
+/// without it; `all` and `usable`: how many commands there are; `end`: the width of the buttons at the right.
+fn bar_fit(room: f32, lead: [f32; 2], all: usize, usable: usize, end: f32) -> BarFit {
+    let wide = |word: bool, n: usize| lead[usize::from(!word)] + n as f32 * STEP + end;
+    for (word, usable_only) in [(true, false), (true, true), (false, true)] {
+        if wide(word, if usable_only { usable } else { all }) <= room {
+            return BarFit { word, usable_only, commands: None, bar: None };
+        }
+    }
+    let left = room - wide(false, 0);
+    let narrow = BarFit { word: false, usable_only: true, commands: None, bar: None };
+    // (two buttons and a half: one that is cut off says that there is more, and egui gives what goes sideways 64 points at least)
+    if left >= 2.5 * STEP {
+        BarFit { commands: Some(left), ..narrow }
+    } else {
+        BarFit { bar: Some(wide(false, usable)), ..narrow }
+    }
+}
+
 /// The command bar over the list. In a narrow pane Sort, Group, the layout and the preview pane share one menu.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn command_bar(
@@ -237,36 +295,23 @@ pub(crate) fn command_bar(
         .corner_radius(CornerRadius::same(10))
         .inner_margin(egui::Margin::symmetric(6, 3))
         .show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 2.0;
-                let compact = ui.available_width() < 600.0;
-                if facts.in_trash {
-                    // the trash makes nothing new: its Empty button stands where New is, and only while it holds something
-                    if !t.entries.is_empty() && empty_button(ui, pal, st.layout.empty_trash_label()).clicked() {
-                        actions.push(Action::EmptyTrash(dir.clone()));
-                    }
-                } else if !facts.inside_trash {
-                    let new = new_button(ui, pal, commandbar::enabled(Command::NewFolder, &facts));
-                    egui::Popup::menu(&new).show(|ui| {
-                        if ui.button("Folder    Ctrl+Shift+N").clicked() {
-                            actions.push(Action::NewFolder(pi));
-                            ui.close();
-                        }
-                        if ui.button("File").clicked() {
-                            actions.push(Action::NewFile(pi));
-                            ui.close();
-                        }
-                    });
-                }
-                ui.add_space(4.0);
-                ui.add(egui::Separator::default().vertical().spacing(6.0));
-                for c in commandbar::LEFT {
-                    // Restore is only for the trash folder itself; Cut, Paste and Rename are not in the trash at all
-                    let not_inside = matches!(c, Command::Cut | Command::Paste | Command::Rename);
-                    if (c == Command::Restore && !facts.in_trash) || (not_inside && facts.inside_trash) {
-                        continue;
-                    }
+            let room = ui.available_width();
+            ui.set_width(room);
+            let compact = room < 600.0;
+            let own = commandbar::left(&facts);
+            // (the gap after the first button, and the line between it and the commands)
+            let lead = [true, false].map(|word| {
+                let first = match () {
+                    _ if facts.in_trash && !t.entries.is_empty() => empty_width(ui, st.layout.empty_trash_label()) + 2.0,
+                    _ if facts.inside_trash => 0.0,
+                    _ => new_width(ui, word) + 2.0,
+                };
+                first + 4.0 + 8.0
+            });
+            let usable = own.iter().filter(|c| **c != Command::Share).count();
+            let fit = bar_fit(room, lead, own.len(), usable, if compact { STEP + 44.0 } else { 2.0 * STEP + 3.0 * 46.0 });
+            let commands = |ui: &mut egui::Ui, actions: &mut Vec<Action>| {
+                for &c in own.iter().filter(|c| !fit.usable_only || **c != Command::Share) {
                     let on = commandbar::enabled(c, &facts);
                     if icon_button(ui, pal, command_icon(c), commandbar::tooltip(c, facts.inside_trash), on, false).clicked() {
                         let sel = || t.selected.iter().cloned().collect::<Vec<PathBuf>>();
@@ -281,6 +326,44 @@ pub(crate) fn command_bar(
                             Command::NewFolder => Action::NewFolder(pi),
                             Command::NewFile => Action::NewFile(pi),
                             Command::Share => continue,
+                        });
+                    }
+                }
+            };
+            let bar = |ui: &mut egui::Ui| {
+                ui.spacing_mut().item_spacing.x = 2.0;
+                if facts.in_trash {
+                    // the trash makes nothing new: its Empty button stands where New is, and only while it holds something
+                    if !t.entries.is_empty() && empty_button(ui, pal, st.layout.empty_trash_label()).clicked() {
+                        actions.push(Action::EmptyTrash(dir.clone()));
+                    }
+                } else if !facts.inside_trash {
+                    let new = new_button(ui, pal, commandbar::enabled(Command::NewFolder, &facts), fit.word);
+                    egui::Popup::menu(&new).show(|ui| {
+                        if ui.button("Folder    Ctrl+Shift+N").clicked() {
+                            actions.push(Action::NewFolder(pi));
+                            ui.close();
+                        }
+                        if ui.button("File").clicked() {
+                            actions.push(Action::NewFile(pi));
+                            ui.close();
+                        }
+                    });
+                }
+                ui.add_space(4.0);
+                ui.add(egui::Separator::default().vertical().spacing(6.0));
+                match fit.commands {
+                    None => commands(ui, actions),
+                    Some(wide) => {
+                        let (place, _) = ui.allocate_exact_size(vec2(wide - 2.0, 30.0), Sense::hover());
+                        ui.scope_builder(UiBuilder::new().max_rect(place).layout(Layout::top_down(Align::Min)), |ui| {
+                            let all = usable as f32 * STEP - 2.0;
+                            sideways::row(ui, "commands", pal.field, all, true, |ui| {
+                                ui.horizontal(|ui| {
+                                    ui.spacing_mut().item_spacing.x = 2.0;
+                                    commands(ui, actions);
+                                });
+                            });
                         });
                     }
                 }
@@ -321,7 +404,11 @@ pub(crate) fn command_bar(
                         t.filter_open || !t.filter.is_empty(),
                     ));
                 });
-            });
+            };
+            match fit.bar {
+                None => ui.horizontal(bar).inner,
+                Some(wide) => sideways::row(ui, "bar", pal.field, wide, true, |ui| ui.horizontal(bar).inner),
+            }
         });
     if let Some(b) = filter_button {
         if b.clicked() {
@@ -529,6 +616,119 @@ impl PropsDlg {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_narrow_command_bar_gives_way_a_step_at_a_time() {
+        let fit = |room| bar_fit(room, [94.0, 60.0], 7, 6, 76.0);
+        let all = BarFit { word: true, usable_only: false, commands: None, bar: None };
+        assert_eq!(fit(394.0), all);
+        assert_eq!(fit(393.0), BarFit { usable_only: true, ..all });
+        let narrow = BarFit { word: false, usable_only: true, ..all };
+        assert_eq!((fit(361.0), fit(328.0)), (narrow, narrow));
+        assert_eq!(fit(327.0), BarFit { commands: Some(191.0), ..narrow });
+        assert_eq!(fit(216.0), BarFit { commands: Some(80.0), ..narrow });
+        assert_eq!(fit(215.0), BarFit { bar: Some(328.0), ..narrow });
+    }
+
+    /// In split view the filter's button lay on the wrench, and in a narrower window the star on the address.
+    #[test]
+    fn nothing_at_the_top_of_a_narrow_pane_lies_on_anything_else() {
+        use crate::undo_tests::{apart, Window};
+        apart("topbar::tests::nothing_at_the_top_of_a_narrow_pane_lies_on_anything_else", |d| {
+            std::fs::create_dir_all(d.join("home/Documents/A folder with quite a long name")).unwrap();
+            let mut w = Window::new(d);
+            let long = w.home.join("Documents/A folder with quite a long name");
+            w.act(vec![Action::NewTab(0), Action::Go(0, long.clone()), Action::Go(1, long)]);
+            w.app.st.preview = false;
+            w.ctx.enable_accesskit();
+            let trash = w.home.join(".local/share/Trash/files");
+            std::fs::create_dir_all(trash.join("An old folder")).unwrap();
+            for (split, in_trash) in [(true, false), (false, false), (true, true)] {
+                w.app.st.split = split;
+                if in_trash {
+                    w.act(vec![Action::Go(0, trash.clone()), Action::Go(1, trash.clone())]);
+                }
+                for wide in (360..1300).step_by(47) {
+                    let mut drawn = egui::FullOutput::default();
+                    for _ in 0..3 {
+                        drawn.textures_delta.clear();
+                        let screen_rect = Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(wide as f32, 600.0)));
+                        let input = egui::RawInput { screen_rect, ..Default::default() };
+                        drawn = w.ctx.run_ui(input, |ui| eframe::App::ui(&mut w.app, ui, &mut eframe::Frame::_new_kittest()));
+                    }
+                    drawn.textures_delta.clear();
+                    let nodes = drawn.platform_output.accesskit_update.expect("AccessKit is on").nodes;
+                    let name = |id: egui::Id| {
+                        let node = nodes.iter().find(|(n, _)| *n == id.accesskit_id()).map(|(_, n)| n)?;
+                        node.label().filter(|_| node.role() == egui::Role::Button)
+                    };
+                    // (what is in sight of each: a row that goes sideways cuts some off)
+                    let seen: Vec<(&str, Rect)> = w.ctx.viewport(|v| {
+                        let all = v.prev_pass.widgets.layers().flat_map(|(_, all)| all.iter());
+                        all.filter(|r| r.rect.height() == 30.0 && r.interact_rect.is_positive())
+                            .filter_map(|r| Some((name(r.id)?, r.interact_rect)))
+                            .collect()
+                    });
+                    let count = |name: &str| seen.iter().filter(|(n, _)| *n == name).count();
+                    assert_eq!(count("Back (Alt+Left)"), if split { 2 } else { 1 }, "{wide}: {seen:?}");
+                    for (i, (a, at)) in seen.iter().enumerate() {
+                        for (b, other) in &seen[i + 1..] {
+                            let both = at.intersect(*other);
+                            assert!(both.width() < 0.5 || both.height() < 0.5, "{wide}, split {split}: {a:?} {at:?} and {b:?} {other:?}");
+                        }
+                    }
+                    assert_eq!(count(w.app.st.layout.empty_trash_label()) > 0, in_trash, "{wide}: {seen:?}");
+                    if split && wide >= 1200 {
+                        assert_eq!((count("Properties (Alt+Enter)"), count("Filter this folder by name")), (2, 2), "{wide}: {seen:?}");
+                    }
+                }
+            }
+        });
+    }
+
+    /// What a narrow pane has no room for is a turn of the wheel away: Search and the filter were cut off at the pane's edge for good.
+    #[test]
+    fn the_wheel_brings_the_rest_of_a_narrow_pane_into_sight() {
+        use crate::undo_tests::{apart, Window};
+        apart("topbar::tests::the_wheel_brings_the_rest_of_a_narrow_pane_into_sight", |d| {
+            let mut w = Window::new(d);
+            w.app.st.split = true;
+            w.ctx.enable_accesskit();
+            // (how much of each pane's button is in sight, and where)
+            let mut seen = |name: &str, events: Vec<egui::Event>| -> Vec<Rect> {
+                let mut now = Some(events);
+                let mut nodes = vec![];
+                // (egui moves it over a few frames)
+                for _ in 0..40 {
+                    let screen_rect = Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(900.0, 600.0)));
+                    let input = egui::RawInput { screen_rect, events: now.take().unwrap_or_default(), ..Default::default() };
+                    let mut out = w.ctx.run_ui(input, |ui| eframe::App::ui(&mut w.app, ui, &mut eframe::Frame::_new_kittest()));
+                    out.textures_delta.clear();
+                    nodes = out.platform_output.accesskit_update.expect("AccessKit is on").nodes;
+                }
+                let named = |id: egui::Id| nodes.iter().any(|(n, node)| *n == id.accesskit_id() && node.label() == Some(name));
+                w.ctx.viewport(|v| {
+                    let all = v.prev_pass.widgets.layers().flat_map(|(_, all)| all.iter());
+                    all.filter(|r| r.interact_rect.width() >= 29.0 && named(r.id)).map(|r| r.interact_rect).collect()
+                })
+            };
+            for (first, last) in [("Back (Alt+Left)", "Search (Ctrl+F)"), ("New folder or file", "Filter this folder by name")] {
+                let rows = seen(first, vec![]);
+                assert_eq!((rows.len(), seen(last, vec![]).len()), (2, 0), "{first}, {last}");
+                for (i, row) in rows.iter().enumerate() {
+                    let wheel = egui::Event::MouseWheel {
+                        unit: egui::MouseWheelUnit::Point,
+                        source: egui::MouseWheelSource::Wheel,
+                        delta: vec2(0.0, -2000.0),
+                        phase: egui::TouchPhase::Move,
+                        modifiers: Default::default(),
+                    };
+                    let there = seen(last, vec![egui::Event::PointerMoved(row.center()), wheel]);
+                    assert_eq!(there.len(), i + 1, "{last}, pane {i}: {there:?}");
+                }
+            }
+        });
+    }
 
     /// YGG-183: a folder's Properties say what is inside it once counted; several chosen count themselves too.
     #[test]

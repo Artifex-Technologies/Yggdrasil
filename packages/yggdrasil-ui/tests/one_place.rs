@@ -37,6 +37,13 @@ fn every_password_box_is_ours() {
     only_in("yggdrasil-ui/src/widgets.rs", &words, "yggdrasil_ui::widgets::password");
 }
 
+/// Egui's own ring cannot be seen on a dark page while it is not chosen.
+#[test]
+fn every_ring_of_a_choice_is_ours() {
+    let words = ["ui.radio(", " .radio(", ".radio_value(", "egui::RadioButton"];
+    only_in("yggdrasil-ui/src/theme.rs", &words, "yggdrasil_ui::theme::radio");
+}
+
 /// Where `text` names egui's own window: by its path, or brought in by a `use`, under whatever name.
 fn own_window(text: &str) -> Option<String> {
     let part = |c: char| c.is_alphanumeric() || c == '_';

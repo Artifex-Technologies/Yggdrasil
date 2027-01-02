@@ -1830,7 +1830,7 @@ impl App {
         }
     }
 
-    fn proc_menu(&mut self, ui: &mut egui::Ui, p: &Proc, kids: &HashMap<u32, Vec<u32>>, acts: &mut Vec<Act>) {
+    fn proc_menu(&mut self, ui: &mut egui::Ui, pal: &Palette, p: &Proc, kids: &HashMap<u32, Vec<u32>>, acts: &mut Vec<Act>) {
         if ui.button("End task").clicked() {
             acts.push(Act::Signal { pids: vec![p.pid], sig: libc::SIGTERM, what: format!("End {}", p.name) });
             ui.close();
@@ -1858,7 +1858,7 @@ impl App {
         efficiency_menu(ui, &self.eff_item(&p.name, &[p]), acts);
         ui.menu_button("Set priority", |ui| {
             for (label, nice) in [("High", -5), ("Above normal", -2), ("Normal", 0), ("Below normal", 5), ("Low", 15)] {
-                if theme::in_menu(ui, |ui| ui.radio(priority(p.nice) == priority(nice), label)).clicked() {
+                if theme::in_menu(ui, |ui| theme::radio(ui, pal, priority(p.nice) == priority(nice), label)).clicked() {
                     acts.push(Act::Renice { pid: p.pid, nice });
                     ui.close();
                 }
@@ -2114,7 +2114,7 @@ impl App {
                             let p2 = (*p).clone();
                             table::menu(resp, |ui| {
                                 (self.sel_pid, self.sel_child) = (Some(p2.pid), p2.pid == *root);
-                                self.proc_menu(ui, &p2, &kids, acts);
+                                self.proc_menu(ui, pal, &p2, &kids, acts);
                             });
                         }
                     }
@@ -2266,7 +2266,7 @@ impl App {
                 let p2 = p.clone();
                 table::menu(resp, |ui| {
                     (self.sel_pid, self.sel_child) = (Some(p2.pid), false);
-                    self.proc_menu(ui, &p2, &kids, acts);
+                    self.proc_menu(ui, pal, &p2, &kids, acts);
                 });
             },
         );

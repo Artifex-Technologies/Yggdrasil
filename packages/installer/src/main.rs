@@ -4034,8 +4034,7 @@ impl App {
                                                 ui.horizontal(|ui| {
                                                     ui.add_space(18.0);
                                                     // each chosen browser's "Default browser", named after the browser for a screen reader
-                                                    if ui
-                                                        .radio(self.default_browser == b.id, "Default browser")
+                                                    if theme::radio(ui, &pal, self.default_browser == b.id, "Default browser")
                                                         .accessible_name(format!("{} as the default browser", b.name))
                                                         .clicked()
                                                     {

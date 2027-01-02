@@ -8,7 +8,7 @@ use eframe::egui::{self, Color32, ColorImage, Context, Painter, Rect, TextureHan
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
-use yggdrasil_conf::password_icon;
+use yggdrasil_conf::{pale, password_icon};
 
 /// Liki first (the icon pack Yggdrasil ships and uses by default), then hicolor, where programs put their own icons. See docs/ICONS.md.
 const BASE: [&str; 2] = ["Liki", "hicolor"];
@@ -17,8 +17,16 @@ const BASE: [&str; 2] = ["Liki", "hicolor"];
 pub const DEFAULT_APP_ICON: &str = "application-default-icon";
 const CONTEXTS: [&str; 6] = ["places", "mimetypes", "devices", "apps", "status", "actions"];
 
-/// The light page an app's icon stands on, where a white one gets an edge (`yggdrasil_conf::pale`).
-type Ground = Option<[u8; 3]>;
+/// The page an icon that may not be seen on it stands on (`yggdrasil_conf::pale`): a white one gets an edge on a light page, or is drawn
+/// in `ink`.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+struct Page {
+    color: [u8; 3],
+    /// For a logo: the color of the words.
+    ink: Option<[u8; 3]>,
+}
+
+type Ground = Option<Page>;
 
 #[derive(Default)]
 struct Cache {
@@ -170,7 +178,9 @@ fn drawn(data: &[u8], png: bool, px: u32, ground: Ground) -> Option<ColorImage> 
         resvg::render(&tree, resvg::tiny_skia::Transform::from_scale(s, s).post_translate(tx, ty), &mut pm.as_mut());
     }
     if let Some(ground) = ground {
-        yggdrasil_conf::pale::outline(pm.data_mut(), px as usize, ground);
+        if !ground.ink.is_some_and(|ink| pale::in_ink(pm.data_mut(), ground.color, ink)) {
+            pale::outline(pm.data_mut(), px as usize, ground.color);
+        }
     }
     // tiny-skia is premultiplied; egui wants straight alpha.
     let mut rgba = Vec::with_capacity((px * px * 4) as usize);
@@ -233,10 +243,25 @@ pub fn paint_file(painter: &Painter, rect: Rect, file: &Path) -> bool {
     name.is_some_and(|f| paint_on(painter, rect, &[f], light_page(painter.ctx())))
 }
 
-fn light_page(ctx: &Context) -> Ground {
+/// The operating system's logo from `file` (an SVG or a PNG): one that is a drawing in a single color (white, for a dark page) has the
+/// color of the words where it would not be seen. False when it cannot be read.
+pub fn paint_logo(painter: &Painter, rect: Rect, file: &Path) -> bool {
+    let name = file.to_str().filter(|f| f.starts_with('/'));
+    name.is_some_and(|f| paint_on(painter, rect, &[f], Some(logo_page(painter.ctx()))))
+}
+
+fn logo_page(ctx: &Context) -> Page {
     let look = ctx.global_style();
-    let page = look.visuals.panel_fill;
-    (!look.visuals.dark_mode).then_some([page.r(), page.g(), page.b()])
+    // (a page that is seen through has its color multiplied by how solid it is)
+    let rgb = |c: Color32| {
+        let [r, g, b, _] = c.to_srgba_unmultiplied();
+        [r, g, b]
+    };
+    Page { color: rgb(look.visuals.panel_fill), ink: Some(rgb(look.visuals.text_color())) }
+}
+
+fn light_page(ctx: &Context) -> Ground {
+    (!ctx.global_style().visuals.dark_mode).then(|| Page { ink: None, ..logo_page(ctx) })
 }
 
 /// Icon names for a folder, by its name ("Documents" gets the documents folder).
@@ -332,7 +357,7 @@ mod tests {
         let file = std::env::temp_dir().join(format!("sysicon-white-{}.svg", std::process::id()));
         std::fs::write(&file, r##"<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32"><rect x="4" y="4" width="24" height="24" fill="#fff"/></svg>"##)
             .unwrap();
-        let page = Some([250, 250, 253]);
+        let page = Some(Page { color: [250, 250, 253], ink: None });
         let (plain, edged) = (render(&file, 32, None).unwrap(), render(&file, 32, page).unwrap());
         assert_eq!((plain[(4, 16)], plain[(16, 16)]), (Color32::WHITE, Color32::WHITE));
         assert!(edged[(4, 16)].r() < 160 && edged[(16, 16)] == Color32::WHITE, "{:?}", edged[(4, 16)]);
@@ -345,6 +370,28 @@ mod tests {
         });
         out.textures_delta.clear();
         assert_eq!(seen[seen.len() - 2..], [true, false]);
+        let _ = std::fs::remove_file(&file);
+    }
+
+    #[test]
+    fn a_white_logo_is_seen_in_both_styles_and_with_high_contrast() {
+        let file = std::env::temp_dir().join(format!("sysicon-logo-{}.svg", std::process::id()));
+        std::fs::write(
+            &file,
+            r##"<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32"><path d="M4 16h24" stroke="#fff" stroke-width="4"/></svg>"##,
+        )
+        .unwrap();
+        for (dark, high) in [(true, false), (false, false), (true, true), (false, true)] {
+            let ctx = Context::default();
+            let pal = crate::theme::palette_with(dark, None, high);
+            ctx.all_styles_mut(|s| {
+                let page = pal.bg.gamma_multiply(0.5);
+                (s.visuals.panel_fill, s.visuals.override_text_color, s.visuals.dark_mode) = (page, Some(pal.text), dark);
+            });
+            let logo = render(&file, 32, Some(logo_page(&ctx))).unwrap();
+            assert!(crate::theme::contrast(logo[(16, 16)], pal.bg) >= 7.0, "dark {dark}, high {high}: {:?}", logo[(16, 16)]);
+            assert_eq!(logo[(16, 4)].a(), 0);
+        }
         let _ = std::fs::remove_file(&file);
     }
 

@@ -117,7 +117,12 @@ impl Palette {
 
     /// A line or a bar that says something (a step not reached yet): the colour of the lines, as much stronger as it takes to be seen.
     pub fn mark(&self) -> Color32 {
-        toward_contrast(self.border, &[self.bg, self.field], yggdrasil_conf::contrast::LINES)
+        // (a see-through colour is kept multiplied by how solid it is, and would be measured too dark)
+        let solid = |c: Color32| {
+            let [r, g, b, _] = c.to_srgba_unmultiplied();
+            Color32::from_rgb(r, g, b)
+        };
+        toward_contrast(self.border, &[solid(self.bg), solid(self.field)], yggdrasil_conf::contrast::LINES)
     }
 
     /// The track of a switch that is off, on which its white knob is seen: in the light style darker than a hovered row.
@@ -374,7 +379,8 @@ const BUTTON_PADDING: egui::Vec2 = egui::vec2(10.0, 1.0);
 /// The room beside the words of a menu's entry, in the mark under the pointer.
 const MENU_SIDE: i8 = 8;
 
-/// A menu's entries as egui draws them, but with `MENU_SIDE` beside their words: egui leaves 2 points, and nothing beside a tick box.
+/// A menu's entries as egui draws them, but with `MENU_SIDE` beside their words: egui leaves 2 points, and nothing beside a tick box
+/// (`TickBox`).
 struct MenuEntry;
 
 impl MenuEntry {
@@ -395,17 +401,55 @@ impl StyleProvider<ButtonStyle> for MenuEntry {
     }
 }
 
-impl StyleProvider<CheckboxStyle> for MenuEntry {
+/// A tick box: its entry in a menu as the others, and always a line around the box. Egui takes the lines away in a menu and the dark
+/// style has none, and a box without a tick is as dark as the menu or the card it is on.
+struct TickBox {
+    line: Color32,
+    /// What is in the box with high contrast: the light look's own (a slider's rail) is as dark as the tick.
+    inside: Option<Color32>,
+}
+
+impl StyleProvider<CheckboxStyle> for TickBox {
     fn style(&mut self, args: &StyleArgs<'_>) -> CheckboxStyle {
         let mut style: CheckboxStyle = DefaultStyle.style(args);
-        Self::room(args, &mut style.atom_layout.frame.inner_margin, 0);
+        MenuEntry::room(args, &mut style.atom_layout.frame.inner_margin, 0);
+        let frame = &mut style.checkbox_frame;
+        if frame.stroke.is_empty() {
+            frame.stroke = egui::Stroke::new(1.0, self.line);
+        }
+        if let (Some(inside), WidgetState::Inactive) = (self.inside, args.state) {
+            frame.fill = inside;
+        }
         style
     }
 }
 
 /// What else is in a menu (a heading, a slider, a choice): it begins where the words of the entries do.
 pub fn in_menu<R>(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
-    egui::Frame::new().inner_margin(Margin::symmetric(MENU_SIDE, 0)).show(ui, add).inner
+    let inside = |ui: &mut egui::Ui| {
+        // (a slider's rail: the dark style's own is as dark as the menu)
+        let w = &mut ui.visuals_mut().widgets;
+        w.inactive.bg_fill = w.noninteractive.bg_stroke.color;
+        add(ui)
+    };
+    egui::Frame::new().inner_margin(Margin::symmetric(MENU_SIDE, 0)).show(ui, inside).inner
+}
+
+/// One of several choices, as `egui::Ui::radio`, whose ring is always seen: the dark style's own is as dark as the page, in a menu egui takes
+/// it away under the pointer too, and with high contrast the light style's is as dark as the dot in it.
+pub fn radio<'a>(ui: &mut egui::Ui, pal: &Palette, on: bool, words: impl egui::IntoAtoms<'a>) -> egui::Response {
+    let own = ui.visuals().widgets.clone();
+    let w = &mut ui.visuals_mut().widgets;
+    let line = egui::Stroke::new(1.0, pal.mark());
+    (w.inactive.bg_fill, w.inactive.bg_stroke) = (pal.field, line);
+    for w in [&mut w.hovered, &mut w.active] {
+        if w.bg_stroke.is_empty() {
+            w.bg_stroke = line;
+        }
+    }
+    let choice = ui.radio(on, words);
+    ui.visuals_mut().widgets = own;
+    choice
 }
 
 /// A text box as egui draws it, but with the accent around it while it is in use: egui takes that line from the same setting as the
@@ -441,11 +485,15 @@ pub fn apply(ctx: &egui::Context, dark: bool, accent: Option<[u8; 3]>) {
 pub fn apply_opacity(ctx: &egui::Context, dark: bool, accent: Option<[u8; 3]>, pct: u32) {
     name_window(ctx);
     ctx.data_mut(|d| d.insert_temp(egui::Id::unique(LOOK_ID), (dark, accent, pct)));
-    let p = palette_for(dark, accent).translucent(pct);
+    set_look(ctx, dark, palette_for(dark, accent), pct);
+}
+
+fn set_look(ctx: &egui::Context, dark: bool, p: Palette, pct: u32) {
+    let p = p.translucent(pct);
     ctx.set_theme(if dark { egui::Theme::Dark } else { egui::Theme::Light });
     ctx.replace_widget_theme::<TextEditStyle>(TextBox { text: p.text, accent: p.accent });
     ctx.replace_widget_theme::<ButtonStyle>(MenuEntry);
-    ctx.replace_widget_theme::<CheckboxStyle>(MenuEntry);
+    ctx.replace_widget_theme::<CheckboxStyle>(TickBox { line: p.mark(), inside: p.high_contrast.then_some(p.field) });
     ctx.all_styles_mut(|style| {
         let v = &mut style.visuals;
         // egui's own marks and lines first: this is done again when the look is changed, and the other look's would stay
@@ -831,6 +879,102 @@ mod tests {
             out.textures_delta.clear();
         }
         assert!(seen[1..].windows(2).all(|s| s[0] == s[1]), "{seen:?}");
+    }
+
+    /// A box without a tick could not be seen in a menu, in a window or on a card, and with high contrast in the light style not whether
+    /// it has one.
+    #[test]
+    fn an_empty_tick_box_is_seen_in_a_menu_and_outside_of_it() {
+        use super::*;
+        for (dark, high) in [(true, false), (false, false), (true, true), (false, true)] {
+            let p = palette_with(dark, None, high);
+            let ctx = egui::Context::default();
+            set_look(&ctx, dark, p, 100);
+            let mut out = egui::FullOutput::default();
+            let mut ticked = egui::Pos2::ZERO;
+            // (the first frame only measures the menu, and it fades in; in the last ones the pointer is on the last box)
+            for second in 0..6 {
+                out.textures_delta.clear();
+                let events = if second > 2 { vec![egui::Event::PointerMoved(ticked)] } else { vec![] };
+                out = ctx.run_ui(egui::RawInput { time: Some(second.into()), events, ..Default::default() }, |ui| {
+                    let button = ui.button("Menu");
+                    ui.checkbox(&mut false, "On the page");
+                    egui::Popup::menu(&button).open(true).show(|ui| {
+                        ui.checkbox(&mut false, "Empty");
+                        ticked = ui.checkbox(&mut true, "Ticked").rect.center();
+                    });
+                });
+            }
+            out.textures_delta.clear();
+            let side = ctx.global_style().spacing.icon_width;
+            let boxes: Vec<_> = out
+                .shapes
+                .iter()
+                .filter_map(|s| match &s.shape {
+                    egui::Shape::Rect(r) if (r.rect.size() - egui::Vec2::splat(side)).length() < 0.1 => Some((r.fill, r.stroke)),
+                    _ => None,
+                })
+                .collect();
+            let what = format!("dark {dark}, high contrast {high}");
+            assert_eq!(boxes.len(), 3, "{what}");
+            let widgets = &ctx.global_style().visuals.widgets;
+            assert_eq!(boxes[2].0, widgets.hovered.bg_fill, "{what}: the pointer is on it");
+            for ((fill, line), tick) in boxes[1..].iter().zip([widgets.inactive, widgets.hovered]) {
+                let seen = contrast(line.color, p.field) >= yggdrasil_conf::contrast::LINES;
+                assert!(line.width >= 1.0 && seen, "{what}: {line:?} in a menu");
+                let tick = tick.fg_stroke.color;
+                assert!(contrast(tick, *fill) >= yggdrasil_conf::contrast::LINES, "{what}: a tick of {tick:?} on {fill:?}");
+            }
+            // (on a light page it is filled with a grey)
+            let (fill, line) = boxes[0];
+            assert!(line.width >= 1.0 && (contrast(line.color, p.bg) >= yggdrasil_conf::contrast::LINES || fill != p.bg), "{what}");
+        }
+    }
+
+    /// The same for the ring of a choice, also under the pointer and with the keyboard on it, and for a slider's rail in a menu.
+    #[test]
+    fn a_choice_and_a_slider_are_seen_in_a_menu() {
+        use super::*;
+        for (dark, high) in [(true, false), (false, false), (true, true), (false, true)] {
+            for (state, pct) in [("at rest", 100), ("at rest", 30), ("under the pointer", 100), ("with the keyboard", 100)] {
+                let p = palette_with(dark, None, high);
+                let ctx = egui::Context::default();
+                set_look(&ctx, dark, p, pct);
+                let mut out = egui::FullOutput::default();
+                let mut at = egui::Pos2::ZERO;
+                for _ in 0..3 {
+                    out.textures_delta.clear();
+                    let events = if state == "under the pointer" { vec![egui::Event::PointerMoved(at)] } else { vec![] };
+                    out = ctx.run_ui(egui::RawInput { events, ..Default::default() }, |ui| {
+                        egui::containers::menu::menu_style(ui.style_mut());
+                        in_menu(ui, |ui| {
+                            let low = radio(ui, &p.translucent(pct), false, "Low");
+                            at = low.rect.center();
+                            if state == "with the keyboard" {
+                                low.request_focus();
+                            }
+                            radio(ui, &p.translucent(pct), true, "High");
+                            ui.add(egui::Slider::new(&mut 1, 0..=3).show_value(false));
+                        });
+                    });
+                }
+                out.textures_delta.clear();
+                let what = format!("dark {dark}, high contrast {high}, {state}, {pct} %");
+                let of = |s: &egui::epaint::ClippedShape| if let egui::Shape::Circle(c) = &s.shape { Some(*c) } else { None };
+                let circles: Vec<_> = out.shapes.iter().filter_map(of).collect();
+                let [empty, chosen, dot, ..] = circles[..] else { panic!("{what}: {circles:?}") };
+                for ring in [empty, chosen] {
+                    let seen = contrast(ring.stroke.color, p.field) >= yggdrasil_conf::contrast::LINES;
+                    assert!(ring.stroke.width >= 1.0 && seen, "{what}: {ring:?}");
+                }
+                if pct == 100 {
+                    assert!(contrast(dot.fill, chosen.fill) >= yggdrasil_conf::contrast::LINES, "{what}: {dot:?} in {chosen:?}");
+                }
+                let fill = |s: &egui::epaint::ClippedShape| if let egui::Shape::Rect(r) = &s.shape { Some(r.fill) } else { None };
+                let rail = out.shapes.iter().rev().find_map(fill);
+                assert_eq!(rail, Some(p.border), "{what}");
+            }
+        }
     }
 
     /// YGG-830: selected text had the accent's colour on a ground mixed from the accent, 2.6:1 for the usual one. The line around the

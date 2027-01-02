@@ -51,6 +51,38 @@ fn the_page_stays_open_while_the_link_is_down() {
     assert!(app.view == View::Conversation, "a host without the notes has no such page");
 }
 
+/// The line that says how the map is moved was cut off at the right with large text: where it does not fit beside the buttons it is below them,
+/// on as many lines as it takes.
+#[test]
+fn how_the_map_is_moved_can_be_read_in_a_narrow_window() {
+    let ctx = context();
+    let (mut app, s, dir) = on_notes(&ctx, "hint", 0);
+    app.notes.tab = Tab::Map;
+    // (680 by 440 is the smallest window; 629 points is the usual one with text at 175 %. Nothing draws a second frame after a new size)
+    let (usual, least) = (vec2(1100.0, 740.0), vec2(680.0, 440.0));
+    for (size, zoom) in [(usual, 1.0), (usual, 1.0), (least, 1.0), (usual, 1.0), (usual, 1.75), (least, 1.0)] {
+        ctx.set_zoom_factor(zoom);
+        let screen_rect = Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size / zoom));
+        let mut out = ctx.run_ui(egui::RawInput { screen_rect, ..Default::default() }, |ui| app.draw(ui));
+        out.textures_delta.clear();
+        let hint = out.shapes.iter().find_map(|s| match &s.shape {
+            egui::Shape::Text(t) if t.galley.text().starts_with("Drag to rotate") => Some((t.visual_bounding_rect(), s.clip_rect)),
+            _ => None,
+        });
+        let (at, seen) = hint.unwrap_or_else(|| panic!("{size:?} at {zoom}: no such line"));
+        assert!(seen.expand(0.5).contains_rect(at), "{size:?} at {zoom}: {at:?} in {seen:?}");
+        // (drawn twice only when its place changes, not for as long as the page is open; a new zoom is there from the second frame)
+        let passes = [0, 1].map(|_| {
+            let mut out = ctx.run_ui(egui::RawInput { screen_rect, ..Default::default() }, |ui| app.draw(ui));
+            out.textures_delta.clear();
+            out.platform_output.num_completed_passes
+        });
+        assert_eq!(passes[1], 1, "{size:?} at {zoom}");
+    }
+    drop(s);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// The list has every note, a click opens it with its text and links, and Escape closes it.
 #[test]
 fn a_note_is_opened_from_the_list() {

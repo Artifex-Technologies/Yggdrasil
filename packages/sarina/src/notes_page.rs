@@ -308,7 +308,11 @@ impl App {
         egui::Panel::bottom("map-buttons").show_separator_line(false).frame(Frame::new().inner_margin(Margin::symmetric(0, 4))).show(
             ui,
             |ui| {
-                ui.horizontal(|ui| {
+                let high = ui.available_height();
+                let how = "Drag to rotate, scroll or pinch to zoom, hold Shift to move";
+                let hint = || RichText::new(how).size(11.5).color(pal.dim);
+                let wide = ui.painter().layout_no_wrap(how.into(), FontId::proportional(11.5), pal.dim).size().x;
+                let beside = ui.horizontal(|ui| {
                     for (words, name, f) in [("+", "Larger", 1.4), ("−", "Smaller", 1.0 / 1.4)] {
                         if ui.add(framed(pal, words).min_size(vec2(30.0, 28.0))).on_hover_text(name).accessible_name(name).clicked() {
                             self.notes.map.step(f);
@@ -317,8 +321,19 @@ impl App {
                     if ui.add(framed(pal, "Show all").min_size(vec2(0.0, 28.0))).clicked() {
                         self.notes.map.whole(ui.ctx(), still);
                     }
-                    ui.label(RichText::new("Drag to rotate, scroll or pinch to zoom, hold Shift to move").size(11.5).color(pal.dim));
+                    let fits = wide <= ui.available_width();
+                    if fits {
+                        ui.label(hint());
+                    }
+                    fits
                 });
+                if !beside.inner {
+                    ui.label(hint());
+                }
+                if (ui.min_rect().height() - high).abs() > 1.0 {
+                    // (a panel is as high as what was in it the frame before)
+                    ui.ctx().request_discard("the line has gone below the buttons, or back beside them");
+                }
             },
         );
         let used: HashSet<u32> = self.used_here().into_iter().collect();

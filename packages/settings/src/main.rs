@@ -433,6 +433,41 @@ mod accent_tests {
 }
 
 #[cfg(test)]
+mod about_tests {
+    use super::*;
+
+    /// A white logo on the light page (Labyrinth OS's) has the color of the words; without a logo there is a disc with the initial.
+    #[test]
+    fn the_logo_is_seen_in_both_styles() {
+        let file = std::env::temp_dir().join(format!("settings-logo-{}.svg", std::process::id()));
+        std::fs::write(
+            &file,
+            r##"<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8"><path d="M0 0h8v8H0z" fill="#fff"/></svg>"##,
+        )
+        .unwrap();
+        for dark in [true, false] {
+            let ctx = egui::Context::default();
+            yggdrasil_ui::theme::apply(&ctx, dark, None);
+            let mut app = App::bare();
+            for logo in [file.to_str().unwrap(), ""] {
+                app.data.about = Some(sys::About { os: "Some OS".into(), logo: logo.into(), ..Default::default() });
+                let mut out = ctx.run_ui(Default::default(), |ui| app.page_about(ui, &yggdrasil_ui::theme::palette(dark), &ctx));
+                let pictures = out.textures_delta.set.values().flatten().filter_map(|t| match &t.image {
+                    egui::ImageData::Color(c) if c.resolution() == [96, 96] => Some(c[(48, 48)]),
+                    _ => None,
+                });
+                let page = ctx.global_style().visuals.panel_fill;
+                let seen: Vec<bool> = pictures.map(|c| yggdrasil_ui::theme::contrast(c, page) >= 7.0).collect();
+                out.textures_delta.clear();
+                let initial = out.shapes.iter().any(|s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text() == "S"));
+                assert_eq!((seen, initial), if logo.is_empty() { (vec![], true) } else { (vec![true], false) }, "dark {dark}");
+            }
+        }
+        let _ = std::fs::remove_file(&file);
+    }
+}
+
+#[cfg(test)]
 mod scheme_tests {
     use super::*;
 
@@ -2971,15 +3006,12 @@ impl App {
         ui.vertical_centered(|ui| {
             // Five clicks on the logo while the ` key is held offer Developer options, like tapping the build number on Android.
             // the system's logo (LOGO in os-release); without one, a disc with its initial
-            let logo = if a.logo.is_empty() {
-                let (rect, r) = ui.allocate_exact_size(vec2(96.0, 96.0), Sense::click());
+            let (rect, logo) = ui.allocate_exact_size(vec2(96.0, 96.0), Sense::click());
+            if !yggdrasil_ui::sysicon::paint_logo(ui.painter(), rect, std::path::Path::new(&a.logo)) {
                 ui.painter().circle_filled(rect.center(), 46.0, pal.accent);
                 let initial = a.os.chars().next().unwrap_or('L').to_uppercase().to_string();
                 ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, initial, egui::FontId::proportional(44.0), pal.on_accent());
-                r
-            } else {
-                ui.add(egui::Image::new(format!("file://{}", a.logo)).fit_to_exact_size(vec2(96.0, 96.0)).sense(Sense::click()))
-            };
+            }
             // a picture to screen readers, named after the system (its clicks are the hidden way to Developer options)
             logo.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Image, true, format!("{} logo", a.os)));
             if logo.clicked() {

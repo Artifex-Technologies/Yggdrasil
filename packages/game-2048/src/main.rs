@@ -5,13 +5,13 @@
 
 mod game;
 
-use eframe::egui::{self, vec2, Align2, Color32, CornerRadius, FontId, Margin, Pos2, Rect, RichText, Sense};
+use eframe::egui::{self, pos2, vec2, Align2, Color32, CornerRadius, FontId, Margin, Pos2, Rect, RichText, Sense};
 use game::{Dir, Game, Mode, Undo};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::time::Instant;
 use yggdrasil_ui::theme::{self, Palette};
-use yggdrasil_ui::{chrome, focus};
+use yggdrasil_ui::{chrome, focus, sideways};
 
 /// How long tiles take to slide, and to pop or grow after it.
 const SLIDE: f32 = 0.10;
@@ -341,6 +341,27 @@ fn ease_out(t: f32) -> f32 {
     1.0 - (1.0 - t.clamp(0.0, 1.0)).powi(3)
 }
 
+/// A row that goes sideways in a window narrower than what is in it (`widths`), so that nothing in it lies on anything else.
+fn row(ui: &mut egui::Ui, pal: &Palette, name: &str, widths: [f32; 4], row: impl FnOnce(&mut egui::Ui)) {
+    let least = widths.map(f32::ceil).iter().sum::<f32>() + 3.0 * ui.spacing().item_spacing.x;
+    if least <= ui.available_width() {
+        ui.horizontal(row);
+    } else {
+        sideways::row(ui, name, pal.bg, least, true, |ui| ui.horizontal(row).inner);
+    }
+}
+
+/// How wide `words` are, with `beside` on each side of them.
+fn wide(ui: &egui::Ui, words: &str, size: f32, beside: f32) -> f32 {
+    let words = ui.painter().layout_no_wrap(words.into(), FontId::proportional(size), Color32::PLACEHOLDER);
+    words.size().x + 2.0 * beside
+}
+
+/// How wide a button is.
+fn button(ui: &egui::Ui, words: &str) -> f32 {
+    wide(ui, words, egui::TextStyle::Button.resolve(ui.style()).size, ui.spacing().button_padding.x)
+}
+
 impl App {
     fn draw_tile(&self, p: &egui::Painter, center: Pos2, cell: f32, value: u32, scale: f32, pal: &Palette) {
         let level = game::level_of(value, self.game.mode, self.game.size);
@@ -361,7 +382,7 @@ impl App {
 
     /// The board in `area` (square, centred); returns its rectangle.
     fn board(&mut self, ui: &mut egui::Ui, area: Rect, pal: &Palette) -> Rect {
-        let side = area.width().min(area.height()).max(120.0);
+        let side = area.width().min(area.height()).max(60.0);
         let rect = Rect::from_center_size(area.center(), vec2(side, side));
         let n = self.game.size;
         let gap = side * 0.025;
@@ -421,20 +442,26 @@ impl App {
         rect
     }
 
-    /// Won, or no move left: a veil over the board with what can be done.
-    fn veil(&mut self, ui: &mut egui::Ui, board: Rect, pal: &Palette) {
+    /// Won, or no move left: a veil over the board with what can be done; where the board is too small for it, in place of all of `page`.
+    fn veil(&mut self, ui: &mut egui::Ui, board: Rect, page: Rect, pal: &Palette) {
         let won = self.game.won && !self.game.keep_playing;
         if !won && !self.game.over {
             return;
         }
-        ui.painter().rect_filled(board, CornerRadius::same(10), pal.bg.gamma_multiply(0.82));
+        let (place, ground, size, above, below) = if board.height() < 150.0 {
+            (page.union(board), pal.bg, 20.0, 30.0, 2.0)
+        } else {
+            (board, pal.bg.gamma_multiply(0.82), 34.0, 34.0, 22.0)
+        };
+        ui.painter().rect_filled(place, CornerRadius::same(10), ground);
         let title = if won { "You win!" } else { "Game over" };
-        let at = ui.painter().text(board.center() - vec2(0.0, 34.0), Align2::CENTER_CENTER, title, FontId::proportional(34.0), pal.text);
+        let at = ui.painter().text(place.center() - vec2(0.0, above), Align2::CENTER_CENTER, title, FontId::proportional(size), pal.text);
         let end = ui.interact(at, ui.scope_id().with("end"), Sense::hover());
         end.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, title));
-        let row = Rect::from_center_size(board.center() + vec2(0.0, 22.0), vec2(250.0, 34.0));
+        // (on two lines where the window is narrower than both buttons)
+        let row = Rect::from_center_size(place.center() + vec2(0.0, below), vec2(ui.max_rect().width().min(250.0), 18.0));
         ui.scope_builder(egui::UiBuilder::new().max_rect(row), |ui| {
-            ui.horizontal_centered(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 if won {
                     if ui.add(egui::Button::new(RichText::new("Keep going").color(pal.on_accent())).fill(pal.accent)).clicked() {
                         self.game.keep_playing = true;
@@ -470,10 +497,14 @@ impl App {
     }
 
     fn page_play(&mut self, ui: &mut egui::Ui, pal: &Palette) {
-        ui.horizontal(|ui| {
-            Self::score_box(ui, pal, "SCORE", self.game.score);
-            let best = self.saved.slots.get(&key(self.game.mode, self.game.size)).map(|s| s.best).unwrap_or(0);
-            Self::score_box(ui, pal, if self.game.mode == Mode::Daily { "TODAY'S BEST" } else { "BEST" }, best);
+        let best = self.saved.slots.get(&key(self.game.mode, self.game.size)).map(|s| s.best).unwrap_or(0);
+        let scores = [("SCORE", self.game.score), (if self.game.mode == Mode::Daily { "TODAY'S BEST" } else { "BEST" }, best)];
+        let score = |(label, value): (&str, u32)| wide(ui, label, 11.0, 13.0).max(wide(ui, &value.to_string(), 18.0, 13.0));
+        let widths = [score(scores[0]), score(scores[1]), button(ui, "Undo"), button(ui, "New game")];
+        row(ui, pal, "scores", widths, |ui| {
+            for (label, value) in scores {
+                Self::score_box(ui, pal, label, value);
+            }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if ui.button("New game").clicked() {
                     self.new_game();
@@ -485,7 +516,13 @@ impl App {
         });
         ui.add_space(8.0);
         let avail = ui.available_rect_before_wrap();
-        let area = Rect::from_min_max(avail.min, avail.max - vec2(0.0, 24.0));
+        // on more than one line where the window is narrow
+        let keys = format!("Arrows, WASD, or HJKL to move · U undo · N new game · goal {}", self.game.goal);
+        let mut hint = egui::text::LayoutJob::simple(keys, FontId::proportional(11.5), pal.dim, avail.width());
+        hint.halign = egui::Align::Center;
+        let hint = ui.painter().layout_job(hint);
+        let under = pos2(avail.center().x, avail.max.y - hint.size().y - 3.0);
+        let area = Rect::from_min_max(avail.min, pos2(avail.max.x, under.y - 7.0));
         // a drag across the board is a move, like a swipe
         let resp = ui.interact(area, ui.scope_id().with("board"), Sense::DRAG);
         resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, board_said(&self.game.cells)));
@@ -511,15 +548,8 @@ impl App {
             }
         }
         let board = self.board(ui, area, pal);
-        self.veil(ui, board, pal);
-        let hint = Rect::from_min_max(egui::pos2(avail.min.x, avail.max.y - 20.0), avail.max);
-        ui.painter().text(
-            hint.center(),
-            Align2::CENTER_CENTER,
-            format!("Arrows, WASD, or HJKL to move · U undo · N new game · goal {}", self.game.goal),
-            FontId::proportional(11.5),
-            pal.dim,
-        );
+        ui.painter().galley(under, hint, pal.dim);
+        self.veil(ui, board, avail, pal);
         ui.allocate_rect(avail, Sense::hover());
     }
 
@@ -570,8 +600,11 @@ impl App {
     fn page_settings(&mut self, ui: &mut egui::Ui, pal: &Palette) {
         ui.label(RichText::new("Tile colors").strong());
         let before = self.saved.settings.colors;
-        ui.radio_value(&mut self.saved.settings.colors, Colors::Accent, "Shades of the accent color");
-        ui.radio_value(&mut self.saved.settings.colors, Colors::Original, "The original 2048 colors");
+        for (colors, words) in [(Colors::Accent, "Shades of the accent color"), (Colors::Original, "The original 2048 colors")] {
+            if theme::radio(ui, pal, before == colors, words).clicked() {
+                self.saved.settings.colors = colors;
+            }
+        }
         if before != self.saved.settings.colors {
             save(&self.saved);
         }
@@ -616,7 +649,9 @@ impl eframe::App for App {
                     chrome::strip_end(ui, &pal);
                 });
                 ui.add_space(4.0);
-                ui.horizontal(|ui| {
+                const SIZES: f32 = 70.0;
+                let widths = [ui.spacing().combo_width, SIZES, button(ui, "Stats"), button(ui, "Settings")];
+                row(ui, &pal, "top", widths, |ui| {
                     let (mut mode, mut size) = (self.saved.settings.mode, self.saved.settings.size);
                     let modes = egui::ComboBox::from_id_salt("mode").selected_text(mode.label()).show_ui(ui, |ui| {
                         for m in Mode::ALL {
@@ -624,7 +659,7 @@ impl eframe::App for App {
                         }
                     });
                     modes.response.accessible_name("Mode");
-                    let sizes = egui::ComboBox::from_id_salt("size").selected_text(format!("{size}x{size}")).width(70.0);
+                    let sizes = egui::ComboBox::from_id_salt("size").selected_text(format!("{size}x{size}")).width(SIZES);
                     let sizes = sizes.show_ui(ui, |ui| {
                         for n in game::MIN_SIZE..=game::MAX_SIZE {
                             ui.selectable_value(&mut size, n, format!("{n}x{n}"));
@@ -732,14 +767,102 @@ mod reader_tests {
         assert!(w.nodes().any(|n| n.value() == Some("Game over")));
     }
 
-    /// The buttons have room in the smallest window, none over another.
+    /// What can be done once a game has ended is in the window, on nothing else: with text at 175 % the row was wider than the smallest
+    /// window and cut off at its edge, and the words above it lay on the score.
+    #[test]
+    fn the_end_of_a_game_has_its_buttons_in_the_smallest_window() {
+        for size in [SMALLEST, SMALLEST / 1.75] {
+            for (won, title, names) in [(true, "You win!", ["Keep going", "New game"]), (false, "Game over", ["Try again", "Undo"])] {
+                let mut w = open_as(size);
+                (w.app.game.won, w.app.game.over) = (won, !won);
+                w.rest();
+                let score = w.nodes().filter(|n| n.value() == Some("0")).filter_map(|n| n.bounds()).map(|b| b.y1).fold(0.0, f64::max);
+                let mut all = vec![w.nodes().find(|n| n.value() == Some(title)).unwrap().bounds().unwrap()];
+                for name in names {
+                    // (the row over the board is the lower one)
+                    let of = w.nodes().filter(|n| n.label() == Some(name)).filter_map(|n| n.bounds());
+                    all.push(of.max_by(|a, b| a.y0.total_cmp(&b.y0)).unwrap());
+                }
+                for (i, at) in all.iter().enumerate() {
+                    let inside = at.x0 >= 0.0 && at.x1 <= f64::from(size.x) && at.y0 >= score && at.y1 <= f64::from(size.y);
+                    let apart = all[i + 1..].iter().all(|b| at.x1 <= b.x0 || at.y1 <= b.y0);
+                    assert!(score > 0.0 && inside && apart, "{size}, {title}: {all:?}, below {score}");
+                }
+            }
+        }
+    }
+
+    /// Nothing of a board too small for its veil looks out above it.
+    #[test]
+    fn the_veil_covers_a_small_board() {
+        let ctx = egui::Context::default();
+        let (mut app, pal) = (App::new(), theme::palette_for(true, None));
+        app.game.won = true;
+        let screen_rect = Some(Rect::from_min_size(Pos2::ZERO, vec2(166.0, 130.0)));
+        let mut out = ctx.run_ui(egui::RawInput { screen_rect, ..Default::default() }, |ui| app.page_play(ui, &pal));
+        out.textures_delta.clear();
+        let all: Vec<_> =
+            out.shapes.iter().filter_map(|s| if let egui::Shape::Rect(r) = &s.shape { Some((r.rect, r.fill)) } else { None }).collect();
+        let veil = all.iter().rfind(|(r, fill)| *fill == pal.bg && r.width() > 100.0).expect("a veil").0;
+        let board = all.iter().find(|(r, _)| r.size() == vec2(60.0, 60.0)).expect("the board at its smallest").0;
+        assert!(veil.contains_rect(board), "{veil}, {board}");
+    }
+
+    /// The circle that is not chosen was as dark as the page.
+    #[test]
+    fn the_circle_that_is_not_chosen_is_seen() {
+        let ctx = egui::Context::default();
+        for (dark, high) in [(true, false), (false, false), (true, true), (false, true)] {
+            theme::apply(&ctx, dark, None);
+            let (mut app, pal) = (App::new(), theme::palette_with(dark, None, high));
+            let mut out = ctx.run_ui(Default::default(), |ui| app.page_settings(ui, &pal));
+            out.textures_delta.clear();
+            let circles: Vec<_> =
+                out.shapes.iter().filter_map(|s| if let egui::Shape::Circle(c) = &s.shape { Some(*c) } else { None }).collect();
+            assert_eq!(circles.len(), 3, "two, and the dot in one of them");
+            let rings = circles.iter().filter(|c| c.stroke.width >= 1.0 && theme::contrast(c.stroke.color, pal.bg) >= 3.0);
+            assert_eq!(rings.count(), 2, "dark {dark}, high contrast {high}: {circles:?}");
+            let (ring, dot) =
+                (circles.iter().find(|c| c.stroke.width >= 1.0).unwrap(), circles.iter().find(|c| c.stroke.is_empty()).unwrap());
+            assert!(theme::contrast(dot.fill, ring.fill) >= 3.0, "dark {dark}, high contrast {high}: {circles:?}");
+        }
+    }
+
+    /// The keys stand under the board, all of them in the window, also with text at 175 %.
+    #[test]
+    fn the_keys_can_be_read_in_the_smallest_window() {
+        let ctx = egui::Context::default();
+        for size in [vec2(520.0, 680.0), SMALLEST, SMALLEST / 1.75] {
+            let window = Rect::from_min_size(Pos2::ZERO, size);
+            let (mut app, pal) = (App::new(), theme::palette_for(true, None));
+            let input = egui::RawInput { screen_rect: Some(window), ..Default::default() };
+            let mut out = ctx.run_ui(input, |ui| app.page_play(ui, &pal));
+            out.textures_delta.clear();
+            let keys = out.shapes.iter().find_map(|s| match &s.shape {
+                egui::Shape::Text(t) if t.galley.text().starts_with("Arrows") => Some(s.shape.visual_bounding_rect()),
+                _ => None,
+            });
+            let keys = keys.expect("the keys");
+            assert!(window.contains_rect(keys), "{size}: {keys}");
+            let squares = out.shapes.iter().filter_map(|s| if let egui::Shape::Rect(r) = &s.shape { Some(r.rect) } else { None });
+            let board = squares.filter(|r| (r.width() - r.height()).abs() < 0.5).max_by(|a, b| a.width().total_cmp(&b.width())).unwrap();
+            assert!(board.max.y <= keys.min.y, "{size}: the board {board}, the keys {keys}");
+        }
+    }
+
+    /// The buttons have room in the smallest window, none over another, also with text at 175 % (the rows go sideways then).
     #[test]
     fn the_smallest_window_has_every_button() {
-        let w = open_as(SMALLEST);
-        w.margins(14.0);
-        let of = |name: &str| w.node(name).bounds().unwrap();
-        for row in [["Mode", "Board size", "Stats", "Settings"].as_slice(), &["Undo", "New game"]] {
-            assert!(row.windows(2).all(|two| of(two[0]).x1 <= of(two[1]).x0), "{:?}", row.iter().map(|n| of(n)).collect::<Vec<_>>());
+        open_as(SMALLEST).margins(14.0);
+        for size in [SMALLEST, vec2(460.0, 620.0) / 1.75, SMALLEST / 1.75] {
+            let w = open_as(size);
+            let best = w.nodes().find(|n| n.value() == Some("BEST")).unwrap().bounds().unwrap();
+            assert!(best.x1 <= w.node("Undo").bounds().unwrap().x0, "{size}: {best:?}");
+            let of = |name: &str| w.node(name).bounds().unwrap();
+            for row in [["Mode", "Board size", "Stats", "Settings"].as_slice(), &["Undo", "New game"]] {
+                let apart = row.windows(2).all(|two| of(two[0]).x1 <= of(two[1]).x0);
+                assert!(apart, "{size}: {:?}", row.iter().map(|n| of(n)).collect::<Vec<_>>());
+            }
         }
     }
 
