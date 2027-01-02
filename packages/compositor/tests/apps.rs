@@ -1293,7 +1293,12 @@ fn a_key_is_changed_in_settings() {
         std::thread::sleep(Duration::from_millis(1000));
     };
     // "Choose…": the first key pressed is the one to change; "Press the other key": the next is what it acts as
-    click(971, 539);
+    // (looked for where it is drawn, left of its words: a line above it wraps or not, as the computer's font is)
+    let pic = comp.screenshot("HEADLESS-1");
+    let ground = |x: i32, y: i32| pic.at((at.0 + x) as usize, (at.1 + y) as usize);
+    let button = |y: &i32| (0..20).all(|d| ground(937, y + d) == ground(937, *y)) && ground(937, *y) != ground(925, *y);
+    let top = (440..600).find(button).expect("the button \"Choose…\"");
+    click(971, top + 10);
     comp.must("key capslock");
     std::thread::sleep(Duration::from_millis(1000));
     click(377, 460);
