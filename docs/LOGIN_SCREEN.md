@@ -8,8 +8,15 @@ starts `cage -s -- /usr/bin/yggdrasil-greeter` with the system's keyboard layout
 `yggdrasil-greeter` (built from `packages/lock`, next to the lock screen) draws the login screen with the same designs as the lock
 screen (Split by default). It talks to **greetd**, which runs PAM and starts the session; the greeter only passes along what was typed.
 
-- Shown: the account's name and picture (AccountsService icon, else its initials in the accent colour), a password field, the
+- Shown: the account's full name and picture (AccountsService icon, else its initials in the accent colour), a password field, the
   clock, and the power buttons bottom right (below).
+- **The name** is the full name in Settings > Users (the comment in /etc/passwd), and the account's name when there is none. Two
+  people with the same full name have the account's name after it: "Example User (example)". The account's name, and its first
+  letter, also stand in for a full name that this screen can't write: one with letters that the system's font doesn't have, or
+  in a script that is written from right to left or joins its letters in ways of its own (Hebrew, Arabic, Hindi, Thai). A long
+  name gets smaller until it fits, at every text size; 60 letters are the most, as in Settings. The lock screen shows the same
+  name (`packages/lock/src/names.rs`, for both). Everything else goes by the account's own name: what greetd and PAM are asked,
+  and the picture.
 - Keys: type the password and press Enter; **Down** and **Up** switch account (only while nothing is typed; by touch, the
   account drop-down, below); **Tab** and
   **Shift+Tab** move between the password field and the power buttons; Escape takes a question back, then clears.
@@ -213,15 +220,17 @@ before; with a mouse or the keys nothing else shows. With a finger there was no 
   session, and the greeter is a Wayland client of cage, which reads no tablet switch. A finger on the screen is what says
   nobody is at a keyboard, so a touch is the trigger, and the screen stays as it is for a mouse or the keys.
 - **What:** top left on the main display, a box with the chosen session's name ("Yggdrasil session") and a small arrow, and
-  beside it, when the login screen lists more than one account, a box with the chosen account's name. They are drawn as the
+  beside it, when the login screen lists more than one account, a box with the chosen account's name as above (a long one ends
+  in an ellipsis here). They are drawn as the
   power buttons are (the same height, text size, margin and look; in high contrast black with a white outline), and only
-  when there is more than one to choose from.
+  when there is more than one to choose from. Where the two would take more than seven tenths of the width, the second stands
+  under the first, so that the design keeps its room for the name.
 - **How:** a tap on a box opens its list under it (the box outlined in the accent): the sessions F2 goes through, in the same
   order, or the accounts; the chosen one is filled with the accent. A tap on a name picks it and closes the list; a tap
   anywhere else, the box again or Escape closes it without a change. Picking another account takes away what was typed (it
   was typed for the one before), as Down and Up wait until nothing is typed.
 - **Where it never goes:** the boxes and the lists stay in the room above the on-screen keyboard while it shows, never reach
-  the power buttons' row (a list too long for the room goes on in a second column, or starts over the boxes). The boxes never
+  the power buttons' row (a list too long for the room goes on in more columns, whose names are cut to fit beside each other, or starts over the boxes). The boxes never
   cover the keyboard's button beside the field. A list can, on a small screen with large text, as long as it is open: a tap
   there picks the name (`packages/lock/src/picker.rs`).
 - **Screen readers** get the session and the account as combo boxes ("Session", "Account"; the value is the chosen one's
@@ -230,8 +239,8 @@ before; with a mouse or the keys nothing else shows. With a finger there was no 
   option picks it (`packages/lock/src/a11y.rs`).
 - Nothing new is read: the sessions are the same list as F2's, from `/usr/share/wayland-sessions` as before, and the accounts
   the same as Down and Up's.
-- Tests: `picker.rs` (the boxes and every list, open or closed, never on a power button, the keyboard's button or a key in
-  any design, at 1280x720, 1920x1080, 800x1280 and 1024x600, the usual look, 1.5 times in high contrast and
+- Tests: `picker.rs` (the boxes and every list, open or closed, never on a power button or a key, and on the keyboard's button
+  only an open list with a long name, in any design, at 1280x720, 1920x1080, 800x1280 and 1024x600, the usual look, 1.5 times in high contrast and
   2.5 times, the keyboard shown or not; a tap finds the box and the row; the chosen row in the accent made readable),
   `a11y.rs` (the combo boxes, their options and a reader's clicks), and the end of
   `the_login_screens_copy_of_the_accessibility_settings_is_read_and_a_finger_picks_the_session_and_the_account` in
