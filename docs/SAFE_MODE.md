@@ -22,7 +22,8 @@ the last updates, with or without the network, and the same password as always.
   back on when the session ends. Should the computer lose power in between, the next sign-in of any kind switches it back
   on. A network that was already off stays off. Where Heimdall holds the network off until someone signs in ("Connect
   before sign-in" off), it switches networking on a moment after the sign-in: Safe Mode waits for that (three seconds at
-  most) and then switches it off, so the two do not undo each other.
+  most) and then switches it off, so the two do not undo each other. On a computer that uses a disk on the network it
+  stays as it is ([below](#a-disk-on-the-network)).
 
 Signing in is the login screen's, with the same password, and the screen locks as always. Safe Mode never asks less.
 
@@ -34,12 +35,39 @@ The session opens a short menu in a terminal (`yggdrasil-safe menu` opens it aga
    [INTEGRATIONS.md](INTEGRATIONS.md)). It asks for an administrator's password: in the password box, or, on a text console, in
    the terminal, where an account may have to be picked by its number first. A system that offers none has no entry 1.
    [What it goes back to](#what-the-undo-goes-back-to) is below.
-2. **Turn the network on or off.**
+2. **Turn the network on or off.** Not there on a computer that uses [a disk on the network](#a-disk-on-the-network).
 3. **Open a terminal.**
 4. **Reset desktop settings**: `~/.config/yggdrasil` is renamed to `yggdrasil.before-safe-mode-DATE`, so the next
    normal sign-in starts with the defaults and nothing is lost. It asks for a typed `yes`.
 5. **Restart normally.** While programs are being updated it waits for them, as everywhere
    ([PANEL.md](PANEL.md#a-restart-while-programs-are-updated)); on a text console it says so and the menu stays.
+
+## A disk on the network
+
+Safe Mode switches the network with NetworkManager's own switch (`nmcli networking off`), and that takes every address the
+computer has. A computer whose system is on a disk in another one (iSCSI, NVMe over TCP, an NFS root) loses its disk with it
+and freezes. Switching on can do the same. So on such a computer neither Safe Mode nor its menu touches the switch: the network
+stays as it is, also with the entry without network, the menu says so and has no entry 2, and the journal names the disk
+(`journalctl --user -t yggdrasil-safe`).
+
+What counts as such a disk, by the kernel's own files:
+
+- any disk of a server that is connected: iSCSI, NVMe over a network, Fibre Channel over Ethernet, NBD, Ceph, DRBD, ATA over
+  Ethernet, whatever is on it. What was not written yet would be lost with a data disk too;
+- a server's shared folder (NFS, SMB, and the like) that holds the system or my home folder, a swap file, or a file that is used
+  as a disk. One that is mounted elsewhere, `/mnt/music` say, does not count: it is away while the network is off. The exception
+  is a system that lies over other folders or in a file (a live system from a stick, say): what is beneath cannot be told there, so
+  any shared folder that is mounted counts;
+- what Heimdall's gate found, where it holds the network off before a sign-in.
+
+Safe Mode's own program is the installed one there, not the kept one: a kept one from before this would still touch the switch.
+The rest of the desktop is the kept one as always.
+
+Heimdall's gate can keep that one connection and cut the rest, before a sign-in. It is root, and starts NetworkManager anew for
+it; Safe Mode does neither.
+
+Networking that is off on such a computer since it was started is switched on without `nmcli`: stop NetworkManager, set
+`NetworkingEnabled=true` in `/var/lib/NetworkManager/NetworkManager.state`, and start it again.
 
 ## What the undo goes back to
 
@@ -80,6 +108,7 @@ installed package files early. A copy whose folders or programs anyone but root 
 cd packages/session
 cargo test --lib known_good        # the mark, the hook's list, the copy and its swap, what makes a copy untrusted
 cargo test --lib safe              # the session's environment and programs, the menu
+cargo test --lib netdisk           # which disks and shares count as a disk on the network, in made-up /proc and /sys
 cargo test --test safe_session     # whole Safe Mode sessions and the menu, with stand-ins for everything they start
 ```
 
@@ -111,7 +140,8 @@ The desktop was installed from packages and used as a person would use it:
 ![Safe Mode in the test machine: the kept desktop with the menu](../assets/screenshots/safe-mode.png)
 
 (The test machine has no NetworkManager and no `recovery` integration file, which is what the menu says there. Switching
-the network off and on, and a network that was off before, are tried with stand-ins in `tests/safe_session.rs`.)
+the network off and on, a network that was off before, and a disk on the network are tried with stand-ins in
+`tests/safe_session.rs`.)
 
 The test machine found two faults that no test with stand-ins could: `systemctl stop` with several units stops none of them
 when one is not loaded (so a sign-out left the session's targets active on a packaged install), and the careful log-out,
