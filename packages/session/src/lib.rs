@@ -3,6 +3,7 @@
 
 pub mod gamestats;
 pub mod known_good;
+pub mod netdisk;
 pub mod own_session;
 pub mod run;
 pub mod safe;

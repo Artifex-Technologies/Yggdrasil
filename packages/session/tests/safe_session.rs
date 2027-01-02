@@ -82,6 +82,8 @@ impl World {
         };
         // Heimdall's gate (never this computer's own): asked what it holds, it says nothing is held
         w.tool("bin", "heimdall-net-gate", &format!("{}echo '{{\"connect_before_signin\":true,\"gated\":false}}'\n", note("gate")));
+        // the kernel's own records: a computer with a disk of its own
+        w.kernel("proc/self/mountinfo", "24 1 0:22 / / rw - btrfs /dev/nvme0n1p2 rw\n");
         w.tool("bin", "yggdrasil-compositor", &compositor("installed"));
         for p in ["yggdrasil-panel", "yggdrasil-polkit", "yggdrasil-idle", "ghostty"] {
             w.tool("bin", p, "#!/bin/sh\n");
@@ -103,6 +105,13 @@ impl World {
         std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
     }
 
+    /// One of the kernel's files of the made-up computer.
+    fn kernel(&self, path: &str, text: &str) {
+        let p = self.dir.join("root").join(path);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, text).unwrap();
+    }
+
     fn write(&self, name: &str, text: &str) {
         std::fs::write(self.dir.join("log").join(name), text).unwrap();
     }
@@ -117,6 +126,7 @@ impl World {
             .env("XDG_RUNTIME_DIR", self.dir.join("run"))
             .env("XDG_SESSION_ID", "c7")
             .env("YGGDRASIL_SAFE_KEPT", self.dir.join("kept"))
+            .env("YGGDRASIL_SAFE_ROOT", self.dir.join("root"))
             .env("YGGDRASIL_START_ONCE", "/usr/bin/os-start-once")
             .env("YGGDRASIL_HOLD_PATIENCE", "1")
             .env("YGGDRASIL_SYSTEMCTL", self.dir.join("bin/fake-power"));
@@ -277,6 +287,7 @@ fn the_menu_switches_the_network_and_sets_settings_aside_only_on_a_yes() {
         .env("XDG_RUNTIME_DIR", w.dir.join("run"))
         .env("YGGDRASIL_SAFE", "network")
         .env("YGGDRASIL_SAFE_KEPT", w.dir.join("kept"))
+        .env("YGGDRASIL_SAFE_ROOT", w.dir.join("root"))
         .env("YGGDRASIL_SAFE_SETTINGS", w.dir.join("home/.config"))
         .env("XDG_CONFIG_HOME", w.dir.join("run/empty"))
         .stdin(std::process::Stdio::piped())
@@ -320,6 +331,7 @@ fn what_the_menu_starts_in_the_desktop_does_not_end_with_the_menus_window() {
         .env("YGGDRASIL_SAFE", "1")
         .env("XDG_CONFIG_HOME", w.dir.join("run/empty"))
         .env("YGGDRASIL_SAFE_KEPT", w.dir.join("kept"))
+        .env("YGGDRASIL_SAFE_ROOT", w.dir.join("root"))
         .env("YGGDRASIL_SYSTEMCTL", w.dir.join("bin/fake-power"))
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::null());
@@ -350,6 +362,7 @@ fn menu(w: &World, typed: &[u8]) -> String {
         .env("HOME", w.dir.join("home"))
         .env("XDG_RUNTIME_DIR", w.dir.join("run"))
         .env("YGGDRASIL_SAFE_KEPT", w.dir.join("kept"))
+        .env("YGGDRASIL_SAFE_ROOT", w.dir.join("root"))
         .env("YGGDRASIL_SYSTEMCTL", w.dir.join("bin/fake-power"))
         .env("YGGDRASIL_HOLD_PROGRESS", w.dir.join("log/state.json"))
         .env("YGGDRASIL_HOLD_NOTE", w.dir.join("log/note.json"))
@@ -418,7 +431,7 @@ fn safe_mode_waits_for_the_sign_in_gate_before_it_switches_the_network_off() {
         ),
     );
     assert_eq!(w.run(&["session"]), 0);
-    assert_eq!(w.log("gate"), ["get", "get", "get"], "asked until it let go, and no longer");
+    assert_eq!(w.log("gate"), ["get", "get", "get", "get"], "until it let go, and once before networking is switched back on");
     let env = w.log("compositor-env").join("\n");
     assert!(env.ends_with("NETWORK=disabled"), "off before the compositor starts, after the gate switched it on: {env}");
     assert_eq!(w.log("nmcli"), ["networking", "networking off", "networking on"]);
@@ -439,4 +452,104 @@ fn a_gate_that_never_lets_go_is_not_waited_for_long() {
     let w = World::new("gate-network", true);
     assert_eq!(w.run(&["session", "--network"]), 0);
     assert!(w.log("gate").is_empty(), "{:?}", w.log("gate"));
+}
+
+/// A computer whose system disk is on the network freezes when NetworkManager's switch takes the disk's address: Safe Mode
+/// without network leaves the network on there, and the menu says why and offers no switch.
+#[test]
+fn on_a_computer_with_a_disk_on_the_network_nothing_is_switched() {
+    let w = World::new("netdisk", true);
+    w.kernel("sys/class/iscsi_session/session1/state", "LOGGED_IN\n");
+    assert_eq!(w.run(&["session"]), 0);
+    assert_eq!(w.log("compositor").len(), 1, "Safe Mode runs all the same");
+    assert!(w.log("nmcli").is_empty(), "{:?}", w.log("nmcli"));
+    assert_eq!(w.log("gate"), ["get"], "asked once, and not waited for");
+    assert!(!w.dir.join("home/.local/state/yggdrasil/safe-network-off").exists());
+    let journal = w.log("systemd-cat").join("\n");
+    assert!(journal.contains("the network is left as it is: this computer uses a disk on it (an iSCSI disk (session1))"), "{journal}");
+    let text = menu(&w, b"2\nq\n");
+    assert!(text.contains("The network is on. It can't be turned off here because your computer uses a disk on the network."), "{text}");
+    assert!(text.contains("Not available: 2"), "{text}");
+    // off already (by hand, say): on again is no safer
+    w.write("network", "disabled\n");
+    let text = menu(&w, b"2\nq\n");
+    assert!(text.contains("The network is off. It can't be turned on here"), "{text}");
+    assert!(w.log("nmcli").iter().all(|l| l == "networking"), "asked only: {:?}", w.log("nmcli"));
+}
+
+/// The kept copy of Safe Mode's own program may be from before it knew of such disks: it does not run the session there.
+#[test]
+fn a_kept_safe_mode_does_not_run_on_a_computer_with_a_disk_on_the_network() {
+    let w = World::new("netkept", true);
+    let l = w.dir.join("log").display().to_string();
+    w.tool("kept/usr/bin", "yggdrasil-safe", &format!("#!/bin/sh\nprintf '%s\\n' \"$*\" >> {l}/kept-safe\n"));
+    assert_eq!((w.run(&["session"]), w.log("kept-safe")), (0, vec!["session".to_string()]), "as on every other computer");
+    assert!(w.log("compositor").is_empty());
+    w.kernel("sys/class/iscsi_session/session1/state", "LOGGED_IN\n");
+    for args in [&["session"][..], &["session", "--network"]] {
+        assert_eq!(w.run(args), 0);
+    }
+    assert_eq!(w.log("kept-safe").len(), 1, "not asked again");
+    assert_eq!(w.log("compositor"), vec![format!("kept --drm --run {ME} autostart"); 2], "the kept desktop, with the installed menu");
+    assert!(w.log("nmcli").is_empty(), "{:?}", w.log("nmcli"));
+    let journal = w.log("systemd-cat").join("\n");
+    assert!(journal.contains("the installed yggdrasil-safe runs this session"), "{journal}");
+}
+
+/// A disk that is connected while the menu waits: what was typed for the menu as it was is not done any more.
+#[test]
+fn the_menu_looks_again_before_it_switches_networking_on() {
+    let w = World::new("netlate", true);
+    w.write("network", "disabled\n");
+    // (the disk is there when the gate is asked for the second time: the first was for the menu)
+    let (l, root) = (w.dir.join("log").display().to_string(), w.dir.join("root").display().to_string());
+    w.tool(
+        "bin",
+        "heimdall-net-gate",
+        &format!("#!/bin/sh\n[ -f {l}/gate ] && mkdir -p {root}/sys/class/iscsi_session/session1\necho \"$*\" >> {l}/gate\n"),
+    );
+    let text = menu(&w, b"2\nq\n");
+    assert!(text.contains("2  Turn on the network"), "{text}");
+    assert!(w.log("nmcli").iter().all(|l| l == "networking"), "{:?}", w.log("nmcli"));
+    assert!(text.contains("It can't be turned on here"), "the menu comes again, as it is now: {text}");
+}
+
+/// The account's home folder is on a server, and the disk that only the gate found.
+#[test]
+fn a_home_folder_on_a_server_and_what_the_gate_found_count_too() {
+    let w = World::new("nethome", true);
+    let home = w.dir.join("home").canonicalize().unwrap().display().to_string();
+    w.kernel(
+        "proc/self/mountinfo",
+        &format!("24 1 0:22 / / rw - btrfs /dev/nvme0n1p2 rw\n60 24 0:61 / {home} rw - nfs4 192.0.2.7:/ada rw\n"),
+    );
+    assert_eq!(w.run(&["session"]), 0);
+    assert!(w.log("nmcli").is_empty(), "{:?}", w.log("nmcli"));
+
+    let w = World::new("netgate", true);
+    let l = w.dir.join("log").display().to_string();
+    let says = r#"{"gated":true,"disk":{"kept":["eth0"],"limited":true,"unclear":[]}}"#;
+    w.tool("bin", "heimdall-net-gate", &format!("#!/bin/sh\nprintf '%s\\n' \"$*\" >> {l}/gate\necho '{says}'\n"));
+    assert_eq!(w.run(&["session"]), 0);
+    assert!(w.log("nmcli").is_empty(), "{:?}", w.log("nmcli"));
+    assert_eq!(w.log("gate"), ["get"], "not waited for");
+}
+
+/// A note from a session before the disk was on the network: it is not acted on, and goes once networking is on anyway.
+#[test]
+fn a_note_from_before_does_not_switch_a_computer_with_a_disk_on_the_network() {
+    let w = World::new("netnote", true);
+    let note = w.dir.join("home/.local/state/yggdrasil/safe-network-off");
+    std::fs::create_dir_all(note.parent().unwrap()).unwrap();
+    std::fs::write(&note, "").unwrap();
+    w.kernel("sys/class/nvme/nvme1/transport", "tcp\n");
+    w.write("network", "disabled\n");
+    assert_eq!(w.run(&["session"]), 0);
+    assert_eq!(w.log("nmcli"), ["networking"], "asked, and nothing switched");
+    assert!(note.exists());
+    let journal = w.log("systemd-cat").join("\n");
+    assert!(journal.contains("networking is not switched back on"), "{journal}");
+    w.write("network", "enabled\n");
+    assert_eq!(w.run(&["session"]), 0);
+    assert!(w.log("nmcli").iter().all(|l| l == "networking") && !note.exists());
 }

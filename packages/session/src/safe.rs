@@ -12,7 +12,8 @@
 //! - software drawing: the compositor draws without the graphics driver (YGGDRASIL_COMPOSITOR_RENDERER=pixman) and programs
 //!   are pointed at Mesa's software drawing; when the compositor cannot start that way, it is started once more with the driver;
 //! - without `--network`, networking is switched off for the session and back on at its end (a note in the state folder
-//!   says so, and the next session of any kind switches it back on when a power cut kept this one from doing it).
+//!   says so, and the next session of any kind switches it back on when a power cut kept this one from doing it). On a computer
+//!   that uses a disk on the network (`netdisk.rs`) it is left as it is, and the menu says so.
 //!
 //! `yggdrasil-safe menu` is the short menu the session opens in a terminal: undo the last update (when the operating system
 //! offers it, a `recovery` integration file), the network on or off, a terminal, the desktop's settings set aside, restart
@@ -21,8 +22,9 @@
 //!
 //! Sign-in is the login screen's, with the same password, and the lock is the desktop's own: Safe Mode never asks less.
 //!
-//! For a test: YGGDRASIL_SAFE_KEPT (a kept copy elsewhere, owned by the account that runs the test) and YGGDRASIL_SYSTEMCTL (a
-//! stand-in for the system's `systemctl reboot|poweroff`). `keep` takes no such variables.
+//! For a test: YGGDRASIL_SAFE_KEPT (a kept copy elsewhere, owned by the account that runs the test), YGGDRASIL_SAFE_ROOT (where
+//! the kernel's /proc and /sys are looked for) and YGGDRASIL_SYSTEMCTL (a stand-in for the system's `systemctl
+//! reboot|poweroff`). `keep` takes no such variables.
 
 use std::ffi::OsString;
 use std::io::{BufRead, Write};
@@ -35,6 +37,7 @@ use std::time::Instant;
 use yggdrasil_conf::hold::{self, Answer, What};
 
 use crate::known_good::{self, How};
+use crate::netdisk;
 use crate::own_session;
 use crate::run;
 
@@ -216,22 +219,40 @@ pub fn gate_holds(answer: &[u8]) -> bool {
     String::from_utf8_lossy(answer).split_whitespace().collect::<String>().contains("\"gated\":true")
 }
 
-/// Where Heimdall's gate keeps the network off until someone signs in, it switches networking on a moment after this
-/// session's sign-in. Waited for here, three seconds at most, so that it does not undo Safe Mode's own switch right after
-/// it. Without the gate, or with nothing held, this returns at once.
-fn gate_let_go() {
-    for _ in 0..30 {
-        let answer = run::output(Command::new("heimdall-net-gate").arg("get").stdin(Stdio::null()).stderr(Stdio::null()));
-        if !gate_holds(&answer) {
-            return;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(100));
-    }
+/// Whether the gate found a disk of the system on the network (`"disk":{...}`). It says null too when it never had to look.
+pub fn gate_found_disk(answer: &[u8]) -> bool {
+    String::from_utf8_lossy(answer).split_whitespace().collect::<String>().contains("\"disk\":{")
+}
+
+fn gate_says() -> Vec<u8> {
+    run::output(Command::new("heimdall-net-gate").arg("get").stdin(Stdio::null()).stderr(Stdio::null()))
+}
+
+/// The disk on the network that this computer uses, in words for the journal. With one, `nmcli networking` is never switched here,
+/// off or on: both can take the disk's address, and the computer freezes.
+fn network_disk(gate: &[u8]) -> Option<String> {
+    let root = var("YGGDRASIL_SAFE_ROOT").map_or_else(|| PathBuf::from("/"), PathBuf::from);
+    let home = PathBuf::from(var("HOME").unwrap_or_default());
+    let home = home.canonicalize().unwrap_or(home);
+    netdisk::used(&root, &home).or_else(|| gate_found_disk(gate).then(|| "found by Heimdall's gate".into()))
 }
 
 /// Networking off, when it is on; noted first, so it is switched back on whatever happens to this session.
-pub fn network_off() {
-    gate_let_go();
+fn network_off() {
+    let mut gate = gate_says();
+    if let Some(disk) = network_disk(&gate) {
+        say(&format!("the network is left as it is: this computer uses a disk on it ({disk}) and would freeze without it"));
+        return;
+    }
+    // Where Heimdall's gate keeps the network off until someone signs in, it switches networking on a moment after this session's
+    // sign-in. Waited for here, three seconds at most, so that it does not undo Safe Mode's own switch right after it.
+    for _ in 0..30 {
+        if !gate_holds(&gate) {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        gate = gate_says();
+    }
     if networking() != Some(true) {
         return;
     }
@@ -247,6 +268,15 @@ pub fn network_off() {
 pub fn network_back() -> bool {
     let note = network_note();
     if !note.exists() {
+        return false;
+    }
+    if let Some(disk) = network_disk(&gate_says()) {
+        // (a disk that was not there, or not seen, when the note was written)
+        if networking() == Some(true) {
+            let _ = std::fs::remove_file(&note);
+        } else {
+            say(&format!("networking is not switched back on: this computer uses a disk on the network ({disk}) and could freeze"));
+        }
         return false;
     }
     quiet("nmcli", &["networking", "on"]);
@@ -277,8 +307,13 @@ fn session(network: bool) -> i32 {
     if let Some(bin) = &kept_bin {
         let kept_self = bin.join(ME);
         if hands_over(&me, &kept_self, var("YGGDRASIL_SAFE_HANDED").is_some()) {
-            let e = Command::new(&kept_self).args(std::env::args_os().skip(1)).env("YGGDRASIL_SAFE_HANDED", "1").exec();
-            say(&format!("the kept copy of {ME} could not start ({e}): the installed one goes on"));
+            // (a copy from before YGG-859 would switch the network off, in the session or from its menu)
+            if let Some(disk) = network_disk(&gate_says()) {
+                say(&format!("the installed {ME} runs this session: this computer uses a disk on the network ({disk}), which a kept one may not know of"));
+            } else {
+                let e = Command::new(&kept_self).args(std::env::args_os().skip(1)).env("YGGDRASIL_SAFE_HANDED", "1").exec();
+                say(&format!("the kept copy of {ME} could not start ({e}): the installed one goes on"));
+            }
         }
     }
     let runtime = run::runtime_dir();
@@ -359,6 +394,8 @@ pub struct View {
     /// The kept copy: when it was kept (as text) and how.
     pub copy: Option<(String, How)>,
     pub network: Option<bool>,
+    /// This computer uses a disk on the network, so the network is not switched here.
+    pub network_disk: bool,
     /// The operating system offers a way to undo the last update.
     pub undo: bool,
     /// The person has settings of the desktop to set aside.
@@ -386,6 +423,12 @@ pub fn menu_text(v: &View) -> String {
         out += "  Settings are at their defaults and startup apps are off. Your own settings aren't affected.\n";
     }
     out += match v.network {
+        Some(true) if v.network_disk => {
+            "  The network is on. It can't be turned off here because your computer uses a disk on the network.\n"
+        }
+        Some(false) if v.network_disk => {
+            "  The network is off. It can't be turned on here because your computer uses a disk on the network.\n"
+        }
         Some(true) => "  The network is on.\n",
         Some(false) => "  The network is off.\n",
         None => "  Can't tell if the network is on (NetworkManager isn't available).\n",
@@ -396,6 +439,7 @@ pub fn menu_text(v: &View) -> String {
         out += "  1  Undo the last update (restores the system to just before it)\n";
     }
     out += match v.network {
+        Some(_) if v.network_disk => "",
         Some(true) => "  2  Turn off the network\n",
         Some(false) => "  2  Turn on the network\n",
         None => "  2  Turn the network on or off (not available)\n",
@@ -415,7 +459,7 @@ pub fn menu_text(v: &View) -> String {
 pub fn choice(line: &str, v: &View) -> Option<Choice> {
     match line.trim() {
         "1" if v.undo => Some(Choice::Undo),
-        "2" if v.network.is_some() => Some(Choice::Network),
+        "2" if v.network.is_some() && !v.network_disk => Some(Choice::Network),
         "3" => Some(Choice::Terminal),
         "4" if v.settings => Some(Choice::Defaults),
         "5" => Some(Choice::Restart),
@@ -455,6 +499,7 @@ fn view() -> View {
         safe: var("YGGDRASIL_SAFE").is_some(),
         copy: known_good::kept(&kept_dir, owner).map(|k| (when(k.when), k.how)),
         network: networking(),
+        network_disk: network_disk(&gate_says()).is_some(),
         undo: undo_command().is_some(),
         settings: settings_folder().is_dir(),
     }
@@ -510,7 +555,7 @@ fn menu() -> i32 {
             Some(Choice::Network) => {
                 if v.network == Some(true) {
                     network_off();
-                } else if !network_back() {
+                } else if !network_back() && network_disk(&gate_says()).is_none() {
                     quiet("nmcli", &["networking", "on"]);
                 }
             }
@@ -650,6 +695,15 @@ mod tests {
         }
     }
 
+    #[test]
+    fn the_gates_answer_says_whether_it_found_a_disk_on_the_network() {
+        let with = br#"{"connect_before_signin":false,"gated":false,"held":null,"disk":{"kept":["eth0"],"limited":true,"unclear":[]}}"#;
+        assert!(gate_found_disk(with) && !gate_holds(with));
+        for none in [&br#"{"gated":true,"held":{"in":"disk","why":null},"disk":null}"#[..], br#"{"gated":true}"#, b""] {
+            assert!(!gate_found_disk(none), "{}", String::from_utf8_lossy(none));
+        }
+    }
+
     fn setup(kept: bool, network: bool, mesa: bool) -> Setup {
         Setup {
             kept_bin: kept.then(|| PathBuf::from("/var/lib/yggdrasil/known-good/usr/bin")),
@@ -729,8 +783,14 @@ mod tests {
 
     #[test]
     fn the_menu_says_what_runs_and_offers_only_what_can_be_done() {
-        let mut v =
-            View { safe: true, copy: Some(("2026-11-29 14:05".into(), How::Proven)), network: Some(false), undo: true, settings: true };
+        let mut v = View {
+            safe: true,
+            copy: Some(("2026-11-29 14:05".into(), How::Proven)),
+            network: Some(false),
+            network_disk: false,
+            undo: true,
+            settings: true,
+        };
         let t = menu_text(&v);
         assert!(t.starts_with("Yggdrasil: Safe Mode\n"), "{t}");
         assert!(t.contains("the last version of the desktop that worked, saved 2026-11-29 14:05"), "{t}");
@@ -747,7 +807,18 @@ mod tests {
         assert_eq!(choice("q", &v), Some(Choice::Close));
         assert_eq!(choice("", &v), None);
         assert_eq!(choice("rm -rf /", &v), None);
-        v = View { safe: false, copy: None, network: None, undo: false, settings: false };
+        // a disk on the network: said, and no entry 2
+        v.network_disk = true;
+        for (on, words) in [
+            (true, "  The network is on. It can't be turned off here because your computer uses a disk on the network.\n"),
+            (false, "  The network is off. It can't be turned on here because your computer uses a disk on the network.\n"),
+        ] {
+            v.network = Some(on);
+            let t = menu_text(&v);
+            assert!(t.contains(words) && !t.contains("\n  2  ") && t.contains("\n  3  "), "{t}");
+            assert_eq!(choice("2", &v), None);
+        }
+        v = View { safe: false, copy: None, network: None, network_disk: false, undo: false, settings: false };
         let t = menu_text(&v);
         assert!(t.contains("you're not in Safe Mode") && t.contains("No version of the desktop has been saved yet"), "{t}");
         assert!(!t.contains("Undo") && !t.contains("  1  "), "no way to undo an update: no entry 1: {t}");

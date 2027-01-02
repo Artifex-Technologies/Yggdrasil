@@ -34,6 +34,7 @@ check() {
   # the kept copy and the menu in private folders, a whole Safe Mode session with stand-ins for everything it starts
   cargo test --release --locked --target-dir "$srcdir/target" --lib known_good
   cargo test --release --locked --target-dir "$srcdir/target" --lib safe
+  cargo test --release --locked --target-dir "$srcdir/target" --lib netdisk
   cargo test --release --locked --target-dir "$srcdir/target" --test safe_session
 }
 
