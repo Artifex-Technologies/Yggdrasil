@@ -684,7 +684,7 @@ fn place_words(workspace: &str, home: &Path) -> Option<(String, bool)> {
     let (ws, own) = (real(at), real(home));
     if own.starts_with(&ws) {
         let name = if ws == own { "your home folder".to_owned() } else { workspace.to_owned() };
-        let usual = "The usual folder is ~/Documents/Sarina. If it can't be used, the sarina-app-host log says why.";
+        let usual = "Normally it's the Sarina folder in your documents folder. If that can't be used, the sarina-app-host log says why.";
         return Some((format!("Sarina works in {name}. {usual}"), true));
     }
     let short = at.strip_prefix(home).map_or_else(|_| workspace.to_owned(), |rest| format!("~/{}", rest.display()));
@@ -1576,10 +1576,15 @@ mod tests {
         };
         assert_eq!(said(Path::new(""), true), "", "not known yet");
         assert_eq!(said(&home.join("Documents/Sarina"), true), "Sarina works in ~/Documents/Sarina.");
+        assert_eq!(said(&home.join("Dokumente/Sarina"), true), "Sarina works in ~/Dokumente/Sarina.", "a documents folder of another name");
         assert_eq!(said(Path::new("/srv/work"), true), "Sarina works in /srv/work.");
         for at in [home.clone(), top.join("link")] {
             let words = said(&at, true);
-            assert!(words.starts_with("Sarina works in your home folder. ") && words.ends_with(ASKED_THERE), "{words}");
+            assert!(
+                words.starts_with("Sarina works in your home folder. Normally it's the Sarina folder in your documents folder. "),
+                "{words}"
+            );
+            assert!(words.ends_with(ASKED_THERE), "{words}");
         }
         assert!(said(Path::new("/"), true).starts_with("Sarina works in /. "));
         assert!(said(Path::new("/"), true).ends_with(ASKED_THERE));

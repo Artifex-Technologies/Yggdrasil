@@ -226,10 +226,7 @@ pub mod tests {
 
     #[test]
     fn every_design_reads_over_a_bright_picture() {
-        let Some(fonts) = Fonts::load() else {
-            eprintln!("skipped: no fonts (fc-match)");
-            return;
-        };
+        let Some(fonts) = Fonts::for_tests() else { return };
         everything_reads(&fonts, &plain(Color::WHITE), "white");
         let schemes = yggdrasil_conf::scheme::SCHEMES[1..].iter().map(|s| Look { tones: design::Tones::of(s), ..Look::default() });
         reads_in(&fonts, &plain(Color::WHITE), "white, in a colour scheme", &schemes.collect::<Vec<_>>());
@@ -251,10 +248,7 @@ pub mod tests {
 
     #[test]
     fn a_dark_picture_gets_no_shade() {
-        let Some(fonts) = Fonts::load() else {
-            eprintln!("skipped: no fonts (fc-match)");
-            return;
-        };
+        let Some(fonts) = Fonts::for_tests() else { return };
         let dark = plain(Color::from_rgba8(24, 28, 52, 255));
         let mut pix = dark.clone();
         let words = Words { font: &fonts.regular, size: 20.0, x: 200.0, cy: 300.0, ink: (190, 184, 208, 255), text: "words", least: SMALL };

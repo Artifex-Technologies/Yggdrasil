@@ -41,7 +41,7 @@ fn draw(fonts: &Fonts, d: Design, pix: &mut Pixmap, case: &Case, wall: Option<&(
     let power =
         [of(("Sleep", "Sleep now?"), false), of(("Restart", "Restart now?"), false), of(("Shut down", "Shut down now?"), case.asks)];
     let power = if case.login { &power[..] } else { &[] };
-    let (sessions, accounts) = (["Yggdrasil", "Plasma (Wayland)"].map(String::from), ["example", "demo"].map(String::from));
+    let (sessions, accounts) = (["Yggdrasil", "Plasma (Wayland)"].map(String::from), ["demo", case.user].map(String::from));
     let pickers =
         [Picker { kind: Pick::Session, items: &sessions, chosen: 0 }, Picker { kind: Pick::Account, items: &accounts, chosen: 1 }];
     let pickers = if case.drops { &pickers[..] } else { &[] };
@@ -92,7 +92,8 @@ fn draw(fonts: &Fonts, d: Design, pix: &mut Pixmap, case: &Case, wall: Option<&(
     let labels: Vec<&str> = power.iter().map(PowerButton::says).collect();
     let buttons = labels.iter().map(|l| l.to_string()).zip(design::power_layout(fonts, w, hits.design_h, &labels, k));
     let keys = hits.keys.iter().map(|p| (if p.cap == Cap::Space { String::new() } else { kb.label(p.cap) }, p.rect));
-    let drops = drops.boxes.iter().map(|b| (if b.0 == Pick::Session { "Yggdrasil session" } else { "demo" }.to_string(), b.1));
+    let account = pickers.last().map_or(String::new(), |p| p.in_box(1, fonts, w, k));
+    let drops = drops.boxes.iter().map(|b| (if b.0 == Pick::Session { "Yggdrasil session" } else { account.as_str() }.to_string(), b.1));
     let field = [("Password".to_string(), place.field), (String::new(), hits.osk_button)];
     let pressed: Vec<(String, Area)> = field.into_iter().chain(buttons).chain(keys).chain(drops).collect();
     for (word, at) in pressed {
@@ -128,12 +129,10 @@ const ASKS: &str = "Shut down now? Click again or press Enter to confirm, or Esc
 
 #[test]
 fn nothing_lies_on_anything_else_in_any_design() {
-    let Some(fonts) = Fonts::load() else {
-        eprintln!("skipped: no fonts (fc-match)");
-        return;
-    };
+    let Some(fonts) = Fonts::for_tests() else { return };
     let fonts = &fonts;
-    let long = "christopher-montgomery";
+    // (as long as Settings lets a full name be: 60 letters; and one as an account's name can be)
+    let (long, longest) = ("christopher-montgomery", "Maximiliana Wilhelmina Montgomery-Wolkenstein von Hohenwalde");
     let usual = Case { look: Look::default(), keys: false, login: false, asks: false, drops: false, user: "", message: "", time: "23:58" };
     let of = |user, message, login, drops| Case { login, asks: message == ASKS, drops, user, message, ..usual };
     let cases = [
@@ -145,6 +144,12 @@ fn nothing_lies_on_anything_else_in_any_design() {
         of("example", ASKS, true, false),
         of("example", HINT, true, true),
         of(long, ASKS, true, true),
+        of(longest, "", false, false),
+        of(longest, HINT, true, true),
+        // (some that stand beside the session's box, and some that stand under it)
+        of("Maria Fernanda Rodriguez", HINT, true, true),
+        of("Maria Fernanda Rodriguez Hernan", HINT, true, true),
+        of("Maximiliana Wilhelmina Montgomery-Wolkenstein", HINT, true, true),
     ];
     let cases = &cases;
     std::thread::scope(|scope| {
@@ -163,6 +168,9 @@ fn nothing_lies_on_anything_else_in_any_design() {
                             let (x, y, aw, ah) = a.at;
                             assert!(within(a.at, (0.0, 0.0, w as f32, h as f32)), "{what}: {a:?} leaves the picture");
                             assert!(a.size == 0.0 || a.size >= 12.0 || text == 1.0, "{what}: {a:?} is too small to read");
+                            // (Classic's is small on a low screen, however short)
+                            let name = a.what == case.user && d != Design::Classic;
+                            assert!(!name || a.size >= 12.0, "{what}: {a:?} is too small to read");
                             for b in &all[i + 1..] {
                                 let (bx, by, bw, bh) = b.at;
                                 let apart = x + aw <= bx || bx + bw <= x || y + ah <= by || by + bh <= y;
@@ -186,10 +194,7 @@ fn nothing_lies_on_anything_else_in_any_design() {
 /// 1920x1080.
 #[test]
 fn the_field_of_split_is_in_the_middle_of_its_pane() {
-    let Some(fonts) = Fonts::load() else {
-        eprintln!("skipped: no fonts (fc-match)");
-        return;
-    };
+    let Some(fonts) = Fonts::for_tests() else { return };
     for (w, h) in SCREENS.into_iter().chain([(1280, 396), (1920, 594)]) {
         let mut pix = Pixmap::new(w, h).unwrap();
         for (text, login) in TEXTS.into_iter().flat_map(|t| [false, true].map(|l| (t, l))) {
@@ -203,10 +208,7 @@ fn the_field_of_split_is_in_the_middle_of_its_pane() {
 /// Where there was room for everything the designs stay as they were: the field at 1920x1080 with the usual text.
 #[test]
 fn with_the_usual_text_everything_is_where_it_was() {
-    let Some(fonts) = Fonts::load() else {
-        eprintln!("skipped: no fonts (fc-match)");
-        return;
-    };
+    let Some(fonts) = Fonts::for_tests() else { return };
     for (name, at) in [
         ("characters", (762.0, 674.4, 396.0, 60.0)),
         ("doors", (1416.0, 488.5, 400.0, 54.0)),
@@ -230,10 +232,7 @@ fn with_the_usual_text_everything_is_where_it_was() {
 /// Where the clock is as large as there is room for, it has the same size at 11:11 as at 00:00, and nothing moves with the minute.
 #[test]
 fn the_clock_keeps_its_size_from_minute_to_minute() {
-    let Some(fonts) = Fonts::load() else {
-        eprintln!("skipped: no fonts (fc-match)");
-        return;
-    };
+    let Some(fonts) = Fonts::for_tests() else { return };
     for (d, w, h, text) in [
         (Design::Split, 1080, 1920, 1.5),
         (Design::Split, 1080, 1920, 1.75),
@@ -271,7 +270,8 @@ fn pictures() {
         for ((name, d), text) in ALL.into_iter().flat_map(|d| [1.5, 2.0, 2.5].map(|t| (d, t))) {
             for keys in [false, true] {
                 let look = Look { text, ..Look::default() };
-                let case = Case { look, keys, login: true, asks: false, drops: text == 2.0, user: "example", message: HINT, time: "23:58" };
+                let case =
+                    Case { look, keys, login: true, asks: false, drops: text == 2.0, user: "Example User", message: HINT, time: "23:58" };
                 let mut pix = Pixmap::new(w, h).unwrap();
                 draw(&fonts, d, &mut pix, &case, wall.as_ref());
                 let file = format!("{name}-{w}x{h}-{}{}.png", text * 100.0, if keys { "-keyboard" } else { "" });

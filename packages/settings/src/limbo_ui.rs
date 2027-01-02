@@ -129,15 +129,39 @@ pub enum Shown {
         instances: Vec<Instance>,
         licenses: Vec<License>,
     },
-    /// Limbo answered with an error (code, the line to show)
+    /// Limbo answered with an error (code, what to show)
     Error(String, String),
+}
+
+/// T with a capital at its start, but for the name of a program or a file there ("qemu-img snapshot: ...").
+fn sentence(t: &str) -> String {
+    let mut letters = t.chars();
+    match letters.next() {
+        Some(first) if !t.split(' ').next().is_some_and(|word| word.contains(['-', '/', '_'])) => {
+            first.to_uppercase().chain(letters).collect()
+        }
+        _ => t.to_string(),
+    }
+}
+
+/// What to show of the error V, which Limbo answered with CODE: what happened, and below it what to do. They are two lines because the
+/// second can end in a command, which has no period after it. An answer with one text only has it in `error`.
+fn said(v: &serde_json::Value, code: &str) -> Option<String> {
+    let error = v.get("error")?.as_str()?;
+    let text = |key: &str| v[key].as_str().map(str::trim).filter(|t| !t.is_empty());
+    let Some(message) = text("message") else {
+        return Some(sentence(error.strip_prefix(&format!("{code}: ")).unwrap_or(error)));
+    };
+    let message = sentence(message) + if message.contains(". ") && !message.ends_with(['.', '!', '?', '…']) { "." } else { "" };
+    Some(text("remedy").map_or(message.clone(), |remedy| format!("{message}\n{}", sentence(remedy))))
 }
 
 /// `limbo settings show --json`'s answer (or the error object it prints on failure).
 pub fn parse(json: &str) -> Option<Shown> {
     let v: serde_json::Value = serde_json::from_str(json).ok()?;
-    if let Some(e) = v.get("error").and_then(|e| e.as_str()) {
-        return Some(Shown::Error(v["code"].as_str().unwrap_or("").to_string(), e.to_string()));
+    let code = v["code"].as_str().unwrap_or("");
+    if let Some(said) = said(&v, code) {
+        return Some(Shown::Error(code.to_string(), said));
     }
     let s = &v["status"];
     let space = &s["space"];
@@ -353,13 +377,38 @@ pub fn installed() -> bool {
     }
 }
 
-/// What Limbo prints for a question, its error object too; None when it does not start. (A made-up system answers itself.)
+/// What a command of Limbo's printed: its answer or its error object, or what it says on stderr when there is neither (it has no
+/// object when it can't reach Limbo, or doesn't know the command).
+fn printed(out: &std::process::Output) -> String {
+    let text = String::from_utf8_lossy(&out.stdout);
+    if !text.trim().is_empty() {
+        return text.into_owned();
+    }
+    let text = String::from_utf8_lossy(&out.stderr);
+    text.strip_prefix("limbo: ").unwrap_or(&text).to_string()
+}
+
+/// What happened and what to do when OUT says that the command couldn't reach Limbo (`Get "http://limbo/...": dial unix SOCKET: connect:
+/// permission denied`).
+fn not_reached(out: &str) -> Option<(&'static str, &'static str)> {
+    let why = out.split_once("dial unix ")?.1;
+    Some(if why.contains("permission denied") {
+        (
+            "Only Limbo's users can see this page",
+            "To see it without a password, join the limbo-users group with sudo gpasswd -a YOUR-NAME limbo-users, and then sign in again",
+        )
+    } else {
+        ("Limbo isn't running", "To check it, run systemctl status limbo")
+    })
+}
+
+/// What Limbo prints for a question; None when it does not start. (A made-up system answers itself.)
 fn ask(limbo: &str, args: &[&str]) -> Option<String> {
     if let Some(f) = crate::fixture::get() {
         return f.answer(LIMBO, args);
     }
     let out = Command::new(limbo).args(args).stdin(Stdio::null()).output().ok()?;
-    Some(String::from_utf8_lossy(&out.stdout).into_owned())
+    Some(printed(&out))
 }
 
 /// `answer`, and what Limbo said of a change to a guest (`limbo instance VERB NAME`): the guest and its sentence.
@@ -410,19 +459,18 @@ fn answer(p: &Programs, args: &[String], root: bool, stdin: Option<String>) -> R
             let _ = w.write_all(text.as_bytes());
         }
         let o = child.wait_with_output().map_err(|e| e.to_string())?;
-        let out = String::from_utf8_lossy(&o.stdout).to_string();
         if o.status.success() {
-            return Ok(out);
+            return Ok(String::from_utf8_lossy(&o.stdout).into_owned());
         }
         if pk && matches!(o.status.code(), Some(126) | Some(127)) {
             return Err(NO_PASSWORD.into());
         }
-        Err(out)
+        Err(printed(&o))
     };
     match go(root) {
         Ok(out) => Ok(out),
-        Err(out) if !root && wants_password(&out) => go(true).map_err(|e| one_line(&e)),
-        Err(out) => Err(one_line(&out)),
+        Err(out) if !root && wants_password(&out) => go(true).map_err(|e| why(&e)),
+        Err(out) => Err(why(&out)),
     }
 }
 
@@ -461,8 +509,7 @@ fn save_report() -> Result<std::path::PathBuf, String> {
         if matches!(o.status.code(), Some(126) | Some(127)) {
             return Err("The report wasn't created. This needs an administrator.".into());
         }
-        let err = String::from_utf8_lossy(&o.stderr);
-        return Err(format!("Couldn't create the report: {}", err.lines().next().unwrap_or("Limbo isn't responding")));
+        return Err(format!("Couldn't create the report: {}", printed(&o).lines().next().unwrap_or("Limbo isn't responding")));
     }
     let home = std::env::var_os("HOME").map(std::path::PathBuf::from).ok_or("Couldn't find your home folder")?;
     let date =
@@ -473,10 +520,14 @@ fn save_report() -> Result<std::path::PathBuf, String> {
     Ok(path)
 }
 
-fn one_line(out: &str) -> String {
+/// What to show of OUT, with which a command of Limbo's failed.
+fn why(out: &str) -> String {
     match parse(out) {
-        Some(Shown::Error(_, line)) => line,
-        _ => out.lines().next().unwrap_or("Limbo isn't responding").to_string(),
+        Some(Shown::Error(_, said)) => said,
+        _ => match not_reached(out) {
+            Some((happened, _)) => happened.into(),
+            None => out.lines().next().map_or("Limbo isn't responding".into(), sentence),
+        },
     }
 }
 
@@ -518,10 +569,10 @@ impl Panel {
         self.loaded = Some(Instant::now());
         let (tx, ctx, limbo) = (self.tx.clone(), ctx.clone(), self.programs.limbo.clone());
         std::thread::spawn(move || {
-            // an answer that is not Limbo's JSON: a Limbo from before this page (it has no `settings show`)
             let out = ask(&limbo, &["settings", "show", "--json"]).unwrap_or_default();
-            let shown = parse(&out).or_else(|| Some(Shown::Error("old".into(), out.lines().next().unwrap_or("").to_string())));
-            let _ = tx.send(Msg::Shown(shown));
+            // no JSON: it can't be reached, or is a Limbo from before this page (it has no `settings show`)
+            let shown = parse(&out).unwrap_or_else(|| Shown::Error(if not_reached(&out).is_some() { "away" } else { "old" }.into(), out));
+            let _ = tx.send(Msg::Shown(Some(shown)));
             ctx.request_repaint();
         });
     }
@@ -533,7 +584,7 @@ impl Panel {
         std::thread::spawn(move || {
             let r = ask(&limbo, &["instance", "snapshots", &name, "--json"])
                 .ok_or("Limbo isn't installed".to_string())
-                .and_then(|out| parse_snaps(&out).ok_or_else(|| one_line(&out)));
+                .and_then(|out| parse_snaps(&out).ok_or_else(|| why(&out)));
             let _ = tx.send(Msg::Snaps(name, r));
             ctx.request_repaint();
         });
@@ -615,14 +666,15 @@ impl Panel {
         };
         let (status, instances, licenses) = match shown {
             Shown::Ready { status, instances, licenses } => (status, instances, licenses),
-            Shown::Error(code, line) => {
-                let (title, sub) = match code.as_str() {
-                    "old" => ("This version of Limbo is too old for this page".to_string(), "Update Limbo (limbo-git) to see its guests and usage here".to_string()),
-                    "" if line.contains("permission denied") => ("Only Limbo's users can see this page".to_string(), "To see it without a password, join the limbo-users group with sudo gpasswd -a YOUR-NAME limbo-users, and then sign in again".to_string()),
-                    _ if line.contains("no such file") || line.contains("connection refused") => ("Limbo isn't running".to_string(), "To check it, run systemctl status limbo".to_string()),
-                    _ => ("Limbo isn't responding".to_string(), line),
+            Shown::Error(code, said) => {
+                let (title, sub) = match (code.as_str(), not_reached(&said)) {
+                    ("old", _) => {
+                        ("This version of Limbo is too old for this page", "Update Limbo (limbo-git) to see its guests and usage here")
+                    }
+                    ("away", Some(words)) => words,
+                    _ => ("Limbo isn't responding", said.as_str()),
                 };
-                ui::group(ui, pal, None, |ui| ui::row(ui, pal, true, &title, Some(&sub), |_| {}));
+                ui::group(ui, pal, None, |ui| ui::row(ui, pal, true, title, Some(sub), |_| {}));
                 return;
             }
         };
@@ -1320,7 +1372,9 @@ mod tests {
             };
             let d = dir.display();
             let limbo = format!(
-                "#!/bin/sh\n[ \"$1\" = settings ] && exec cat '{d}/shown'\necho \"limbo $*\" >> '{d}/seen'\n\
+                "#!/bin/sh\n[ -e '{d}/away' ] && {{ cat '{d}/away' >&2; exit 1; }}\n\
+                 [ \"$1\" = settings ] && exec cat '{d}/shown'\necho \"limbo $*\" >> '{d}/seen'\n\
+                 [ -e '{d}/fails' ] && {{ cat '{d}/fails'; exit 1; }}\n\
                  [ \"$2\" = start ] && exec cat '{d}/started'\n\
                  [ \"$2\" = reveal ] && echo '{{\"id\":\"lic-1\",\"key\":\"{KEY}\"}}' || echo '{{}}'\n"
             );
@@ -1512,9 +1566,9 @@ mod tests {
     #[test]
     fn what_limbo_says_of_a_guest_stands_under_it_until_the_next_change() {
         let mut r = Rig::new("note", YES);
-        let note = "Windows' installation was begun before and the guest's disk is no longer empty, so no key was pressed for the CD: it \
-                    starts from its disk. If the installation was cut off, the guest's space has to be freed before it begins again: limbo \
-                    instance stop scanner; limbo instance free-space scanner";
+        let note = "No key was pressed for the Windows CD, because the installation was already started once and the guest's disk isn't empty \
+                    anymore. The guest starts from its disk. If the installation was interrupted, free up the guest's space before you start it \
+                    again: limbo instance stop scanner; limbo instance free-space scanner";
         std::fs::write(r.dir.join("started"), serde_json::json!({"name": "scanner", "running": true, "note": note}).to_string()).unwrap();
         // the topmost Start button is the first guest's
         r.frame(vec![]);
@@ -1573,14 +1627,93 @@ mod tests {
 
     #[test]
     fn errors_and_the_password() {
-        let e = r#"{"error": "password_required: Limbo changes need the password on this computer.", "code": "password_required"}"#;
+        let e = r#"{"error": "password_required: changing Limbo needs your password. Run the same command with sudo or pkexec", "code": "password_required",
+            "message": "changing Limbo needs your password", "remedy": "run the same command with sudo or pkexec"}"#;
         assert!(wants_password(e));
         assert!(!wants_password(r#"{"error": "x", "code": "not_owner"}"#));
         assert!(!wants_password("not json"));
-        assert_eq!(
-            parse(e),
-            Some(Shown::Error("password_required".into(), "password_required: Limbo changes need the password on this computer.".into()))
-        );
+        let shown = "Changing Limbo needs your password\nRun the same command with sudo or pkexec";
+        assert_eq!(parse(e), Some(Shown::Error("password_required".into(), shown.into())));
+    }
+
+    /// YGG-861: nobody reads Limbo's code, and what to do is a line of its own, as it can end in a command.
+    #[test]
+    fn an_error_says_what_happened_and_what_to_do() {
+        for (answer, shown) in [
+            (
+                r#"{"code":"out_of_range","error":"out_of_range: the number of processors is out of range (your computer has 16). Choose 1 to 16",
+                    "message":"the number of processors is out of range (your computer has 16)","remedy":"choose 1 to 16"}"#,
+                "The number of processors is out of range (your computer has 16)\nChoose 1 to 16",
+            ),
+            (
+                r#"{"code":"start_failed","error":"start_failed: no. Yes. Run limbo doctor","message":"couldn't start \"lab\": no room. Free some",
+                    "remedy":"run limbo doctor"}"#,
+                "Couldn't start \"lab\": no room. Free some.\nRun limbo doctor",
+            ),
+            (r#"{"code":"internal","error":"couldn't read the stored licenses"}"#, "Couldn't read the stored licenses"),
+            (
+                r#"{"code":"not_owner","error":"not_owner: this guest is somebody else's","message":"","remedy":""}"#,
+                "This guest is somebody else's",
+            ),
+            (r#"{"code":"x","error":"x: y","message":"only this"}"#, "Only this"),
+            (r#"{"error":"école: no"}"#, "École: no"),
+            (
+                r#"{"code":"start_failed","error":"start_failed: no","message":"no KVM. Check the kvm modules.","remedy":"run limbo doctor"}"#,
+                "No KVM. Check the kvm modules.\nRun limbo doctor",
+            ),
+            (r#"{"code":"internal","error":"qemu-img snapshot: no space left"}"#, "qemu-img snapshot: no space left"),
+            ("unknown command\nmore", "Unknown command"),
+            (r#"Post "http://limbo/v1/x": dial unix /run/limbo/user.sock: connect: connection refused (is ...)"#, "Limbo isn't running"),
+            ("", "Limbo isn't responding"),
+        ] {
+            assert_eq!(why(answer), shown);
+        }
+    }
+
+    /// The same on the page, after a start that failed.
+    #[test]
+    fn the_page_shows_why_a_start_failed_without_its_code() {
+        let mut r = Rig::new("fails", YES);
+        let answer = serde_json::json!({
+            "code": "start_failed", "error": "start_failed: couldn't start \"lab\": no room. Run limbo doctor",
+            "message": "couldn't start \"lab\": no room", "remedy": "run limbo doctor"
+        });
+        std::fs::write(r.dir.join("fails"), answer.to_string()).unwrap();
+        let (_, spoken) = r.frame(vec![]);
+        let start = spoken.into_iter().find(|(n, _)| n == "Start").unwrap().1.center();
+        r.click_at(start);
+        r.until("the reason", |t| t.iter().any(|(t, _)| t == "Couldn't start \"lab\": no room\nRun limbo doctor"));
+        assert!(!r.frame(vec![]).0.iter().any(|(t, _)| t.contains("start_failed")));
+    }
+
+    /// Limbo's command answers with no JSON when it can't reach Limbo: the page called that a version that is too old.
+    #[test]
+    fn the_page_says_why_limbo_cannot_be_reached() {
+        let mut r = Rig::new("away", YES);
+        for (said, title, sub) in [
+            (
+                "limbo: Get \"http://limbo/v1/status\": dial unix /run/limbo/user.sock: connect: no such file or directory (is Limbo running, and \
+                 are you in the limbo-users group?)\n",
+                "Limbo isn't running",
+                "To check it, run systemctl status limbo",
+            ),
+            (
+                "limbo: Get \"http://limbo/v1/status\": dial unix /run/limbo/user.sock: connect: permission denied (is Limbo running, and are \
+                 you in the limbo-users group?)\n",
+                "Only Limbo's users can see this page",
+                "To see it without a password, join the limbo-users group with sudo gpasswd -a YOUR-NAME limbo-users, and then sign in again",
+            ),
+            (
+                "limbo: unknown command \"settings\"\n",
+                "This version of Limbo is too old for this page",
+                "Update Limbo (limbo-git) to see its guests and usage here",
+            ),
+        ] {
+            std::fs::write(r.dir.join("away"), said).unwrap();
+            let ctx = r.ctx.clone();
+            r.panel.as_mut().unwrap().load(&ctx);
+            r.until(title, |t| [title, sub].iter().all(|words| t.iter().any(|(t, _)| t == words)));
+        }
     }
 
     #[test]

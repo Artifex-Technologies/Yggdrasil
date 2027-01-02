@@ -775,13 +775,30 @@ fn run_ask(
     heard: &calloop::channel::Sender<String>,
     say: &calloop::channel::Sender<String>,
 ) -> Result<String, String> {
-    use std::io::{BufRead, BufReader};
     let name = crate::assistant::name();
     let a = crate::assistant::get().ok_or_else(|| "No assistant is installed.".to_string())?;
     let mut cmd = a.ask(wav);
     if let Some(id) = conversation {
         cmd.env("YGGDRASIL_CONVERSATION", id);
     }
+    answer_of(cmd, name, heard, say)
+}
+
+/// Whether the `ask` program says that there was nothing to understand: silence, or the assistant's own voice. (Labyrinth's
+/// said "I did not catch" before 2027.)
+pub fn unheard(line: &str) -> bool {
+    line.starts_with("I didn't catch that") || line.starts_with("I did not catch that")
+}
+
+/// The answer of an `ask` program, each line of it handed to `say` as soon as it is written; or why there is none, without the
+/// line that says what was heard.
+fn answer_of(
+    mut cmd: Command,
+    name: &str,
+    heard: &calloop::channel::Sender<String>,
+    say: &calloop::channel::Sender<String>,
+) -> Result<String, String> {
+    use std::io::{BufRead, BufReader};
     let mut child = cmd
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -789,6 +806,8 @@ fn run_ask(
         .spawn()
         .map_err(|_| format!("{name} isn't installed correctly. Its program is missing."))?;
     let mut text = String::new();
+    // "I didn't catch that" begins an answer, too: said only once it is known to be one
+    let mut held: Vec<String> = vec![];
     if let Some(out) = child.stdout.take() {
         for (i, line) in BufReader::new(out).lines().map_while(Result::ok).enumerate() {
             if i == 0 {
@@ -796,7 +815,10 @@ fn run_ask(
                     let _ = heard.send(h.to_string());
                 }
             } else if !line.trim().is_empty() {
-                let _ = say.send(line.trim().to_string());
+                held.push(line.trim().to_string());
+                if !unheard(line.trim()) {
+                    held.drain(..).for_each(|l| _ = say.send(l));
+                }
             }
             text.push_str(&line);
             text.push('\n');
@@ -805,6 +827,7 @@ fn run_ask(
     let status = child.wait().map_err(|_| format!("{name} couldn't answer."))?;
     let text = text.trim().to_string();
     if status.success() {
+        held.drain(..).for_each(|l| _ = say.send(l));
         return Ok(text);
     }
     let mut err = String::new();
@@ -812,6 +835,7 @@ fn run_ask(
         use std::io::Read;
         let _ = e.read_to_string(&mut err);
     }
+    let text = spoken_part(&text);
     let msg = if text.is_empty() { err.trim().to_string() } else { text };
     Err(if msg.is_empty() { format!("{name} couldn't answer.") } else { msg })
 }
@@ -2106,6 +2130,35 @@ mod tests {
         assert_eq!(spoken_part("Heard: \"what time is it\"\n\nIt is noon."), "It is noon.");
         assert_eq!(spoken_part("It is noon."), "It is noon.");
         assert_eq!(spoken_part("Heard: \"x\""), "");
+    }
+
+    /// LAB-293: when the assistant hears itself, its program first prints what it heard. The panel still has to see that nothing was
+    /// understood (it listens once more), and must not say that line as if it were an answer.
+    #[test]
+    fn a_failed_answer_is_told_without_the_heard_line() {
+        let ask = |script: &str| {
+            let (heard, heard_rx) = calloop::channel::channel();
+            let (say, say_rx) = calloop::channel::channel();
+            let mut c = Command::new("sh");
+            c.args(["-c", script]);
+            let got = answer_of(c, "Sarina", &heard, &say);
+            (got, heard_rx.try_recv().ok(), std::iter::from_fn(|| say_rx.try_recv().ok()).collect::<Vec<_>>())
+        };
+        for words in ["I didn't catch that. It sounded like my own voice.", "I did not catch that: it sounded like my own voice."] {
+            let (got, heard, said) = ask(&format!("printf '%s\\n' 'Heard: \"the sun is up\"' '' \"{words}\"; exit 1"));
+            assert_eq!((got.clone(), heard.as_deref()), (Err(words.to_string()), Some("\"the sun is up\"")));
+            assert!(unheard(&got.unwrap_err()) && said.is_empty(), "{said:?}");
+        }
+        let (got, _, said) = ask("echo 'Heard: \"hi\"'; echo; echo \"Sarina couldn't answer.\"; exit 1");
+        assert_eq!((got, said), (Err("Sarina couldn't answer.".into()), vec!["Sarina couldn't answer.".to_string()]));
+        assert_eq!(ask("echo 'Heard: \"hi\"'; echo; exit 1").0, Err("Sarina couldn't answer.".into()), "no reason given");
+        assert_eq!(ask("echo broken >&2; exit 1").0, Err("broken".into()));
+        let (got, _, said) = ask("echo 'Heard: \"hi\"'; echo; echo One.; echo Two.");
+        assert_eq!((got, said), (Ok("Heard: \"hi\"\n\nOne.\nTwo.".into()), vec!["One.".to_string(), "Two.".into()]));
+        // an answer that begins like it, or is nothing else, is said
+        let (_, _, said) = ask("echo 'Heard: \"hm\"'; echo; echo \"I didn't catch that last part.\"; echo 'Which app?'");
+        assert_eq!(said, ["I didn't catch that last part.", "Which app?"]);
+        assert_eq!(ask("echo 'Heard: \"hm\"'; echo; echo \"I didn't catch that name.\"").2, ["I didn't catch that name."]);
     }
 
     /// The voice question's recording says it is Sarina's voice input (Heimdall's LykanOS-only exception reads it) and

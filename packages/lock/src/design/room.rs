@@ -195,14 +195,26 @@ struct Fit {
     high: f32,
 }
 
+/// From left to right in such a part: where the field begins, its middle where the rest stands in the middle over it, and its width.
+struct Across {
+    left: f32,
+    middle: Option<f32>,
+    wide: f32,
+    /// What is written over the field is no wider than this.
+    across: f32,
+}
+
 impl<'a> Stack<'a> {
     /// Where its parts go within a part of the picture; None: there is no room for even the field and what is said.
     pub fn put(mut self, s: &Scene, within: Area, room: &Room) -> Option<Sheet<'a>> {
         // (a row of little text can be left out before the text gets smaller than this; and the picture and the greeting before the
         // clock with the date gets much smaller)
         let least = |next: Option<Kind>| if next == Some(Kind::Name) { 0.75 } else { (self.scale * 0.85).max(1.0) };
+        let rooms = room.rooms(within);
+        // (where it is too long for all of them it gets as small as it has to)
+        let mut whole = rooms.iter().any(|r| self.names_fit(s, self.scale, *r));
         let fit = loop {
-            let fits = room.rooms(within).into_iter().filter_map(|r| self.fit(s, r));
+            let fits = rooms.iter().filter_map(|r| self.fit(s, *r, whole));
             let best = fits.reduce(|a, b| {
                 // (of two as good the one that is nearer to the design's own place)
                 let away = |f: &Fit| (f.room.1 - self.near.1).max(self.near.1 - f.room.1 - f.room.3).max(0.0);
@@ -217,6 +229,8 @@ impl<'a> Stack<'a> {
             match (best, next) {
                 (Some(fit), _) if fit.scale >= least(next) && (fit.clock >= 0.75 || next >= Some(Kind::Clock)) => break fit,
                 (best, None) => break best?,
+                // (a name that is hard to read is better than none)
+                (_, Some(Kind::Name)) if whole => whole = false,
                 (_, Some(kind)) => self.rows.retain(|r| r.kind != kind),
             }
         };
@@ -235,7 +249,15 @@ impl<'a> Stack<'a> {
         self.text * scale * if two { 3.1 } else { 1.9 }
     }
 
-    fn fit(&self, s: &Scene, room: Area) -> Option<Fit> {
+    /// The name can be read in this part of the picture: a long one gets smaller than the rest, down to `LEAST`.
+    fn names_fit(&self, s: &Scene, scale: f32, room: Area) -> bool {
+        let across = self.across(s, scale, room).across;
+        let mut names = self.rows.iter().filter(|r| r.kind == Kind::Name).filter_map(|r| r.line.as_ref());
+        names.all(|l| draw::text_width(l.font, LEAST.min(l.size * scale), l.text) <= across)
+    }
+
+    /// `whole`: only where the name can be read.
+    fn fit(&self, s: &Scene, room: Area, whole: bool) -> Option<Fit> {
         let high = |clock: bool| self.rows.iter().filter(|r| (r.kind == Kind::Clock) == clock).map(|r| r.high).sum::<f32>();
         let (clock, others) = (high(true), high(false));
         // the clock gets smaller, down to half its size, as long as the date can be read
@@ -247,7 +269,7 @@ impl<'a> Stack<'a> {
             let two = long * scale > room.2;
             let rest = (others + self.field.1) * scale + self.said(scale, two);
             let wide = (self.field.0.min(170.0) * scale) + self.button(s, scale);
-            if rest + half * clock <= room.3 && wide <= room.2 {
+            if rest + half * clock <= room.3 && wide <= room.2 && (!whole || self.names_fit(s, scale, room)) {
                 let of_clock = if clock > 0.0 { ((room.3 - rest) / clock).min(1.0) } else { 1.0 };
                 let high = rest + of_clock * clock;
                 let air = if clock > 0.0 { (room.3 - high).min(0.5 * self.field.1 * scale) } else { 0.0 };
@@ -258,14 +280,10 @@ impl<'a> Stack<'a> {
         None
     }
 
-    fn place(self, s: &Scene, fit: Fit) -> Sheet<'a> {
-        let (k, (x, y, w, h)) = (fit.scale, fit.room);
-        let (button, high) = (self.button(s, k), self.field.1 * k);
-        let wide = (self.field.0 * k).min(w - button);
-        let said = self.said(k, fit.two);
-        // as near as can be to where the design has it
-        let above = fit.high - high - said;
-        let top = (self.near.1 - above).min(y + h - fit.high).max(y);
+    /// Where the field goes from left to right, as near as can be to where the design has it, at `scale` in a part of the picture.
+    fn across(&self, s: &Scene, scale: f32, (x, _, w, _): Area) -> Across {
+        let button = self.button(s, scale);
+        let wide = (self.field.0 * scale).min(w - button);
         let (left, middle) = match self.near.0 {
             Side::Left(at) => (at.min(x + w - wide - button).max(x), None),
             Side::Middle(at) => {
@@ -273,8 +291,17 @@ impl<'a> Stack<'a> {
                 (cx - wide / 2.0, Some(cx))
             }
         };
-        // (what is written over the field is no wider than the part it stands in)
-        let across = middle.map_or(x + w - left, |cx| 2.0 * (cx - x).min(x + w - cx));
+        Across { left, middle, wide, across: middle.map_or(x + w - left, |cx| 2.0 * (cx - x).min(x + w - cx)) }
+    }
+
+    fn place(self, s: &Scene, fit: Fit) -> Sheet<'a> {
+        let (k, (x, y, w, h)) = (fit.scale, fit.room);
+        let Across { left, middle, wide, across } = self.across(s, k, fit.room);
+        let high = self.field.1 * k;
+        let said = self.said(k, fit.two);
+        // as near as can be to where the design has it
+        let above = fit.high - high - said;
+        let top = (self.near.1 - above).min(y + h - fit.high).max(y);
         let (mut clock, mut names, mut picture, mut at) = (vec![], vec![], None, top);
         let mut air = fit.air;
         for row in self.rows {
