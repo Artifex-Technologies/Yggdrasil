@@ -8,6 +8,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use eframe::egui::{
     self, vec2, Align, Align2, Color32, CornerRadius, FontId, Frame, Key, Layout, Margin, RichText, Sense, Stroke, StrokeKind,
 };
+use yggdrasil_conf::dates;
 use yggdrasil_sarina::links::{self, Block, Piece};
 use yggdrasil_sarina::proto::{self, NoteText};
 use yggdrasil_sarina::tree::{self, Tree};
@@ -78,18 +79,6 @@ pub struct Page {
 fn freshness(modified: i64, now: i64) -> f32 {
     let days = (now - modified).max(0) as f32 / 86_400.0;
     1.0 / (1.0 + days / 60.0)
-}
-
-/// How long ago, in words.
-fn ago(modified: i64, now: i64) -> String {
-    let days = (now - modified).max(0) / 86_400;
-    let some = |n: i64, one: &str| if n == 1 { format!("1 {one} ago") } else { format!("{n} {one}s ago") };
-    match days {
-        0 => "in the last 24 hours".into(),
-        1..60 => some(days, "day"),
-        60..730 => some(days / 30, "month"),
-        _ => some(days / 365, "year"),
-    }
 }
 
 /// The text of a note without the block of settings that some begin with, and without a first heading that is its TITLE again.
@@ -381,7 +370,7 @@ impl App {
                             ui.painter().rect_stroke(rect, CornerRadius::same(8), Stroke::new(1.5, pal.accent), StrokeKind::Inside);
                         }
                         ui.painter().circle_filled(left + vec2(16.0, 0.0), 4.0, page.ink(*n, pal));
-                        let when = ago(page.modified[*n as usize], now);
+                        let when = dates::ago(page.modified[*n as usize], now);
                         let looked = if used.contains(n) { "looked at for the last answer, " } else { "" };
                         let end = ui.painter().text(
                             rect.right_center() - vec2(8.0, 0.0),
@@ -437,7 +426,7 @@ impl App {
         });
         ui.label(RichText::new(vis(title)).size(17.0).strong());
         let folder = open.path.rsplit_once('/').map_or("Not in a folder".to_owned(), |x| format!("In {}", vis(x.0)));
-        let when = n.map(|n| format!(", changed {}", ago(self.notes.modified[n as usize], now))).unwrap_or_default();
+        let when = n.map(|n| format!(", changed {}", dates::ago(self.notes.modified[n as usize], now))).unwrap_or_default();
         ui.label(RichText::new(format!("{folder}{when}")).size(12.0).color(pal.dim));
         ui.add_space(6.0);
         acts.extend(elsewhere);

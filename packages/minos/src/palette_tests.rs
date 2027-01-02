@@ -60,7 +60,7 @@ fn an_action_is_found_and_done() {
         w.tap(Key::P, CTRL_SHIFT);
         assert!(w.tells("Copy path") || w.app.finder.is_some());
         write(&mut w, "zip");
-        assert!(w.tells("Compress to: ZIP"));
+        assert!(w.tells("Compress to ZIP"));
         wipe(&mut w);
         write(&mut w, "to trash");
         w.tap(Key::Enter, Default::default());
@@ -115,7 +115,7 @@ fn what_has_keys_tells_them() {
         w.app.st.preview = !w.app.st.preview;
         look(&mut w);
         // (these are for several files, and for the trash)
-        for name in named.iter().filter(|n| !["Rename...", "Delete"].contains(n)) {
+        for name in named.iter().filter(|n| !["Rename…", "Delete"].contains(n)) {
             assert!(listed.iter().any(|l| l == name), "{name} is on no list: {listed:?}");
         }
     });

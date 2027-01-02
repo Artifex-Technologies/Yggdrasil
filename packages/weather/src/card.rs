@@ -177,7 +177,7 @@ pub fn press(
                 None
             }
             Err(e) => {
-                st.status = format!("Couldn't find your location: {e}");
+                st.status = format!("Couldn't find your location: {e}.");
                 None
             }
         },

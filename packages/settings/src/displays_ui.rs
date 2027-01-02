@@ -119,9 +119,9 @@ pub fn page(ui: &mut egui::Ui, pal: &Palette, d: &Displays, st: &mut State) -> O
 fn drawing(ui: &mut egui::Ui, pal: &Palette, d: &Displays) -> Option<bool> {
     let mut on = d.software;
     let sub =
-        "Try this if Yggdrasil's apps stay blank or flicker. Reopen an app for it to take effect. Games and other apps aren't affected";
+        "Try this if Yggdrasil's apps stay blank or flicker. Reopen an app for it to take effect. Games and other apps aren't affected.";
     let mut changed = false;
-    ui::group(ui, pal, Some("Drawing"), |ui| {
+    ui::group(ui, pal, Some("Graphics"), |ui| {
         ui::row(ui, pal, true, "Draw without the graphics card", Some(sub), |ui| changed = ui::switch(ui, pal, &mut on).changed());
     });
     changed.then_some(on)
@@ -133,9 +133,9 @@ fn older(ui: &mut egui::Ui, pal: &Palette, d: &Displays) -> Option<bool> {
     // (a copy of another display has that one's picture: its own scale means nothing)
     d.outputs.iter().find(|o| displays::placed(o) && o.scale > 1.0)?;
     let sub = if sharp {
-        "They use the display's full resolution. If one looks too small, reopen it before you turn this off"
+        "They use the display's full resolution. If one looks too small, reopen it before you turn this off."
     } else {
-        "They keep their usual size but look blurry, and games aren't offered the full resolution. Reopen any app that looks wrong"
+        "They keep their usual size but look blurry, and games aren't offered the full resolution. Reopen any app that looks wrong."
     };
     let mut changed = false;
     ui::group(ui, pal, Some("Older apps (X11)"), |ui| {
@@ -166,7 +166,7 @@ fn settings(ui: &mut egui::Ui, pal: &Palette, d: &Displays, o: &Output, several:
             choices.push(ScreenMode::Disconnect);
         }
         let sub = match &mode {
-            ScreenMode::Disconnect => "Off. Choose Extend or Duplicate to use it again",
+            ScreenMode::Disconnect => "Off. Choose Extend or Duplicate to use it again.",
             ScreenMode::Duplicate(_) => "Shows the same picture as the other display",
             ScreenMode::Extend if !displays::can_disconnect(outs, &o.name) => {
                 "You can't disconnect the last display that shows the desktop"

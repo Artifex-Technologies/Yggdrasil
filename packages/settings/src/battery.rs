@@ -348,7 +348,7 @@ impl App {
                         None
                     } else {
                         last_charged(&info.history).map(|(p, t)| {
-                            let ago = crate::devices::ago(info.read_at, t);
+                            let ago = yggdrasil_conf::dates::ago(t, info.read_at);
                             format!("Last charged to {}% · {ago}", p.round())
                         })
                     };
@@ -393,7 +393,7 @@ impl App {
             ui.add_space(6.0);
         });
         let total: i64 = days.iter().map(|d| d.on_battery_secs).sum();
-        ui::footnote(ui, pal, &format!("Battery used each day while unplugged. Total time on battery: {}", about_hours(total)));
+        ui::footnote(ui, pal, &format!("Battery used each day while unplugged. Total time on battery: {}.", about_hours(total)));
 
         // which apps used the processor
         let act = &info.activity;

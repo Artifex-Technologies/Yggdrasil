@@ -61,6 +61,7 @@ fn the_package_build_writes_the_natives_only() {
         // Notes, under its own name and the standard one its desktop file asks for
         "apps/scalable/yggdrasil-notes.svg",
         "apps/scalable/accessories-text-editor.svg",
+        "apps/scalable/yggdrasil-installer.svg",
         "places/scalable/folder.svg",
         "mimetypes/scalable/application-pdf.svg",
         "devices/scalable/drive-harddisk.svg",
@@ -78,6 +79,24 @@ fn the_package_build_writes_the_natives_only() {
     // the accent colours Yggdrasil's own glyphs
     let minos = std::fs::read_to_string(out.join("apps/scalable/minos.svg")).unwrap();
     assert!(minos.contains("fill=\"#7c54d6\""), "{minos}");
+}
+
+/// The installer's icon is a solid shape in the accent, so it is seen on a light ground and on a dark one.
+#[test]
+fn the_installers_icon_is_a_solid_shape() {
+    use resvg::{tiny_skia, usvg};
+    let d = scratch("installer");
+    let out = d.join("Liki");
+    let args = ["--natives-only", "--out", out.to_str().unwrap()];
+    assert_eq!(run(env!("CARGO_BIN_EXE_liki-build"), &d, &args, &[("LIKI_BRAND_ICONS", &brand_icons())]).0, 0);
+    let svg = std::fs::read_to_string(out.join("apps/scalable/yggdrasil-installer.svg")).unwrap();
+    assert!(svg.contains("fill=\"#7c54d6\"") && !svg.contains("stroke"), "{svg}");
+    let tree = usvg::Tree::from_str(&svg, &usvg::Options::default()).unwrap();
+    let mut pix = tiny_skia::Pixmap::new(48, 48).unwrap();
+    let scale = 48.0 / tree.size().width();
+    resvg::render(&tree, tiny_skia::Transform::from_scale(scale, scale), &mut pix.as_mut());
+    let covered = pix.pixels().iter().filter(|p| p.alpha() > 127).count();
+    assert!(covered > 48 * 48 / 4, "{covered} of its pixels");
 }
 
 /// GTK fills every path of a symbolic icon with the text's colour, so one drawn with lines is a blob in its programs (YGG-472): each is

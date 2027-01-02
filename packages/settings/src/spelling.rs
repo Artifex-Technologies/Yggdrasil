@@ -50,7 +50,7 @@ fn global_job(tx: std::sync::mpsc::Sender<Msg>, ctx: egui::Context, word: String
                 Ok(format!("\"{word}\" {}", if approve { "is shared with every account" } else { "won't be shared" }))
             }
             Ok(o) if o.status.code() == Some(126) || o.status.code() == Some(127) => {
-                Err("Nothing was changed. The password wasn't entered".to_string())
+                Err("Nothing was changed. The password wasn't entered.".to_string())
             }
             Ok(o) => Err(String::from_utf8_lossy(&o.stderr).lines().last().unwrap_or("Couldn't make that change").to_string()),
             Err(_) => Err("pkexec isn't available".to_string()),
@@ -77,7 +77,7 @@ fn package_job(tx: std::sync::mpsc::Sender<Msg>, ctx: egui::Context, package: &'
         let r = match out {
             Ok(o) if o.status.success() => Ok(format!("{} {}", package, if install { "installed" } else { "removed" })),
             Ok(o) if o.status.code() == Some(126) || o.status.code() == Some(127) => {
-                Err("Nothing was changed. The password wasn't entered".to_string())
+                Err("Nothing was changed. The password wasn't entered.".to_string())
             }
             Ok(o) => Err(String::from_utf8_lossy(&o.stderr).lines().last().unwrap_or("pacman didn't finish").to_string()),
             Err(_) => Err("pkexec isn't available".to_string()),
@@ -128,7 +128,7 @@ impl App {
                     }
                 },
             );
-            ui::row(ui, pal, false, "Correct as you type", Some("Fixes a word when you finish typing it, but only when the fix is almost certain (teh, adn, thier). Press Backspace right after to get your word back. Never used in passwords, numbers, addresses, or terminals"), |ui| {
+            ui::row(ui, pal, false, "Correct as you type", Some("Fixes a word when you finish typing it, but only when the fix is almost certain (teh, adn, thier). Press Backspace right after to get your word back. Never used in passwords, numbers, addresses, or terminals."), |ui| {
                 ui.add_enabled_ui(conf.enabled, |ui| {
                     if ui::switch(ui, pal, &mut conf.autocorrect).changed() {
                         conf_changed = true;
@@ -138,7 +138,7 @@ impl App {
             });
             if conf.autocorrect {
                 let mut electron = yggdrasil_spell::electron::is_on();
-                ui::row(ui, pal, false, "Also in Electron apps", Some("VS Code, Obsidian, and other Electron apps, after you restart them. In some versions, this has caused doubled or lost keys. If you have trouble typing, turn it off again"), |ui| {
+                ui::row(ui, pal, false, "Also in Electron apps", Some("VS Code, Obsidian, and other Electron apps, after you restart them. In some versions, this has caused doubled or lost keys. If you have trouble typing, turn it off again."), |ui| {
                     if ui::switch(ui, pal, &mut electron).changed() {
                         if let Err(e) = yggdrasil_spell::electron::set(electron) {
                             self.spell.note = format!("Electron apps: {e}");
@@ -248,7 +248,7 @@ impl App {
         ui.add_space(8.0);
         let mut choice: Option<(String, bool)> = None;
         ui::group(ui, pal, Some("Shared on your computer"), |ui| {
-            ui::row(ui, pal, true, "Offer your words", Some("A word you add is shared with every account on your computer after a second account adds it too or an administrator approves it. Only plain words are offered, never anything with numbers, links, or addresses"), |ui| {
+            ui::row(ui, pal, true, "Offer your words", Some("A word you add is shared with every account on your computer after a second account adds it too or an administrator approves it. Only plain words are offered, never anything with numbers, links, or addresses."), |ui| {
                 if ui::switch(ui, pal, &mut conf.share).changed() {
                     conf_changed = true;
                     resync = true;
@@ -259,7 +259,7 @@ impl App {
             });
             // administrators (the wheel group) can read the words waiting; nobody else sees which words another account offered
             if let Some(waiting) = self.spell.pending.clone().filter(|p| !p.is_empty()) {
-                ui::row(ui, pal, false, &format!("Waiting for your approval ({})", waiting.len()), Some("Offered by one account. Share gives a word to every account. Don't share keeps it out permanently. Both ask for your password"), |_| {});
+                ui::row(ui, pal, false, &format!("Waiting for your approval ({})", waiting.len()), Some("Offered by one account. Share gives a word to every account. Don't share keeps it out permanently. Both ask for your password."), |_| {});
                 for w in waiting.iter().take(100) {
                     ui::row(ui, pal, false, w, None, |ui| {
                         let idle = self.spell.busy.is_none();
@@ -280,7 +280,7 @@ impl App {
         }
         if let Some(w) = add.as_deref() {
             if !yggdrasil_spell::words::valid(w) {
-                self.spell.note = format!("Couldn't add \"{w}\". A word can't have spaces or be a link, an address, or a code");
+                self.spell.note = format!("Couldn't add \"{w}\". A word can't have spaces or be a link, an address, or a code.");
             } else {
                 let _ = apps::edit_words(|l| {
                     l.add(w, "");

@@ -145,17 +145,7 @@ pub fn date_of_local(time: &str) -> Option<String> {
 
 /// The day of a time on this computer's clock: "Dec 28, 2026" or "28 Dec 2026", as the region writes it (dates.rs).
 pub fn date(seconds: i64) -> String {
-    let how = std::ffi::CString::new(crate::dates::day_year()).unwrap_or_default();
-    let mut text = [0u8; 32];
-    // SAFETY: localtime_r fills `tm`, and strftime writes no more than it is given room for
-    let n = unsafe {
-        let (mut tm, time): (libc::tm, _) = (std::mem::zeroed(), seconds as libc::time_t);
-        if libc::localtime_r(&time, &mut tm).is_null() {
-            return String::new();
-        }
-        libc::strftime(text.as_mut_ptr().cast(), text.len(), how.as_ptr(), &tm)
-    };
-    String::from_utf8_lossy(&text[..n]).into_owned()
+    crate::dates::at(crate::dates::day_year(), seconds)
 }
 
 #[cfg(test)]

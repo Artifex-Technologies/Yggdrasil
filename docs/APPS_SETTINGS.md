@@ -12,7 +12,7 @@ the sidebar holds grouped rows with the open page as a filled pill in the accent
 rows, a row that opens a page ending in ›, and a small grey note under a card where it needs one. The sidebar's groups, in
 order: Connections, Devices (Battery last, after Power), Personal (General at its top, then Accessibility, Appearance, Cloud
 Storage), Apps, Privacy & security, System (Users, then the assistant). Settings opens on General all the same. Minos's own
-settings (new windows and tabs, hidden items, the transparent window) are in Minos itself (Menu > Settings...,
+settings (new windows and tabs, hidden items, the transparent window) are in Minos itself (Menu > Settings,
 [docs/keys/minos.md](keys/minos.md)), since Minos is a system app.
 
 - **The way back** (`src/nav.rs`): one header above every page, outside the scrolling part, shows the path ("Appearance ›
@@ -66,7 +66,7 @@ settings (new windows and tabs, hidden items, the transparent window) are in Min
   `storage`: [NOTIFICATIONS.md](NOTIFICATIONS.md)). A page inside another is marked by `parent()` in main.rs.
   **Software update** (`src/sysupdate.rs`; laid out like Windows 11's Windows Update page, drawn in
   Yggdrasil's look) has a big update icon with a badge (a green check when up to date, an accent dot when updates wait, a
-  shield when the assistant approved them), "You're up to date" or "6 updates available" with "Last checked: Today, 21:20"
+  shield when the assistant approved them), "You're up to date" or "6 updates available" with "Last checked: today at 21:20"
   (12- or 24-hour as the panel's clock), and Check for updates. When the list is not the update servers' own, the line says why
   (one did not answer, the refresh failed here, they were not asked, or another check was still running), and an empty one reads
   "No known updates", without the green check; Agora's Updates page says the same, and "Not checked yet" while updates are
@@ -223,7 +223,8 @@ settings (new windows and tabs, hidden items, the transparent window) are in Min
   networks connect when the computer starts, as always. Off, there is no network from power-on until someone signs in, and
   none once the last person has signed out. Settings reads `heimdall-net-gate get` and changes it with
   `pkexec /usr/bin/heimdall-net-gate set yes|no`, so the change asks for the administrator's password; switching it off
-  takes effect at the next sign-out, switching it on at once.
+  takes effect at the next sign-out, switching it on at once. Switching it off can work and still come with warnings (the
+  computer may lose a disk it has over the network): each line the gate writes then stands under the switch in amber.
   A saved network's Heimdall group (`src/wifitrust.rs`) also has **Network type** (Home router, Mesh,
   Phone hotspot, Travel / hotel, Other) under the trust level and the discoverable switch, with what Heimdall makes of the
   choice under it. It is read with `heimdall-wifi-guard kind --uuid UUID` when the page opens and set with `pkexec
@@ -644,7 +645,7 @@ settings (new windows and tabs, hidden items, the transparent window) are in Min
   and meanwhile the other drives and Add can be used. A mount that is under way can be stopped there. In Minos's sidebar a mounted
   drive shows how full it is as its row's bar (red past 90%), and its hover text says "5.0 GB used of 15.0 GB" (YGG-182). That figure
   is `rclone about REMOTE: --json`, asked on a thread of its own at most every five minutes a drive and never on a frame. A
-  service without quotas shows only what is used, and no bar. **Add a cloud drive**: "Provider" is a drop-down of
+  service without quotas shows only what is used, and no bar. **Add a cloud drive…**: "Provider" is a drop-down of
   Proton Drive, Google Drive, OneDrive, Dropbox, Box, WebDAV / Nextcloud, S3, an existing rclone remote, or a folder a sync app
   keeps. The sign-in is the provider's own through rclone: the browser for Google Drive, OneDrive, Dropbox and Box (what rclone
   prints is shown on the page), rclone's own questions in a terminal for the others. The folder for a new drive is looked at on a

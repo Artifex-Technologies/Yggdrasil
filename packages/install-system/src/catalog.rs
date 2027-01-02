@@ -51,6 +51,19 @@ pub fn texts(v: &Py) -> Vec<String> {
     }
 }
 
+/// What a person calls the entries that `packages` are of: each one's name once, and a package itself where there is none.
+pub fn names(catalog: &[Py], packages: &[String]) -> Vec<String> {
+    let mut names: Vec<String> = vec![];
+    for package in packages {
+        let entry = catalog.iter().find(|b| texts(b.at("packages")).contains(package));
+        let name = entry.and_then(|b| b.at("name").as_str()).filter(|n| !n.is_empty()).unwrap_or(package).to_string();
+        if !names.contains(&name) {
+            names.push(name);
+        }
+    }
+    names
+}
+
 /// What choosing browsers means.
 #[derive(Debug, PartialEq)]
 pub struct BrowserPlan {
@@ -269,6 +282,16 @@ mod tests {
         assert_eq!(p.flatpaks, ["org.example.Browser"]);
         let none = browser_plan(&cat, &[]);
         assert!(none.install.is_empty() && none.flatpaks.is_empty());
+        // a person reads a browser's name, once, and a package's where the list has none
+        let named = entries(
+            Some(&written(
+                &d,
+                "named.json",
+                r#"{"browsers": [{"id": "v", "name": "Vivaldi", "packages": ["vivaldi", "vivaldi-codecs"]}]}"#,
+            )),
+            "browsers",
+        );
+        assert_eq!(names(&named, &sv(&["vivaldi", "vivaldi-codecs", "firefox"])), ["Vivaldi", "firefox"]);
         let odd = entries(
             Some(&written(
                 &d,

@@ -741,7 +741,7 @@ fn script(prompt: &str, session: &str, run: &str) -> Vec<Step> {
                     "shell",
                     json!({"command": "cargo build"}),
                     "run: cargo build",
-                    "high: runs a command on this machine",
+                    "high: runs a command on your computer",
                     &["allow_once", "deny"],
                 ),
                 vec![
@@ -812,7 +812,7 @@ fn script(prompt: &str, session: &str, run: &str) -> Vec<Step> {
                     "write",
                     new,
                     "vault_write on Guides/Restore a file.md",
-                    "medium: changes files or saved state",
+                    "medium: changes files or saved data",
                     &["allow_once", "deny"],
                 ),
                 vec![Emit("tool_result", saved), done(true)],
@@ -857,7 +857,7 @@ fn script(prompt: &str, session: &str, run: &str) -> Vec<Step> {
                     "write",
                     json!({"path": "notes/\u{202e}txt.sh", "content": "echo hi\n"}),
                     "write_file on notes/\u{202e}txt.sh",
-                    "medium: changes files or saved state",
+                    "medium: changes files or saved data",
                     &["allow_once", "allow_task", "deny"],
                 ),
                 vec![

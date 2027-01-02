@@ -10,8 +10,22 @@ pub fn seconds(t: SystemTime) -> i64 {
     }
 }
 
-/// "2026-10-10 13:21" as the computer's clock said it then: what a person reads.
+/// "Oct 10, 2026, 13:21" as the computer's clock said it then, written as the region and the chosen clock have it: what a person reads.
 pub fn local(t: SystemTime) -> String {
+    yggdrasil_conf::dates::at(&yggdrasil_ui::theme::day_and_time(), seconds(t))
+}
+
+/// A time in every month, before and after noon, as `local` writes them: no other is wider, but for its digits.
+pub fn widest() -> impl Iterator<Item = String> {
+    let form = yggdrasil_ui::theme::day_and_time();
+    // (from the 15th of January 2027 on, every 30 days: a day of two digits in each month. At eleven, so the hour has two as well, also
+    // when the clocks change)
+    let eleven = 1_800_010_800 - utc_offset(1_800_010_800);
+    (0..24).map(move |n| yggdrasil_conf::dates::at(&form, eleven + n / 2 * 30 * 86_400 + n % 2 * 43_200))
+}
+
+/// "2026-10-10 13:21" on the same clock, for the name of a file: a folder sorts by it.
+pub fn stamp(t: SystemTime) -> String {
     let at = seconds(t);
     date(at + utc_offset(at))
 }
@@ -89,19 +103,29 @@ mod tests {
         if std::env::var_os("MINOS_TEST_ZONE").is_none() {
             let status = std::process::Command::new(std::env::current_exe().unwrap())
                 .args(["--exact", "fmt::tests::a_person_reads_their_own_time"])
-                .envs([("MINOS_TEST_ZONE", "1"), ("TZ", "MST7MDT,M3.2.0,M11.1.0")])
+                .envs([("MINOS_TEST_ZONE", "1"), ("TZ", "MST7MDT,M3.2.0,M11.1.0"), ("LC_ALL", "en_US.UTF-8")])
                 .status()
                 .unwrap();
             assert!(status.success());
             return;
         }
         // 2026-12-31 01:30 and 2026-07-01 12:00 in UTC
-        assert_eq!(local(UNIX_EPOCH + Duration::from_secs(1_798_680_600)), "2026-12-30 18:30");
-        assert_eq!(local(UNIX_EPOCH + Duration::from_secs(1_782_907_200)), "2026-07-01 06:00");
+        let (winter, summer) = (UNIX_EPOCH + Duration::from_secs(1_798_680_600), UNIX_EPOCH + Duration::from_secs(1_782_907_200));
+        assert_eq!([local(winter), local(summer)], ["Dec 30, 2026, 18:30", "Jul 1, 2026, 06:00"]);
+        assert_eq!([stamp(winter), stamp(summer)], ["2026-12-30 18:30", "2026-07-01 06:00"]);
+        // a column is as wide as the widest: each month is there, with two digits wherever there can be two
+        let widest: Vec<String> = widest().collect();
+        for month in ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"] {
+            assert_eq!(
+                widest.iter().filter(|d| d.starts_with(month) && d.len() == "Dec 30, 2026, 18:30".len()).count(),
+                2,
+                "{month}: {widest:?}"
+            );
+        }
         // an archive's file says the time that it gets when it is taken out: 7-Zip writes both by the offset of today
         let now = seconds(SystemTime::now());
         let listed =
-            crate::archive::parse_listing(&format!("Path = a\nModified = {}:00\n", local(UNIX_EPOCH + Duration::from_secs(now as u64))));
+            crate::archive::parse_listing(&format!("Path = a\nModified = {}:00\n", stamp(UNIX_EPOCH + Duration::from_secs(now as u64))));
         assert_eq!(listed[0].modified.map(seconds), Some(now - now.rem_euclid(60)));
     }
 

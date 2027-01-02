@@ -37,28 +37,18 @@ const NEVER: &str = "Not opened yet";
 
 /// How often it was opened and for how long, for its page.
 fn used(a: &AppInfo) -> String {
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0);
+    let ago = || yggdrasil_conf::dates::ago(a.last_used as i64, now);
     let opened = match a.launches {
         _ if a.last_used == 0 => String::new(),
-        1 => format!("Opened once, {}", ago(a.last_used)),
-        n => format!("Opened {n} times, last {}", ago(a.last_used)),
+        1 => format!("Opened once, {}", ago()),
+        n => format!("Opened {n} times, last {}", ago()),
     };
     match (opened.is_empty(), a.seconds) {
         (true, 0) => NEVER.into(),
         (true, s) => format!("Used for {} in total", span(s)),
         (false, 0) => opened,
-        (false, s) => format!("{opened}. Used for {} in total", span(s)),
-    }
-}
-
-fn ago(last: u64) -> String {
-    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
-    let s = now.saturating_sub(last);
-    match s {
-        0..=89 => "just now".into(),
-        90..=5399 => format!("{} min ago", s / 60),
-        5400..=129_599 => format!("{} h ago", s / 3600),
-        129_600..=172_799 => "yesterday".into(),
-        _ => format!("{} days ago", s / 86_400),
+        (false, s) => format!("{opened}. Used for {} in total.", span(s)),
     }
 }
 
@@ -223,7 +213,7 @@ impl App {
                     ui.add_space(2.0);
                     let warn = |ui: &mut egui::Ui| {
                         ui.label(RichText::new(LOOKALIKE).size(11.0).strong().color(pal.amber))
-                            .on_hover_text("Its name looks like another app's. Open it to see which app it really is");
+                            .on_hover_text("Its name looks like another app's. Open it to see which app it really is.");
                     };
                     let name = |ui: &mut egui::Ui| drop(ui.add(egui::Label::new(RichText::new(&name).size(14.0)).wrap()));
                     match (mimics, under) {
@@ -397,7 +387,7 @@ impl App {
                     net = Some(if allowed { NetMode::Block } else { NetMode::Allow });
                 }
                 if a.net != NetMode::Block {
-                    ui::row(ui, pal, false, "Ask before connecting to a new place", Some("You'll get a notification to allow or deny each new address the app connects to. The connection waits until you answer"), |ui| {
+                    ui::row(ui, pal, false, "Ask before connecting to a new place", Some("You'll get a notification to allow or deny each new address the app connects to. The connection waits until you answer."), |ui| {
                     let mut on = a.net == NetMode::Ask;
                     if ui::switch(ui, pal, &mut on).changed() {
                         net = Some(if on { NetMode::Ask } else { NetMode::Allow });
@@ -424,7 +414,7 @@ impl App {
                         pal,
                         true,
                         "Nothing yet",
-                        Some("When the app first tries to connect somewhere new, you'll get a notification. Your answers are listed here"),
+                        Some("When the app first tries to connect somewhere new, you'll get a notification. Your answers are listed here."),
                         |_| {},
                     );
                 }
@@ -488,7 +478,7 @@ impl App {
                 pal,
                 false,
                 "Settings and data",
-                Some(&format!("{} · the app's saved settings and files. Clearing them is like a fresh install", human_size(data))),
+                Some(&format!("{} · the app's saved settings and files. Clearing them is like a fresh install.", human_size(data))),
                 |ui| {
                     if ui::quiet(ui, pal, "Clear data…").clicked() {
                         clear_data = true;
@@ -512,7 +502,7 @@ impl App {
                     pal,
                     true,
                     "Run in a sandbox",
-                    Some("Limits which files and apps it can see. Takes effect the next time you open it"),
+                    Some("Limits which files and apps it can see. Takes effect the next time you open it."),
                     |ui| {
                         changed |= ui::switch(ui, pal, &mut p.sandbox).changed();
                     },
@@ -640,7 +630,7 @@ impl App {
         ui::group(ui, pal, Some("Privacy"), |ui| {
             if let Some(l) = access.location {
                 let words = match l {
-                    Location::Off => "Off. It isn't told where you are",
+                    Location::Off => "Off. It isn't told where you are.",
                     Location::Asks => "It asks you the first time",
                     Location::Allowed => "You allowed it to see where you are",
                     Location::Direct => "It can see where you are without asking",
@@ -654,9 +644,9 @@ impl App {
             }
             let first = access.location.is_none();
             let words = match access.others {
-                Others::Hidden => "No. They're hidden from it by Flatpak",
-                Others::Off => "Off. It can't see what else is running",
-                Others::On => "It can see and control them. Some editors and terminals need this",
+                Others::Hidden => "No. They're hidden from it by Flatpak.",
+                Others::Off => "Off. It can't see what else is running.",
+                Others::On => "It can see and control them. Some editors and terminals need this.",
             };
             ui::row(ui, pal, first, "Can see other apps", Some(words), |ui| {
                 // (an app that does not ask for it has nothing to switch)
@@ -851,8 +841,8 @@ mod tests {
         let said = |launches, last_used, seconds| used(&AppInfo { launches, last_used, seconds, ..Default::default() });
         assert_eq!(said(0, 0, 0), "Not opened yet");
         assert_eq!(said(0, 0, 90), "Used for 1 min in total");
-        assert_eq!(said(1, now - 600, 180_000), "Opened once, 10 min ago. Used for 50 h in total");
-        assert_eq!(said(7, now - 7200, 3720), "Opened 7 times, last 2 h ago. Used for 1 h 2 min in total");
+        assert_eq!(said(1, now - 600, 180_000), "Opened once, 10 min ago. Used for 50 h in total.");
+        assert_eq!(said(7, now - 7200, 3720), "Opened 7 times, last 2 hours ago. Used for 1 h 2 min in total.");
     }
 
     #[test]
@@ -872,10 +862,10 @@ mod tests {
         let has = |page: &[String], words: &str| page.iter().any(|t| t == words);
         let all = page(Some(Access { location: Some(Location::Asks), others: Others::On }));
         assert!(has(&all, "Location") && has(&all, "It asks you the first time"), "{all:?}");
-        assert!(has(&all, "It can see and control them. Some editors and terminals need this"), "{all:?}");
+        assert!(has(&all, "It can see and control them. Some editors and terminals need this."), "{all:?}");
         assert!(!all.iter().any(|t| t.starts_with("Privacy sandbox")), "{all:?}");
         let less = page(Some(Access { location: None, others: Others::Hidden }));
-        assert!(!has(&less, "Location") && has(&less, "No. They're hidden from it by Flatpak"), "{less:?}");
+        assert!(!has(&less, "Location") && has(&less, "No. They're hidden from it by Flatpak."), "{less:?}");
         // Flatpak does not know it: nothing is claimed
         assert!(!has(&page(None), "Can see other apps"));
     }

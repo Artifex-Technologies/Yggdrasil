@@ -584,7 +584,7 @@ impl State {
             let was = yggdrasil_conf::PanelConf::load();
             let mut panel = was;
             ui::group(ui, pal, Some("Touchpad"), |ui| {
-                let what = "Swipe up with three fingers to open it, or down to close it. When off, the swipe goes to the app";
+                let what = "Swipe up with three fingers to open it, or down to close it. When off, the swipe goes to the app.";
                 ui::row(ui, pal, true, "Open the start menu with three fingers", Some(what), |ui| {
                     ui::switch(ui, pal, &mut panel.start_swipe);
                 });
@@ -636,20 +636,13 @@ impl State {
                 }
             });
             let now = conf.numlock.unwrap_or_default();
-            ui::row(
-                ui,
-                pal,
-                false,
-                "Num Lock at sign-in",
-                Some("Num Lock's setting at the login screen and when the desktop starts"),
-                |ui| {
-                    let at = NUMLOCKS.iter().position(|n| *n == now).unwrap_or(0);
-                    if let Some(i) = ui::segmented(ui, pal, &NUMLOCK_WORDS, at) {
-                        conf.numlock = Some(NUMLOCKS[i]);
-                        commit = true;
-                    }
-                },
-            );
+            ui::row(ui, pal, false, "Num Lock at sign-in", None, |ui| {
+                let at = NUMLOCKS.iter().position(|n| *n == now).unwrap_or(0);
+                if let Some(i) = ui::segmented(ui, pal, &NUMLOCK_WORDS, at) {
+                    conf.numlock = Some(NUMLOCKS[i]);
+                    commit = true;
+                }
+            });
             ui::row(ui, pal, false, "Try it", Some("Hold down a key in the box"), |ui| {
                 ui::field(ui, pal, &mut self.try_text, "Type here", 220.0, false);
             });
@@ -683,7 +676,7 @@ impl State {
                 "Keyboard and mouse lights off while dimmed",
                 Some(
                     "Also while the screen is off or the screensaver is on. They turn back on when you return. Works with Razer keyboards, \
-                     mice, and mouse mats (OpenRazer) and laptop keyboard backlights",
+                     mice, and mouse mats (OpenRazer) and laptop keyboard backlights.",
                 ),
                 |ui| {
                     if ui::switch(ui, pal, &mut lights).changed() {
@@ -716,7 +709,7 @@ impl State {
                 pal,
                 true,
                 "Layout",
-                Some("For every account on your computer and the login screen. You'll be asked for your password"),
+                Some("For every account on your computer and the login screen. You'll be asked for your password."),
                 |ui| {
                     egui::ComboBox::from_id_salt("kb-layout")
                         .width(240.0_f32.min(ui.available_width()))
@@ -795,7 +788,7 @@ impl State {
                     pal,
                     next_first(),
                     "DPI",
-                    Some("How far the pointer moves for each inch you move the mouse. Pointer speed is applied on top"),
+                    Some("How far the pointer moves for each inch you move the mouse. Pointer speed is applied on top."),
                     |ui| {
                         let r = ui::slider_range(ui, pal, &mut v, 100.0..=dpi.max as f32, "");
                         if released(&r) {
@@ -814,7 +807,7 @@ impl State {
                     pal,
                     next_first(),
                     "Polling rate",
-                    Some("How many times per second the mouse reports its position. Higher is smoother but uses more battery"),
+                    Some("How many times per second the mouse reports its position. Higher is smoother but uses more battery."),
                     |ui| {
                         if let Some(i) = ui::segmented(ui, pal, &refs, sel) {
                             todo.push(Change::Poll(rates[i]));
@@ -843,7 +836,7 @@ impl State {
                 pal,
                 true,
                 "Match the desktop's color",
-                Some("Lights use the accent color from Appearance. When off, you choose the color"),
+                Some("Lights use the accent color from Appearance. When off, you choose the color."),
                 |ui| {
                     ui::switch(ui, pal, &mut conf.match_accent);
                 },
@@ -853,7 +846,7 @@ impl State {
                 pal,
                 false,
                 "All devices together",
-                Some("Use the same settings for every light. When off, each device has its own"),
+                Some("Use the same settings for every light. When off, each device has its own."),
                 |ui| {
                     ui::switch(ui, pal, &mut conf.together);
                 },
@@ -1045,7 +1038,7 @@ fn pointer_rows(ui: &mut egui::Ui, pal: &Palette, p: &mut Pointer, base: &Pointe
         "Mouse acceleration",
         Some(
             "The pointer moves farther when you move the mouse faster. When off, it moves exactly as far as the mouse, which is best for \
-             most games",
+             most games.",
         ),
         |ui| {
             if ui::switch(ui, pal, &mut accel).changed() {

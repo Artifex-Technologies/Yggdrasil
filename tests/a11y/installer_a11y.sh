@@ -282,7 +282,7 @@ for p in welcome:1 appearance:2 network:3 network-hidden:3 error-network-passwor
                 has "$t" ' +radio button "Sample NVMe 1TB, 932 GB" - /dev/nvme0n1 · NVMe · Windows \(NTFS 400 GB\), Recovery, EFI \[checked\] actions=click'
             check "$page: the other disk, not checked" has "$t" ' +radio button "Sample SSD 512GB, 477 GB" - /dev/sda · SATA · empty actions=click'
             check "$page: the ways to install, none chosen yet, beside Windows first, what it does its description" \
-                has "$t" ' +radio button "Install alongside Windows" - .* will use the 530 GB of free space\. Windows and your files stay as they are actions=click'
+                has "$t" ' +radio button "Install alongside Windows" - .* will use the 530 GB of free space\. Windows and your files stay as they are\. actions=click'
             check "$page: and" has "$t" ' +radio button "Erase the disk" - .* actions=click'
             check "$page: and" has "$t" ' +radio button "Choose partitions" - .* actions=click'
             check "$page: the encryption password fields, named" has "$t" ' +password text "Encryption password" actions=.*'
@@ -314,7 +314,7 @@ for p in welcome:1 appearance:2 network:3 network-hidden:3 error-network-passwor
             ;;
         disk-beside)
             check "$page: the way to install chosen, checked" \
-                has "$t" ' +radio button "Install alongside Windows" - .* will use the 530 GB of free space\. Windows and your files stay as they are \[checked\] actions=click'
+                has "$t" ' +radio button "Install alongside Windows" - .* will use the 530 GB of free space\. Windows and your files stay as they are\. \[checked\] actions=click'
             check "$page: what it does and how each of the two starts, said on the page" \
                 has "$t" ' +label ".* will use the 530 GB of free space\. Windows and your files stay as they are\. (Each time your computer starts, you can choose .* or Windows|.* To choose Windows, hold the space bar while your computer starts)\."'
             check "$page: no note on making room" lacks "$t" ' +label ".*choose Shrink Volume.*"'
@@ -322,7 +322,7 @@ for p in welcome:1 appearance:2 network:3 network-hidden:3 error-network-passwor
             ;;
         disk-beside-full)
             check "$page: the way to install chosen, checked, why it cannot yet its description" \
-                has "$t" ' +radio button "Install alongside Windows" - Needs [0-9]+ GB of free space in one piece\. The largest on this disk is 5\.0 GB \[checked\] actions=click'
+                has "$t" ' +radio button "Install alongside Windows" - Needs [0-9]+ GB of free space in one piece\. The largest on this disk is 5\.0 GB\. \[checked\] actions=click'
             check "$page: how to make room in Windows, on the page" \
                 has "$t" ' +label "You need [0-9]+ GB of free space in one piece, and the largest on this disk is 5\.0 GB\. To make room, start Windows and turn off Fast Startup.*powercfg /h off.*Disk Management, right-click C:, choose Shrink Volume, and enter at least [0-9]+ MB\..*"'
             check "$page: Next says why it waits" \
@@ -330,11 +330,11 @@ for p in welcome:1 appearance:2 network:3 network-hidden:3 error-network-passwor
             ;;
         disk-beside-shrink)
             check "$page: the way to install chosen, checked, Windows shrunk its description" \
-                has "$t" " +radio button \"Install alongside Windows\" - The Windows C: drive goes from 925 GB to 600 GB, and .* gets 325 GB\\. Windows will check its disk the next time it starts \\[checked\\] actions=click"
+                has "$t" " +radio button \"Install alongside Windows\" - The Windows C: drive goes from 925 GB to 600 GB, and .* gets 325 GB\\. Windows will check its disk the next time it starts\\. \\[checked\\] actions=click"
             check "$page: the same in a field beside it" \
                 has "$t" " +spin button \"Space for [^\"]+\" - The Windows C: drive goes from 925 GB to 600 GB, .* value=325 range=30\\.\\.725( actions=.*)?"
             check "$page: the room for the new system, a slider named, its value and range, what it does its description" \
-                has "$t" " +slider \"Space for [^\"]+\" - The Windows C: drive goes from 925 GB to 600 GB, and .* gets 325 GB\\. Windows will check its disk the next time it starts value=325 range=30\\.\\.725( actions=.*)?"
+                has "$t" " +slider \"Space for [^\"]+\" - The Windows C: drive goes from 925 GB to 600 GB, and .* gets 325 GB\\. Windows will check its disk the next time it starts\\. value=325 range=30\\.\\.725( actions=.*)?"
             check "$page: what is shrunk and why, said on the page" \
                 has "$t" " +label \"There isn't enough free space, so the Windows C: drive \\(/dev/nvme0n1p3, 925 GB, 180 GB used\\) will be made smaller\\. .*\""
             check "$page: no note on making room" lacks "$t" ' +label ".*choose Shrink Volume.*"'
@@ -367,7 +367,7 @@ for p in welcome:1 appearance:2 network:3 network-hidden:3 error-network-passwor
             check "$page: the room made" has "$t" ' +list item "Free space, 325 GB" - .*'
             for w in slider 'spin button'; do
                 check "$page: its size, a $w named, what it does its description" \
-                    has "$t" " +$w \"Size of Windows\" - The Windows C: drive goes from 925 GB to 600 GB\\. Windows will check its disk the next time it starts value=600 range=200\\.\\.925( actions=.*)?"
+                    has "$t" " +$w \"Size of Windows\" - The Windows C: drive goes from 925 GB to 600 GB\\. Windows will check its disk the next time it starts\\. value=600 range=200\\.\\.925( actions=.*)?"
             done
             check "$page: the way back" has "$t" ' +button "Keep Windows at its current size" actions=click'
             ;;
@@ -414,10 +414,10 @@ for p in welcome:1 appearance:2 network:3 network-hidden:3 error-network-passwor
         summary-beside)
             check "$page: the disk's row says beside Windows" has "$t" ' +label "Sample NVMe 1TB, 932 GB, alongside Windows"'
             check "$page: what happens to the disk, first" \
-                has "$t" ' +label "•  .* will use the 530 GB of free space\. Windows and your files stay as they are"'
+                has "$t" ' +label "•  .* will use the 530 GB of free space\. Windows and your files stay as they are\."'
             ;;
         summary-beside-shrink)
-            check "$page: Windows shrunk, first among the changes to the disk" has "$t" " +label \"•  The Windows C: drive goes from 925 GB to 600 GB, and .* gets 325 GB\\. Windows will check its disk the next time it starts\""
+            check "$page: Windows shrunk, first among the changes to the disk" has "$t" " +label \"•  The Windows C: drive goes from 925 GB to 600 GB, and .* gets 325 GB\\. Windows will check its disk the next time it starts\\.\""
             ;;
         summary-started)
             check "$page: what the install is doing, beside Install" has "$t" ' +label "Copying the system \(5 of 10\)"'
@@ -426,7 +426,7 @@ for p in welcome:1 appearance:2 network:3 network-hidden:3 error-network-passwor
         installing)
             check "$page: the progress, named" has "$t" ' +progress bar "Installing"( .*)?'
             check "$page: the step under way" has "$t" ' +label "Setting up your account and apps \(8 of 10\)"'
-            check "$page: what it is doing in it" has "$t" ' +label "Downloading and installing vivaldi"'
+            check "$page: what it is doing in it" has "$t" ' +label "Downloading and installing Vivaldi"'
             check "$page: nothing to stop it with" lacks "$t" ' +button .*'
             ;;
         done)

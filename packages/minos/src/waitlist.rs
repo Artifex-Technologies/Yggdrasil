@@ -106,8 +106,8 @@ impl WaitList {
             Do::Cancel => self.sure = None,
             Do::Ask(name, at) => (self.sure, self.asked) = (Some((name, at)), true),
             Do::Retry(names) => self.start(ctx, move |drive| match uploads::retry(&drive, &names)? {
-                1 => Ok("Uploading it again...".into()),
-                n => Ok(format!("Uploading {n} files again...")),
+                1 => Ok("Uploading it again…".into()),
+                n => Ok(format!("Uploading {n} files again…")),
             }),
             Do::Keep(upload) => {
                 self.sure = None;
@@ -148,7 +148,7 @@ impl WaitList {
             };
             match &list {
                 None => {
-                    ui.label("Checking...");
+                    ui.label("Checking…");
                 }
                 Some(l) => {
                     ui.add(egui::Label::new(summary(l, &label)).wrap());
@@ -224,7 +224,7 @@ impl WaitList {
                 if u.retry && button(ui, "Retry", "Retry").clicked() {
                     *what = Some(Do::Retry(vec![u.name.clone()]));
                 }
-                if u.keep.is_some() && button(ui, "Stop uploading...", "Stop uploading").clicked() {
+                if u.keep.is_some() && button(ui, "Stop uploading…", "Stop uploading").clicked() {
                     *what = Some(Do::Ask(u.name.clone(), u.at.clone()));
                 }
                 if let At::File(file) = &u.at {
@@ -328,7 +328,7 @@ fn summary(l: &List, label: &str) -> String {
     out.trim_start().into()
 }
 
-/// "Documents, 2.4 MB, since 2026-12-31 14:05".
+/// "Documents, 2.4 MB, since Dec 31, 2026, 14:05".
 fn facts(u: &Upload) -> String {
     let folder = u.name.parent().filter(|p| *p != Path::new("")).map(|p| p.to_string_lossy().into_owned());
     let since = u.since.map(|at| format!("since {}", fmt::local(at)));

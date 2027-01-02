@@ -166,25 +166,20 @@ impl ReportUi {
             }
             let said = match self.mail {
                 None => None,
-                Some(Mail::Attached) => Some("Your mail app opened a message with the report attached. Send it from there.".to_string()),
+                Some(Mail::Attached) => Some("Your email app opened a message with the report attached. Send it from there.".to_string()),
                 Some(Mail::AttachYourself) => {
                     Some(format!("A new message and the report's folder opened. Attach {name} to the message, then send it."))
                 }
-                Some(Mail::NoMailApp) => Some("No mail app is set up. Copy these into any mail service instead.".to_string()),
+                Some(Mail::NoMailApp) => Some("No email app is set up. Copy these into any email app or website instead.".to_string()),
             };
             if let Some(s) = said {
                 ui.add(egui::Label::new(RichText::new(s).color(pal.dim)).wrap());
             }
             ui.add_space(8.0);
-            ui.label(RichText::new("Or paste these into any mail service and attach the file:").strong());
+            ui.label(RichText::new("Or paste these into any email app or website and attach the file:").strong());
             copy_line(ui, pal, "To", to);
             copy_line(ui, pal, "Subject", &made.subject);
-            ui.horizontal(|ui| {
-                ui.add_sized(vec2(60.0, 18.0), egui::Label::new(RichText::new("Message").color(pal.dim)));
-                if ui::quiet(ui, pal, "Copy").clicked() {
-                    ui.ctx().copy_text(made.message.clone());
-                }
-            });
+            copy_row(ui, pal, "Message", &made.message, |_| {});
             ui.add(egui::TextEdit::multiline(&mut made.message.as_str()).desired_rows(4).desired_width(f32::INFINITY))
                 .accessible_name("Message");
         } else {
@@ -228,12 +223,30 @@ impl ReportUi {
 
 /// One value to copy: its title, the value (selectable) and a Copy button.
 fn copy_line(ui: &mut egui::Ui, pal: &Palette, title: &str, value: &str) {
-    ui::line(ui, |ui| {
-        ui.add_sized(vec2(60.0, 18.0), egui::Label::new(RichText::new(title).color(pal.dim)));
-        ui.add(egui::TextEdit::singleline(&mut &*value).desired_width(280.0)).accessible_name(title);
-        if ui::quiet(ui, pal, "Copy").clicked() {
-            ui.ctx().copy_text(value.to_string());
-        }
+    copy_row(ui, pal, title, value, |ui| {
+        let mut shown = value;
+        // (a field is stretched to the height of its line and keeps its text at the top: the margin puts it in the middle)
+        let above = ((COPY_HIGH - ui.text_style_height(&egui::TextStyle::Body)) / 2.0).max(2.0);
+        let field = egui::TextEdit::singleline(&mut shown).desired_width(280.0).margin(egui::Margin::symmetric(8, above as i8));
+        ui.add(field).accessible_name(title);
+    });
+}
+
+/// How high the button beside a value is, and so the whole line.
+const COPY_HIGH: f32 = 28.0;
+
+/// The title of `value`, what `add` puts beside it, and the button that copies it: all in the middle of the line, which is as high
+/// as the button from the start.
+fn copy_row(ui: &mut egui::Ui, pal: &Palette, title: &str, value: &str, add: impl FnOnce(&mut egui::Ui)) {
+    ui.scope(|ui| {
+        ui.spacing_mut().interact_size.y = COPY_HIGH;
+        ui::line(ui, |ui| {
+            ui.add_sized(vec2(60.0, 18.0), egui::Label::new(RichText::new(title).color(pal.dim)));
+            add(ui);
+            if ui::quiet(ui, pal, "Copy").clicked() {
+                ui.ctx().copy_text(value.to_string());
+            }
+        });
     });
 }
 
@@ -262,4 +275,30 @@ fn recent_screenshots() -> Vec<(PathBuf, bool)> {
         .unwrap_or_default();
     shots.sort_by_key(|s| std::cmp::Reverse(s.0));
     shots.into_iter().take(6).map(|(_, p)| (p, false)).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The button beside a value stands level with it, and so does the title.
+    #[test]
+    fn a_value_and_its_copy_button_are_level() {
+        let (ctx, pal) = (egui::Context::default(), yggdrasil_ui::theme::palette(true));
+        let out = ctx.run_ui(Default::default(), |ui| copy_line(ui, &pal, "To", "support@example.org"));
+        let middles: Vec<(String, f32)> = out
+            .shapes
+            .iter()
+            .filter_map(|s| {
+                if let egui::Shape::Text(t) = &s.shape {
+                    Some((t.galley.text().into(), t.pos.y + t.galley.size().y / 2.0))
+                } else {
+                    None
+                }
+            })
+            .collect();
+        out.drop_without_applying_deltas();
+        assert_eq!(middles.len(), 3, "{middles:?}");
+        assert!(middles.iter().all(|(_, y)| (y - middles[0].1).abs() < 1.1), "{middles:?}");
+    }
 }

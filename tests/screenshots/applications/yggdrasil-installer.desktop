@@ -2,6 +2,6 @@
 Type=Application
 Name=Install Labyrinth OS
 Exec=yggdrasil-installer
-Icon=labyrinthos
+Icon=yggdrasil-installer
 NoDisplay=true
 StartupWMClass=yggdrasil-installer

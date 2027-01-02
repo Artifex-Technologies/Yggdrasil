@@ -13,7 +13,7 @@ pub struct Assistant {
     warm: Option<Vec<String>>,
     rest: Option<Vec<String>>,
     runtime: Option<String>,
-    /// The keys that talk to it ("Super+S"), as the integration names them, for messages.
+    /// The keys that talk to it, as people read them ("Win + S"), for messages.
     shortcut: String,
 }
 
@@ -31,7 +31,7 @@ pub fn get() -> Option<&'static Assistant> {
                 warm: i.command("warm"),
                 rest: i.command("rest"),
                 runtime: i.get("runtime").filter(|r| !r.contains('/') && !r.contains("..")).map(str::to_string),
-                shortcut: i.get("shortcut").unwrap_or("Super+S").to_string(),
+                shortcut: shown(i.get("shortcut").unwrap_or("Super+S")),
             })
         })
         .as_ref()
@@ -40,6 +40,12 @@ pub fn get() -> Option<&'static Assistant> {
 /// The assistant's name, for text (or a neutral word when there is none).
 pub fn name() -> &'static str {
     get().map(|a| a.name.as_str()).unwrap_or("The assistant")
+}
+
+/// A shortcut as people read it: "Win + S" for the integration's "Super+S".
+fn shown(shortcut: &str) -> String {
+    let key = |k: &str| if k.trim().eq_ignore_ascii_case("super") { "Win".to_string() } else { k.trim().to_string() };
+    shortcut.split('+').map(key).collect::<Vec<_>>().join(" + ")
 }
 
 fn command(v: &[String]) -> Command {
@@ -101,7 +107,13 @@ pub fn rest_for_a_game(asked: bool) {
 
 #[cfg(test)]
 mod tests {
-    use super::rests;
+    use super::{rests, shown};
+
+    #[test]
+    fn its_shortcut_is_named_as_on_the_keyboard() {
+        assert_eq!(shown("Super+S"), "Win + S");
+        assert_eq!(shown("super + Ctrl + S"), "Win + Ctrl + S");
+    }
 
     #[test]
     fn each_game_is_told_once_and_again_after_a_question() {

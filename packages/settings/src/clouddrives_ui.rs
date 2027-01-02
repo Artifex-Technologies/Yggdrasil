@@ -146,7 +146,7 @@ pub struct Panel {
     open: Option<String>,
 }
 
-const ADDED: &str = "was added. You'll find it in Minos under Cloud storage";
+const ADDED: &str = "was added. You'll find it in Minos under Cloud storage.";
 
 /// The drives with their states, read on a thread. rclone's remotes are asked for when `cached` has none (the page opened, a
 /// change was made, a sign-in is awaited); in between the last answer is used, so the quick reads start no rclone.
@@ -354,7 +354,7 @@ impl Panel {
                     true,
                     "rclone isn't installed",
                     Some(&format!(
-                        "Cloud drives need rclone. Install it with your system's package manager. On Arch-based systems: {}",
+                        "Cloud drives need rclone. Install it with your system's package manager (on Arch-based systems: {}).",
                         cd::INSTALL_HINT
                     )),
                     |ui| {
@@ -368,7 +368,7 @@ impl Panel {
 
         let Some(drives) = self.drives.clone() else {
             ui.add_space(14.0);
-            ui.label(RichText::new("Loading your cloud drives...").color(pal.dim));
+            ui.label(RichText::new("Loading your cloud drives…").color(pal.dim));
             return;
         };
         // a drive's own page, from its row or its (i): what it is, its folder, its state, Connect / Disconnect, Connect at sign-in, Remove
@@ -417,8 +417,7 @@ impl Panel {
         ui.add_space(10.0);
         if self.add.is_none() {
             ui::beside(ui, |ui| {
-                ui.add_space(4.0);
-                if ui::action(ui, pal, "Add a cloud drive").clicked() {
+                if ui::action(ui, pal, "Add a cloud drive…").clicked() {
                     self.add = Some(AddForm {
                         choice: None,
                         name: String::new(),
@@ -445,7 +444,7 @@ impl Panel {
             ui.add_space(8.0);
             ui::line(ui, |ui| {
                 ui.spinner();
-                ui.label(RichText::new(format!("{}...", w.what)).color(pal.dim));
+                ui.label(RichText::new(format!("{}…", w.what)).color(pal.dim));
             });
         }
         for (_, said) in self.status.iter().filter(|(name, _)| shown(name)) {
@@ -514,8 +513,8 @@ impl Panel {
             ui::group(ui, pal, Some("Connection"), |ui| {
                 let (now, about, label) = match s.state {
                     State::Mounted => ("Connected", Some("Your files are in Minos and download when you open them"), "Disconnect"),
-                    State::Starting => ("Connecting...", None, "Stop"),
-                    _ => ("Not connected", Some("Connect to see your files in Minos. They download when you open them"), "Connect"),
+                    State::Starting => ("Connecting…", None, "Stop"),
+                    _ => ("Not connected", Some("Connect to see your files in Minos. They download when you open them."), "Connect"),
                 };
                 let up = matches!(s.state, State::Mounted | State::Starting);
                 ui::row(ui, pal, true, now, about, |ui| {
@@ -535,9 +534,9 @@ impl Panel {
         let mut remove = false;
         ui::group(ui, pal, None, |ui| {
             let what = if remote {
-                "Signs you out and removes the drive from your computer. Your files stay in the cloud"
+                "Signs you out and removes the drive from your computer. Your files stay in the cloud."
             } else {
-                "Removes it from the list. The folder and its files stay on your computer"
+                "Removes it from the list. The folder and its files stay on your computer."
             };
             ui::row(ui, pal, true, "Remove from your computer", Some(what), |ui| {
                 remove = ui.add_enabled_ui(!busy, |ui| ui::quiet(ui, pal, "Remove")).inner.clicked();
@@ -592,7 +591,7 @@ impl Panel {
                 Some(Choice::Provider(p)) => p.label,
                 Some(Choice::Existing(_)) => EXISTING,
                 Some(Choice::Folder) => FOLDER,
-                None => "Choose...",
+                None => "Choose…",
             };
             let mut picked: Option<Choice> = None;
             ui::line(ui, |ui| {
@@ -621,9 +620,7 @@ impl Panel {
                         let on = f.choice == Some(Choice::Folder);
                         if ui
                             .selectable_label(on, FOLDER)
-                            .on_hover_text(
-                                "The folder of a cloud's own desktop app (Proton Drive, Nextcloud...), which keeps it up to date",
-                            )
+                            .on_hover_text("The folder of a cloud's own desktop app (Proton Drive, Nextcloud…), which keeps it up to date")
                             .clicked()
                         {
                             picked = Some(Choice::Folder);
@@ -715,8 +712,8 @@ impl Panel {
             let folder = expand(&home, &f.folder);
             ui.horizontal(|ui| {
                 let label = match &choice {
-                    _ if f.looks.is_some() => "Checking the folder...",
-                    Choice::Provider(_) if running => "Signing in...",
+                    _ if f.looks.is_some() => "Checking the folder…",
+                    Choice::Provider(_) if running => "Signing in…",
                     Choice::Provider(_) => "Sign in",
                     _ => "Add",
                 };
@@ -738,7 +735,7 @@ impl Panel {
                         Choice::Existing(r) => {
                             let provider = existing.iter().find(|x| x.name == *r).map(|x| x.provider.clone()).unwrap_or_default();
                             if !cd::valid_new_name(r) {
-                                f.error = "This remote can't be connected because of its name. It can only have letters, numbers, -, and _, and no - at the end. Rename it in rclone first"
+                                f.error = "This remote can't be connected because of its name. It can only have letters, numbers, -, and _, and no - at the end. Rename it in rclone first."
                                     .into();
                             } else if !cd::valid_path(&folder) {
                                 f.error = "Enter the folder's full path (~/ is your home folder)".into();
@@ -901,19 +898,19 @@ impl Panel {
         };
         let (name, provider, mount) = (run.name.clone(), run.provider, run.mount.clone());
         if !ok {
-            f.error = "Couldn't finish signing in. Try again".into();
+            f.error = "Couldn't finish signing in. Try again.".into();
             f.run = None;
             return;
         }
         f.run = None;
         self.add = None;
         if provider.kind == cd::PROTON_TYPE {
-            self.status.insert(cd::PROTON_REMOTE.into(), Ok("Proton Drive was added. Connect it to see its files".into()));
+            self.status.insert(cd::PROTON_REMOTE.into(), Ok("Proton Drive was added. Connect it to see its files.".into()));
             self.loading = false;
             self.refresh(ctx, true);
         } else {
             let d = Drive { name, kind: Kind::Remote { provider: provider.kind.into(), mount } };
-            self.add_drive(ctx, d, "was added. Connect it to see its files");
+            self.add_drive(ctx, d, "was added. Connect it to see its files.");
         }
     }
 
@@ -1163,7 +1160,7 @@ mod tests {
         // what is done with it is said on its own page and in the list
         let mut on = |open: Option<&str>| {
             p.open = open.map(String::from);
-            words(|ui, pal| p.show(ui, pal, &ui.ctx().clone())).iter().any(|t| t == "Connecting Google Drive...")
+            words(|ui, pal| p.show(ui, pal, &ui.ctx().clone())).iter().any(|t| t == "Connecting Google Drive…")
         };
         assert_eq!([on(Some("GoogleDrive")), on(None), on(Some("OneDrive"))], [true, true, false]);
         // the name of one that is being added is taken
@@ -1186,7 +1183,7 @@ mod tests {
                 let (mut p, ctx) = (panel(true), egui::Context::default());
                 p.open = Some("GoogleDrive".into());
                 let said = click(&mut p, &ctx, "Connect");
-                assert!(said.iter().any(|t| t == "Connecting Google Drive..."), "{said:?}");
+                assert!(said.iter().any(|t| t == "Connecting Google Drive…"), "{said:?}");
                 click(&mut p, &ctx, "Stop");
                 until(&mut p, &ctx, "Google Drive is disconnected");
                 // (its state is read again after that)
@@ -1201,7 +1198,7 @@ mod tests {
         let stop = p.begin("GoogleDrive", "Disconnecting Google Drive".into(), false);
         p.tx.send(Msg::Done(start, Err("Job canceled.".into()))).unwrap();
         let said = words(|ui, pal| p.show(ui, pal, &ui.ctx().clone()));
-        assert!(said.iter().any(|t| t == "Disconnecting Google Drive...") && !said.iter().any(|t| t == "Job canceled."), "{said:?}");
+        assert!(said.iter().any(|t| t == "Disconnecting Google Drive…") && !said.iter().any(|t| t == "Job canceled."), "{said:?}");
         assert_eq!(p.over(stop).as_deref(), Some("GoogleDrive"));
     }
 
@@ -1214,7 +1211,7 @@ mod tests {
             let child = Command::new("true").spawn().unwrap();
             let run = SignInRun { child, name: "work".into(), provider, mount, lines: Default::default(), started: Instant::now() };
             p.add = Some(AddForm { run: Some(run), ..form(Choice::Provider(provider), "work", home) });
-            click(&mut p, &ctx, "work was added. Connect it to see its files");
+            click(&mut p, &ctx, "work was added. Connect it to see its files.");
             assert_eq!(cd::load(&cd::Paths::user()).iter().map(|d| d.name.as_str()).collect::<Vec<_>>(), ["work"]);
             assert!(p.add.is_none() && p.busy.contains_key("OneDrive"));
         });
@@ -1244,7 +1241,7 @@ mod tests {
             let at = headless::at(&frame(vec![]), "Add");
             headless::click(at).into_iter().for_each(|e| _ = frame(e));
             let said = frame(vec![]);
-            assert!(said.iter().any(|(t, _)| t == "Checking the folder..."), "{said:?}");
+            assert!(said.iter().any(|(t, _)| t == "Checking the folder…"), "{said:?}");
             go.send(()).unwrap();
             assert!(share.join().unwrap(), "the window waited for it");
             wait_for(&mut frame, "That's a file.");

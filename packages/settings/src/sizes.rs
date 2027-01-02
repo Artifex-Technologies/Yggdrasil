@@ -554,6 +554,9 @@ impl Rig {
             if p.cut_short {
                 faults.insert((text.clone(), "is cut short with dots".to_string()));
             }
+            if no_last_period(text) {
+                faults.insert((text.clone(), "has two sentences and no period at its end".to_string()));
+            }
             // the word of a button that is a box of its own keeps away from the box's sides (a mark alone, as "+", may not)
             let boxed = |b: &&Rect| b.contains_rect(rect) && solid.iter().any(|(m, r)| *m < n && (r.size() - b.size()).length() < 3.0);
             // (the lines of an open list begin at its edge, all of them)
@@ -744,6 +747,15 @@ impl Thing {
     }
 }
 
+/// Two sentences in one line both end with a period (docs/WORDING.md). A name after a number ("1. Example") or with a revision
+/// ("Rev. A") is no sentence.
+fn no_last_period(text: &str) -> bool {
+    let begins = |rest: &str| rest.chars().next().is_some_and(char::is_uppercase);
+    let ends = |before: &str| !before.ends_with("Rev") && before.chars().next_back().is_some_and(|c| c.is_lowercase() || ")%”".contains(c));
+    let two = |line: &str| line.match_indices(". ").any(|(i, _)| ends(&line[..i]) && begins(&line[i + 2..]));
+    text.lines().any(|line| two(line) && !line.ends_with(['.', '!', '?', ':', '…']))
+}
+
 /// Whether the upper end of what is at `y` is in the view of `inside` or below that, and whether the lower end is in it or above.
 fn ends(inside: &[Part], y: egui::Rangef) -> (bool, bool) {
     // what is in a part that is out of sight went by unseen
@@ -914,7 +926,7 @@ fn more() -> Vec<(&'static str, Page, &'static str, &'static str, Setup)> {
         rig.app.wifi_check = Some(said);
     }
     fn add_drive(rig: &mut Rig, what: &str) {
-        press(rig, &["Add a cloud drive", "Provider", what]);
+        press(rig, &["Add a cloud drive…", "Provider", what]);
         // (a drop-down closes at a click of the pointer, not at a screen reader's)
         rig.key(egui::Key::Escape);
     }
@@ -1267,7 +1279,7 @@ fn controls() -> Vec<crate::controls::State> {
             kind,
             id: label.to_lowercase(),
             label: label.into(),
-            description: "What it does, in a line that is as long as such lines are: two or three short sentences. Like these".into(),
+            description: "What it does, in a line that is as long as such lines are: two or three short sentences. Like these.".into(),
             command: vec!["/nonexistent".into()],
         },
         value,
@@ -1561,7 +1573,7 @@ fn what_does_not_fit_is_found() {
         };
         let faults = Rig::of(&ctx, Box::new(draw)).check(vec2(600.0, 300.0));
         assert!(
-            faults.iter().all(|(name, fault)| ["planted", "Unknown"].contains(&name.as_str()) || fault.contains("planted")),
+            faults.iter().all(|(name, fault)| name == "Unknown" || name.contains("planted") || fault.contains("planted")),
             "{faults:?}"
         );
         faults
@@ -1594,7 +1606,7 @@ fn what_does_not_fit_is_found() {
             missed.extend(not_seen.map(|(at, _)| format!("a {what} {at} ({})", if on_page { "on the page" } else { "in the window" })));
         }
     }
-    let others: [(&str, Plant, Place); 3] = [
+    let others: [(&str, Plant, Place); 4] = [
         (
             "a pop-up below",
             |ui, at| {
@@ -1614,6 +1626,13 @@ fn what_does_not_fit_is_found() {
         (
             "a button without words",
             |ui, at| drop(ui.interact(Rect::from_min_size(at, vec2(20.0, 20.0)), ui.scope_id().with("planted"), egui::Sense::click())),
+            inside,
+        ),
+        (
+            "two sentences of which the last has no period",
+            |ui, at| {
+                ui.painter().text(at, egui::Align2::LEFT_TOP, "It is planted. So is this", egui::FontId::default(), egui::Color32::WHITE);
+            },
             inside,
         ),
     ];

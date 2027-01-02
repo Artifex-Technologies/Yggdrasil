@@ -509,11 +509,11 @@ pub fn duration(secs: u64) -> String {
 }
 
 /// What the bottom bar's "2 left out" means.
-const LEFT_OUT: &str = "Heimdall doesn't extract links, devices, or encrypted files. Show which ones were in the archive";
+const LEFT_OUT: &str = "Heimdall doesn't extract links, devices, or encrypted files. Show which ones were in the archive.";
 
 /// What its "2 files not fully scanned" means.
 const NOT_FULLY_SCANNED: &str =
-    "Extracted, but the virus scanner didn't check everything (large files are over its limits). Show which files";
+    "Extracted, but the virus scanner didn't check everything (large files are over its limits). Show which files.";
 
 /// What the bar says when nothing more comes out and it is not done.
 const CHECKING: &str = " · Heimdall is checking it…";

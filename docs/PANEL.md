@@ -590,8 +590,8 @@ size.
   code): the pointer is looked at, every 100 ms through the compositor, only while the taskbar is out. While it is away nothing
   ticks: the strip waits for the pointer.
 - **Quick settings** (`packages/panel/src/quick.rs`): a click anywhere on the status button opens it beside the taskbar, and so
-  does Super+A (as Win+A; `yggdrasil-panelctl quick-settings`, the panel's `ToggleQuickSettings` on D-Bus), which closes it
-  again; in the macOS-style layout Super+A opens Fylgja on its Controls section, that layout's quick settings. A
+  does Win + A (`yggdrasil-panelctl quick-settings`, the panel's `ToggleQuickSettings` on D-Bus), which closes it
+  again; in the macOS-style layout Win + A opens Fylgja on its Controls section, that layout's quick settings. A
   right click on its battery opens the battery's card instead (the power mode and the charge limit, as the top bar's battery
   pill has them). Over it, while something plays, the card of what is playing (cover, title, artist, previous, play or pause,
   next). In it the tiles, six to a page and more behind the dots at the right (the wheel turns them too): Wi-Fi and Bluetooth
@@ -616,7 +616,7 @@ size.
   stays until the saver's next change, and Reduce motion is never touched. `calm_with_saver = no` keeps the two apart. Nothing is
   asked again and again, and a daemon that does not run is not started.
 - **The notification centre** (`packages/panel/src/centre.rs`): the date and time button opens it beside the taskbar as quick
-  settings opens (above a bottom taskbar, beside a side one, below a top one); so do Super+N (as Win+N) and the panel's
+  settings opens (above a bottom taskbar, beside a side one, below a top one); so do Win + N and the panel's
   `ToggleCalendar` on D-Bus. A second click, Escape or a click elsewhere closes it. Two cards, in Windows 11's arrangement:
   - **Notifications**: the title, with Do not disturb (the moon) and Clear all on its right; Clear all only while there is
     something to clear. While Do not disturb is on, a note says so (with the time a Focus ends), or that the quiet hours are on

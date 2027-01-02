@@ -33,7 +33,7 @@ fn whole(m: &Moment) -> String {
     let gpu = m.gpu.map(|g| format!(", GPU {g:.0}%")).unwrap_or_default();
     let gpu_mem = m.gpu_mem.map(|(used, all)| format!(", GPU memory {} of {}", gib(used), gib(all))).unwrap_or_default();
     let rest = format!(
-        "Processor {:.0}%, memory {} of {}, disk {}, network {} in and {} out",
+        "CPU {:.0}%, memory {} of {}, disk {}, network {} in and {} out",
         m.cpu,
         gib(m.mem),
         gib(m.mem_all),
@@ -96,7 +96,7 @@ impl App {
             return self.since_start(ui, pal, data);
         }
         let Some(kept) = kept else {
-            ui.label(RichText::new("Loading...").color(pal.dim));
+            ui.label(RichText::new("Loading…").color(pal.dim));
             return;
         };
         if !kept.on && kept.bytes == 0 {
@@ -191,7 +191,7 @@ impl App {
         let t = front::tones(pal);
         let at = bars.at(self.moment);
         ui.horizontal(|ui| {
-            for (color, words) in [(t.cpu, "Processor"), (t.mem, "Memory")] {
+            for (color, words) in [(t.cpu, "CPU"), (t.mem, "Memory")] {
                 let (r, _) = ui.allocate_exact_size(vec2(8.0, 12.0), Sense::hover());
                 ui.painter().circle_filled(r.center(), 3.5, color);
                 ui.label(RichText::new(words).size(12.0).color(pal.dim));
@@ -264,7 +264,7 @@ impl App {
             ui.ctx().request_repaint();
         }
         if let Some(i) = over {
-            let m = bars.all[i].as_ref().map_or("Nothing was recorded".to_string(), |m| format!("Processor {:.0}%", m.cpu));
+            let m = bars.all[i].as_ref().map_or("Nothing was recorded".to_string(), |m| format!("CPU {:.0}%", m.cpu));
             resp.on_hover_text_at_pointer(format!("{}\n{m}", words(i)));
         }
         at

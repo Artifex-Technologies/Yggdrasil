@@ -63,14 +63,14 @@ pub(crate) fn keys(action: &str) -> &'static str {
         "Cut" => "Ctrl+X",
         "Copy" => "Ctrl+C",
         "Paste" => "Ctrl+V",
-        "Rename" | "Rename..." => "F2",
+        "Rename" | "Rename…" => "F2",
         "Move to trash" | "Delete" => "Delete",
         "Add to drawer" => "Ctrl+D",
         "Properties" => "Alt+Enter",
         "New folder" => "Ctrl+Shift+N",
         "Select all" => "Ctrl+A",
         "Search" => "Ctrl+F",
-        "Go to folder..." => "Ctrl+K",
+        "Go to folder…" => "Ctrl+K",
         "Type a location" => "Ctrl+L",
         "Back" => "Alt+Left",
         "Forward" => "Alt+Right",
@@ -345,7 +345,7 @@ impl App {
         if let Some(what) = &st.redo {
             does(m, true, &format!("Redo: {what}"), Action::Step(Side::Redo));
         }
-        does(m, true, "Recent changes...", Action::RecentChanges);
+        does(m, true, "Recent changes", Action::RecentChanges);
         if !self.drawer.is_empty() {
             let open = commandbar::enabled(Command::NewFolder, &facts);
             does(m, open, "Drawer: Move here", Action::FromDrawer(true));
@@ -353,7 +353,7 @@ impl App {
             does(m, true, "Drawer: Empty", Action::EmptyDrawer);
         }
 
-        does(m, true, "Go to folder...", Action::Find(What::Folders));
+        does(m, true, "Go to folder…", Action::Find(What::Folders));
         does(m, true, "Search", Action::Search(f));
         does(m, true, "Type a location", Action::EditAddress(f));
         does(m, t.tab.history.can_back(), "Back", Action::Back(f));
@@ -398,7 +398,7 @@ impl App {
         does(m, true, &side(!st.sidebar_hidden, "sidebar"), Action::ToggleSidebar);
         does(m, true, if st.split { "Single pane" } else { "Split pane" }, Action::ToggleSplit);
         does(m, true, "Full screen", Action::FullScreen);
-        does(m, true, "Settings...", Action::OpenSettings);
+        does(m, true, "Settings", Action::OpenSettings);
         if Path::new(crate::EVENT_VIEWER).is_file() {
             does(m, true, "Event Viewer", Action::OpenEventViewer);
         }

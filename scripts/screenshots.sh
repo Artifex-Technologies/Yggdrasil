@@ -21,7 +21,9 @@
 # (tests/screenshots/hwmon, block) and its graphics (tests/screenshots/drm: UHD Graphics 630 and a GeForce RTX 2080 Ti, made-up
 # numbers through stand-ins for nvidia-smi and NVML, tests/screenshots/nvml); Settings' pages get theirs from its fixtures
 # (packages/settings/tests/fixtures: system.json, laptop.json, wifi.json, peripherals.json, displays-single.json). The apps that are
-# installed are this repository's and the few that APPS names. Each app starts from the same account: what one writes ends with it.
+# installed are this repository's, Saga and Spotify (tests/screenshots/applications) and the few that APPS names; the operating system's part
+# (its integration files, Sarina's, Agora's catalog, the wallpaper, /etc/os-release) is a copy of Labyrinth OS's, in
+# tests/screenshots/integrations, labyrinth and etc. Each app starts from the same account: what one writes ends with it.
 # Two sandboxes are made, a desktop computer and a laptop (a battery, no fan controller). The icons are Liki, made in the sandbox by
 # this build's liki-build.
 #
@@ -44,14 +46,14 @@ fixtures=$repo/packages/settings/tests/fixtures
 SIZE=1920x1080
 # the files in this computer's /usr/share/applications that the pictures have, when they are there: the dock's apps, and a few of a
 # new installation (a pattern). This repository's own apps are always there
-APPS='(vivaldi-stable|com\.mitchellh\.ghostty|obsidian|spotify|spotify-launcher|steam|btop|vlc|yggdrasil-notes)\.desktop|.*\.list'
+APPS='(vivaldi-stable|com\.mitchellh\.ghostty|obsidian|steam|btop|vlc)\.desktop|.*\.list'
 
 # ------------------------------------------------------------------ the pictures
 # shot NAME MACHINE KIND ARGS...
 #   settings PAGE FIXTURE [SCROLL]   yggdrasil-settings PAGE with packages/settings/tests/fixtures/FIXTURE.json (scrolled SCROLL px)
 #   app PROGRAM [ARGS...]            one of target/debug's programs as a window
 #   agora PAGE                       Agora on PAGE (AGORA_PAGE) of a made-up system: its catalog and what is installed there are in
-#                                    tests/screenshots/agora (`app agora` shows the catalog of the system the script runs on)
+#                                    tests/screenshots/agora (`discover` has Labyrinth OS's catalog, tests/screenshots/labyrinth)
 #   panel desktop|plain|start|calendar|fylgja N   the panel alone (with or without made-up notifications), its start menu,
 #                                    calendar, or Fylgja on section N
 #   panel older                      its notice in an older version (tests/screenshots/older)
@@ -94,17 +96,17 @@ declare -A ACTIONS=(
     [settings-wallpaper]="wait 30"
     [settings-font]="wait 20"
     [settings-fonts-installed]="wait 20"
-    [taskmanager-processes]="press Spotify (5); wait 1"
+    [taskmanager-processes]="tap 514 500; wait 1"
     [taskmanager]="wait 3; press GPU; wait 5"
     [taskmanager-disk]="press Disk 0 (nvme0n1); wait 1"
-    [taskmanager-narrow]="window 640 220 640 680; wait 1; press Spotify (5); wait 1"
-    [taskmanager-tree]="press Tree; wait 1; press cargo (1410); key Left; wait 1; press spotify (1361); wait 1"
+    [taskmanager-narrow]="window 640 220 640 662; wait 1; tap 713 533; wait 1"
+    [taskmanager-tree]="window 410 168 1100 700; wait 1; press Tree; wait 1; press cargo (1410); key Left; wait 1; press spotify (1361); wait 1"
     [events-security]="press Error, unix_chkpwd: password check failed for user (example); wait 2"
     [minos-privacy-menu]="pointer 900 322; click right; wait 3"
     [calculator]="type 1299*12"
     [calculator-scientific]="window 370 200 1180 680; wait 1; type 1299*12; key return; wait 1; key escape; type sqrt(2)*sin(30)+3^4"
     [settings-software-update-available]="press Available updates; wait 2"
-    [settings-software-update-history]="press Update history; wait 3; press 2026-11-12*; wait 2"
+    [settings-software-update-history]="press Update history; wait 3; press Nov 12, 2026*; wait 2"
     [settings-network-heimdall]="press Lantern Hall details; wait 4; pointer 1100 600; scroll 200; wait 1; scroll 200; wait 1; scroll 200; wait 1; scroll 150; wait 2"
     [agents]="agents-demo; wait 70; press Agents, *; wait 3"
     [agents-sarina]="agents-demo; wait 70; press Agents, *; wait 3; press Sarina; wait 2"
@@ -118,12 +120,14 @@ declare -A ACTIONS=(
     [minos-top-light]="press Recipes.md; press Group by; wait 1; press Type; wait 1"
     [minos-properties]="press Recipes.md; key alt+Return; wait 2"
     [minos-settings]="press Settings; wait 2"
-    [settings-cloud-drives-add]="press Add a cloud drive; wait 2; press Provider; wait 1"
+    [settings-cloud-drives-add]="press Add a cloud drive…; wait 2; press Provider; wait 1"
     [settings-cloud-drive-page]="press Google Drive details; wait 2"
     [settings-report-problem]="press Report a problem; wait 2; type A window opened on the wrong screen after I restarted.; wait 1; press Create report; wait 12"
     [taskbar-menu]="pointer 1320 1056; click right; wait 1"
     [quick-settings-wifi]="press Wi-Fi networks; wait 2"
     [login-screen]="wait 5"
+    [installer-disk-beside-shrink]="window 410 140 1100 750; wait 1"
+    [installer-disk-beside-shrink-light]="window 410 140 1100 750; wait 1"
     [player]="key Right; key Right; key Right; key space; wait 1; hover 970 510"
     [screen-ruler]="hover 890 610; wait 1"
     [colour-picker]="hover 1115 410; wait 1"
@@ -181,7 +185,7 @@ shots() {
     shot settings-power-laptop          laptop  settings power laptop
     shot settings-battery               laptop  settings battery laptop
     shot settings-cooling               desktop settings power:cooling system
-    shot settings-cooling-curves        desktop settings power:cooling system 700
+    shot settings-cooling-curves        desktop settings power:cooling system 720
     shot settings-appearance            desktop settings appearance system
     shot settings-appearance-layout     desktop settings appearance system 294
     shot settings-appearance-dock       desktop settings appearance:dock system
@@ -189,7 +193,7 @@ shots() {
     shot settings-font                  desktop settings appearance:font system
     shot settings-font-text             desktop settings appearance:font-text system
     shot settings-font-code             desktop settings appearance:font-code system
-    shot settings-fonts-installed       desktop settings appearance:font system 420
+    shot settings-fonts-installed       desktop settings appearance:font system 434
     shot settings-lock-screen-designs   desktop settings appearance:lock system 390
     shot settings-wallpaper             desktop settings appearance:wallpaper system
     shot settings-assistant             desktop settings assistant system
@@ -243,7 +247,7 @@ shots() {
     shot sarina                         desktop app yggdrasil-sarina --demo
     shot sarina-notes                   desktop app yggdrasil-sarina --demo notes
     shot sarina-notes-light             desktop app yggdrasil-sarina --demo notes
-    shot marketplace                    desktop app agora
+    shot marketplace                    desktop agora discover
     shot marketplace-addons             desktop agora detail:paint-studio
     shot marketplace-updates            desktop agora updates
     shot calculator                     desktop app yggdrasil-calculator
@@ -378,7 +382,7 @@ sandbox() {
     trap 'rm -rf "$made"' EXIT
     local args=(
         --die-with-parent --new-session --unshare-all --hostname example-pc --clearenv
-        --ro-bind / / --proc /proc --dev /dev
+        --ro-bind / / --overlay-src /etc --tmp-overlay /etc --overlay-src /usr/share --tmp-overlay /usr/share --proc /proc --dev /dev
         --tmpfs /home --tmpfs /root --tmpfs /run --tmpfs /tmp
         --ro-bind "$repo" /run/ygg/src --bind "$out" /run/ygg/out
         --ro-bind "$data/proc/meminfo" /proc/meminfo
@@ -388,16 +392,26 @@ sandbox() {
     [ -n "${YGG_SHOT_FONTS:-}" ] && args+=(--ro-bind "$YGG_SHOT_FONTS" /run/ygg/fonts)
     [ -n "$from" ] && args+=(--ro-bind "$from" /run/ygg/app --setenv APP /run/ygg/app)
     for d in /var/tmp /media /mnt /srv /var/lib/AccountsService /sys/class/input; do [ -d "$d" ] && args+=(--tmpfs "$d"); done
-    # this repository's own bar items for the pictures (the Agents item), beside the system's (but not an optional app's)
-    if [ -d /usr/share/yggdrasil/integrations ]; then
-        cp -RL /usr/share/yggdrasil/integrations "$made/integrations"
-        rm -f "$made/integrations/authenticator.conf"
-        cp "$data"/integrations/*.conf "$made/integrations/"
-        args+=(--ro-bind "$made/integrations" /usr/share/yggdrasil/integrations)
-    fi
+    # the integration files of a new installation: the operating system's and Sarina's (copies), and this repository's own bar items.
+    # The weather comes from a stand-in, and the Agents item is the one for the pictures
+    local ours=$made/yggdrasil
+    mkdir -p "$ours/integrations" "$ours/gpu-unlock" "$ours/icons" "$ours/wallpapers"
+    cp "$data"/integrations/*.conf "$repo"/packages/{controllers/controllers,timer/timer,weather/weather}.conf \
+        "$repo"/packages/{laptop/data/yggdrasil-osk,portal/data/screen-sharing,settings/data/yggdrasil-battery}.conf "$ours/integrations/"
+    sed -i 's|^command = .*|command = /run/ygg/src/tests/screenshots/bin/standin weather|' "$ours/integrations/weather.conf"
+    # the other files of this repository's packages in /usr/share/yggdrasil
+    cp "$repo/packages/timer/timer-symbolic.svg" "$ours/icons/"
+    cp "$repo/packages/settings/data/game-fixes.json" "$ours/"
+    cp "$repo/packages/settings/data/gpu-unlock-supported.json" "$ours/gpu-unlock/supported.json"
+    cp "$repo"/packages/wallpapers/*.{png,txt,day} "$ours/wallpapers/"
+    # (each in place of this computer's, if it has any)
+    args+=(--ro-bind "$ours" /usr/share/yggdrasil --ro-bind "$data/labyrinth" /usr/share/labyrinth
+        --tmpfs /usr/share/wallpapers --ro-bind "$data/labyrinth/wallpapers" /usr/share/wallpapers/labyrinth
+        --ro-bind "$data/etc/os-release" "$(readlink -f /etc/os-release)" --ro-bind "$data/etc/yggdrasil" /etc/yggdrasil)
+    for d in /etc/labyrinth /etc/heimdall; do [ -d "$d" ] && args+=(--tmpfs "$d"); done
     # the system's Liki (the package's /usr/share/icons/Liki) made again inside from this repository (inside), whether or not this
-    # computer has liki-icon-theme installed: the icon folder over a throw-away layer, its Liki an empty folder
-    args+=(--overlay-src /usr/share/icons --tmp-overlay /usr/share/icons --tmpfs /usr/share/icons/Liki)
+    # computer has liki-icon-theme installed
+    args+=(--tmpfs /usr/share/icons/Liki)
     # the apps that are installed: the few of this computer's that APPS names, and no others
     mkdir "$made/applications"
     for d in /usr/share/applications/*; do
@@ -492,6 +506,9 @@ inside() {
     ln -s "$target/debug/yggdrasil-lock" "$work/bin/yggdrasil-lock"
     # what Minos converts pictures with ("Convert to" is there only with it)
     ln -s "$target/debug/yggdrasil-pictures" "$work/bin/yggdrasil-pictures"
+    # what is mounted there, for Minos: the disk, and Google Drive (as in Settings' system.json)
+    export MINOS_MOUNTINFO=$data/proc/mountinfo
+    mkdir -p "$HOME/Cloud/GoogleDrive"
     # the Agents item asks this stand-in instead of the assistant (outside PATH: nothing else finds it)
     mkdir -p "$work/agents"
     ln -s "$data/bin/standin" "$work/agents/sarina"
@@ -600,8 +617,9 @@ EOF
             reader=${prog##*/} ;;
         agora)
             # a sandbox in the sandbox: only this window has the made-up system's integration file and pacman
-            "${own[@]}" --ro-bind "$data/agora/integrations" /usr/share/yggdrasil/integrations \
-                --setenv PATH "$data/agora/bin:$PATH" --setenv AGORA_PAGE "$1" \
+            local catalog=(--ro-bind "$data/agora/integrations" /usr/share/yggdrasil/integrations)
+            [ "$1" != discover ] || catalog=()
+            "${own[@]}" "${catalog[@]}" --setenv PATH "$data/agora/bin:$PATH" --setenv AGORA_PAGE "$1" \
                 "$target/debug/agora" > "$work/$name.log" 2>&1 &
             app+=($!)
             reader=agora ;;
@@ -690,7 +708,7 @@ EOF
             "$target/debug/yggdrasil-clipboard" daemon > "$work/$name-daemon.log" 2>&1 &
             app+=($!)
             pause 2
-            for i in "Pick up the cake on Saturday" "https://artifextech.sh" "cargo build --locked" "Dentist, Tuesday at 3 PM"; do
+            for i in "Pick up the cake on Saturday" "https://artifextech.sh" "cargo build --locked" "Dentist, Tuesday at 15:00"; do
                 /usr/bin/wl-copy -- "$i"
                 pause 1
             done
@@ -883,7 +901,7 @@ panel_call() { session_bus call org.yggdrasil.Panel /Panel org.yggdrasil.Panel "
 # the desktop's load in place of this computer's, until the pictures are made: the processor and its disk a little busy. Each file is
 # written over in one piece of the same length, so a reader never finds half of it
 load() {
-    local i p n=0 cpus=('' {0..15}) wave=(9 11 14 12 8 10 15 18 13 9 7 10) busy=() idle=() stat reads=0 writes=0 ms=0
+    local i p n=0 cpus=('' {0..15}) wave=(15 17 20 18 14 16 21 23 19 15 14 16) busy=() idle=() stat reads=0 writes=0 ms=0
     for i in {0..16}; do busy[i]=0 idle[i]=0; done
     while :; do
         stat=
@@ -899,7 +917,8 @@ load() {
     done
 }
 
-# made-up notifications, each "APP|ICON|TITLE|TEXT" (their pop-ups go after 8 s; the Notification Center keeps them)
+# made-up notifications, each "APP|ICON|TITLE|TEXT" (their pop-ups go after 8 s; the Notification Center keeps them). Their times are
+# written as the bar's clock is
 notify() {
     local n app icon title body
     notified=1
@@ -910,15 +929,15 @@ notify() {
     done
 }
 # a few for the desktop picture, and more for the notification centre: two apps' groups with more than their newest, as
-# "+N notifications"
+# "N more notifications"
 notifications() {
-    notify "Weather|weather-showers-symbolic|Rain tomorrow morning|80% chance of rain between 7 and 11 AM." "Agora|agora|Updates installed|12 apps were updated." \
-        "Calendar|x-office-calendar-symbolic|Dentist|Tomorrow at 3 PM"
+    notify "Weather|yggdrasil-weather|Rain tomorrow morning|80% chance of rain between 07:00 and 11:00." "Agora|agora|Updates installed|12 apps were updated." \
+        "Vivaldi|vivaldi|Dentist|Tomorrow at 15:00"
 }
 centre_notifications() {
     notifications
-    notify "Calendar|x-office-calendar-symbolic|Team meeting|In 1 hour, room 2" "Agora|agora|Downloads finished|2 apps were installed." \
-        "Calendar|x-office-calendar-symbolic|Lunch with the team|Tomorrow at noon" "Agora|agora|Restart to finish the update|Your computer was updated."
+    notify "Vivaldi|vivaldi|Team meeting|In 1 hour, room 2" "Agora|agora|Downloads finished|2 apps were installed." \
+        "Vivaldi|vivaldi|Lunch with the team|Tomorrow at 12:00" "Agora|agora|Restart to finish the update|Your computer was updated."
 }
 
 # the Agents item's made-up agents: Claude's limits (a fresh cached reading and a made-up sign-in, so nothing is asked of

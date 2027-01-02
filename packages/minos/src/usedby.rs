@@ -137,7 +137,7 @@ impl UsedBy {
             ui.add_space(6.0);
             match self.found.clone() {
                 None => {
-                    ui.label("Checking...");
+                    ui.label("Checking…");
                 }
                 Some(f) => {
                     egui::ScrollArea::vertical().max_height(high).min_scrolled_height(high).show(ui, |ui| {

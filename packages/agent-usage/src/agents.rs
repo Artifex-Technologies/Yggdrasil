@@ -52,7 +52,7 @@ pub struct Agent {
     pub state: State,
     /// When it last did something (seconds since 1970).
     pub last: Option<i64>,
-    /// Its busiest limit (0-100) and what to say about it ("Session (5-hour) 55%, resets 2:14 PM").
+    /// Its busiest limit (0-100) and what to say about it ("Session (5-hour) 55%, resets at 14:00").
     pub percent: Option<f64>,
     pub usage: String,
 }
@@ -62,16 +62,6 @@ pub fn clean(s: &str, n: usize) -> String {
     let bad =
         |c: char| c.is_control() || matches!(c, '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}' | '\u{feff}');
     s.chars().filter(|c| !bad(*c)).collect::<String>().trim().chars().take(n).collect()
-}
-
-/// "just now", "3m ago", "2h ago", "4d ago".
-pub fn ago(t: i64, now: i64) -> String {
-    match (now - t).max(0) {
-        d if d < 60 => "just now".into(),
-        d if d < 3600 => format!("{}m ago", d / 60),
-        d if d < 2 * 86400 => format!("{}h ago", d / 3600),
-        d => format!("{}d ago", d / 86400),
-    }
 }
 
 /// A process's start time (clock ticks since boot, `/proc/PID/stat` field 22), or None when there is no such process.
@@ -145,19 +135,19 @@ pub fn claude_sessions(dir: &Path, proc_root: &Path, now: i64) -> Vec<Agent> {
     out
 }
 
-/// Claude's busiest window from the limits' record (its lines): percent, and "Session (5-hour) 55%, resets 2:14 PM".
+/// Claude's busiest window from the limits' record (its lines): percent, and "Session (5-hour) 55%, resets at 14:00".
 pub fn claude_busiest(usage: &Value) -> Option<(f64, String)> {
     let lines = usage["lines"].as_array()?;
     let top = lines.iter().filter(|l| l["percent"].is_number()).max_by(|a, b| {
         a["percent"].as_f64().unwrap_or(0.0).partial_cmp(&b["percent"].as_f64().unwrap_or(0.0)).unwrap_or(std::cmp::Ordering::Equal)
     })?;
     let p = top["percent"].as_f64()?.clamp(0.0, 100.0);
-    // the note's first part: "resets 2:14 PM (in 1h)", without " (in ...)" and the pace that follows
-    let note = top["note"].as_str().unwrap_or("").split(" · ").next().unwrap_or("").split(" (in ").next().unwrap_or("").to_string();
+    // the note's first part: "Resets at 14:00 (in 1 hour)", without " (in ...)" and the pace that follows
+    let note = top["note"].as_str().and_then(|n| n.split(" (in ").next()?.strip_prefix("Resets ")).unwrap_or_default();
     let title = top["title"].as_str().unwrap_or("Claude");
     let mut text = format!("{title} {p:.0}%");
     if !note.is_empty() {
-        text += &format!(", {note}");
+        text += &format!(", resets {note}");
     }
     Some((p, text))
 }
@@ -213,7 +203,7 @@ pub fn fleet(doc: &Value, now: i64, claude_known: bool) -> Vec<Agent> {
             Some((p, l)) => {
                 let mut text = format!("{} {p:.0}%", clean(l["label"].as_str().unwrap_or("limit"), 24));
                 if let Some(r) = crate::parse_time(&l["resetsAt"]) {
-                    text += &format!(", resets {}", crate::clock(r, now));
+                    text += &format!(", resets {}", crate::when(r, now));
                 }
                 (Some(p), text)
             }
@@ -240,7 +230,7 @@ pub const SARINA: &str = "Sarina";
 
 /// One agent's line on the card.
 fn agent_line(a: &Agent, now: i64) -> Value {
-    let mut note = a.last.map(|t| format!("active {}", ago(t, now))).unwrap_or_default();
+    let mut note = a.last.map(|t| format!("Active {}", yggdrasil_conf::dates::ago(t, now))).unwrap_or_default();
     if !a.usage.is_empty() {
         note = if note.is_empty() { a.usage.clone() } else { format!("{note} · {}", a.usage) };
     }
@@ -519,10 +509,6 @@ mod tests {
     fn untrusted_text_is_cleaned() {
         assert_eq!(clean("\u{1b}]0;x\u{7}Cla\u{202e}ude\u{200b}  ", 40), "]0;xClaude");
         assert_eq!(clean("abcdef", 3), "abc");
-        assert_eq!(ago(100, 130), "just now");
-        assert_eq!(ago(0, 3 * 60), "3m ago");
-        assert_eq!(ago(0, 5 * 3600), "5h ago");
-        assert_eq!(ago(0, 3 * 86400), "3d ago");
     }
 
     #[test]
@@ -571,8 +557,8 @@ mod tests {
 
     fn usage(now: i64) -> Value {
         json!({"text": "Claude 31% · 2d", "state": "ok", "lines": [
-            {"title": "Weekly (7-day)", "value": "31%", "percent": 31.0, "note": "resets Tue 9:00 AM (in 2d 0h) · an even pace would be 70% by now"},
-            {"title": "Session (5-hour)", "value": "55%", "percent": 55.0, "note": format!("resets {} (in 1h)", crate::clock(now + 3600, now))}]})
+            {"title": "Weekly (7-day)", "value": "31%", "percent": 31.0, "note": "Resets Tue at 09:00 (in 2 days) · an even pace would be 70% by now"},
+            {"title": "Session (5-hour)", "value": "55%", "percent": 55.0, "note": format!("Resets {} (in 1 hour)", crate::when(now + 3600, now))}]})
     }
 
     #[test]
@@ -669,7 +655,7 @@ mod tests {
         assert_eq!(lines[0]["title"], "Claude Code · b", "working first");
         assert_eq!(lines[0]["value"], "Working");
         assert_eq!(lines[0]["percent"], 55.0);
-        assert!(lines[0]["note"].as_str().unwrap().starts_with("active just now · Session (5-hour) 55%"));
+        assert!(lines[0]["note"].as_str().unwrap().starts_with("Active just now · Session (5-hour) 55%"));
         assert_eq!(lines[1]["title"], "Claude Code · a");
         assert_eq!(lines[2]["title"], "Limit · Weekly (7-day)", "an agent that does not run has no row: {lines:?}");
         // nothing under the card and no button of its own: the Claude app's own entries are put there by the panel

@@ -1450,7 +1450,7 @@ fn paint_night(pix: &mut Pixmap, s: f32, m: &Model, (x, y, w): (f32, f32, f32), 
 
     let b = (lx, y + 70.0, iw, 26.0);
     paint::fill_rounded(pix, b.0 * s, b.1 * s, b.2 * s, b.3 * s, 9.0 * s, tones::white(if over(pointer, b) { 34 } else { 16 }));
-    let label = "Night light settings…";
+    let label = "Night light settings";
     let lw = paint::text_width(&fonts.regular, 11.5 * s, label);
     paint::draw_text(pix, &fonts.regular, 11.5 * s, (b.0 + b.2 / 2.0) * s - lw / 2.0, (b.1 + b.3 / 2.0) * s, WHITE, label);
     hits.push(FHit { rect: b, act: FAct::NightSettings });

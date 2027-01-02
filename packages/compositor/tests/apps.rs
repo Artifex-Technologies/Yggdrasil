@@ -1293,7 +1293,12 @@ fn a_key_is_changed_in_settings() {
         std::thread::sleep(Duration::from_millis(1000));
     };
     // "Choose…": the first key pressed is the one to change; "Press the other key": the next is what it acts as
-    click(971, 539);
+    // (looked for where it is drawn, left of its words: a line above it wraps or not, as the computer's font is)
+    let pic = comp.screenshot("HEADLESS-1");
+    let ground = |x: i32, y: i32| pic.at((at.0 + x) as usize, (at.1 + y) as usize);
+    let button = |y: &i32| (0..20).all(|d| ground(937, y + d) == ground(937, *y)) && ground(937, *y) != ground(925, *y);
+    let top = (440..600).find(button).expect("the button \"Choose…\"");
+    click(971, top + 10);
     comp.must("key capslock");
     std::thread::sleep(Duration::from_millis(1000));
     click(377, 460);
@@ -5878,7 +5883,7 @@ fn a_reply_to_a_question_and_its_clearing_are_its_askers_alone() {
     let two = ["One", "Two"].map(|q| asker.asks(0, "Firewall", q, &YES_OR_NO));
     t.panel_call(NOTCH.open);
     t.wait(5, "both under their app's heading", |t| t.lists(NOTCH, 4));
-    t.click_x((958, t.buttons(NOTCH.area)[0].1 - 97));
+    t.click_x((937, t.buttons(NOTCH.area)[0].1 - 97));
     let mut told = asker.told(2);
     told.sort();
     assert_eq!(told, two.map(closed));
@@ -6532,7 +6537,7 @@ fn a_click_beside_a_questions_buttons_does_nothing() {
     t.wait(5, "the list with it", |t| t.lists(NOTCH, 3));
     let mut away = t.ask("Stand-in", "Put away", &YES_OR_NO);
     t.wait(5, "the list with one more", |t| t.lists(NOTCH, 5));
-    t.click_x((958, t.buttons(NOTCH.area)[0].1 - 51));
+    t.click_x((937, t.buttons(NOTCH.area)[0].1 - 51));
     t.wait(5, "put away by its x", |t| !t.kept("Put away"));
     assert!(away.wait_exit(5).is_some() && away.log().lines().count() == 1, "unanswered: {}", away.log());
     assert!(t.waits(&mut q) && t.kept("Nearly missed"));
@@ -8224,7 +8229,7 @@ fn a_lock_screen_opens_at_once_when_its_screens_changed_during_the_check() {
     }
 }
 
-/// What changes on the lock screen by itself is painted without a key: after the fourth wrong password the field says "Please wait...",
+/// What changes on the lock screen by itself is painted without a key: after the fourth wrong password the field says "Please wait…",
 /// and "Password" again when the two seconds are over (as the clock goes on: `App::look_at_words`).
 #[test]
 fn a_still_lock_screen_goes_on_by_itself() {

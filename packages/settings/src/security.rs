@@ -236,18 +236,6 @@ pub fn parse_time(t: &str) -> Option<i64> {
     Some(days_from_civil(y, m, day) * 86400 + h * 3600 + mi * 60 + s)
 }
 
-/// "just now", "5 min ago", "3 h ago", "1 day ago", "2 days ago".
-pub fn ago(then: i64, now: i64) -> String {
-    let d = (now - then).max(0);
-    match d {
-        0..=59 => "just now".into(),
-        60..=3599 => format!("{} min ago", d / 60),
-        3600..=86399 => format!("{} h ago", d / 3600),
-        86400..=172_799 => "1 day ago".into(),
-        _ => format!("{} days ago", d / 86400),
-    }
-}
-
 /// The alerts out of `GET /v1/alerts` (a list, or an object with an "alerts" list), newest first.
 pub fn parse_alerts(body: &str) -> Vec<Alert> {
     let v: Value = serde_json::from_str(body).unwrap_or(Value::Null);
@@ -336,7 +324,7 @@ pub fn read_excludes(file: &std::path::Path) -> Excludes {
     let (entries, error) = match std::fs::read(file) {
         Ok(b) => match String::from_utf8(b) {
             Ok(t) => (parse_excludes(&t), None),
-            Err(_) => (vec![], Some("The file isn't plain text (UTF-8). Fix or remove it manually".to_string())),
+            Err(_) => (vec![], Some("The file isn't plain text (UTF-8). Fix or remove it manually.".to_string())),
         },
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => (vec![], None),
         Err(e) => (vec![], Some(e.to_string())),
@@ -493,15 +481,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn times_are_read_and_shown_short() {
+    fn times_are_read() {
         assert_eq!(parse_time("1970-01-02T00:00:00Z"), Some(86400));
         assert_eq!(parse_time("2026-10-16T14:41:14.948852883Z"), Some(1792161674));
         assert_eq!(parse_time("garbage"), None);
-        assert_eq!(ago(100, 130), "just now");
-        assert_eq!(ago(0, 300), "5 min ago");
-        assert_eq!(ago(0, 7200), "2 h ago");
-        assert_eq!(ago(0, 86400 + 60), "1 day ago");
-        assert_eq!(ago(0, 3 * 86400), "3 days ago");
     }
 
     #[test]

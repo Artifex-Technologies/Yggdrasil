@@ -15,9 +15,11 @@
 use std::io::Write;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
+use std::sync::OnceLock;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde_json::{json, Value};
+use yggdrasil_conf::dates;
 
 mod agents;
 
@@ -85,30 +87,29 @@ fn until(t: i64, now: i64) -> String {
     }
 }
 
-/// The local wall-clock time of `t`, the way the phone app shows a reset: "2:14 PM" today, "Tue 9:00 AM" within the
-/// week, "Nov 18, 9:00 AM" later. The system's own time zone (localtime_r reads /etc/localtime and TZ).
-fn clock(t: i64, now: i64) -> String {
-    fn local(t: i64) -> Option<libc::tm> {
-        let tt: libc::time_t = t as libc::time_t;
-        let mut tm: libc::tm = unsafe { std::mem::zeroed() };
-        // SAFETY: both pointers are valid for the call; localtime_r is the reentrant form.
-        let r = unsafe { libc::localtime_r(&tt, &mut tm) };
-        (!r.is_null()).then_some(tm)
+/// The same in words: "45 min", "1 hour", "16 hours", "3 days".
+fn until_said(t: i64, now: i64) -> String {
+    let d = (t - now).max(0);
+    let some = |n: i64, one: &str| format!("{n} {one}{}", if n == 1 { "" } else { "s" });
+    match d {
+        d if d < 3600 => format!("{} min", (d / 60).max(1)),
+        d if d < 2 * 86400 => some((d + 1800) / 3600, "hour"),
+        d => some((d + 43_200) / 86400, "day"),
     }
-    let (Some(a), Some(n)) = (local(t), local(now)) else { return String::new() };
-    let h12 = match a.tm_hour % 12 {
-        0 => 12,
-        h => h,
-    };
-    let time = format!("{}:{:02} {}", h12, a.tm_min, if a.tm_hour < 12 { "AM" } else { "PM" });
-    const DAYS: [&str; 7] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
-    const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
-    if a.tm_year == n.tm_year && a.tm_yday == n.tm_yday {
-        time
-    } else if t - now < 6 * 86400 {
-        format!("{} {time}", DAYS[a.tm_wday.rem_euclid(7) as usize])
+}
+
+/// When a limit starts anew, on this computer's clock: "at 14:00" today, "Tue at 09:00" within the week, "Nov 18 at 09:00" later.
+fn when(t: i64, now: i64) -> String {
+    static H24: OnceLock<bool> = OnceLock::new();
+    when_by(t, now, *H24.get_or_init(|| yggdrasil_conf::PanelConf::load().clock_24h))
+}
+
+fn when_by(t: i64, now: i64, h24: bool) -> String {
+    let time = dates::at(if h24 { "%H:%M" } else { "%-I:%M %p" }, t);
+    if dates::at("%F", t) == dates::at("%F", now) {
+        format!("at {time}")
     } else {
-        format!("{} {}, {time}", MONTHS[a.tm_mon.rem_euclid(12) as usize], a.tm_mday)
+        format!("{} at {time}", dates::at(if t - now < 6 * 86400 { "%a" } else { dates::day() }, t))
     }
 }
 
@@ -175,7 +176,7 @@ fn record(payload: &Value, now: i64, note: &str) -> Value {
     let lines: Vec<Value> = ws
         .iter()
         .map(|w| {
-            let mut n = w.resets.map(|r| format!("resets {} (in {})", clock(r, now), until(r, now))).unwrap_or_default();
+            let mut n = w.resets.map(|r| format!("Resets {} (in {})", when(r, now), until_said(r, now))).unwrap_or_default();
             let mut alert = false;
             if w.title.starts_with("Weekly") {
                 if let Some(p) = pace {
@@ -234,7 +235,7 @@ fn collect() -> Value {
     let expires = login["expiresAt"].as_i64().unwrap_or(i64::MAX) / 1000;
     let stale = |why: &str| {
         if cache["payload"].is_object() {
-            record(&cache["payload"], t, &format!("{why} These numbers are from {} ago.", until(t, t + (t - cached_at))))
+            record(&cache["payload"], t, &format!("{why} These numbers are from {}.", dates::ago(cached_at, t)))
         } else {
             json!({"text": "Claude ?", "state": "warn", "lines": [], "help": why})
         }
@@ -296,17 +297,24 @@ mod tests {
         assert_eq!(parse_time(&json!(1_800_000_000_000i64)), Some(1_800_000_000));
         assert_eq!(until(3600 * 16, 0), "16h");
         assert_eq!(until(86400 * 3 + 3600 * 4, 0), "3d 4h");
+        assert_eq!(
+            [20, 600, 3600, 3600 * 16, 86400 * 3 + 3600 * 20].map(|t| until_said(t, 0)),
+            ["1 min", "10 min", "1 hour", "16 hours", "4 days"]
+        );
     }
 
+    /// On the clock that the person has chosen, and with the day as their region writes it.
     #[test]
     fn resets_show_a_clock_time() {
-        let now = 1_800_000_000;
-        let today = clock(now, now);
-        assert!(today.ends_with(" AM") || today.ends_with(" PM"), "{today}");
-        assert!(!today.contains(','), "today has no date: {today}");
-        let later = clock(now + 3 * 86400, now);
-        assert!(["Sun ", "Mon ", "Tue ", "Wed ", "Thu ", "Fri ", "Sat "].iter().any(|d| later.starts_with(d)), "{later}");
-        assert!(clock(now + 20 * 86400, now).contains(", "), "a later date has its month and day");
+        // (the middle of a day, wherever the computer is)
+        let noon = 1_800_000_000 - (dates::at("%H", 1_800_000_000).parse::<i64>().unwrap() - 12) * 3600;
+        let time = |form: &str| dates::at(form, noon);
+        assert_eq!(when_by(noon, noon, true), format!("at {}", time("%H:%M")));
+        assert_eq!(when_by(noon, noon, false), format!("at {}", time("%-I:%M %p")));
+        assert!(time("%H:%M").starts_with("12:") && time("%-I:%M %p").ends_with(" PM"));
+        let (tuesday, later) = (noon + 4 * 86400, noon + 20 * 86400);
+        assert!(when_by(tuesday, noon, true).starts_with(&dates::at("%a at ", tuesday)), "{}", when_by(tuesday, noon, true));
+        assert!(when_by(later, noon, true).starts_with(&(dates::at(dates::day(), later) + " at ")), "{}", when_by(later, noon, true));
     }
 
     #[test]
@@ -323,6 +331,8 @@ mod tests {
         assert_eq!(ok["state"], "ok");
         assert_eq!(ok["lines"].as_array().unwrap().len(), 3);
         assert_eq!(ok["lines"][2]["title"], "Opus Weekly");
+        let note = ok["lines"][0]["note"].as_str().unwrap();
+        assert!(note.starts_with("Resets ") && note.ends_with(" (in 2 days) · an even pace would be 71% by now"), "{note}");
         let ahead = record(&p(85.0), now, "");
         assert_eq!(ahead["state"], "alert");
         assert_eq!(ahead["lines"][0]["alert"], true);

@@ -168,7 +168,7 @@ it for as long as it is asked:
   would fit whole; then the date has a caret, and a click on it brings the month back over the list, and another
   folds it away again. On a screen too low even for that, as much of the question shows as fits, and a button that is cut off takes no
   press.
-- **With the keyboard**: Super+N opens the list (the pane opens with the calendar). From Fylgja's section title Down goes to the
+- **With the keyboard**: Win + N opens the list (the pane opens with the calendar). From Fylgja's section title Down goes to the
   first button, in the pane and the notification centre Down or Tab does. Left and Right move along a question's buttons and the
   caret of its row, Up and Down go to the next question or caret (above), Tab goes through all of them; the button has a ring in
   the accent, and Enter or Space presses it. A button that is out of view is not pressed: the list goes to it first. After an
@@ -423,7 +423,7 @@ the rest stay in Heimdall's list there, as before.
   again at the next sign-in. A drive opened at another folder than before is told once more.
 
 ## The Windows-style layout's notification centre
-The taskbar's date and time button carries a bell with the unread count; it, and Super+N, open the notification centre beside
+The taskbar's date and time button carries a bell with the unread count; it, and Win + N, open the notification centre beside
 the taskbar: these notifications grouped by app, Clear all and Do not disturb, the calendar, and Focus (Do not disturb for a set
 number of minutes that ends by itself; its end is `notify_dnd_until` in panel.conf). See [PANEL.md](PANEL.md), "The Windows-style
 layout".

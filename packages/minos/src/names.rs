@@ -157,7 +157,7 @@ impl Rule {
                     _ => (name, ""),
                 };
                 let number = format!("{:0wide$}", u64::from(self.from) + i as u64);
-                let date = item.modified.map(|t| fmt::local(t)[..10].to_string()).unwrap_or_default();
+                let date = item.modified.map(|t| fmt::stamp(t)[..10].to_string()).unwrap_or_default();
                 // the name last: what it has in it is not looked through again
                 let new = self.form.replace(NUMBER, &number).replace(DATE, &date).replace(NAME, &change(stem));
                 new + &if self.extension { change(ext) } else { ext.into() }

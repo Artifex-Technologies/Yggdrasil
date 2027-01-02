@@ -2603,7 +2603,7 @@ impl State {
         self.end_conversation();
         let name = assistant::name();
         let body =
-            format!("{why} Press {} to continue.", crate::assistant::get().map(|a| a.shortcut()).unwrap_or_else(|| "Super+S".into()));
+            format!("{why} Press {} to continue.", crate::assistant::get().map(|a| a.shortcut()).unwrap_or_else(|| "Win + S".into()));
         started::start(
             Command::new("notify-send").args(["-a", name, "-i", "audio-input-microphone", name, &body]).stdin(std::process::Stdio::null()),
         );

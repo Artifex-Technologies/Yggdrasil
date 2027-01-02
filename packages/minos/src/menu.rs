@@ -135,7 +135,8 @@ impl<'a> Menu<'a> {
         if self.under.is_empty() {
             label.to_string()
         } else {
-            format!("{}: {label}", self.under)
+            // ("Compress to ZIP", and "Tags: Red")
+            format!("{}{} {label}", self.under, if self.under.ends_with(" to") { "" } else { ":" })
         }
     }
 

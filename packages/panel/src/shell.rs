@@ -1833,9 +1833,9 @@ pub fn paint_start(
     }
     let (ax, tx) = (ubtn.0 + 22.0, ubtn.0 + 44.0);
     paint::fill_circle(pix, ax * s, my * s, 15.0 * s, paint::accent(255));
-    let initial: String = m.user.chars().next().map(|c| c.to_uppercase().to_string()).unwrap_or_else(|| "?".into());
-    let iw = paint::text_width(&fonts.bold, 15.0 * s, &initial) / s;
-    text(pix, &fonts.bold, 15.0, ax - iw / 2.0, my, paint::on_accent(), &initial);
+    let initials = yggdrasil_conf::people::initials(&m.user, "").unwrap_or_else(|| "?".into());
+    let iw = paint::text_width(&fonts.bold, 13.0 * s, &initials) / s;
+    text(pix, &fonts.bold, 13.0, ax - iw / 2.0, my, paint::on_accent(), &initials);
     text(pix, &fonts.regular, 13.5, tx, my, pal.text, &name);
     hits.push(StartHit { rect: ubtn, act: StartAct::TogglePower });
     if let Some((px, py, pw, ph)) = cover {
@@ -2094,9 +2094,9 @@ pub fn paint_start_folders(
     // bottom: your name, and the power button
     paint::fill_rounded(pix, (cx + 1.0) * s, bottom * s, (cw - 2.0) * s, s, 0.0, pal.border);
     paint::fill_circle(pix, (cx + 30.0) * s, my * s, 14.0 * s, paint::accent(255));
-    let initial: String = m.user.chars().next().map(|c| c.to_uppercase().to_string()).unwrap_or_else(|| "?".into());
-    let iw = paint::text_width(&fonts.bold, 14.0 * s, &initial) / s;
-    text(pix, &fonts.bold, 14.0, cx + 30.0 - iw / 2.0, my, paint::on_accent(), &initial);
+    let initials = yggdrasil_conf::people::initials(&m.user, "").unwrap_or_else(|| "?".into());
+    let iw = paint::text_width(&fonts.bold, 12.5 * s, &initials) / s;
+    text(pix, &fonts.bold, 12.5, cx + 30.0 - iw / 2.0, my, paint::on_accent(), &initials);
     text(pix, &fonts.regular, 13.0, cx + 52.0, my, pal.text, &fit_text(&fonts.regular, 13.0 * s, &m.user, (cw - 120.0) * s));
     rr(
         pix,
@@ -2723,6 +2723,28 @@ pub(crate) mod tests {
             }
         });
         Drawn { pix, simple, sp }
+    }
+
+    /// The letters in the circle beside the name, as on the lock screen: two for a name of two words.
+    #[test]
+    fn the_start_menus_show_both_initials() {
+        if Fonts::load().is_none() {
+            return;
+        }
+        for simple in [true, false] {
+            let wide = |user: &str| {
+                let m = Model { user: user.into(), ..full_model(true, None) };
+                let d = draw_menu(&m, simple, (1280, 800), 1.0, (0, 0), false, false);
+                let button = d.sp.hits.iter().find(|h| matches!(h.act, StartAct::TogglePower)).expect("the power button").rect;
+                let my = (button.1 + button.3 / 2.0) as u32;
+                let is = |x: u32, y: u32, c: Rgba| d.pix.pixel(x, y).is_some_and(|p| (p.red(), p.green(), p.blue()) == (c.0, c.1, c.2));
+                let left = (0..1280).find(|&x| is(x, my, paint::accent(255))).expect("the circle");
+                let inked: Vec<u32> = (left + 4..left + 24).filter(|&x| (my - 6..my + 6).any(|y| !is(x, y, paint::accent(255)))).collect();
+                inked.last().expect("letters") - inked[0]
+            };
+            let (one, two) = (wide("Example"), wide("Example User"));
+            assert!(two > one + 4, "simple {simple}: {two} wide, one letter {one}");
+        }
     }
 
     fn launched(d: &Drawn) -> std::collections::BTreeSet<String> {

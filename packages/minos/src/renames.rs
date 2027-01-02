@@ -73,7 +73,7 @@ impl Renames {
                     (_, 1) => "1 name can't be used".into(),
                     (_, 2..) => format!("{bad} names can't be used"),
                     (0, _) => "No names will change".into(),
-                    _ if self.there.is_none() => "Checking the folder...".into(),
+                    _ if self.there.is_none() => "Checking the folder…".into(),
                     _ if other < self.items.len() => format!("{} of {} will be renamed", other, self.items.len()),
                     _ => String::new(),
                 };

@@ -103,6 +103,14 @@ version = "0.1.0"
 dependencies = [
  "libc",
  "serde_json",
+ "yggdrasil-conf",
+]
+
+[[package]]
+name = "yggdrasil-conf"
+version = "0.1.0"
+dependencies = [
+ "libc",
 ]
 
 [[package]]

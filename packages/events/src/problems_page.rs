@@ -45,18 +45,13 @@ fn times(n: u64) -> String {
     }
 }
 
-/// 2026-11-30 10:15.
-fn to_the_minute(time_us: i64, tz: &jiff::tz::TimeZone) -> String {
-    entry::time_text(time_us, tz).chars().take(16).collect()
-}
-
 /// Its program, and when it came first and last.
 fn about(p: &Problem, tz: &jiff::tz::TimeZone) -> String {
-    let (first, last) = (to_the_minute(p.first_us, tz), to_the_minute(p.last_us, tz));
+    let (first, last) = (entry::time_said(p.first_us, tz), entry::time_said(p.last_us, tz));
     if first == last {
         format!("{}  ·  {last}", p.of.source)
     } else {
-        format!("{}  ·  first {first}, last {last}", p.of.source)
+        format!("{}  ·  first on {first}  ·  last on {last}", p.of.source)
     }
 }
 
@@ -171,7 +166,7 @@ impl App {
             let mut says =
                 format!("{} problem{} in {}", f.problems.len(), if f.problems.len() == 1 { "" } else { "s" }, entries(f.entries as usize));
             if let Some(u) = f.update_us {
-                says += &format!("  ·  {new} new since the update on {}", to_the_minute(u, &tz));
+                says += &format!("  ·  {new} new since the update on {}", entry::time_said(u, &tz));
             }
             if f.left_out > 0 {
                 says += &format!("  ·  {} more entries aren't grouped because there are too many different ones", f.left_out);
@@ -187,7 +182,7 @@ impl App {
         if rows.is_empty() {
             let all = self.problems.found.as_ref().map(|f| f.problems.len());
             let what = match all {
-                None if self.loading => "Loading the last 30 days...",
+                None if self.loading => "Loading the last 30 days…",
                 None => "",
                 Some(0) => "No errors or crashes in the last 30 days.",
                 Some(_) if !self.problems.find.trim().is_empty() => "No problems match.",
@@ -433,7 +428,9 @@ mod tests {
     fn a_problem_opens_its_entries_and_is_marked_solved() {
         let mut w = Window::open();
         let rows = w.rows();
-        assert!(rows[0].starts_with("New, ") && w.says("new since the update on 2026-11-28 02:13"), "{rows:#?}");
+        let day = if yggdrasil_conf::dates::month_first() { "Nov 28, 2026" } else { "28 Nov 2026" };
+        let time = if yggdrasil_ui::theme::clock() == "%H:%M" { "02:13" } else { "2:13 AM" };
+        assert!(rows[0].starts_with("New, ") && w.says(&format!("new since the update on {day}, {time}")), "{rows:#?}");
         assert!(
             rows.iter().any(|r| r.starts_with("New, Crash, example-editor crashed (SIGABRT), ") && r.ends_with("4 times")),
             "{rows:#?}"

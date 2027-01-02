@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Spotify
+GenericName=Music Player
+Icon=spotify-launcher
+Exec=spotify-launcher %U
+Categories=Audio;Music;Player;AudioVideo;
+StartupWMClass=Spotify

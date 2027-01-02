@@ -59,7 +59,7 @@ it is kept in Minos's own state, never in the folder. Columns and the thumbnail 
 `src/folder_views.rs` (the rule), `src/views.rs` (the menu). Tests: `cargo test view` in packages/minos.
 
 **Tags** are colored names on files and folders, as many as wanted on each. Right-click > Tags lists them with a tick at those the
-file has (at those all of them have, when several are chosen); a click puts one on or takes it off, and "New tag..." makes one with
+file has (at those all of them have, when several are chosen); a click puts one on or takes it off, and "New tag…" makes one with
 a name and a color of its own. Typed in that menu, "tags red" and Enter is enough. The dots of a file's tags stand after its name,
 or in the corner of its thumbnail, and the pointer on them says the names. Tags that files were seen to have are in the left pane:
 a click finds every file with that tag in the home folder, files let go on it get it, and a right-click changes its name or color,
@@ -345,7 +345,7 @@ seconds or less often, and only while it is open.
   from rclone's last run, and a file that was set aside, go up only after the cloud was asked whether it has something newer:
   `minos-cloud resume-uploads` does that, and Retry ends its pause. When that program is not at work, nothing is changed and Minos
   says so. "Retry sync" in a file's menu does the same.
-- **Stop uploading...** moves the waiting file to `~/Cloud/NAME (not uploaded)`, where removing a drive puts such files too (on
+- **Stop uploading…** moves the waiting file to `~/Cloud/NAME (not uploaded)`, where removing a drive puts such files too (on
   another disk, to a folder of that name there). It asks first. Nothing is deleted or copied, and what the cloud has of the file
   stays as it is. It is there for a file that was set aside, and while the drive is off for one in rclone's cache, when all of it
   is on this computer and no other drive that may have the same files is on. While the drive is on, rclone has no way to let go of
@@ -599,13 +599,13 @@ in its `/etc/fstab` cannot be told from one that is free. Labyrinth OS's docs/CO
 `src/main.rs`. Tests: `cargo test hibernated` and `cargo test disk_tests` (stand-ins for `pkexec`, `udisksctl` and `lsblk`;
 `MINOS_HIBERNATED` names another program, `MINOS_SYS_BLOCK` another list of disks).
 
-**Menu > Settings...** (Minos's own settings, in a window over Minos): new windows
+**Menu > Settings** (Minos's own settings, in a window over Minos): new windows
 and tabs, Browsing (search subfolders, show hidden items, and Proton Drive's file marks once Proton Drive was added), the
 transparent window and its opacity, and a button to Settings > Cloud storage. Each change is saved at once into the
 desktop's settings file (read again first, so another program's changes stay) and every open Minos window follows within a
 second. Code: `src/settings_win.rs`.
 
-**New windows and tabs:** Menu > Settings... sets the first window (Home or where you left off), a window opened while another is open (Home or that window's current folder) and a new tab (Home or the current tab's folder). Open windows list their folder in $XDG_RUNTIME_DIR/minos/.
+**New windows and tabs:** Menu > Settings sets the first window (Home or where you left off), a window opened while another is open (Home or that window's current folder) and a new tab (Home or the current tab's folder). Open windows list their folder in $XDG_RUNTIME_DIR/minos/.
 
 **Right-click > Remove location sounds** (on one file with sound in it: an audio file, or a video with an audio track): Heimdall's
 `heimdall-scrub` writes a copy beside it, "name (scrubbed).ext" ("name (scrubbed 2).ext" when that is taken; the original is never

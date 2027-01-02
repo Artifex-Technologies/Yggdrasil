@@ -264,7 +264,7 @@ impl CloudDrives {
                         }
                         std::thread::sleep(Duration::from_millis(500));
                     }
-                    Err(format!("Couldn't connect {}. To see why, go to Settings > Cloud storage", d.label()))
+                    Err(format!("Couldn't connect {}. To see why, go to Settings > Cloud storage.", d.label()))
                 })
             } else {
                 cd::unmount(&sys, &d)
@@ -509,7 +509,7 @@ impl App {
                 p.tabs[p.active].dir() == d.path()
             };
             let label = if busy {
-                format!("{} ({})", d.label(), if state.usable() { "disconnecting..." } else { "connecting..." })
+                format!("{} ({})", d.label(), if state.usable() { "disconnecting…" } else { "connecting…" })
             } else {
                 d.label().to_string()
             };
@@ -544,7 +544,7 @@ impl App {
                     None => format!("{kind}: {}\n{}", s.label(), d.path().display()),
                 },
                 (None, cd::State::Missing) => format!("{kind}: the folder {} can't be found", d.path().display()),
-                (None, s) => format!("{kind}: {}. Click to connect", s.label()),
+                (None, s) => format!("{kind}: {}. Click to connect.", s.label()),
             };
             let r = r.on_hover_text(tip);
             if r.clicked() && !busy {
@@ -579,7 +579,7 @@ impl App {
                     }
                 }
                 ui.separator();
-                if ui.button("Manage cloud drives...").clicked() {
+                if ui.button("Manage cloud drives").clicked() {
                     actions.push(Action::ManageCloud);
                     ui.close();
                 }

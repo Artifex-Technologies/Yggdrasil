@@ -108,7 +108,7 @@ fn the_app_against_sarinas_own_host() {
     until(&mut model, "the help run", &|m| {
         m.run.is_none()
             && !m.starting
-            && m.items.iter().any(|i| matches!(i, Item::Sarina { text, .. } if text.starts_with("# Slash Commands")))
+            && m.items.iter().any(|i| matches!(i, Item::Sarina { text, .. } if text.to_lowercase().starts_with("# slash commands")))
     });
     assert!(model.notice.is_none(), "{:?}", model.notice);
     let open = model.session_id.clone();

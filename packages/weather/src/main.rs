@@ -59,7 +59,7 @@ fn cmd_bar() -> ExitCode {
     };
     let fetched = match fetch(&cfg, PANEL_CACHE_S) {
         Ok(f) => f,
-        Err(e) => return fail(&format!("weather unavailable: {e}")),
+        Err(e) => return fail(&format!("Couldn't load the weather. {e}")),
     };
     let weights = learned_weights();
     let hours = hours_for(&fetched, &weights);

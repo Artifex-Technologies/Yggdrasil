@@ -259,7 +259,7 @@ impl FileState {
             FileState::Writing => WRITING,
             FileState::Done => "Done",
             FileState::Replaced => "Replaced the existing item",
-            FileState::KeptBoth => "Kept both. The new one has a number in its name",
+            FileState::KeptBoth => "Kept both. The new one has a number in its name.",
             FileState::Skipped => "Skipped",
             FileState::Same => "Already there",
             FileState::PartlyScanned => "Extracted, but not fully scanned for viruses",
@@ -2144,7 +2144,7 @@ pub fn new_file(dir: &Path) -> io::Result<PathBuf> {
 /// A picture from the clipboard as a PNG in `dir`, named after the time it is `now`.
 pub fn new_picture(dir: &Path, png: &[u8], now: SystemTime) -> io::Result<PathBuf> {
     refuse_trash(dir)?;
-    let name = format!("Picture {}.png", crate::fmt::local(now).replace(':', "."));
+    let name = format!("Picture {}.png", crate::fmt::stamp(now).replace(':', "."));
     first_free(candidates(dir, &name), |p| {
         let mut f = make_new(&Progress::default(), p, |p| File::create_new(p))?;
         // half a picture (the disk is full) is not left there; the file is the one made just now

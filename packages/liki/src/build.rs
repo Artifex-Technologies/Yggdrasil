@@ -97,6 +97,7 @@ const NATIVE: &[(&str, &[(&str, &str)])] = &[
     ("clipboard", &[("apps", "yggdrasil-clipboard")]),
     ("weather", &[("apps", "yggdrasil-weather")]),
     ("2048", &[("apps", "yggdrasil-2048")]),
+    ("installer", &[("apps", "yggdrasil-installer")]),
     ("trash", &[("places", "user-trash"), ("places", "trash-empty"), ("places", "trashcan_empty")]),
     ("trash-full", &[("places", "user-trash-full"), ("places", "trash-full"), ("places", "trashcan_full")]),
     (

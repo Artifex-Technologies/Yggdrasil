@@ -967,15 +967,9 @@ pub fn clean(text: &str) -> String {
     }
 }
 
-/// "now", "5m", "3h", "2d": how long ago, short.
+/// "just now", "5 min ago", "yesterday": how long ago, as every app says it.
 pub fn ago(then: u64, now: u64) -> String {
-    let d = now.saturating_sub(then);
-    match d {
-        0..=59 => "now".into(),
-        60..=3599 => format!("{}m", d / 60),
-        3600..=86399 => format!("{}h", d / 3600),
-        _ => format!("{}d", d / 86400),
-    }
+    yggdrasil_conf::dates::ago(then as i64, now as i64)
 }
 
 // ------------------------------------------------------------------------------------------------ messages
@@ -1923,8 +1917,10 @@ pub const LINE_H: f32 = 16.0;
 /// A caret's box, and what a line of text beside it leaves to it.
 const CARET: f32 = 24.0;
 const CARET_ROOM: f32 = 22.0;
-/// What a row's title leaves to the time at its right, whatever that says.
-const TIME_ROOM: f32 = 32.0;
+/// What a row's title leaves to the time at its right, whatever that says: as much as the widest ones need in this font.
+pub fn time_room(fonts: &Fonts) -> f32 {
+    ["59 min ago", "23 hours ago", "Nov 30, 2028"].map(|t| paint::text_width(&fonts.regular, 10.5, t)).into_iter().fold(0.0, f32::max) + 8.0
+}
 
 /// How a list's row writes its notification: the size of the title and of the text, the width of a line of text with nothing beside
 /// it, and whether the closed row has both in one line (the heading of an app with a single notification).
@@ -1956,10 +1952,11 @@ impl Text {
             let (font, size) = if bold { (&fonts.bold, look.title) } else { (&fonts.regular, look.text) };
             crate::fylgja::wrap(font, size, text, look.width - beside, most)
         };
-        let beside_title = if look.joined { CARET_ROOM } else { TIME_ROOM };
+        let time_room = time_room(fonts);
+        let beside_title = if look.joined { CARET_ROOM } else { time_room };
         let both = in_a_line(n);
         let (head, line) = if look.joined { ("", both.as_str()) } else { (title, text) };
-        let ((mut title_lines, more), (mut text_lines, more_text)) = (lines(true, head, TIME_ROOM, 1), lines(false, line, 0.0, 1));
+        let ((mut title_lines, more), (mut text_lines, more_text)) = (lines(true, head, time_room, 1), lines(false, line, 0.0, 1));
         let long = more || more_text;
         if long && whole {
             title_lines = lines(true, title, beside_title, usize::MAX).0;
@@ -5094,11 +5091,22 @@ pub mod tests {
     }
 
     #[test]
-    fn times_are_short() {
-        assert_eq!(ago(100, 130), "now");
-        assert_eq!(ago(0, 300), "5m");
-        assert_eq!(ago(0, 7200), "2h");
-        assert_eq!(ago(0, 3 * 86400), "3d");
+    fn a_notification_says_how_old_it_is_in_words() {
+        assert_eq!(ago(100, 130), "just now");
+        assert_eq!(ago(0, 300), "5 min ago");
+        assert_eq!(ago(0, 7200), "2 hours ago");
+    }
+
+    /// A row's title ends before its time, also before the widest ("23 hours ago", a day with its year).
+    #[test]
+    fn every_time_has_room_beside_a_title() {
+        let Some(fonts) = Fonts::load() else { return };
+        let (now, room) = (1_800_000_000, time_room(&fonts));
+        let ages = (1..60).map(|m| m * 60).chain((1..24).map(|h| h * 3600)).chain((1..500).map(|d| d * 86_400));
+        for t in ages.map(|age| ago(now - age, now)) {
+            let w = paint::text_width(&fonts.regular, 10.5, &t);
+            assert!(w + 4.0 <= room, "{t}: {w} of {room}");
+        }
     }
 
     #[test]
@@ -5603,7 +5611,7 @@ mod render {
                     let (title, text) = (widest(&fonts.bold, t.look.title, &t.title), widest(&fonts.regular, t.look.text, &t.text));
                     let room = t.look.width - CARET_ROOM;
                     assert!(text <= room + 0.5 && text > room - 80.0, "{id} in {w}, whole {whole}: {text} of {room}");
-                    let room = t.look.width - if joined { CARET_ROOM } else { TIME_ROOM };
+                    let room = t.look.width - if joined { CARET_ROOM } else { time_room(&fonts) };
                     assert!(title <= room + 0.5, "{id} in {w}, whole {whole}: the title is {title} of {room}");
                 }
             }

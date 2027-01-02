@@ -673,7 +673,7 @@ impl App {
         if self.shown.is_empty() {
             ui.add_space(24.0);
             let what = if self.loading {
-                "Loading..."
+                "Loading…"
             } else if self.rows.is_empty() {
                 "No entries."
             } else {

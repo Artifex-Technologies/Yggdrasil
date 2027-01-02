@@ -1707,7 +1707,7 @@ mod tests {
         assert_eq!(card_head(&c("write", false)), "Sarina wants to write a file:");
         assert_eq!(card_head(&c("other", false)), "Sarina wants to use fetch:");
         assert_eq!(card_head(&c("read", true)), "Sarina proposes a plan:");
-        assert_eq!(risk_words("high: runs a command on this machine"), "High risk: runs a command on this machine");
+        assert_eq!(risk_words("high: runs a command on your computer"), "High risk: runs a command on your computer");
         assert_eq!(risk_words("low"), "Risk: low");
         assert_eq!(risk_words("writes here: notes.txt"), "Risk: writes here: notes.txt");
         assert_eq!(answer_words("allow_task").0, "Allow for the rest of this task");

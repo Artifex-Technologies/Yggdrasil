@@ -135,7 +135,7 @@ impl State {
             saved: cfg.clone(),
             cfg,
             events: vec![
-                json!({"time": now - 3 * 86400, "kind": "fired", "detail": "the distress password was used for demo at a password prompt"}),
+                json!({"time": now - 3 * 86400, "kind": "fired", "detail": "the distress password was used for example at a password prompt"}),
                 json!({"time": now - 9 * 86400, "kind": "saved", "detail": "distress password on (extra: WipeKeys)"}),
             ],
             confirming_save: with_warning,
@@ -235,7 +235,7 @@ impl State {
                 "Use a distress password",
                 Some(
                     "A second password that does something else when it's typed in place of your real one. Nothing here is saved until you \
-                     select Save",
+                     select Save.",
                 ),
                 |ui| {
                     let mut on = self.cfg.enabled;
@@ -315,7 +315,7 @@ impl State {
             ui.horizontal(|ui| {
                 if ui.add_enabled_ui(dirty && !self.busy, |ui| ui::action(ui, pal, "Save")).inner.clicked() {
                     if has_extra && self.cfg.extra == FACTORY_RESET {
-                        self.message = "Factory reset is no longer available. Choose something else first".into();
+                        self.message = "Factory reset is no longer available. Choose something else first.".into();
                     } else if has_extra {
                         self.confirming_save = true;
                     } else {
@@ -397,7 +397,7 @@ impl State {
     fn body(&mut self, ui: &mut egui::Ui, pal: &Palette) {
         ui.add_space(8.0);
         ui::group(ui, pal, Some("The distress password"), |ui| {
-            let sub = if self.saved.hash.is_empty() { "Not set" } else { "A distress password is set. Enter a new one to replace it" };
+            let sub = if self.saved.hash.is_empty() { "Not set" } else { "A distress password is set. Enter a new one to replace it." };
             ui::row(ui, pal, true, "New distress password", Some(sub), |ui| {
                 ui::field(ui, pal, &mut self.new_pw, "New password", 200.0, true);
             });
@@ -419,7 +419,7 @@ impl State {
                 pal,
                 true,
                 "How many times it's typed",
-                Some("Once, or several times within a set time. Fewer than that looks exactly like a wrong password"),
+                Some("Once, or several times within a set time. Fewer than that looks exactly like a wrong password."),
                 |ui| {
                     let mut multi = self.cfg.count > 1;
                     if ui::segmented(ui, pal, &["Once", "Several times"], multi as usize).is_some() {
@@ -448,7 +448,7 @@ impl State {
             } else if self.saved.expires > now && self.saved.expires - now < 60 {
                 "Currently: less than a minute left".to_string()
             } else if self.saved.expires > now {
-                format!("Currently: {} left", crate::security::ago(now - (self.saved.expires - now), now).replace(" ago", ""))
+                format!("Currently: {} left", time_left(self.saved.expires - now))
             } else {
                 "Currently: expired".to_string()
             };
@@ -478,7 +478,7 @@ impl State {
                 "What it does",
                 Some(
                     "Silent login: you're signed in as usual while a hidden alert is raised. Decoy session: your real account is locked \
-                     and a decoy one opens",
+                     and a decoy one opens.",
                 ),
                 |ui| {
                     if let Some(i) = ui::segmented(ui, pal, &["Nothing", "Silent login", "Decoy session"], pick) {
@@ -496,12 +496,12 @@ impl State {
                     "About the decoy session",
                     Some(
                         "Not available yet because it needs the desktop's own session manager. Until then, choosing it does nothing (your \
-                         account is never locked)",
+                         account is never locked).",
                     ),
                     |_| {},
                 );
             }
-            ui::row(ui, pal, false, "Also use in terminals and other password prompts", Some("Works with sudo, su, the login screen, and administrator prompts. With Silent login, you're let in. With the other choices, the prompt says the password is wrong, but they still run"), |ui| {
+            ui::row(ui, pal, false, "Also use in terminals and other password prompts", Some("Works with sudo, su, the login screen, and administrator prompts. With Silent login, you're let in. With the other choices, the prompt says the password is wrong, but they still run."), |ui| {
                 ui::switch(ui, pal, &mut self.cfg.in_prompts);
             });
         });
@@ -514,7 +514,7 @@ impl State {
                 pal,
                 true,
                 "Also do this",
-                Some("Happens in addition to the choice above. You'll need your password again to save it"),
+                Some("Happens in addition to the choice above. You'll need your password again to save it."),
                 |ui| {
                     egui::ComboBox::from_id_salt("distress-extra").selected_text(shown).show_ui(ui, |ui| {
                         for (i, (k, l)) in EXTRAS.iter().enumerate() {
@@ -556,7 +556,7 @@ impl State {
                         "Factory reset",
                         Some(
                             "No longer available. It removes every account and its files, which leaves no account to sign in with, so the \
-                             system has to be reinstalled. It stays set until you choose something else",
+                             system has to be reinstalled. It stays set until you choose something else.",
                         ),
                         |_| {},
                     );
@@ -569,7 +569,7 @@ impl State {
                         "Wipe the whole system",
                         Some(
                             "The partition tables and encryption keys of every internal disk are destroyed, and your computer shuts down. \
-                             No operating system is left",
+                             No operating system is left.",
                         ),
                         |_| {},
                     );
@@ -606,12 +606,22 @@ impl State {
             }
             for (i, e) in self.events.iter().take(30).enumerate() {
                 let (what, outcome) = event_words(e["kind"].as_str().unwrap_or(""), e["detail"].as_str().unwrap_or(""));
-                let when = crate::security::ago(e["time"].as_i64().unwrap_or(0), now);
+                let when = yggdrasil_conf::dates::ago(e["time"].as_i64().unwrap_or(0), now);
                 let sub = if outcome.is_empty() { when } else { format!("{outcome} · {when}") };
                 ui::row(ui, pal, i == 0, &what, Some(&sub), |_| {});
             }
         });
     }
+}
+
+/// "5 min", "1 hour", "3 days": how much is left of `seconds`, in whole ones.
+fn time_left(seconds: i64) -> String {
+    let (n, unit) = match seconds {
+        ..3600 => return format!("{} min", seconds / 60),
+        3600..86_400 => (seconds / 3600, "hour"),
+        _ => (seconds / 86_400, "day"),
+    };
+    format!("{n} {unit}{}", if n == 1 { "" } else { "s" })
 }
 
 /// A line of the helper's log in words: what happened, and how it went (empty: there is nothing to add). The helper writes
@@ -644,7 +654,7 @@ fn event_words(kind: &str, detail: &str) -> (String, &'static str) {
         return (format!("Couldn't change how password prompts work: {why}"), "");
     }
     if detail.starts_with("the decoy session is not available") {
-        return ("Couldn't open the decoy session. It isn't available on your computer".into(), "");
+        return ("Couldn't open the decoy session. It isn't available on your computer.".into(), "");
     }
     match (detail.strip_prefix("done: "), detail.strip_prefix("failed: ")) {
         (Some(step), _) => (step.into(), "Done"),
@@ -659,12 +669,18 @@ mod tests {
     use ui::headless;
 
     #[test]
+    fn what_is_left_of_it_is_a_length_of_time() {
+        let left = [60, 3599, 3600, 7300, 86_400, 3 * 86_400].map(time_left);
+        assert_eq!(left, ["1 min", "59 min", "1 hour", "2 hours", "1 day", "3 days"]);
+    }
+
+    #[test]
     fn the_history_is_written_in_words() {
         let words = |kind, detail| event_words(kind, detail);
-        let used = "the distress password was used for demo";
-        assert_eq!(words("fired", used), ("demo used the distress password".into(), ""));
+        let used = "the distress password was used for example";
+        assert_eq!(words("fired", used), ("example used the distress password".into(), ""));
         let prompt = format!("{used} at a password prompt");
-        assert_eq!(words("fired", &prompt), ("demo used the distress password at a password prompt".into(), ""));
+        assert_eq!(words("fired", &prompt), ("example used the distress password at a password prompt".into(), ""));
         let on = words("saved", "distress password on (extra: WipeKeys)");
         assert_eq!(on, ("Distress password turned on or changed".into(), "Erases the disk encryption keys"));
         assert_eq!(words("saved", "distress password on (extra: None)").1, "");
@@ -680,7 +696,10 @@ mod tests {
         for raw in ["fired", "WipeKeys", "extra:", "Section"] {
             assert!(!texts.iter().any(|(t, _)| t.contains(raw)), "{raw}: {texts:?}");
         }
-        for said in ["3 days ago", "Erases the disk encryption keys · 9 days ago", "When you enter it", "What else happens"] {
+        let time = |i: usize| st.events[i]["time"].as_i64().unwrap();
+        let days = [0, 1].map(|i| yggdrasil_conf::dates::ago(time(i), time(0) + 3 * 86_400));
+        let erases = format!("Erases the disk encryption keys · {}", days[1]);
+        for said in [&*days[0], &*erases, "When you enter it", "What else happens"] {
             assert!(texts.iter().any(|(t, _)| t == said), "{said}: {texts:?}");
         }
     }

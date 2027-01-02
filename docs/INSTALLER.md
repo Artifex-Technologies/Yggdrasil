@@ -893,8 +893,8 @@ yet.
 
   ```json
   {"disk": "/dev/nvme0n1", "mode": "erase", "encrypt": true, "encrypt_password": "...",
-   "user": {"name": "Ada Lovelace", "login": "ada", "password": "..."},
-   "hostname": "ada-laptop", "timezone": "Europe/Berlin", "locale": "de_DE.UTF-8", "keymap": "de", "keymap_variant": ""}
+   "user": {"name": "Example User", "login": "example", "password": "..."},
+   "hostname": "example-pc", "timezone": "Europe/Berlin", "locale": "de_DE.UTF-8", "keymap": "de", "keymap_variant": ""}
   ```
 
   Optional: `"font"` and `"font_mono"`, ids from yggdrasil-conf's font list (`atkinson-hyperlegible-next`,

@@ -441,8 +441,8 @@ pub fn boot_label(b: &Boot, boots: &[BootInfo], tz: &TimeZone) -> String {
         Boot::Current => "This boot".into(),
         Boot::All => "All boots".into(),
         Boot::Id(id) => match boots.iter().find(|x| &x.id == id) {
-            Some(x) if x.index == -1 => format!("Previous boot ({})", crate::entry::time_text(x.first_us, tz)),
-            Some(x) => format!("Boot of {}", crate::entry::time_text(x.first_us, tz)),
+            Some(x) if x.index == -1 => format!("Previous boot ({})", crate::entry::time_said(x.first_us, tz)),
+            Some(x) => format!("Boot of {}", crate::entry::time_said(x.first_us, tz)),
             None => "A boot".into(),
         },
     }
@@ -462,7 +462,9 @@ mod tests {
         assert_eq!(b.iter().map(|b| b.index).collect::<Vec<_>>(), [0, -1], "newest first, a malformed ID dropped");
         assert_eq!(parse_boots("garbage"), []);
         let tz = TimeZone::UTC;
-        assert_eq!(boot_label(&Boot::Id(b[1].id.clone()), &b, &tz), "Previous boot (2026-11-30 00:53:20)");
+        let day = if yggdrasil_conf::dates::month_first() { "Nov 30, 2026" } else { "30 Nov 2026" };
+        let time = if yggdrasil_ui::theme::clock() == "%H:%M" { "00:53" } else { "12:53 AM" };
+        assert_eq!(boot_label(&Boot::Id(b[1].id.clone()), &b, &tz), format!("Previous boot ({day}, {time})"));
     }
 
     #[test]

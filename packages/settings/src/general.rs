@@ -452,7 +452,7 @@ impl App {
                 Some(t) => (format!("Paused until {}", sysupdate::day(t)), "There are no automatic checks until then"),
                 None => (
                     "Pause updates".to_string(),
-                    "Stops automatic checks for a week. You can still use pacman in a terminal. Checks already wait while you play games",
+                    "Stops automatic checks for a week. You can still use pacman in a terminal. Checks already wait while you play games.",
                 ),
             };
             ui::row_with(
@@ -592,7 +592,7 @@ impl App {
                     ui.separator();
                 }
                 let counts: Vec<String> = t.counts().iter().map(|(c, n)| format!("{n} {}", c.word())).collect();
-                let when = t.started.get(..16).unwrap_or(&t.started).replace('T', " ");
+                let when = sysupdate::logged_at(&t.started, self.sys_clock24);
                 let ended = match t.outcome {
                     yggdrasil_updates::history::Outcome::Completed => "",
                     yggdrasil_updates::history::Outcome::Failed => "failed",
@@ -661,7 +661,7 @@ impl App {
             ui,
             pal,
             "The language of menus and messages, and how dates, times, and numbers are written, for every account on your computer. \
-             Changes apply the next time you sign in. Keyboard layouts are in Keyboard.",
+             Changes apply the next time you sign in. To change the keyboard layout, go to Peripherals > Keyboard.",
         );
         if let Some(c) = pick {
             let arg = format!("LANG={c}");

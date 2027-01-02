@@ -187,7 +187,7 @@ impl App {
                                 _ => {}
                             }
                             if button.is_some()
-                                && ui.button("Forget").on_hover_text("Removes it from this list. Your files aren't affected").clicked()
+                                && ui.button("Forget").on_hover_text("Removes it from this list. Your files aren't affected.").clicked()
                             {
                                 actions.push(Action::Forget(s.id));
                             }

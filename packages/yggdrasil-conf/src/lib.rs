@@ -50,6 +50,7 @@ pub mod older;
 pub mod osk;
 pub mod pale;
 pub mod password_icon;
+pub mod people;
 pub mod power_supply;
 pub mod proton;
 #[cfg(unix)]

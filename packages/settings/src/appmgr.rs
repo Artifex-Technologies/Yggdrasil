@@ -176,6 +176,12 @@ pub fn desktop_dirs() -> Vec<PathBuf> {
     v
 }
 
+/// The name of an app's icon, as its desktop entry has it (`vivaldi` for `vivaldi-stable`); its id where there is none.
+pub fn icon_name(id: &str, dirs: &[PathBuf]) -> String {
+    let entry = dirs.iter().find_map(|d| std::fs::read_to_string(d.join(format!("{id}.desktop"))).ok());
+    entry.and_then(|text| parse_desktop(&text).remove("Icon")).filter(|i| !i.is_empty()).unwrap_or_else(|| id.to_string())
+}
+
 /// Find an icon file by name in the chosen pack and the ones behind it.
 pub fn icon_path(name: &str, theme: &str) -> Option<PathBuf> {
     if name.is_empty() {
@@ -656,6 +662,17 @@ mod tests {
 
     use super::*;
     use crate::ENV_LOCK as ENV;
+
+    #[test]
+    fn an_apps_icon_is_the_one_its_entry_names() {
+        let dir = std::env::temp_dir().join(format!("ygg-icon-name-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("browser-stable.desktop"), "[Desktop Entry]\nName=Browser\nIcon=browser\n").unwrap();
+        std::fs::write(dir.join("plain.desktop"), "[Desktop Entry]\nName=Plain\n").unwrap();
+        let name = |id: &str| icon_name(id, &["/nonexistent".into(), dir.clone()]);
+        assert_eq!(["browser-stable", "plain", "minos"].map(name), ["browser", "plain", "minos"]);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn desktop_entries_parse_and_skip_translations() {

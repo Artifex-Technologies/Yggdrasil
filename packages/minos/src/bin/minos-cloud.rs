@@ -404,7 +404,7 @@ fn main() -> ExitCode {
                             }
                         }
                         if r.problems.len() > 50 {
-                            println!("  ... and {} more", r.problems.len() - 50);
+                            println!("  … and {} more", r.problems.len() - 50);
                         }
                         all_ok &= r.is_fully_verified();
                     }

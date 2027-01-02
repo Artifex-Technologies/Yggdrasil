@@ -62,7 +62,7 @@ impl Not {
             Not::NoTime => "Add a time: 6pm, tomorrow 15:00, in 20 minutes, Friday",
             Not::NoText => "Add what it's about",
             Not::Past => "That time has passed",
-            Not::Full => "You have too many reminders. Remove some first",
+            Not::Full => "You have too many reminders. Remove some first.",
         }
     }
 }
@@ -750,7 +750,7 @@ pub fn height(r: &Reminders) -> f32 {
 /// What stands under the field, and whether it is a warning.
 pub fn words(r: &Reminders, now: i64, h24: bool) -> (String, bool) {
     if r.unsaved {
-        return ("Couldn't save these. They'll be lost after a restart".into(), true);
+        return ("Couldn't save these. They'll be lost after a restart.".into(), true);
     }
     match r.understood(now, h24) {
         Ok((text, at)) => (format!("{}: {text}", said(at, now, h24)), false),

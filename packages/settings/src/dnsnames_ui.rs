@@ -31,7 +31,7 @@ pub const TITLE: &str = "Names for addresses";
 pub const SWITCH_TITLE: &str = "Read the names apps look up";
 /// What it does, then the risk in one sentence.
 pub const ABOUT: &str = "Heimdall keeps each name with the address it gave, in memory only, to check new connections. While this is on, \
-                         every name lookup waits for Heimdall. If Heimdall stops reading, lookups stall until it reads again";
+                         every name lookup waits for Heimdall. If Heimdall stops reading, lookups stall until it reads again.";
 
 fn there(path: &str) -> bool {
     match crate::fixture::get() {

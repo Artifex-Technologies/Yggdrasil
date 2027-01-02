@@ -25,7 +25,7 @@ pub const POLICY: &str = "/usr/share/polkit-1/actions/org.yggdrasil.gametime.net
 pub const TITLE: &str = "Untrusted networks";
 pub const SWITCH_TITLE: &str = "Wait for a VPN before updating";
 pub const ABOUT: &str = "On any Wi-Fi network you haven't trusted, background updates wait for a VPN or a better network, for a day at \
-                         most. Updates you start yourself never wait";
+                         most. Updates you start yourself never wait.";
 
 fn read(path: &str) -> Option<String> {
     match crate::fixture::get() {
@@ -89,7 +89,7 @@ impl Panel {
             ui::row(ui, pal, true, SWITCH_TITLE, Some(ABOUT), |ui| {
                 changed = ui.add_enabled_ui(!self.busy, |ui| ui::switch(ui, pal, &mut on)).inner.changed();
                 if self.busy {
-                    ui.label(RichText::new("Waiting...").color(pal.dim));
+                    ui.label(RichText::new("Waiting…").color(pal.dim));
                 }
             });
         });

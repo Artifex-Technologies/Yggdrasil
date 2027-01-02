@@ -214,7 +214,7 @@ fn item(pc: &Machine, kind: Kind) -> Result<Option<Item>, String> {
             Err(e) if e.contains("No permissions") => {
                 return Err(
                     "Old restore points weren't counted because snapper doesn't let you see them. You can ask for access in General > \
-                     Restore points"
+                     Restore points."
                         .into(),
                 )
             }

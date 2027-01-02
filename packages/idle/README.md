@@ -25,7 +25,7 @@ wakes with the battery at 5 % or less, or gets there before it slept, it hiberna
 
 ## The lock screen
 
-In Yggdrasil's own session it answers logind's requests to lock (Super+L, `loginctl lock-session`, its own idle timer, and the
+In Yggdrasil's own session it answers logind's requests to lock (Win + L, `loginctl lock-session`, its own idle timer, and the
 compositor when a session is locked with no lock screen left) by starting `yggdrasil-lock` (`src/lock.rs`). It runs one at a
 time, starts it again when it ends without the password (five times a minute at most), and holds the computer's sleep back
 until the lock screen is up. It asks the compositor first (`locker` on its control socket, through `yggdrasil-wm`): beside a
