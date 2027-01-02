@@ -18,7 +18,7 @@ How a text that a person sees is written: windows, buttons, notifications, setti
 13. **Dates as the region writes them**: "Friday, January 1, 2027" and "Jan 1" in the United States and the other places that put the month first, "Friday, 1 January 2027" and "1 Jan" elsewhere. `yggdrasil_conf::dates` has the patterns, so no app writes its own. The time follows the 12- or 24-hour clock that the person chose: "Jan 1, 2027, 19:10" or "Jan 1, 2027, 7:10 PM". One exception: a list of log entries, and the details of one entry, keep "2026-11-30 02:30:01", because a log is compared and copied.
 14. **How long ago**: "just now", "5 min ago", "1 hour ago", "3 hours ago", "yesterday", then the date. `yggdrasil_conf::dates` has this too.
 15. **Three dots are one character**: "…", never "...". A button or menu entry ends in "…" only when something more is asked before it happens: "Add a printer…", but "Restart".
-16. **Periods in a line of help**: two sentences both end with a period; a single one has none.
+16. **Periods in a line of help**: two sentences both end with a period; a single one has none. What to do after an error can end in a command, so it stands on a line of its own without a period.
 
 ## One word for one thing
 | Write | Not |

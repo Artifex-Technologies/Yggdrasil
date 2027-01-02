@@ -1078,8 +1078,10 @@ About only when switched on, have no picture.
   - **Start, Stop, Free space…** on the person's own guests: run as the person; when Limbo answers `password_required` the
     same command runs again through pkexec. A held guest has no buttons; its row says "held by Heimdall". Nor has any guest while
     libvirt does not answer (Limbo's state `unknown`, LIM-65): the page says so above the guests, and calls none of them stopped.
-  - When Limbo has something to say of a change to a guest (`note` in its answer, e.g. that Windows' installation was begun
-    before), it stands under that guest until the next change, and a screen reader says it.
+  - When Limbo has something to say of a change to a guest (`note` in its answer, e.g. that Windows' installation was already
+    started once), it stands under that guest until the next change, and a screen reader says it.
+  - When something fails, the page shows what happened and, on a line below, what to do (Limbo's `message` and `remedy`), without
+    Limbo's code. An answer that has neither shows its `error`.
   - **More…** on a stopped guest holds what is needed less often: Start without network, Snapshots… and Free space….
   - **Start without network** on a guest that has one starts it without for this once (`limbo instance start NAME --no-network`; needs a
     Limbo with LIM-37). It then needs no password, also with the switch on, unless the guest gets a device or a shared folder it can
@@ -1106,8 +1108,8 @@ About only when switched on, have no picture.
   - **Save a report…**: `pkexec limbo report --since 7d`, with `--plain` (the timeline in plain words, one sentence an event)
     when this Limbo's `limbo report -h` lists it; kept as Markdown in Documents and opened.
   - Quarantine decisions are not here: they are Heimdall's (Security > the monitor's page).
-  - A Limbo from before this protocol is named as such ("This version of Limbo is too old for this page"); one that does not run, or a person not in
-    `limbo-users`, gets a plain line saying what to do. Read every 5 s only while the page is open.
+  - A Limbo from before this protocol is named as such ("This version of Limbo is too old for this page"). When Limbo's command can't
+    reach it, the page says why and what to do: it isn't running, or the person isn't in `limbo-users`. Read every 5 s only while the page is open.
 - **Processor page** (my design; `src/cpu.rs`): the Processor row's title opens it, like the Graphics
   card's, with its own pop-out window (`--cpu-window`, app id `yggdrasil-cpu`).
   - **Readout:** package temperature and the hottest core, clocks (average and fastest), load and package power, with the
