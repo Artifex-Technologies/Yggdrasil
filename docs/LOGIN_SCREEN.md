@@ -14,9 +14,9 @@ screen (Split by default). It talks to **greetd**, which runs PAM and starts the
   people with the same full name have the account's name after it: "Example User (example)". The account's name, and its first
   letter, also stand in for a full name that this screen can't write: one with letters that the system's font doesn't have, or
   in a script that is written from right to left or joins its letters in ways of its own (Hebrew, Arabic, Hindi, Thai). A long
-  name gets smaller until it fits, at every text size; 60 letters are the most, as in Settings. The lock screen shows the same
-  name (`packages/lock/src/names.rs`, for both). Everything else goes by the account's own name: what greetd and PAM are asked,
-  and the picture.
+  name gets smaller until it fits, at every text size, and goes into two lines where one could no longer be read (Mist keeps
+  one line); 60 letters are the most, as in Settings. The lock screen shows the same name (`packages/lock/src/names.rs`, for
+  both). Everything else goes by the account's own name: what greetd and PAM are asked, and the picture.
 - Keys: type the password and press Enter; **Down** and **Up** switch account (only while nothing is typed; by touch, the
   account drop-down, below); **Tab** and
   **Shift+Tab** move between the password field and the power buttons; Escape takes a question back, then clears.
@@ -240,8 +240,9 @@ before; with a mouse or the keys nothing else shows. With a finger there was no 
 - Nothing new is read: the sessions are the same list as F2's, from `/usr/share/wayland-sessions` as before, and the accounts
   the same as Down and Up's.
 - Tests: `picker.rs` (the boxes and every list, open or closed, never on a power button or a key, and on the keyboard's button
-  only an open list with a long name, in any design, at 1280x720, 1920x1080, 800x1280 and 1024x600, the usual look, 1.5 times in high contrast and
-  2.5 times, the keyboard shown or not; a tap finds the box and the row; the chosen row in the accent made readable),
+  only an open list with a long name at 800x1280 and the largest text, in any design, at 1280x720, 1920x1080, 800x1280 and
+  1024x600, the usual look, 1.5 and 1.75 times in high contrast and 2.5 times, the keyboard shown or not, with each font that
+  Settings offers and the computer has; a tap finds the box and the row; the chosen row in the accent made readable),
   `a11y.rs` (the combo boxes, their options and a reader's clicks), and the end of
   `the_login_screens_copy_of_the_accessibility_settings_is_read_and_a_finger_picks_the_session_and_the_account` in
   `tests/greeter_screens.rs` (the test build in cage, in turn with the other runs of that test): two made-up sessions and two

@@ -21,14 +21,19 @@ pub fn fc_match(pattern: &str) -> Option<PathBuf> {
 
 impl Fonts {
     pub fn load() -> Option<Fonts> {
+        Fonts::named("sans-serif")
+    }
+
+    /// The two weights of a family.
+    pub fn named(family: &str) -> Option<Fonts> {
         // a variable font (one file for every weight) at the weight asked for; its file's own default need not be regular
         let load = |pat: &str, weight: f32| -> Option<FontVec> {
             let mut f = FontVec::try_from_vec(std::fs::read(fc_match(pat)?).ok()?).ok()?;
             f.set_variation(b"wght", weight);
             Some(f)
         };
-        let regular = load("sans-serif", 400.0)?;
-        let bold = load("sans-serif:bold", 700.0).or_else(|| load("sans-serif", 400.0))?;
+        let regular = load(family, 400.0)?;
+        let bold = load(&format!("{family}:bold"), 700.0).or_else(|| load(family, 400.0))?;
         Some(Fonts { regular, bold })
     }
 
@@ -72,11 +77,13 @@ pub fn text_width(font: &FontVec, size: f32, s: &str) -> f32 {
     w
 }
 
-/// How far the letters of a line reach above its middle, and below it.
+/// How far the letters of a line reach above its middle, and below it. In a line with a figure as far as any figure does: in some fonts
+/// they differ in height, and a clock must not reach further a minute later.
 pub fn letters(font: &FontVec, size: f32, s: &str) -> (f32, f32) {
     let f = font.as_scaled(PxScale::from(size));
     let (middle, scale) = ((f.ascent() + f.descent()) / 2.0, f.v_scale_factor());
-    let bounds = s.chars().filter_map(|c| font.outline(font.glyph_id(c))).map(|o| o.bounds);
+    let figures = if s.contains(|c: char| c.is_ascii_digit()) { "0123456789" } else { "" };
+    let bounds = s.chars().chain(figures.chars()).filter_map(|c| font.outline(font.glyph_id(c))).map(|o| o.bounds);
     // (in the font's own units, upward from the line: the smaller y is the upper one)
     bounds.fold((0.0, 0.0), |r, b| (f32::max(r.0, b.min.y * scale - middle), f32::max(r.1, middle - b.max.y * scale)))
 }

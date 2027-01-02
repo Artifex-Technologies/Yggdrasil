@@ -514,7 +514,7 @@ mod tests {
         assert_eq!(lines(Part::Text, "one two three", 99.0), ["one two three"]);
         assert_eq!(lines(Part::Text, "one two three", wide("one two")), ["one two", "three"], "a line that is just full");
         assert_eq!(lines(Part::Text, "one two three", wide("one tw")), ["one", "two", "three"]);
-        assert_eq!(lines(Part::Text, "a mmmmmmmm b", wide("mmm")), ["a", "mmm", "+mmm", "+mm", "b"]);
+        assert_eq!(lines(Part::Text, "a mmmmmmmmm b", wide("mmm")), ["a", "mmm", "+mmm", "+mmm", "b"]);
         assert_eq!(lines(Part::Text, "mm", 0.0), ["m", "+m"], "one letter at least");
         assert!(lines(Part::Text, "", 9.0).is_empty());
         // of the command: another word is set in, the rest of a word is not
