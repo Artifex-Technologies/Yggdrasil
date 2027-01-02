@@ -170,8 +170,11 @@ status line says why. What is dragged out of the trash into another
 folder takes its record along. When the window is closed while something is restored, deleted, formatted or ejected, the window
 goes at once and Minos ends once that is done. Code: `empty_trash`, `delete_from_trash` and `restore_from_trash` in
 `src/fileops.rs`, `Jobs` in `src/main.rs`. In split view each pane has its own tabs, navigation row and command
-bar, and a narrow pane puts Sort, Group, the layout and the preview pane in one menu. Code: `src/topbar.rs`, the rules in
-`src/commandbar.rs`, Group by in `src/grouping.rs`.
+bar, and a narrow pane puts Sort, Group, the layout and the preview pane in one menu. Where that is not enough, the
+bar leaves out Share while no app can share, then the word New beside its sign, and then the commands on the left move sideways
+under the pointer's wheel or a drag (the whole bar in a very narrow pane). The navigation row moves sideways too, so no button lies
+on another and none is out of reach. The tabs of a narrow pane get smaller, down to the folder's sign and the start of its name.
+Code: `src/topbar.rs`, the rules in `src/commandbar.rs`, Group by in `src/grouping.rs`.
 
 **Deleting on another drive.** What lies on the drive of the home folder goes to the home trash (`~/.local/share/Trash`).
 - **On a second drive that stays in the computer** it goes to a hidden trash at the top of that drive (`.Trash/<uid>` or

@@ -26,7 +26,9 @@ pub fn row(ui: &mut egui::Ui, name: &str, ground: Color32, wide: f32, wheel: boo
             row(ui);
             focus::beside(ui, FADE);
         });
-        let (seen, at) = (out.inner_rect, out.state.clamped_offset().x);
+        // (only as high as the row: where there is more room below, the area's own place is higher)
+        let seen = out.inner_rect.with_max_y(out.inner_rect.top() + out.content_size.y.min(out.inner_rect.height()));
+        let at = out.state.clamped_offset().x;
         let fade = |edge: f32, inner: f32| {
             let mut m = egui::Mesh::default();
             for (x, c) in [(edge, ground), (inner, Color32::TRANSPARENT)] {
@@ -173,6 +175,39 @@ mod tests {
         }
         // (with room for hardly more than one, that one is no smaller)
         assert_eq!(tile_width(220.0, 3, 200.0, 10.0), 200.0);
+    }
+
+    /// The fading end lies on the row alone: what is below it (a list's head below Minos' command bar) keeps its words and its ground.
+    #[test]
+    fn the_ends_fade_only_on_the_row() {
+        let (ctx, pal) = (egui::Context::default(), palette_with(false, None, false));
+        for separator in [false, true] {
+            let mut below = 0.0;
+            let mut out = egui::FullOutput::default();
+            for _ in 0..3 {
+                out.textures_delta.clear();
+                let input =
+                    egui::RawInput { screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(300.0, 400.0))), ..Default::default() };
+                out = ctx.run_ui(input, |ui| {
+                    row(ui, "row", pal.bg, 620.0, true, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.allocate_exact_size(vec2(100.0, 30.0), Sense::hover());
+                            if separator {
+                                ui.add(egui::Separator::default().vertical().spacing(6.0));
+                            }
+                        });
+                    });
+                    below = ui.label("Name").rect.top();
+                });
+            }
+            out.textures_delta.clear();
+            let ends: Vec<f32> = out
+                .shapes
+                .iter()
+                .filter_map(|s| if let egui::Shape::Mesh(m) = &s.shape { Some(m.calc_bounds().bottom()) } else { None })
+                .collect();
+            assert!(!ends.is_empty() && ends.iter().all(|b| *b <= below), "{ends:?} over {below}");
+        }
     }
 
     /// The keyboard goes along a row that is below the end of its page: the row moves sideways to it, and the page down.

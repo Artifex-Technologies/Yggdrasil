@@ -310,7 +310,7 @@ impl eframe::App for App {
                         ui.add_space(20.0);
                         ui.label(RichText::new(why.as_str()).color(pal.text));
                         ui.add_space(10.0);
-                        ui.horizontal(|ui| {
+                        ui.horizontal_wrapped(|ui| {
                             if open_app && ui.button("Open Proton Authenticator").clicked() {
                                 let _ = std::process::Command::new(PROTON_APP).stdin(std::process::Stdio::null()).spawn();
                             }
@@ -477,6 +477,10 @@ mod reader_tests {
     use yggdrasil_ui::testing::Window;
 
     fn open(entries: Vec<(&str, &str)>, state: State) -> Window<App> {
+        open_as(vec2(420.0, 520.0), entries, state)
+    }
+
+    fn open_as(size: egui::Vec2, entries: Vec<(&str, &str)>, state: State) -> Window<App> {
         let entry = |(issuer, account): (&str, &str)| Entry {
             id: account.into(),
             issuer: issuer.into(),
@@ -499,7 +503,7 @@ mod reader_tests {
             note: String::new(),
             chose: false,
         };
-        Window::open(app, vec2(420.0, 520.0))
+        Window::open(app, size)
     }
 
     #[test]
@@ -539,5 +543,16 @@ mod reader_tests {
         w.all_named();
         w.tab_to("Open Proton Authenticator");
         w.tab_to("Try again");
+    }
+
+    /// With text at 175 % the window has 240 points, and Try again was cut off at its edge.
+    #[test]
+    fn what_can_be_done_is_in_a_narrow_window() {
+        let size = vec2(420.0, 520.0) / 1.75;
+        let w = open_as(size, vec![], State::Failed("The keyring is locked.".into(), true));
+        for name in ["Open Proton Authenticator", "Try again"] {
+            let at = w.node(name).bounds().unwrap();
+            assert!(at.x1 <= f64::from(size.x) - 12.0, "{name}: {at:?}");
+        }
     }
 }

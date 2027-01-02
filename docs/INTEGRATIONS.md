@@ -385,7 +385,10 @@ mark = /usr/share/example/logo/mark.svg   # the start button's logo; default the
 `mark` is an SVG file. The panel draws its shape in the colour of the bar's text, so one drawing does for the dark and the light
 style; a quiet, filled shape reads best, as it is about 15 pixels high.
 
-The operating system's name and logo come from `/etc/os-release` (`NAME`, `LOGO`), not from here.
+The operating system's name and logo come from `/etc/os-release` (`NAME`, `LOGO`), not from here. `LOGO` names an icon. Settings >
+General > About shows it in its own colors, but a logo of one color that would not be seen (a white one in the light style, a black
+one in the dark style) is drawn in the color of the text, so one file does for both styles. A logo in a color that is seen, if not
+strongly (a light green one in the light style), keeps it.
 
 ### `installer` (the live medium's installer)
 

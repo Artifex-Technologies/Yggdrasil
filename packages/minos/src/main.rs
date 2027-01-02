@@ -99,7 +99,7 @@ use springs::{Opens, Spot};
 use theme::{palette_for, Palette};
 use unlock::UnlockAsk;
 use yggdrasil_ui::sysicon;
-use yggdrasil_ui::{chrome, smallwin, theme};
+use yggdrasil_ui::{chrome, sideways, smallwin, theme};
 
 /// Right-click > Scrub location sounds, running on its own thread (see App::start_scrub): a small window with its progress, then
 /// whether it worked, until closed.
@@ -1842,17 +1842,41 @@ fn tab_title(dir: &Path, layout: yggdrasil_conf::DesktopLayout) -> String {
 /// How high a tab is, and the row of the title bar they stand in.
 const TAB: f32 = 32.0;
 
-fn tab_strip(ui: &mut egui::Ui, pane: &Pane, pi: usize, pal: &Palette, layout: yggdrasil_conf::DesktopLayout, actions: &mut Vec<Action>) {
+/// The widest a tab is, and the narrowest, in a strip that is full.
+const TAB_MOST: f32 = 230.0;
+const TAB_LEAST: f32 = 88.0;
+
+/// `words` in one line of `room`, its end cut off with an ellipsis when it is longer.
+fn one_line(ui: &egui::Ui, words: String, size: f32, color: Color32, room: f32) -> Arc<egui::Galley> {
+    let mut job = egui::text::LayoutJob::simple_singleline(words, FontId::proportional(size), color);
+    job.wrap = egui::text::TextWrapping::truncate_at_width(room.max(0.0));
+    ui.painter().layout_job(job)
+}
+
+/// A pane's tabs. `beside`: what stays free at the strip's end.
+fn tab_strip(
+    ui: &mut egui::Ui,
+    (pi, pane): (usize, &Pane),
+    beside: f32,
+    pal: &Palette,
+    layout: yggdrasil_conf::DesktopLayout,
+    actions: &mut Vec<Action>,
+) {
     // (as high as the tabs from the start: in a lower one, which the title bar centers, they would hang below its middle)
     ui.allocate_ui_with_layout(vec2(ui.available_width(), TAB), Layout::left_to_right(Align::Center), |ui| {
         ui.spacing_mut().item_spacing = vec2(3.0, 0.0);
+        // what a tab has beside its name; and its name, cut off where the tabs do not all fit (the New tab button is behind them)
+        let around = |t: &TabView| 10.0 + 18.0 + 6.0 + if t.tab.pinned { 14.0 } else { 0.0 } + 8.0 + 20.0 + 6.0;
+        let name = |t: &TabView, most: f32| one_line(ui, tab_title(&t.dir(), layout), 13.5, pal.text, most - around(t));
+        let all: f32 = pane.tabs.iter().map(|t| around(t) + name(t, TAB_MOST).size().x + 3.0).sum();
+        let room = ui.available_width() - 30.0 - beside;
+        let most = if all <= room { TAB_MOST } else { (room / pane.tabs.len() as f32 - 3.0).clamp(TAB_LEAST, TAB_MOST) };
+        let names: Vec<_> = pane.tabs.iter().map(|t| name(t, most)).collect();
         for i in 0..pane.tabs.len() {
             let t = &pane.tabs[i];
             let dir = t.dir();
-            let title = tab_title(&dir, layout);
-            let galley = ui.painter().layout_no_wrap(title, FontId::proportional(13.5), pal.text);
-            let pin_w = if t.tab.pinned { 14.0 } else { 0.0 };
-            let w = (10.0 + 18.0 + 6.0 + pin_w + galley.size().x + 8.0 + 20.0 + 6.0).min(230.0);
+            let galley = names[i].clone();
+            let w = around(t) + galley.size().x;
             let (rect, resp) = ui.allocate_exact_size(vec2(w, TAB), Sense::click_and_drag());
             let active = i == pane.active;
             // a tab to screen readers, named after its folder, selected while shown
@@ -1903,8 +1927,7 @@ fn tab_strip(ui: &mut egui::Ui, pane: &Pane, pi: usize, pal: &Palette, layout: y
                 icons::paint(ui.painter(), Rect::from_min_size(pos2(x - 2.0, rect.top() + 9.0), vec2(14.0, 14.0)), Icon::Pin, pal.accent);
                 x += 14.0;
             }
-            let clip = Rect::from_min_max(pos2(x, rect.top()), pos2(rect.right() - 26.0, rect.bottom()));
-            ui.painter().with_clip_rect(clip).galley(pos2(x, rect.center().y - galley.size().y / 2.0), galley, pal.text);
+            ui.painter().galley(pos2(x, rect.center().y - galley.size().y / 2.0), galley, pal.text);
             // close button
             let cr = Rect::from_center_size(pos2(rect.right() - 15.0, rect.center().y), vec2(18.0, 18.0));
             let cresp = ui.interact(cr, resp.id.with("close"), Sense::click());
@@ -1996,7 +2019,7 @@ fn cell_margin(ui: &egui::Ui) -> egui::Margin {
 
 /// The address bar: clickable path segments (also drop targets); click the empty part to type a path.
 fn breadcrumb(ui: &mut egui::Ui, pal: &Palette, t: &mut TabView, pi: usize, width: f32, actions: &mut Vec<Action>) {
-    let (rect, bg) = ui.allocate_exact_size(vec2(width.max(60.0), 30.0), Sense::click());
+    let (rect, bg) = ui.allocate_exact_size(vec2(width, 30.0), Sense::click());
     ui.painter().rect_filled(rect, CornerRadius::same(9), pal.field);
     ui.painter().rect_stroke(rect, CornerRadius::same(9), egui::Stroke::new(1.0, pal.border), egui::StrokeKind::Inside);
 
@@ -2030,13 +2053,19 @@ fn breadcrumb(ui: &mut egui::Ui, pal: &Palette, t: &mut TabView, pi: usize, widt
     let dir = t.dir();
     let segs = crumbs(&dir);
     let font = FontId::proportional(14.0);
-    let galleys: Vec<_> = segs.iter().map(|(n, _)| ui.painter().layout_no_wrap(n.clone(), font.clone(), pal.text)).collect();
-    let seg_w = |i: usize| galleys[i].size().x + 14.0 + if i == 0 { 22.0 } else { 0.0 };
+    let mut galleys: Vec<_> = segs.iter().map(|(n, _)| ui.painter().layout_no_wrap(n.clone(), font.clone(), pal.text)).collect();
+    let seg_w = |i: usize, name: &egui::Galley| name.size().x + 14.0 + if i == 0 { 22.0 } else { 0.0 };
     let avail = rect.width() - 20.0;
-    let total = |from: usize| -> f32 { (from..segs.len()).map(|i| seg_w(i) + 14.0).sum::<f32>() + if from > 0 { 20.0 } else { 0.0 } };
+    let total =
+        |from: usize| -> f32 { (from..segs.len()).map(|i| seg_w(i, &galleys[i]) + 14.0).sum::<f32>() + if from > 0 { 20.0 } else { 0.0 } };
     let mut start = 0;
     while start + 1 < segs.len() && total(start) > avail {
         start += 1;
+    }
+    // the folder itself is there always: as much of its name as fits
+    if let (Some(last), true) = (segs.last(), start + 1 == segs.len()) {
+        let room = avail - 14.0 - if start > 0 { 20.0 } else { 22.0 };
+        galleys[start] = one_line(ui, last.0.clone(), 14.0, pal.text, room);
     }
 
     let mut x = rect.left() + 10.0;
@@ -2046,7 +2075,7 @@ fn breadcrumb(ui: &mut egui::Ui, pal: &Palette, t: &mut TabView, pi: usize, widt
         x += 20.0;
     }
     for i in start..segs.len() {
-        let w = seg_w(i);
+        let w = seg_w(i, &galleys[i]);
         let srect = Rect::from_min_size(pos2(x, rect.top() + 3.0), vec2(w, 24.0));
         let r = ui.interact(srect, bg.id.with(("crumb", i)), Sense::click());
         // a button to screen readers, named after the folder it goes to
@@ -2287,7 +2316,9 @@ fn draw_pane(
     // with one pane the tabs are in the title strip and the navigation row runs across the window (App::ui); in split view
     // each pane has its own
     if st.split {
-        tab_strip(ui, pane, pi, &pal, st.layout, actions);
+        // (tabs that do not fit end at the pane's edge: what is below them has the pane's width)
+        let (place, _) = ui.allocate_exact_size(vec2(ui.available_width(), TAB), Sense::hover());
+        tab_strip(&mut ui.new_child(UiBuilder::new().max_rect(place)), (pi, pane), 0.0, &pal, st.layout, actions);
         ui.add_space(2.0);
         topbar::nav_bar(ui, pane, pi, &pal, st, pi == 0, actions);
         ui.add_space(4.0);
@@ -4217,7 +4248,9 @@ impl App {
             // only the file systems whose mkfs program is installed (NTFS needs ntfs-3g)
             for i in devices::formats() {
                 let (name, _, _, _, about) = devices::FORMATS[i];
-                ui.radio_value(&mut f.fs, i, name).on_hover_text(about);
+                if theme::radio(ui, pal, f.fs == i, name).on_hover_text(about).clicked() {
+                    f.fs = i;
+                }
             }
             ui.label(RichText::new(devices::FORMATS[f.fs].4).small().color(pal.dim));
             ui.add_space(6.0);
@@ -5965,7 +5998,9 @@ impl eframe::App for App {
                 ui.add_space(6.0);
                 // the tabs, as the Files app has them in its title bar (in split view each pane keeps its own above it)
                 if !split {
-                    tab_strip(ui, &self.panes[0], 0, &pal, self.st.layout, &mut actions);
+                    // (the window's buttons, and some of the title bar to move the window by)
+                    let beside = chrome::end_width(ui) + 40.0;
+                    tab_strip(ui, (0, &self.panes[0]), beside, &pal, self.st.layout, &mut actions);
                     ui.add_space(6.0);
                 }
                 // The strip is the title bar: empty space moves the window, the buttons are at one end.
@@ -7413,7 +7448,7 @@ mod drop_tests {
             let (mut actions, mut at) = (vec![], None);
             let screen_rect = Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(900.0, 200.0)));
             let mut out = ctx.run_ui(egui::RawInput { screen_rect, events, ..Default::default() }, |ui| {
-                tab_strip(ui, &pane, 0, &pal, yggdrasil_conf::DesktopLayout::Windows, &mut actions);
+                tab_strip(ui, (0, &pane), 0.0, &pal, yggdrasil_conf::DesktopLayout::Windows, &mut actions);
             });
             out.textures_delta.clear();
             for shape in out.shapes {

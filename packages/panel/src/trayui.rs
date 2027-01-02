@@ -242,9 +242,11 @@ pub fn paint(
             }
             tx = cx + 42.0;
         } else if let Some(c) = r.checked {
+            // a ring, with a dot in it when it is chosen: the fonts have no tick mark
+            let (x, y) = ((cx + 21.0) * s, (y + ROW_H / 2.0) * s);
+            paint::stroke_arc(pix, x, y, 5.5 * s, 1.2 * s, 1.0, col);
             if c {
-                // a small filled dot: the fonts have no tick mark
-                paint::fill_circle(pix, (cx + 20.0) * s, (y + ROW_H / 2.0) * s, 3.5 * s, col);
+                paint::fill_circle(pix, x, y, 3.0 * s, col);
             }
             tx = cx + 34.0;
         }
@@ -288,6 +290,25 @@ mod tests {
         assert_eq!((from(home, false), from(end, false)), ([Some(0); 3], [Some(2); 3]));
         assert_eq!(from(30, false), [None; 3], "a letter");
         assert_eq!(step(down, false, None, 0), None, "a list with no rows");
+    }
+
+    /// An entry that can be chosen and is not has a ring: nothing but its words further in was there.
+    #[test]
+    fn an_entry_that_is_not_chosen_has_a_ring() {
+        let Some(fonts) = Fonts::load() else { return };
+        let mut icons = Icons::new();
+        let items = [Some(true), Some(false), None].map(|checked| MenuItem { checked, ..m(1, "", vec![]) }).to_vec();
+        let pop = TrayPop { anchor_x: 300.0, mode: TrayMode::Menu { key: "an app".into(), items, path: vec![] } };
+        for dark in [true, false] {
+            let mut model = crate::pills::tests::model(yggdrasil_conf::PanelConf::default(), vec![], 0);
+            model.dark = dark;
+            let mut pix = Pixmap::new(600, 200).unwrap();
+            let (_, hits) = paint(&mut pix, 1.0, &pop, &model, &Default::default(), ((-1.0, -1.0), None), &fonts, &mut icons);
+            // (the card's color, the ring's left edge, its middle)
+            let at = |row: usize, x: f32| pix.pixel((hits[row].0 .0 + x) as u32, (hits[row].0 .1 + ROW_H / 2.0) as u32).unwrap().red();
+            let drawn = [0, 1, 2].map(|row| [11.5, 17.0].map(|x| at(row, x).abs_diff(at(row, 4.0)) >= 60));
+            assert_eq!(drawn, [[true, true], [true, false], [false, false]], "dark {dark}");
+        }
     }
 
     /// The row that the keys have reached is to be seen on a dark card and on a light one.

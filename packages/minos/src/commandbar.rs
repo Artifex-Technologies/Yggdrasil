@@ -75,8 +75,15 @@ pub fn tooltip(c: Command, inside_trash: bool) -> &'static str {
 }
 
 /// The left side of the bar, in order (New is a menu of the first two).
-pub const LEFT: [Command; 8] =
+const LEFT: [Command; 8] =
     [Command::Cut, Command::Copy, Command::Paste, Command::Rename, Command::Share, Command::Delete, Command::Restore, Command::Properties];
+
+/// Those of them that are there in a folder: Restore is only for the trash folder itself; Cut, Paste and Rename are not in the trash at
+/// all.
+pub fn left(f: &Facts) -> Vec<Command> {
+    let not_inside = |c| matches!(c, Command::Cut | Command::Paste | Command::Rename);
+    LEFT.into_iter().filter(|&c| !(c == Command::Restore && !f.in_trash || not_inside(c) && f.inside_trash)).collect()
+}
 
 /// The quick filter: whether a name has `filter` (given in lower case) in it, in any case. An empty filter lets everything through.
 pub fn filter_matches(name: &str, filter: &str) -> bool {
@@ -117,6 +124,14 @@ mod tests {
         assert!(enabled(Command::Delete, &bin(1)));
         assert_eq!(tooltip(Command::Delete, true), "Delete permanently (Delete)");
         assert_eq!(tooltip(Command::Delete, false), "Move to trash (Delete)");
+    }
+
+    #[test]
+    fn a_trash_has_restore_and_neither_cut_paste_nor_rename() {
+        use Command::*;
+        assert_eq!(left(&facts(0, false)), [Cut, Copy, Paste, Rename, Share, Delete, Properties]);
+        assert_eq!(left(&Facts { in_trash: true, inside_trash: true, ..facts(0, false) }), [Copy, Share, Delete, Restore, Properties]);
+        assert_eq!(left(&Facts { inside_trash: true, ..facts(0, false) }), [Copy, Share, Delete, Properties]);
     }
 
     #[test]

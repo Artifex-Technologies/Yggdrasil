@@ -128,6 +128,12 @@ deletes is a darker one than the red of words in the usual dark colours, so that
 `words_and_marks_read_in_every_palette` (packages/yggdrasil-ui) and `what_is_written_reads_in_every_scheme`
 (packages/yggdrasil-conf).
 
+**Tick boxes and rings** (one of several choices, `theme::radio`) have a line of at least 3:1 where the style gives them none, in
+menus too, so one that is not chosen is seen and not only its words further in. With high contrast their inside is as light or dark as
+a text field's, so the tick reads. Proof: `an_empty_tick_box_is_seen_in_a_menu_and_outside_of_it` and
+`a_choice_and_a_slider_are_seen_in_a_menu` (packages/yggdrasil-ui). In the menus of apps' tray icons the panel draws a ring, with a dot
+in it when it is chosen: `an_entry_that_is_not_chosen_has_a_ring` (packages/panel).
+
 **Text over the wallpaper** (without high contrast): the bar, the dock and the taskbar let some of the picture through (31 % as they
 come). The thread that makes the wallpaper for a screen also notes how dark and how bright it is along each edge, in eight strips
 (packages/panel/src/under.rs, 3.4 ms at 3440 x 1440), and `shell::look` gives text and dim text 4.5:1 on the darkest and on the
